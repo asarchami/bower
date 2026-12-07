@@ -248,7 +248,7 @@ width         = 0.20           # restored value when the panel expands
 scroll_step   = 3              # later release (R-24)
 text_max_bytes = 8388608       # later release (R-18)
 text_max_lines = 2000          # later release (R-18)
-image_max_px   = 4096          # later release (R-19)
+image_max_px   = 4096          # physical pixels, later release (R-19)
 
 [session]
 restore = true                 # R-44, D-26
@@ -468,6 +468,9 @@ builds one map and rejects a missing reference with a `ConfigError` (R-49).
   (R-35). `view:cycle-linemode` walks the four values.
 - A marked row and a hovered row use theme tokens, not hard-coded colours.
   The token set lives in section 3.8.
+- The view draws in logical pixels. A compositor scale changes the surface
+  size and no layout value (R-54). The kind icons are SVG files, so a second
+  asset is unnecessary at a larger scale.
 - The search box builds a result list from `listing.entries` only (R-73, R-75).
   The glob filter narrows the same list. Section 22 holds the search rules.
 - `pane:history-back` and `pane:history-forward` walk the two stacks in
@@ -569,7 +572,8 @@ change to the pane or to the panel (D-14).
 - The highlighter is the `syntect` crate inside `bower-preview` (D-33).
   `tree-sitter` is a later option. No `gpui-component` crate enters the tree.
 - The image provider decodes to a texture. It caps the size at
-  `image_max_px` (N-6). It arrives in a later release (R-19).
+  `image_max_px` physical pixels, so a large scale costs more memory (N-6,
+  DR-4). It arrives in a later release (R-19).
 - The external provider runs the configured tool with a 5 s timeout. It
   arrives in a later release (R-22). It answers with an image for the panel, or
   it opens its own window beside the panel (R-79, D-25).
@@ -805,7 +809,7 @@ one directory for the N-2 test. It runs only with the `stress` feature.
 | DR-1 | `gpui` 0.2 and `gpui-kit` 0.12 change API. | C-7 pins one minor version. All gpui calls sit behind `bower-ui/src/gpui_prelude.rs`. |
 | DR-2 | Wayland fractional scaling is weak in gpui 0.2. | W1-T7 answered it. gpui reads `wp_fractional_scale_v1` and draws a 13 px row with no clipping at scale 1.6 (`spike-scaling.md`). |
 | DR-3 | A 100 000 entry directory is slow to read and to sort. | `Arc<[Entry]>`, one allocation per listing, sort in the io pool, no per-row clone. |
-| DR-4 | An image decode holds the texture memory. | Cap at `image_max_px`, drop the texture on a cursor move, one texture per panel. It applies when R-19 lands. |
+| DR-4 | An image decode holds the texture memory. | Cap at `image_max_px` physical pixels, drop the texture on a cursor move, one texture per panel. It applies when R-19 lands (R-19, N-6). |
 | DR-5 | The single-instance socket is blocked in a sandbox. | Fall back to a second window with a notification. |
 | DR-6 | `x11` is a default feature, and a Wayland-only build fails. | CI builds both feature sets. |
 | DR-7 | The external preview tool hangs. | 5 s timeout, then kill the child. |

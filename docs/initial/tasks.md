@@ -122,7 +122,7 @@ never write one file.
 
 Run this list on Hyprland with fractional scaling at 1.5, then at 2.0.
 
-- [ ] The window starts at 1.5 scale, and no row clips a glyph.
+- [ ] The window reads the compositor scale at start, and the row text matches the font size.
 - [ ] A drag from Nautilus drops into a pane and copies the files.
 - [ ] A drag from a pane to Nautilus hands the files over.
 - [ ] A drop on the tab bar lands in the tab directory.
