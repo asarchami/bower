@@ -1,3 +1,7 @@
+// A test tree needs the file system. The crate ban covers bower-core and
+// bower-ui only (design section 2).
+#![allow(clippy::disallowed_methods)]
+
 use std::fs;
 
 #[test]
