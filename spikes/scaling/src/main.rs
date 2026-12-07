@@ -18,12 +18,7 @@ impl Render for Spike {
         if self.frames <= 8 {
             println!("frame={} scale={scale} viewport={size:?}", self.frames);
         }
-        let row = |text: &'static str| {
-            div()
-                .h(px(22.0))
-                .text_size(px(13.0))
-                .child(text)
-        };
+        let row = |text: &'static str| div().h(px(22.0)).text_size(px(13.0)).child(text);
         div()
             .size_full()
             .flex()
