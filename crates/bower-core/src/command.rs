@@ -1,0 +1,140 @@
+use std::fmt;
+use std::sync::Arc;
+
+use bower_fs::Storage;
+
+use crate::{FocusId, Sequence};
+
+/// The stable name of one command (design section 9.1, D-29).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CommandId(pub &'static str);
+
+impl CommandId {
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
+
+    /// The area before the colon, for example `file`.
+    pub fn area(self) -> &'static str {
+        self.0.split(':').next().unwrap_or(self.0)
+    }
+}
+
+impl fmt::Display for CommandId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl From<&'static str> for CommandId {
+    fn from(value: &'static str) -> Self {
+        Self(value)
+    }
+}
+
+/// The group of a command. The context menu filters on it (design section 9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Group {
+    Navigate,
+    Select,
+    File,
+    View,
+    Tab,
+    App,
+}
+
+/// What a command asks the view to draw when it needs an argument (R-70).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputSpec {
+    pub prompt: String,
+    pub initial: String,
+}
+
+impl InputSpec {
+    pub fn new(prompt: impl Into<String>) -> Self {
+        Self {
+            prompt: prompt.into(),
+            initial: String::new(),
+        }
+    }
+
+    pub fn with_initial(prompt: impl Into<String>, initial: impl Into<String>) -> Self {
+        Self {
+            prompt: prompt.into(),
+            initial: initial.into(),
+        }
+    }
+}
+
+/// The result of one command run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Handled,
+    NeedsInput(InputSpec),
+    Rejected(String),
+}
+
+impl Outcome {
+    pub fn rejected(reason: impl Into<String>) -> Self {
+        Self::Rejected(reason.into())
+    }
+}
+
+impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Outcome::Handled => f.write_str("handled"),
+            Outcome::NeedsInput(spec) => write!(f, "needs input: {}", spec.prompt),
+            Outcome::Rejected(reason) => write!(f, "rejected: {reason}"),
+        }
+    }
+}
+
+/// The app state. W2-T2 fills the fields (design section 3.4).
+#[derive(Debug, Default)]
+pub struct AppState;
+
+/// The handles that a command reads.
+///
+/// The `tasks` and `notify` fields join in W4-T4 and W9-T4. The three fields
+/// below are frozen in W1 (tasks.md section 5).
+pub struct CmdCtx<'a> {
+    pub state: &'a mut AppState,
+    pub storage: &'a Arc<dyn Storage>,
+    pub target: FocusId,
+}
+
+/// One app action (D-3, D-22).
+pub trait Command: Send + Sync {
+    fn id(&self) -> CommandId;
+    fn title(&self) -> &'static str;
+    fn group(&self) -> Group;
+    fn default_keys(&self) -> &'static [Sequence];
+    fn run(&self, cx: &mut CmdCtx) -> Outcome;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_holds_its_area_and_name() {
+        let id = CommandId("file:trash");
+        assert_eq!(id.area(), "file");
+        assert_eq!(id.as_str(), "file:trash");
+        assert_eq!(id.to_string(), "file:trash");
+        assert_eq!(CommandId::from("app:quit"), CommandId("app:quit"));
+    }
+
+    #[test]
+    fn an_input_row_carries_a_prompt_and_a_start() {
+        let spec = InputSpec::with_initial("New name", "old.txt");
+        assert_eq!(spec.prompt, "New name");
+        assert_eq!(spec.initial, "old.txt");
+        assert_eq!(
+            Outcome::rejected("no pane").to_string(),
+            "rejected: no pane"
+        );
+        assert_eq!(Outcome::Handled.to_string(), "handled");
+    }
+}

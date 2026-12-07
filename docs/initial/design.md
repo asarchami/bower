@@ -148,6 +148,9 @@ pub struct CmdCtx<'a> {
 }
 ```
 
+The `tasks` field joins `CmdCtx` in W4-T4 and the `notify` field in W9-T4.
+The three fields above are frozen in W1 (`tasks.md` section 5).
+
 `Outcome` is `Handled`, `NeedsInput(InputSpec)`, or `Rejected(reason)`. A
 command never opens a dialog on its own. It returns `NeedsInput`, and the view
 draws an inline field in the pane (AG-1).

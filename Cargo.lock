@@ -25,6 +25,10 @@ dependencies = [
 [[package]]
 name = "bower-core"
 version = "0.1.0"
+dependencies = [
+ "bower-fs",
+ "bower-shared",
+]
 
 [[package]]
 name = "bower-fs"

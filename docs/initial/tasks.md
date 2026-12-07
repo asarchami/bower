@@ -23,12 +23,12 @@ task. Read no other doc first.
 | --- | --- |
 | Waves | 9 |
 | Tasks | 63 |
-| Done | 4 |
-| Next | W1-T5 |
+| Done | 5 |
+| Next | W1-T6 |
 
 ## 3. Wave index
 
-- [ ] W1 4/8 tasks — foundations [wave-1.md](waves/wave-1.md)
+- [ ] W1 5/8 tasks — foundations [wave-1.md](waves/wave-1.md)
 - [ ] W2 0/8 tasks — pane, layout, focus [wave-2.md](waves/wave-2.md)
 - [ ] W3 0/5 tasks — preview [wave-3.md](waves/wave-3.md)
 - [ ] W4 0/7 tasks — file operations and tasks [wave-4.md](waves/wave-4.md)

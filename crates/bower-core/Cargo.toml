@@ -7,3 +7,5 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+bower-fs.workspace = true
+bower-shared.workspace = true
