@@ -746,6 +746,9 @@ commands with the current chord (R-47).
   enables the `wayland` feature of `gpui_platform` and drops `x11` on a
   Wayland-only build. A startup check reports the backend in `--version`
   (R-54).
+- `gpui-kit` forwards only `x11`, so `bower-ui` lists `gpui-pre-platform`
+  directly with the `wayland` feature (W1-T7, `spike-scaling.md`). The pin
+  stays at `gpui-kit` 0.12.0 (C-7).
 - The app writes in four places only (C-5, D-26): `~/.config/bower/`, the
   trash directory, `$XDG_DATA_HOME/applications/bower.desktop`, and
   `$XDG_STATE_HOME/bower/`. A view holds no other write path.
@@ -800,7 +803,7 @@ one directory for the N-2 test. It runs only with the `stress` feature.
 | ID | Risk | Mitigation |
 | --- | --- | --- |
 | DR-1 | `gpui` 0.2 and `gpui-kit` 0.12 change API. | C-7 pins one minor version. All gpui calls sit behind `bower-ui/src/gpui_prelude.rs`. |
-| DR-2 | Wayland fractional scaling is weak in gpui 0.2. | A spike in wave 1 checks a 1.5 scale factor on Hyprland before the layout work starts. |
+| DR-2 | Wayland fractional scaling is weak in gpui 0.2. | W1-T7 answered it. gpui reads `wp_fractional_scale_v1` and draws a 13 px row with no clipping at scale 1.6 (`spike-scaling.md`). |
 | DR-3 | A 100 000 entry directory is slow to read and to sort. | `Arc<[Entry]>`, one allocation per listing, sort in the io pool, no per-row clone. |
 | DR-4 | An image decode holds the texture memory. | Cap at `image_max_px`, drop the texture on a cursor move, one texture per panel. It applies when R-19 lands. |
 | DR-5 | The single-instance socket is blocked in a sandbox. | Fall back to a second window with a notification. |
@@ -981,9 +984,15 @@ system call.
 
 ### 24.1 Toolchain and build
 
-- Rust stable, edition 2024, and one `rust-version` line in the workspace
-  `Cargo.toml` (C-1). The pin follows the gpui requirement, not the newest
-  release.
+- Rust edition 2024, and one `rust-version` line in the workspace
+  `Cargo.toml` (C-1).
+- `rust-toolchain.toml` holds one pinned nightly channel (D-35). Every crate
+  file, every CI job, and every local build read that one file, so the channel
+  has one source. A stable channel returns when `gpui-kit` builds on stable.
+- The pin is why `gpui-kit` compiles at all. `gpui-pre-macros` 0.3.15 calls
+  `str::trim_prefix`, and `gpui-fast-macros` 0.1.20 calls the same function.
+  `gpui-pre` 0.3.14 calls `std::hint::cold_path`. All three are unstable items,
+  and the `spike-scaling.md` note records the builds that failed.
 - One workspace, seven members (section 2), and one `Cargo.lock` in the
   repository.
 - `[profile.release]` sets `lto = "thin"` and `codegen-units = 1` for N-1.
@@ -999,6 +1008,9 @@ system call.
 | `build-x11` | `cargo build --features x11` (DR-6) |
 | `deny` | `cargo deny check` for licence and advisory (C-6) |
 | `layer` | `cargo test -p bower-core --test layer` runs the `cargo metadata` and `std::fs` checks (section 15) |
+
+Every job reads `rust-toolchain.toml`, so CI runs the same nightly pin as a
+local build (D-35). A job fails when it drifts to another channel.
 
 A tag builds the release binary and the `assets/` payload. The first release
 ships no package for a distribution, and one `install.sh` copies the binary to

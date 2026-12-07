@@ -1,0 +1,9 @@
+# A pinned nightly, and the one place that sets the channel (C-1, D-35).
+#
+# gpui-kit 0.12.0 calls two unstable library items, so a stable toolchain
+# cannot build it. This pin moves to stable when upstream gpui builds on
+# stable. The revisit trigger sits in docs/initial/tasks.md section 11.
+[toolchain]
+channel = "nightly-2026-12-06"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

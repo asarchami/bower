@@ -23,12 +23,12 @@ task. Read no other doc first.
 | --- | --- |
 | Waves | 9 |
 | Tasks | 63 |
-| Done | 7 |
-| Next | W1-T7 |
+| Done | 8 |
+| Next | W2-T1 |
 
 ## 3. Wave index
 
-- [ ] W1 7/8 tasks — foundations [wave-1.md](waves/wave-1.md)
+- [x] W1 8/8 tasks — foundations [wave-1.md](waves/wave-1.md)
 - [ ] W2 0/8 tasks — pane, layout, focus [wave-2.md](waves/wave-2.md)
 - [ ] W3 0/5 tasks — preview [wave-3.md](waves/wave-3.md)
 - [ ] W4 0/7 tasks — file operations and tasks [wave-4.md](waves/wave-4.md)
@@ -116,6 +116,7 @@ never write one file.
 | DR-6 | Both feature sets build in CI from W1-T1. |
 | DR-13 | The focus ring test holds the sidebar path open. |
 | C-6 | `cargo deny` runs before each wave close. |
+| C-1, D-35 | The toolchain channel is the pinned nightly in `rust-toolchain.toml`. Revisit when `gpui-kit` builds on stable: drop the pin, remove `rust-toolchain.toml`, and set C-1 back to stable. Check once per wave close, and record the check in the wave file. |
 
 ## 12. Manual checklist
 
