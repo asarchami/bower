@@ -1,1 +1,17 @@
-//! bower-shared.
+//! Value types that every crate shares.
+//!
+//! This crate holds no file system call and no UI type (design section 3.1).
+
+pub mod entry;
+pub mod error;
+pub mod ids;
+pub mod keys;
+pub mod listing;
+pub mod location;
+
+pub use entry::{Entry, Kind, Perms};
+pub use error::{BowerError, ErrorKind, Result};
+pub use ids::{PaneId, TabId};
+pub use keys::{KeyParseError, PlatformKey};
+pub use listing::Listing;
+pub use location::{Location, Scheme};

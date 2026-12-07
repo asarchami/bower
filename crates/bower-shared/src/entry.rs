@@ -1,0 +1,122 @@
+use std::ffi::OsString;
+use std::time::SystemTime;
+
+use crate::Location;
+
+/// The type of one directory entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Dir,
+    File,
+    Symlink,
+    Fifo,
+    Socket,
+    Char,
+    Block,
+}
+
+impl Kind {
+    /// A directory or a symlink to a directory takes the enter command.
+    pub fn is_dir(self) -> bool {
+        matches!(self, Kind::Dir)
+    }
+
+    /// The name of the kind in a message.
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Dir => "directory",
+            Kind::File => "file",
+            Kind::Symlink => "symlink",
+            Kind::Fifo => "fifo",
+            Kind::Socket => "socket",
+            Kind::Char => "character device",
+            Kind::Block => "block device",
+        }
+    }
+}
+
+/// The permission bits of one entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Perms {
+    pub mode: u32,
+}
+
+impl Perms {
+    pub fn new(mode: u32) -> Self {
+        Self { mode }
+    }
+
+    /// The nine permission characters, for example `rwxr-xr-x`.
+    pub fn symbols(self) -> String {
+        let mut out = String::with_capacity(9);
+        for shift in [6, 3, 0] {
+            let bits = (self.mode >> shift) & 0o7;
+            out.push(if bits & 0o4 != 0 { 'r' } else { '-' });
+            out.push(if bits & 0o2 != 0 { 'w' } else { '-' });
+            out.push(if bits & 0o1 != 0 { 'x' } else { '-' });
+        }
+        out
+    }
+}
+
+impl std::fmt::Display for Perms {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.symbols())
+    }
+}
+
+/// One directory entry.
+///
+/// The entry holds no path. The pane builds a `Location` when it needs one
+/// (design section 3.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: OsString,
+    pub kind: Kind,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    pub perms: Option<Perms>,
+    pub link_to: Option<Location>,
+    pub hidden: bool,
+}
+
+impl Entry {
+    /// A plain file, for a test or for a stub.
+    pub fn file(name: impl Into<OsString>) -> Self {
+        let name = name.into();
+        let hidden = name.as_encoded_bytes().first() == Some(&b'.');
+        Self {
+            name,
+            kind: Kind::File,
+            size: 0,
+            modified: None,
+            perms: None,
+            link_to: None,
+            hidden,
+        }
+    }
+
+    /// The name as a lossy string, for a message or a sort key.
+    pub fn name_lossy(&self) -> std::borrow::Cow<'_, str> {
+        self.name.to_string_lossy()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perms_print_nine_symbols() {
+        assert_eq!(Perms::new(0o755).symbols(), "rwxr-xr-x");
+        assert_eq!(Perms::new(0o644).symbols(), "rw-r--r--");
+        assert_eq!(Perms::new(0).symbols(), "---------");
+    }
+
+    #[test]
+    fn a_dot_hides_a_file() {
+        assert!(Entry::file(".bashrc").hidden);
+        assert!(!Entry::file("bashrc").hidden);
+        assert_eq!(Kind::Dir.label(), "directory");
+    }
+}

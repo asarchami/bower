@@ -1,0 +1,113 @@
+use std::fmt;
+
+use crate::Location;
+
+pub type Result<T> = std::result::Result<T, BowerError>;
+
+/// The class of a failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ErrorKind {
+    NotFound,
+    Denied,
+    NotSupported,
+    Io,
+    Conflict,
+    Parse,
+    Cancelled,
+}
+
+impl ErrorKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ErrorKind::NotFound => "not found",
+            ErrorKind::Denied => "denied",
+            ErrorKind::NotSupported => "not supported",
+            ErrorKind::Io => "input or output",
+            ErrorKind::Conflict => "conflict",
+            ErrorKind::Parse => "parse",
+            ErrorKind::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// One failure with a message and an optional location.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BowerError {
+    pub kind: ErrorKind,
+    pub message: String,
+    pub at: Option<Location>,
+}
+
+impl BowerError {
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            at: None,
+        }
+    }
+
+    pub fn at(kind: ErrorKind, message: impl Into<String>, at: Location) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            at: Some(at),
+        }
+    }
+
+    pub fn io(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Io, message)
+    }
+
+    pub fn parse(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Parse, message)
+    }
+
+    pub fn cancelled() -> Self {
+        Self::new(ErrorKind::Cancelled, "the task stopped")
+    }
+}
+
+impl fmt::Display for BowerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.at {
+            Some(at) => write!(f, "{}: {} ({})", at, self.message, self.kind.label()),
+            None => write!(f, "{} ({})", self.message, self.kind.label()),
+        }
+    }
+}
+
+impl std::error::Error for BowerError {}
+
+impl From<std::io::Error> for BowerError {
+    fn from(value: std::io::Error) -> Self {
+        use std::io::ErrorKind as Io;
+        let kind = match value.kind() {
+            Io::NotFound => ErrorKind::NotFound,
+            Io::PermissionDenied => ErrorKind::Denied,
+            Io::Unsupported | Io::Other => ErrorKind::NotSupported,
+            _ => ErrorKind::Io,
+        };
+        Self::new(kind, value.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_shows_its_location_and_class() {
+        let error = BowerError::at(ErrorKind::Denied, "no entry", Location::new_local("/root"));
+        assert_eq!(error.to_string(), "/root: no entry (denied)");
+        let plain = BowerError::parse("line 3: unknown key");
+        assert_eq!(plain.to_string(), "line 3: unknown key (parse)");
+    }
+
+    #[test]
+    fn an_io_error_maps_to_its_class() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(BowerError::from(missing).kind, ErrorKind::NotFound);
+        assert_eq!(BowerError::cancelled().kind, ErrorKind::Cancelled);
+    }
+}
