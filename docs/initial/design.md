@@ -1032,5 +1032,9 @@ a row that differs.
 | `gpui-testing-library` | the view tests (section 15) | permissive, recorded by W1-T8 |
 | `russh` | the later SSH backend (§19) | Apache-2.0 |
 
+`deny.toml` holds the allow list. W1-T8 verified the `serde`, `toml`,
+`toml_edit`, and `walkdir` rows with `cargo deny check`. The other rows are
+expected values, and the wave that adds the crate corrects its row.
+
 A crate under GPL, AGPL, or SSPL fails `cargo deny` and does not enter the
 tree.
