@@ -1,0 +1,156 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::defaults;
+use crate::error::ConfigError;
+
+/// `theme.toml`: one token map for each view group (design section 3.8).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Theme {
+    pub palette: BTreeMap<String, String>,
+    pub region: BTreeMap<String, String>,
+    pub row: BTreeMap<String, String>,
+    pub icon: BTreeMap<String, String>,
+    pub text: ThemeText,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ThemeText {
+    pub family: String,
+    pub size: f32,
+}
+
+impl Default for ThemeText {
+    fn default() -> Self {
+        Self {
+            family: "monospace".to_string(),
+            size: 13.0,
+        }
+    }
+}
+
+impl Theme {
+    pub fn from_path(path: &Path) -> Result<Self, ConfigError> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                defaults::THEME_TEXT.to_string()
+            }
+            Err(error) => {
+                return Err(ConfigError::new(
+                    path.to_path_buf(),
+                    None,
+                    format!("cannot read the file: {error}"),
+                ));
+            }
+        };
+        Self::from_text(path, &text)
+    }
+
+    pub fn from_text(path: &Path, text: &str) -> Result<Self, ConfigError> {
+        let value: Self =
+            toml::from_str(text).map_err(|error| ConfigError::from_toml(path, text, &error))?;
+        value.validate(path)?;
+        Ok(value)
+    }
+
+    /// Reject a bad colour and a dangling palette reference.
+    pub fn validate(&self, path: &Path) -> Result<(), ConfigError> {
+        for (name, value) in &self.palette {
+            if !is_hex(value) {
+                return Err(ConfigError::new(
+                    path.to_path_buf(),
+                    None,
+                    format!("palette.{name} is not a hex colour: {value}"),
+                ));
+            }
+        }
+        for (group, values) in [
+            ("region", &self.region),
+            ("row", &self.row),
+            ("icon", &self.icon),
+        ] {
+            for (name, value) in values {
+                if self.resolve(value).is_none() {
+                    return Err(ConfigError::new(
+                        path.to_path_buf(),
+                        None,
+                        format!("{group}.{name} points at a missing token: {value}"),
+                    ));
+                }
+            }
+        }
+        if self.text.size <= 0.0 {
+            return Err(ConfigError::new(
+                path.to_path_buf(),
+                None,
+                "text.size must be larger than 0",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Resolve a token value to a hex colour.
+    pub fn resolve<'a>(&'a self, value: &'a str) -> Option<&'a str> {
+        if is_hex(value) {
+            return Some(value);
+        }
+        let name = value.strip_prefix("palette.")?;
+        self.palette.get(name).map(String::as_str)
+    }
+
+    /// Resolve a token by its group and name, for example `row`, `cursor_bg`.
+    pub fn color(&self, group: &str, name: &str) -> Option<&str> {
+        let values = match group {
+            "region" => &self.region,
+            "row" => &self.row,
+            "icon" => &self.icon,
+            _ => return None,
+        };
+        self.resolve(values.get(name)?)
+    }
+}
+
+/// True for `#rgb` or `#rrggbb`.
+fn is_hex(value: &str) -> bool {
+    let Some(digits) = value.strip_prefix('#') else {
+        return false;
+    };
+    matches!(digits.len(), 3 | 6) && digits.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_theme_resolves_every_token() {
+        let path = Path::new("/tmp/theme.toml");
+        let theme = Theme::from_text(path, defaults::THEME_TEXT).unwrap();
+        assert_eq!(theme.color("row", "cursor_bg"), Some("#c8a15a"));
+        assert_eq!(theme.color("icon", "broken"), Some("#b34141"));
+    }
+
+    #[test]
+    fn a_dangling_reference_fails() {
+        let text = "[palette]\nbg = \"#000000\"\n\n[row]\nname = \"palette.missing\"\n";
+        let error = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap_err();
+        assert!(
+            error.message.contains("palette.missing"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_bad_colour_fails() {
+        let text = "[palette]\nbg = \"black\"\n";
+        assert!(Theme::from_text(Path::new("/tmp/theme.toml"), text).is_err());
+        assert!(is_hex("#abc") && is_hex("#aabbcc"));
+        assert!(!is_hex("#abcd"));
+    }
+}
