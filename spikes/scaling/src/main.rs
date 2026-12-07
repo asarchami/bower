@@ -7,16 +7,16 @@
 use gpui_kit::*;
 
 struct Spike {
-    printed: bool,
+    frames: u32,
 }
 
 impl Render for Spike {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let scale = window.scale_factor();
         let size = window.viewport_size();
-        if !self.printed {
-            self.printed = true;
-            println!("scale={scale} viewport={size:?}");
+        self.frames += 1;
+        if self.frames <= 8 {
+            println!("frame={} scale={scale} viewport={size:?}", self.frames);
         }
         let row = |text: &'static str| {
             div()
@@ -50,7 +50,7 @@ fn main() {
         gpui_kit::init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
-                origin: point(px(80.0), px(80.0)),
+                origin: point(px(120.0), px(120.0)),
                 size: size(px(720.0), px(260.0)),
             })),
             titlebar: Some(TitlebarOptions {
@@ -59,7 +59,7 @@ fn main() {
             }),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Spike { printed: false }))
+        gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Spike { frames: 0 }))
             .expect("failed to open the window");
     });
 }
