@@ -271,6 +271,7 @@ D-18 to D-25 also come from an answer. The user confirmed D-18 in the text.
 | D-31 | `file:keymap-reset-all` writes `Command::default_keys` into the whole file. The row reset writes one section entry. | One reset rule serves both buttons, and `keymap.toml` stays the only store (R-48, D-11). |
 | D-32 | `AppState` holds a `FocusId` that names the sidebar, a pane, or the preview. One chord walks the three regions in order. | R-9 and N-7 need a keyboard path to the sidebar, and the design held no sidebar focus (DR-13). |
 | D-33 | `syntect` sits in `bower-preview` for the text provider. No `gpui-component` crate enters the tree. | C-2 allows one GUI framework. A text highlighter is not a GUI framework, so the ban still holds. |
+| D-34 | The `Storage` trait is synchronous. A caller runs it on the io pool, and the cancel token is one `Arc<AtomicBool>`. | Section 4 already sends blocking `std::fs` to four worker threads (N-3). An async `dyn` trait would need a runtime at every call site for no gain. |
 
 ## 10. Answered questions (OQ)
 

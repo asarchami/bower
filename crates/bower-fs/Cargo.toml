@@ -7,3 +7,8 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+bower-shared.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

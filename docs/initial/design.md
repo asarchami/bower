@@ -83,30 +83,36 @@ This rule keeps an SSH entry and a local entry the same shape (N-10).
 
 ```rust
 // bower-fs
-#[async_trait]
+pub type BoxReader = Box<dyn std::io::Read + Send>;
+
 pub trait Storage: Send + Sync {
     fn scheme(&self) -> Scheme;
-    async fn read_dir(&self, at: &Location) -> Result<Listing>;
-    async fn stat(&self, at: &Location) -> Result<Entry>;
-    async fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>>;
-    async fn read(&self, at: &Location, range: Range<u64>) -> Result<Box<dyn AsyncRead + Send>>;
-    async fn write(&self, at: &Location, data: &[u8]) -> Result<()>;
-    async fn create_dir(&self, at: &Location) -> Result<()>;
-    async fn create_file(&self, at: &Location) -> Result<()>;
-    async fn remove(&self, at: &Location) -> Result<()>;
-    async fn trash(&self, at: &Location) -> Result<()>;
-    async fn rename(&self, from: &Location, to: &Location) -> Result<()>;
-    async fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()>;
-    async fn symlink(&self, target: &Location, at: &Location) -> Result<()>;
-    async fn hard_link(&self, from: &Location, to: &Location) -> Result<()>;
-    async fn free_space(&self, at: &Location) -> Result<Option<u64>>;
-    async fn mounts(&self) -> Result<Vec<Mount>>;
+    fn read_dir(&self, at: &Location) -> Result<Listing>;
+    fn stat(&self, at: &Location) -> Result<Entry>;
+    fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>>;
+    fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader>;
+    fn write(&self, at: &Location, data: &[u8]) -> Result<()>;
+    fn create_dir(&self, at: &Location) -> Result<()>;
+    fn create_file(&self, at: &Location) -> Result<()>;
+    fn remove(&self, at: &Location) -> Result<()>;
+    fn trash(&self, at: &Location) -> Result<()>;
+    fn rename(&self, from: &Location, to: &Location) -> Result<()>;
+    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()>;
+    fn symlink(&self, target: &Location, at: &Location) -> Result<()>;
+    fn hard_link(&self, from: &Location, to: &Location) -> Result<()>;
+    fn free_space(&self, at: &Location) -> Result<Option<u64>>;
+    fn mounts(&self) -> Result<Vec<Mount>>;
     fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle>;
 }
 ```
 
 `Storage` holds no cursor state and no UI state. A pane holds a listing. A
 task holds a plan. The trait returns data only.
+
+The trait is synchronous (D-34). A caller runs it on the io pool, so a slow
+call holds one worker and no frame (N-3). An `async fn` in a `dyn` trait would
+need one runtime on every call path for no gain, because section 4 already
+sends the work to a blocking pool.
 
 `Progress` is a cheap callback that sends `Bytes(u64)` and `Done` to the task
 engine. It coalesces the messages to one per 100 ms.
@@ -357,7 +363,12 @@ pub struct TaskView {
     pub total: Option<u64>,
     pub state: TaskState,                       // Running | Done | Failed | Cancelled
 }
-pub type CancelToken = tokio_util::sync::CancellationToken;
+pub struct CancelToken(Arc<AtomicBool>);         // cancel() and is_cancelled()
+impl CancelToken {
+    pub fn new() -> Self;
+    pub fn cancel(&self);
+    pub fn is_cancelled(&self) -> bool;
+}
 
 // bower-fs
 pub struct Progress(pub Box<dyn Fn(ProgressMsg) + Send + Sync>);
@@ -1008,8 +1019,6 @@ a row that differs.
 | `crossbeam-channel`, `flume` | job and event channels (section 4) | MIT or Apache-2.0 |
 | `slotmap` | pane storage (section 3.4) | MIT or Apache-2.0 |
 | `arc-swap` | live config (section 10) | MIT or Apache-2.0 |
-| `async-trait` | the `Storage` trait (section 3.2) | MIT or Apache-2.0 |
-| `tokio-util` | the cancel token (section 3.7) | MIT |
 | `walkdir` | the search fallback (D-30) | MIT or Unlicense |
 | `trash` | the freedesktop trash call (D-6) | MIT |
 | `zip`, `tar`, `flate2` | the archive engine (D-27) | MIT or Apache-2.0 |
