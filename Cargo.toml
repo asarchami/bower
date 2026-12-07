@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/bower",
+    "crates/bower-config",
+    "crates/bower-core",
+    "crates/bower-fs",
+    "crates/bower-preview",
+    "crates/bower-shared",
+    "crates/bower-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT"
+authors = ["bower contributors"]
+
+[workspace.dependencies]
+bower-config = { path = "crates/bower-config" }
+bower-core = { path = "crates/bower-core" }
+bower-fs = { path = "crates/bower-fs" }
+bower-preview = { path = "crates/bower-preview" }
+bower-shared = { path = "crates/bower-shared" }
+bower-ui = { path = "crates/bower-ui" }
+
+# C-7: one minor version of gpui-kit, one pin of gpui.
+gpui = "=0.2.2"
+gpui-kit = "=0.12.0"
+
+async-trait = "0.1"
+notify = "8"
+pollster = "1"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+toml = "0.8"
+toml_edit = "0.22"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
