@@ -1,5 +1,20 @@
 [licenses]
-allow = ["MIT", "Apache-2.0", "Unicode-3.0", "Unlicense"]
+# C-6: permissive licences only. The list also covers the transitive tree of
+# the pinned `gpui-kit` 0.12 (C-2).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "CC0-1.0",
+    "BSL-1.0",
+]
 confidence-threshold = 0.9
 
 [bans]
@@ -7,7 +22,19 @@ multiple-versions = "allow"
 
 [advisories]
 version = 2
-ignore = []
+# Each entry is an unmaintained notice for a crate that `gpui-kit` pulls in.
+# The app holds no direct call into any of them. The list moves with the
+# `gpui-kit` pin, and it drops when upstream replaces the crate (C-2, D-35).
+ignore = [
+    "RUSTSEC-2024-0384", # instant
+    "RUSTSEC-2024-0436", # paste
+    "RUSTSEC-2025-0134", # rustls-pemfile
+    "RUSTSEC-2026-0192", # ttf-parser
+    "RUSTSEC-2026-0370", # zvariant
+    "RUSTSEC-2026-0371", # zbus_names
+    "RUSTSEC-2026-0372", # zvariant_derive
+    "RUSTSEC-2026-0543", # chrono
+]
 
 [sources]
 unknown-registry = "deny"
