@@ -2,7 +2,7 @@
 
 The window, one pane, and the three regions. Edges: W1.
 
-- [ ] W2-T1 Add sort and glob filter to `bower-fs` on `Arc<[Entry]>` (design 5, 22) | test: `cargo test -p bower-fs` sorts by name, size, mtime, and ext, and filters a glob | commit: `feat(fs): add the sort keys and the glob filter`
+- [x] W2-T1 Add sort and glob filter to `bower-fs` on `Arc<[Entry]>` (design 5, 22) | test: `cargo test -p bower-fs` sorts by name, size, mtime, and ext, and filters a glob | commit: `feat(fs): add the sort keys and the glob filter`
 - [ ] W2-T2 Add the layout tree: `Node`, split, close, and the ratio clamp to two panes (design 3.4) | test: a second split returns `Rejected` and a close gives the space back | commit: `feat(core): add the layout tree`
 - [ ] W2-T3 Add `FocusId` and the region walk: sidebar, pane one, pane two, preview (design 3.4, D-32) | test: the walk visits four regions and wraps to the sidebar | commit: `feat(core): add the focus ring`
 - [ ] W2-T4 Add `DirHistory` with a 64 entry cap and the two stacks (design 5, R-10) | test: back then forward restores the first location and a cap drop works | commit: `feat(core): add the directory history`

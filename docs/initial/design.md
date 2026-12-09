@@ -329,7 +329,7 @@ pub struct Mods { pub ctrl: bool, pub alt: bool, pub shift: bool, pub sup: bool 
 pub struct Key(pub PlatformKey);               // bower-shared, no gpui type
 
 pub enum SortKey { Name, Size, Mtime, Ext }
-pub struct Glob(pub String);
+pub struct Glob { pub pattern: String, units: Vec<Unit> }   // parsed once (R-75)
 pub struct MarkSet(HashMap<Location, ()>);
 
 pub struct DirHistory {
