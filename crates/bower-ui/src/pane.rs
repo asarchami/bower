@@ -33,41 +33,10 @@ pub fn visible_rows(scroll: f32, height: f32, row_height: f32, len: usize) -> Ra
     first..last
 }
 
-/// A byte count with its unit, for the size column (design section 5).
-pub fn size_label(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
-}
-
-/// A short age, for the time column (design section 5).
-pub fn age_label(now: SystemTime, modified: Option<SystemTime>) -> String {
-    let Some(modified) = modified else {
-        return String::new();
-    };
-    let Ok(age) = now.duration_since(modified) else {
-        return "now".to_string();
-    };
-    let seconds = age.as_secs();
-    if seconds < 60 {
-        format!("{seconds}s")
-    } else if seconds < 3_600 {
-        format!("{}m", seconds / 60)
-    } else if seconds < 86_400 {
-        format!("{}h", seconds / 3_600)
-    } else {
-        format!("{}d", seconds / 86_400)
-    }
-}
+// The size text and the short age live in `bower-shared`, so a row and the
+// preview panel render one value the same way (R-17, R-35). The re-export
+// keeps the wave 2 path.
+pub use bower_shared::format::{age_label, size_label};
 
 /// The text of one row, for the current column mode (R-35).
 pub struct RowSource {

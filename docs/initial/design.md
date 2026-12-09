@@ -19,12 +19,16 @@ keeps the UI code away from the file system calls (N-3, N-10).
 | Crate | Job | Depends on |
 | --- | --- | --- |
 | `bower` | Binary: argument parsing, single instance, window boot, desktop entry install, session file. | `bower-ui` |
-| `bower-core` | State: layout tree, panes, marks, commands, keymap resolution, focus ring, task engine, `i18n` module. No gpui view code, no `std::fs`. | `bower-fs`, `bower-config` |
+| `bower-core` | State: layout tree, panes, marks, commands, keymap resolution, focus ring, task engine, `i18n` module. No gpui view code, no `std::fs`. | `bower-fs`, `bower-config`, `bower-preview` |
 | `bower-fs` | `Storage` trait, the local backend, sort, filter, walk, watch, operation plans, the archive engine, the `trash` call, the `fd` and `rg` runners. | `bower-shared` |
-| `bower-preview` | Preview providers: the metadata and kind-icon providers in the first release, plus the provider interface for text, image, directory, archive, and external tool later (D-14). | `bower-fs` |
+| `bower-preview` | Preview providers: the metadata and kind-icon providers in the first release, plus the provider interface for text, image, directory, archive, and external tool later (D-14). | `bower-fs`, `bower-shared` |
 | `bower-config` | TOML schema, defaults, validation, hot reload, `toml_edit` writer. | `bower-shared` |
 | `bower-ui` | gpui-kit views: sidebar, pane, preview, task list, tab bar, keymap editor, palette, context menu, hint panel, notifications. | `bower-core`, `bower-preview`, `bower-config` |
-| `bower-shared` | `Location`, `Entry`, `Kind`, ids, errors, small helpers. | none |
+| `bower-shared` | `Location`, `Entry`, `Kind`, ids, errors, the icon id, the size and time text, small helpers. | none |
+
+`bower-core` holds `PreviewState`, so it reads `bower-preview` (D-36). The edge
+runs one way: `bower-preview` reads `bower-fs` and `bower-shared`, never
+`bower-core`.
 
 Rule: `bower-core`, `bower-fs`, `bower-preview`, and `bower-config` never
 import `gpui`. A test enforces this rule with `cargo metadata` (section 15).
@@ -384,6 +388,7 @@ pub struct Perms { pub mode: u32 }
 pub enum Scheme { Local, Ssh { alias: String } }
 
 // bower-shared
+pub struct IconId(pub String);                   // a theme icon token, for example "dir"
 pub struct BowerError { pub kind: ErrorKind, pub message: String, pub at: Option<Location> }
 pub enum ErrorKind { NotFound, Denied, NotSupported, Io, Conflict, Parse, Cancelled }
 ```
@@ -392,6 +397,10 @@ pub enum ErrorKind { NotFound, Denied, NotSupported, Io, Conflict, Parse, Cancel
 holds a plain `Key` and a `Sequence`, so a test builds a chord without a gpui
 window. `bower-ui` converts a `Sequence` into a gpui binding at draw time.
 No gpui type crosses into `bower-core` (section 2).
+
+`IconId`, and the `size_label`, `age_label`, and `stamp_label` helpers of
+`bower-shared::format`, serve both `bower-core` and `bower-preview` (D-36).
+`bower-core::state` re-exports `IconId`, so a wave 1 call site keeps its path.
 
 ### 3.8 `theme.toml`
 
@@ -584,6 +593,66 @@ change to the pane or to the panel (D-14).
   preview follows in the same frame.
 - A provider failure returns `PreviewBody::Message`. It never panics the app
   (R-23, N-5).
+
+### 8.1 Wave 3 interface lock
+
+The crate holds four files. Each task writes its own file, so the module names
+and the signatures land here before the wave starts.
+
+```rust
+// bower-preview/src/lib.rs
+pub mod icon;       // W3-T2
+pub mod meta;       // W3-T1
+pub mod registry;   // W3-T3
+pub mod types;      // W3-T1
+pub use icon::{fallback_body, kind_icon};
+pub use meta::MetaProvider;
+pub use registry::{PreviewQueue, PreviewRegistry};
+pub use types::{CancelToken, ImageSource, ListRow, MetaView, PreviewBody,
+               PreviewKey, PreviewProvider, PreviewRequest, StyledLine,
+               TextSpan, TextStyle};
+pub use bower_shared::IconId;
+```
+
+- `types.rs` (W3-T1) holds the trait and the payload types of this section,
+  plus `PreviewKey { at: Location, generation: u64, scroll: u32 }` and
+  `CancelToken` with `new`, `cancel`, and `is_cancelled`.
+- `meta.rs` (W3-T1) holds `MetaProvider`. Its `priority` is 0, and `matches` is
+  true for every entry. It returns five rows in one fixed order: Name, Kind,
+  Size, Changed, Permissions. A row with no value reads `unknown`. A symlink
+  Kind row appends ` -> <target>`. The size uses
+  `bower_shared::format::size_label` and the time uses `stamp_label`.
+- `icon.rs` (W3-T2) holds `kind_icon(entry: &Entry) -> IconId`. The seven
+  tokens are `dir`, `file`, `symlink`, `fifo`, `socket`, `char`, and `block`.
+  A broken symlink reads `broken`. It also holds
+  `fallback_body(reason: &str) -> PreviewBody`, which returns
+  `PreviewBody::Message`.
+- `registry.rs` (W3-T3) holds `PreviewRegistry::new(Vec<Box<dyn
+  PreviewProvider>>)`, which sorts by priority and keeps the add order for a
+  tie. It also holds `providers`, `provider_for(&Entry, &Location)`, and
+  `render(&PreviewRequest, &CancelToken)`. `PreviewQueue` holds `request(key)
+  -> bool`, `pending()`, and `accept(&PreviewKey) -> bool`. A result whose key
+  is not the pending key is stale, and `accept` returns `false` for it.
+- `bower-core/src/state.rs` (W3-T4) adds `PreviewState::toggle`, `collapse`,
+  and `restore`. Each returns the new `collapsed` value, and a collapse keeps
+  `width` (R-9). `AppState::hover(pane, index) -> Option<PreviewKey>` returns
+  `None` when the pane lacks the focus. `AppState::press(pane, index) ->
+  Option<PreviewKey>` moves the focus and the cursor, then returns the key
+  (R-72).
+- `bower-core/src/commands.rs` (W3-T5) holds `TogglePreview`, the command
+  `preview:toggle` of section 9.1. `bower-ui/src/preview.rs` (W3-T5) holds
+  `PreviewView` with `rows() -> Vec<(String, String)>` and
+  `icon() -> IconId`.
+
+File ownership of the wave:
+
+| Task | Files |
+| --- | --- |
+| W3-T1 | `bower-preview/Cargo.toml`, `bower-preview/src/{lib,types,meta}.rs` |
+| W3-T2 | `bower-preview/src/{lib,icon}.rs` |
+| W3-T3 | `bower-preview/src/{lib,registry}.rs` |
+| W3-T4 | `bower-core/Cargo.toml`, `bower-core/src/state.rs` |
+| W3-T5 | `bower-core/src/{lib,commands}.rs`, `bower-ui/src/{lib,preview,shell}.rs` |
 
 ## 9. Commands and keymap
 

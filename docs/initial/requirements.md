@@ -273,6 +273,7 @@ D-18 to D-25 also come from an answer. The user confirmed D-18 in the text.
 | D-33 | `syntect` sits in `bower-preview` for the text provider. No `gpui-component` crate enters the tree. | C-2 allows one GUI framework. A text highlighter is not a GUI framework, so the ban still holds. |
 | D-34 | The `Storage` trait is synchronous. A caller runs it on the io pool, and the cancel token is one `Arc<AtomicBool>`. | Section 4 already sends blocking `std::fs` to four worker threads (N-3). An async `dyn` trait would need a runtime at every call site for no gain. |
 | D-35 | The toolchain is one pinned nightly channel in `rust-toolchain.toml`, at the date in that file. CI reads the same file. The pin returns to stable when `gpui-kit` builds on stable. | `gpui-kit` 0.12.0 calls `str::trim_prefix` and `std::hint::cold_path`, and both are unstable. C-2 holds gpui-kit, so C-1 yields until upstream changes. One file holds the channel, so the exit is one line. |
+| D-36 | `IconId`, and the `size_label`, `age_label`, and `stamp_label` helpers, live in `bower-shared`. `bower-core` reads `bower-preview`, because `PreviewState` holds a `PreviewBody`. | `bower-core` and `bower-preview` both name the icon id, and both render a size and a time. One shared copy keeps one text rule (R-17, R-35). The crate edge runs one way, so no cycle starts. |
 
 ## 10. Answered questions (OQ)
 

@@ -9,14 +9,10 @@ use crate::focus::FocusId;
 use crate::layout::Tab;
 
 /// One icon of the theme set (design section 3.8).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct IconId(pub String);
-
-impl IconId {
-    pub fn new(name: &str) -> Self {
-        Self(name.to_string())
-    }
-}
+///
+/// The type lives in `bower-shared`, because `bower-preview` names it too
+/// (D-36). This re-export keeps the wave 1 path.
+pub use bower_shared::IconId;
 
 /// The kind of one sidebar row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
