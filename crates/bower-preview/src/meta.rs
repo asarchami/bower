@@ -6,22 +6,10 @@
 use std::sync::Arc;
 
 use bower_shared::format::{size_label, stamp_label};
-use bower_shared::{Entry, IconId, Kind, Location};
+use bower_shared::{Entry, Kind, Location};
 
+use crate::icon::kind_icon;
 use crate::types::{CancelToken, MetaView, PreviewBody, PreviewProvider, PreviewRequest};
-
-/// The label of the kind row, before the W3-T2 icon map exists.
-fn kind_token(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Dir => "dir",
-        Kind::File => "file",
-        Kind::Symlink => "symlink",
-        Kind::Fifo => "fifo",
-        Kind::Socket => "socket",
-        Kind::Char => "char",
-        Kind::Block => "block",
-    }
-}
 
 /// A row value. An empty value reads `unknown`.
 fn value(text: impl Into<String>) -> String {
@@ -66,8 +54,7 @@ impl PreviewProvider for MetaProvider {
     }
 
     fn render(&self, req: PreviewRequest, _cancel: &CancelToken) -> PreviewBody {
-        // W3-T2 replaces this call with `crate::icon::kind_icon`.
-        let icon = IconId::new(kind_token(req.entry.kind));
+        let icon = kind_icon(&req.entry);
         PreviewBody::Meta(MetaView {
             rows: rows(&req.entry),
             icon,
@@ -82,6 +69,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use bower_fs::{Local, Storage};
+    use bower_shared::IconId;
     use tempfile::Builder;
 
     const FIXTURE_BYTES: &[u8] = b"hello bower";

@@ -355,7 +355,7 @@ pub struct PreviewState {
     pub body: PreviewBody,
     pub collapsed: bool,
     pub width: f32,
-    pub key: Option<(Location, u64)>,
+    pub key: Option<PreviewKey>,
 }
 
 // bower-core, task engine
@@ -624,7 +624,7 @@ pub use bower_shared::IconId;
   `bower_shared::format::size_label` and the time uses `stamp_label`.
 - `icon.rs` (W3-T2) holds `kind_icon(entry: &Entry) -> IconId`. The seven
   tokens are `dir`, `file`, `symlink`, `fifo`, `socket`, `char`, and `block`.
-  A broken symlink reads `broken`. It also holds
+  A symlink with `link_to == None` reads `broken`. It also holds
   `fallback_body(reason: &str) -> PreviewBody`, which returns
   `PreviewBody::Message`.
 - `registry.rs` (W3-T3) holds `PreviewRegistry::new(Vec<Box<dyn
@@ -649,7 +649,7 @@ File ownership of the wave:
 | Task | Files |
 | --- | --- |
 | W3-T1 | `bower-preview/Cargo.toml`, `bower-preview/src/{lib,types,meta}.rs` |
-| W3-T2 | `bower-preview/src/{lib,icon}.rs` |
+| W3-T2 | `bower-preview/src/{lib,icon,meta}.rs` |
 | W3-T3 | `bower-preview/src/{lib,registry}.rs` |
 | W3-T4 | `bower-core/Cargo.toml`, `bower-core/src/state.rs` |
 | W3-T5 | `bower-core/src/{lib,commands}.rs`, `bower-ui/src/{lib,preview,shell}.rs` |

@@ -5,10 +5,12 @@
 //! one request with one `PreviewBody`, and it reports a failure as a message
 //! (R-23).
 
+pub mod icon;
 pub mod meta;
 pub mod types;
 
 pub use bower_shared::IconId;
+pub use icon::{fallback_body, kind_icon};
 pub use meta::MetaProvider;
 pub use types::{
     CancelToken, ImageSource, ListRow, MetaView, PreviewBody, PreviewKey, PreviewProvider,
