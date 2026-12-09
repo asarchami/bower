@@ -7,7 +7,9 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+arc-swap.workspace = true
 bower-shared.workspace = true
+notify.workspace = true
 serde.workspace = true
 toml.workspace = true
 

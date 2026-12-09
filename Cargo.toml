@@ -29,7 +29,8 @@ bower-ui = { path = "crates/bower-ui" }
 gpui = "=0.2.2"
 gpui-kit = "=0.12.0"
 
-notify = "8"
+notify = "9"
+arc-swap = "1"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 toml = "0.8"

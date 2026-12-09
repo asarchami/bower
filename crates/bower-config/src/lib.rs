@@ -9,6 +9,7 @@ pub mod config;
 pub mod defaults;
 pub mod error;
 pub mod keymap;
+pub mod reload;
 pub mod theme;
 
 pub use config::Config;
