@@ -839,6 +839,11 @@ dependencies = [
 [[package]]
 name = "bower-preview"
 version = "0.1.0"
+dependencies = [
+ "bower-fs",
+ "bower-shared",
+ "tempfile",
+]
 
 [[package]]
 name = "bower-shared"

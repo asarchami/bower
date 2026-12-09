@@ -23,14 +23,14 @@ task. Read no other doc first.
 | --- | --- |
 | Waves | 9 |
 | Tasks | 63 |
-| Done | 16 |
-| Next | W3-T1 |
+| Done | 17 |
+| Next | W3-T2 |
 
 ## 3. Wave index
 
 - [x] W1 8/8 tasks — foundations [wave-1.md](waves/wave-1.md)
 - [x] W2 8/8 tasks — pane, layout, focus [wave-2.md](waves/wave-2.md)
-- [ ] W3 0/5 tasks — preview [wave-3.md](waves/wave-3.md)
+- [ ] W3 1/5 tasks — preview [wave-3.md](waves/wave-3.md)
 - [ ] W4 0/7 tasks — file operations and tasks [wave-4.md](waves/wave-4.md)
 - [ ] W5 0/7 tasks — sidebar, tabs, session [wave-5.md](waves/wave-5.md)
 - [ ] W6 0/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
@@ -142,4 +142,4 @@ Run this list on Hyprland with fractional scaling at 1.5, then at 2.0.
 
 ## 13. Next task
 
-W1-T1: start the workspace.
+W3-T2: add the kind icon map.
