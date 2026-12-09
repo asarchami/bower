@@ -1,0 +1,409 @@
+//! The layout tree, the panes, and the tabs (design section 3.4).
+//!
+//! The first release allows one split per tab (R-15, D-9). The view rejects a
+//! second split with a notification.
+
+use std::collections::BTreeMap;
+
+use bower_fs::{Glob, SortKey};
+use bower_shared::{BowerError, ErrorKind, Listing, Location, PaneId, Result, TabId};
+
+use crate::DirHistory;
+
+/// The direction of one split.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    /// Two panes side by side.
+    Horizontal,
+    /// Two panes stacked.
+    Vertical,
+}
+
+impl Axis {
+    /// The axis that moves the focus across this split.
+    pub fn crossing(self) -> Crossing {
+        match self {
+            Axis::Horizontal => Crossing::LeftRight,
+            Axis::Vertical => Crossing::UpDown,
+        }
+    }
+}
+
+/// The motion that moves the focus across one split.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Crossing {
+    LeftRight,
+    UpDown,
+}
+
+/// One node of the pane tree.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Node {
+    Leaf(PaneId),
+    Split {
+        axis: Axis,
+        /// The share of the first pane, clamped to `RATIO`.
+        ratio: f32,
+        first: Box<Node>,
+        second: Box<Node>,
+    },
+}
+
+/// The ratio limit of one split.
+pub const RATIO: std::ops::RangeInclusive<f32> = 0.1..=0.9;
+
+impl Node {
+    /// The panes under this node, in draw order.
+    pub fn leaves(&self) -> Vec<PaneId> {
+        let mut out = Vec::new();
+        self.collect(&mut out);
+        out
+    }
+
+    fn collect(&self, out: &mut Vec<PaneId>) {
+        match self {
+            Node::Leaf(id) => out.push(*id),
+            Node::Split { first, second, .. } => {
+                first.collect(out);
+                second.collect(out);
+            }
+        }
+    }
+
+    /// Split one leaf. Returns false when the tree holds no split room.
+    pub fn split(&mut self, target: PaneId, new: PaneId, axis: Axis, ratio: f32) -> bool {
+        let ratio = ratio.clamp(*RATIO.start(), *RATIO.end());
+        match self {
+            Node::Leaf(id) if *id == target => {
+                let first = Box::new(Node::Leaf(*id));
+                let second = Box::new(Node::Leaf(new));
+                *self = Node::Split {
+                    axis,
+                    ratio,
+                    first,
+                    second,
+                };
+                true
+            }
+            Node::Leaf(_) => false,
+            Node::Split { first, second, .. } => {
+                first.split(target, new, axis, ratio) || second.split(target, new, axis, ratio)
+            }
+        }
+    }
+
+    /// Drop one leaf and give its space to the other leaf.
+    pub fn remove(&mut self, target: PaneId) -> bool {
+        match self {
+            Node::Leaf(_) => false,
+            Node::Split { first, second, .. } => {
+                let first_hit = match first.as_ref() {
+                    Node::Leaf(id) => *id == target,
+                    _ => false,
+                };
+                let second_hit = match second.as_ref() {
+                    Node::Leaf(id) => *id == target,
+                    _ => false,
+                };
+                if first_hit {
+                    let keep = second.as_ref().clone();
+                    *self = keep;
+                    return true;
+                }
+                if second_hit {
+                    let keep = first.as_ref().clone();
+                    *self = keep;
+                    return true;
+                }
+                first.remove(target) || second.remove(target)
+            }
+        }
+    }
+
+    /// The axis of the split that holds one pane.
+    pub fn axis_of(&self, target: PaneId) -> Option<Axis> {
+        match self {
+            Node::Leaf(_) => None,
+            Node::Split {
+                axis,
+                first,
+                second,
+                ..
+            } => {
+                let holds = |node: &Node| node.leaves().contains(&target);
+                if holds(first) || holds(second) {
+                    Some(*axis)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// The state of one pane (design section 3.4, R-12).
+#[derive(Clone, Debug)]
+pub struct Pane {
+    pub id: PaneId,
+    pub at: Location,
+    pub listing: Listing,
+    pub cursor: usize,
+    pub scroll: f32,
+    pub sort: SortKey,
+    pub filter: Option<Glob>,
+    pub show_hidden: bool,
+    pub history: DirHistory,
+    /// The last eight listings, for an instant paint on a back step (R-10).
+    pub back_stack: Vec<Listing>,
+}
+
+impl Pane {
+    pub fn new(id: PaneId, listing: Listing) -> Self {
+        Self {
+            id,
+            at: listing.at.clone(),
+            listing,
+            cursor: 0,
+            scroll: 0.0,
+            sort: SortKey::Name,
+            filter: None,
+            show_hidden: false,
+            history: DirHistory::default(),
+            back_stack: Vec::new(),
+        }
+    }
+
+    /// The entry under the cursor.
+    pub fn current(&self) -> Option<&bower_shared::Entry> {
+        self.listing.get(self.cursor)
+    }
+
+    /// Keep the cursor inside the row count.
+    pub fn clamp_cursor(&mut self) {
+        self.cursor = self.listing.clamp_cursor(self.cursor);
+    }
+
+    /// Move the directory and record the jump in the history (R-10).
+    pub fn move_to(&mut self, to: Location, listing: Listing) {
+        self.history.visit(self.at.clone());
+        self.back_stack
+            .push(std::mem::replace(&mut self.listing, listing));
+        if self.back_stack.len() > 8 {
+            self.back_stack.remove(0);
+        }
+        self.at = to;
+        self.cursor = 0;
+        self.scroll = 0.0;
+    }
+
+    /// Step back in the history. Returns the place to read.
+    pub fn step_back(&mut self) -> Option<Location> {
+        let current = self.at.clone();
+        self.history.back(current)
+    }
+
+    /// Step forward in the history. Returns the place to read.
+    pub fn step_forward(&mut self) -> Option<Location> {
+        let current = self.at.clone();
+        self.history.forward(current)
+    }
+}
+
+/// One tab: one pane tree and one focus (D-13).
+#[derive(Clone, Debug)]
+pub struct Tab {
+    pub id: TabId,
+    pub root: Node,
+    pub panes: BTreeMap<PaneId, Pane>,
+    pub focus: PaneId,
+    pub title: String,
+}
+
+impl Tab {
+    /// A tab with one pane.
+    pub fn new(id: TabId, pane: Pane) -> Self {
+        let focus = pane.id;
+        let title = pane
+            .at
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "/".to_string());
+        let mut panes = BTreeMap::new();
+        panes.insert(focus, pane);
+        Self {
+            id,
+            root: Node::Leaf(focus),
+            panes,
+            focus,
+            title,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.panes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.panes.is_empty()
+    }
+
+    pub fn focused(&self) -> Option<&Pane> {
+        self.panes.get(&self.focus)
+    }
+
+    pub fn focused_mut(&mut self) -> Option<&mut Pane> {
+        self.panes.get_mut(&self.focus)
+    }
+
+    /// Split the focused pane. A second split fails (R-15, D-9).
+    pub fn split(&mut self, axis: Axis, ratio: f32) -> Result<PaneId> {
+        if self.panes.len() >= 2 {
+            return Err(BowerError::new(
+                ErrorKind::Conflict,
+                "the first release holds two panes",
+            ));
+        }
+        let focused = self
+            .panes
+            .get(&self.focus)
+            .cloned()
+            .ok_or_else(|| BowerError::new(ErrorKind::NotFound, "the focused pane is gone"))?;
+        let new_id = PaneId(focused.id.0 + 1);
+        let mut sibling = focused.clone();
+        sibling.id = new_id;
+        sibling.at = focused.at.clone();
+        sibling.listing = Listing::empty(focused.at.clone(), focused.listing.generation);
+        sibling.history = DirHistory::default();
+        sibling.back_stack.clear();
+        sibling.cursor = 0;
+        self.panes.insert(new_id, sibling);
+        self.root.split(self.focus, new_id, axis, ratio);
+        Ok(new_id)
+    }
+
+    /// Close one pane and give its space to the other (R-16).
+    pub fn close(&mut self, id: PaneId) -> Result<()> {
+        if self.panes.len() < 2 {
+            return Err(BowerError::new(
+                ErrorKind::Conflict,
+                "the last pane stays open",
+            ));
+        }
+        if !self.panes.contains_key(&id) {
+            return Err(BowerError::new(ErrorKind::NotFound, "the pane is gone"));
+        }
+        self.panes.remove(&id);
+        self.root.remove(id);
+        if self.focus == id {
+            self.focus = *self
+                .panes
+                .keys()
+                .next()
+                .expect("one pane stays after a close");
+        }
+        Ok(())
+    }
+
+    /// Move the focus across the split that holds it (R-13).
+    pub fn focus_step(&mut self, crossing: Crossing) -> bool {
+        let Some(axis) = self.root.axis_of(self.focus) else {
+            return false;
+        };
+        if axis.crossing() != crossing {
+            return false;
+        }
+        let leaves = self.root.leaves();
+        let Some(index) = leaves.iter().position(|id| *id == self.focus) else {
+            return false;
+        };
+        let other = leaves[(index + 1) % leaves.len()];
+        self.focus = other;
+        true
+    }
+
+    /// The share of the first pane.
+    pub fn ratio(&self) -> f32 {
+        match &self.root {
+            Node::Split { ratio, .. } => *ratio,
+            Node::Leaf(_) => 1.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pane(id: u64) -> Pane {
+        let at = Location::new_local("/tmp");
+        Pane::new(PaneId(id), Listing::empty(at, 0))
+    }
+
+    fn tab() -> Tab {
+        Tab::new(TabId(1), pane(1))
+    }
+
+    #[test]
+    fn one_split_makes_two_leaves() {
+        let mut tab = tab();
+        let new_id = tab.split(Axis::Horizontal, 0.5).unwrap();
+        assert_eq!(tab.root.leaves(), vec![PaneId(1), new_id]);
+        assert_eq!(tab.len(), 2);
+        assert_eq!(tab.ratio(), 0.5);
+    }
+
+    #[test]
+    fn a_second_split_fails() {
+        let mut tab = tab();
+        tab.split(Axis::Horizontal, 0.5).unwrap();
+        let error = tab.split(Axis::Vertical, 0.5).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Conflict);
+        assert_eq!(tab.len(), 2);
+    }
+
+    #[test]
+    fn a_close_gives_the_space_back() {
+        let mut tab = tab();
+        let new_id = tab.split(Axis::Vertical, 0.5).unwrap();
+        tab.close(new_id).unwrap();
+        assert_eq!(tab.len(), 1);
+        assert_eq!(tab.root, Node::Leaf(PaneId(1)));
+        assert_eq!(tab.focus, PaneId(1));
+    }
+
+    #[test]
+    fn the_last_pane_stays_open() {
+        let mut tab = tab();
+        let error = tab.close(PaneId(1)).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Conflict);
+    }
+
+    #[test]
+    fn the_ratio_is_clamped() {
+        let mut tab = tab();
+        tab.split(Axis::Horizontal, 4.0).unwrap();
+        assert_eq!(tab.ratio(), 0.9);
+    }
+
+    #[test]
+    fn the_focus_crosses_its_own_axis_only() {
+        let mut tab = tab();
+        let new_id = tab.split(Axis::Horizontal, 0.5).unwrap();
+        assert!(!tab.focus_step(Crossing::UpDown));
+        assert!(tab.focus_step(Crossing::LeftRight));
+        assert_eq!(tab.focus, new_id);
+        assert!(tab.focus_step(Crossing::LeftRight));
+        assert_eq!(tab.focus, PaneId(1));
+    }
+
+    #[test]
+    fn a_jump_records_the_history_and_the_back_cache() {
+        let mut pane = pane(1);
+        let next = Location::new_local("/var");
+        pane.move_to(next.clone(), Listing::empty(next, 1));
+        assert_eq!(pane.history.back_len(), 1);
+        assert_eq!(pane.back_stack.len(), 1);
+        assert_eq!(pane.cursor, 0);
+        assert_eq!(pane.step_back().unwrap().path, std::path::Path::new("/tmp"));
+    }
+}

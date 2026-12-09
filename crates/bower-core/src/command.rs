@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use bower_fs::Storage;
 
+use crate::state::AppState;
 use crate::{FocusId, Sequence};
 
 /// The stable name of one command (design section 9.1, D-29).
@@ -89,10 +90,6 @@ impl fmt::Display for Outcome {
         }
     }
 }
-
-/// The app state. W2-T2 fills the fields (design section 3.4).
-#[derive(Debug, Default)]
-pub struct AppState;
 
 /// The handles that a command reads.
 ///

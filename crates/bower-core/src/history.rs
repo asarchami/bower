@@ -12,7 +12,7 @@ pub const CAP: usize = 64;
 ///
 /// `back` holds the older places. `forward` holds the places that the user
 /// left with a back jump.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct DirHistory {
     pub back: Vec<Location>,
     pub forward: Vec<Location>,

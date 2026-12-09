@@ -4,9 +4,14 @@ pub mod chord;
 pub mod command;
 pub mod focus;
 pub mod history;
+pub mod layout;
 pub mod registry;
+pub mod state;
 
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
-pub use command::{AppState, CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
+pub use command::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 pub use focus::FocusId;
+pub use history::DirHistory;
+pub use layout::{Axis, Crossing, Node, Pane, Tab};
 pub use registry::Registry;
+pub use state::{AppState, MarkSet, Place, PlaceKind, PreviewState, SidebarState};
