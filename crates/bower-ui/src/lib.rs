@@ -3,4 +3,5 @@
 
 pub mod colour;
 pub mod gpui_prelude;
+pub mod pane;
 pub mod shell;

@@ -12,7 +12,7 @@ pub mod keymap;
 pub mod reload;
 pub mod theme;
 
-pub use config::Config;
+pub use config::{Config, ConfirmDelete, LineMode, SearchEngine, SortName};
 pub use error::ConfigError;
 pub use keymap::Keymap;
 pub use theme::Theme;
