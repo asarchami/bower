@@ -7,3 +7,17 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+bower-config.workspace = true
+bower-core.workspace = true
+bower-preview.workspace = true
+bower-shared.workspace = true
+# C-2: the only window layer.
+gpui-kit.workspace = true
+# gpui-kit forwards only x11, so the wayland feature comes in directly (R-54).
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = [
+    "wayland",
+] }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

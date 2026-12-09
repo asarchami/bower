@@ -1,1 +1,6 @@
-//! bower-ui.
+//! The gpui-kit views. Every gpui name comes from `gpui_prelude` (design
+//! section 2).
+
+pub mod colour;
+pub mod gpui_prelude;
+pub mod shell;

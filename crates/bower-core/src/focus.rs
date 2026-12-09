@@ -1,8 +1,9 @@
 use bower_shared::PaneId;
 
 /// The region that holds the focus (design section 3.4, D-32).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FocusId {
+    #[default]
     Sidebar,
     Pane(PaneId),
     Preview,

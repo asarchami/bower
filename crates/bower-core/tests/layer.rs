@@ -88,6 +88,25 @@ fn core_and_ui_hold_no_file_system_call() {
 }
 
 #[test]
+fn one_file_names_gpui() {
+    let dir = Path::new(ROOT).join("crates/bower-ui/src");
+    let prelude = dir.join("gpui_prelude.rs");
+    for (path, text) in sources(&dir) {
+        if path == prelude {
+            continue;
+        }
+        for line in text.lines() {
+            let line = line.trim_start();
+            assert!(
+                !line.starts_with("use gpui") && !line.starts_with("pub use gpui"),
+                "{} names gpui outside the prelude",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
 fn the_ban_list_survives() {
     let text = read(&Path::new(ROOT).join("clippy.toml"));
     for call in ["std::fs::read_dir", "std::fs::File::open", "std::fs::write"] {

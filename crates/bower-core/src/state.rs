@@ -133,12 +133,6 @@ pub struct AppState {
     pub tasks_open: bool,
 }
 
-impl Default for FocusId {
-    fn default() -> Self {
-        FocusId::Sidebar
-    }
-}
-
 impl AppState {
     /// A state with one tab.
     pub fn new(tab: Tab) -> Self {
