@@ -824,6 +824,7 @@ name = "bower-core"
 version = "0.1.0"
 dependencies = [
  "bower-fs",
+ "bower-preview",
  "bower-shared",
 ]
 
