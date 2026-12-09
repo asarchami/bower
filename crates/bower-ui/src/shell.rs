@@ -6,8 +6,9 @@ use crate::colour::hex;
 // An explicit list, because the prelude glob also brings gpui's `test` name,
 // and that name shadows the `#[test]` attribute of this file.
 use crate::gpui_prelude::{
-    Context, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px, relative,
+    Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px, relative,
 };
+use crate::preview::PreviewView;
 
 /// The three regions of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,11 +110,26 @@ impl ShellLayout {
 pub struct Shell {
     pub layout: ShellLayout,
     pub theme: Theme,
+    /// The preview panel of the right region (design section 8).
+    pub preview: PreviewView,
 }
 
 impl Shell {
     pub fn new(layout: ShellLayout, theme: Theme) -> Self {
-        Self { layout, theme }
+        Self {
+            layout,
+            preview: PreviewView::new(theme.clone()),
+            theme,
+        }
+    }
+
+    /// Collapse or restore the preview region (R-9).
+    ///
+    /// One call keeps the region list and the panel in step.
+    pub fn toggle_preview(&mut self) -> bool {
+        let open = self.layout.toggle_preview();
+        self.preview.state.collapsed = !open;
+        open
     }
 
     fn colour(&self, group: &str, name: &str, fallback: &str) -> Rgba {
@@ -122,7 +138,7 @@ impl Shell {
     }
 }
 
-fn region_box(region: Region, background: Rgba, border: Rgba) -> impl IntoElement {
+fn region_box(region: Region, background: Rgba, border: Rgba, body: Div) -> impl IntoElement {
     let width = (region.share * 100.0).max(1.0);
     div()
         .flex()
@@ -132,13 +148,7 @@ fn region_box(region: Region, background: Rgba, border: Rgba) -> impl IntoElemen
         .bg(background)
         .border_l_1()
         .border_color(border)
-        .child(
-            div()
-                .px(px(8.0))
-                .py(px(4.0))
-                .text_size(px(12.0))
-                .child(region.id.label()),
-        )
+        .child(body)
 }
 
 impl Render for Shell {
@@ -147,7 +157,16 @@ impl Render for Shell {
         let border = self.colour("region", "border", "#8a8a8a");
         let mut row = div().flex().flex_row().size_full().bg(background);
         for region in self.layout.regions() {
-            row = row.child(region_box(region, background, border));
+            let body = if region.id == RegionId::Preview {
+                self.preview.element()
+            } else {
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .text_size(px(12.0))
+                    .child(region.id.label())
+            };
+            row = row.child(region_box(region, background, border, body));
         }
         row
     }

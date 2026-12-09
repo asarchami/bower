@@ -2,6 +2,7 @@
 
 pub mod chord;
 pub mod command;
+pub mod commands;
 pub mod focus;
 pub mod history;
 pub mod layout;
@@ -10,6 +11,7 @@ pub mod state;
 
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
 pub use command::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
+pub use commands::{TogglePreview, preview_commands};
 pub use focus::FocusId;
 pub use history::DirHistory;
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
