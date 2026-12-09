@@ -3,6 +3,7 @@
 pub mod chord;
 pub mod command;
 pub mod focus;
+pub mod history;
 pub mod registry;
 
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
