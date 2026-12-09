@@ -7,11 +7,13 @@
 
 pub mod icon;
 pub mod meta;
+pub mod registry;
 pub mod types;
 
 pub use bower_shared::IconId;
 pub use icon::{fallback_body, kind_icon};
 pub use meta::MetaProvider;
+pub use registry::{PreviewQueue, PreviewRegistry};
 pub use types::{
     CancelToken, ImageSource, ListRow, MetaView, PreviewBody, PreviewKey, PreviewProvider,
     PreviewRequest, StyledLine, TextSpan, TextStyle,

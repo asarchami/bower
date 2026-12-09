@@ -37,7 +37,7 @@ pub struct PreviewRequest {
 /// The key of one preview request (design section 8).
 ///
 /// A result whose key is not the pending key is stale.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PreviewKey {
     pub at: Location,
     pub generation: u64,
