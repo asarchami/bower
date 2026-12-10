@@ -1,1 +1,215 @@
-//! The hints view. Wave 6 fills it.
+//! The key hint panel (R-67, R-68, DR-10, design section 18).
+//!
+//! The chord trie holds the pending sequence. A node with two or more children
+//! starts the `hint_delay` timer. The panel then lists each child: the chord,
+//! the section, and the title of the command. The module holds plain data and
+//! pure functions, so a test reads it with no window.
+
+use bower_core::{Bindings, Chord, Registry, Section};
+
+/// The most rows that the panel lists (R-67).
+///
+/// A prefix with more children keeps the first ten rows in chord order. The
+/// window scrolls the list (design section 18). This data layer stops at the
+/// same ten rows.
+pub const MAX_ROWS: usize = 10;
+
+/// One row of the hint panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HintRow {
+    /// The chord text of the child, for example `g` or `C-w`.
+    pub key: String,
+    /// The name of the keymap section that holds the chord.
+    pub section: String,
+    /// The title of the command. A child without a command holds no text.
+    pub title: String,
+}
+
+/// The rows below one pending prefix, capped at `MAX_ROWS` (R-67, R-68).
+///
+/// The function reads the current bindings. A caller shows a new chord after a
+/// hot reload with no restart (R-68, R-49).
+pub fn rows(
+    bindings: &Bindings,
+    registry: &Registry,
+    section: Section,
+    pending: &[Chord],
+) -> Vec<HintRow> {
+    bindings
+        .children(section, pending)
+        .into_iter()
+        .take(MAX_ROWS)
+        .map(|(chord, id)| HintRow {
+            key: chord.to_string(),
+            section: section.name().to_string(),
+            title: id
+                .and_then(|id| registry.get(id))
+                .map(|command| command.title().to_string())
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The state of the hint panel (design section 18).
+#[derive(Debug)]
+pub struct HintPanel {
+    pub section: Section,
+    pub pending: Vec<Chord>,
+    pub delay_ms: u64,
+    pub elapsed_ms: u64,
+    pub rows: Vec<HintRow>,
+}
+
+impl HintPanel {
+    /// A panel with no rows. The timer starts at zero.
+    pub fn new(section: Section, pending: Vec<Chord>, delay_ms: u64) -> Self {
+        Self {
+            section,
+            pending,
+            delay_ms,
+            elapsed_ms: 0,
+            rows: Vec::new(),
+        }
+    }
+
+    /// Read the keymap again, so a hot reload shows a new chord at once (R-68).
+    pub fn refresh(&mut self, bindings: &Bindings, registry: &Registry) {
+        self.rows = rows(bindings, registry, self.section, &self.pending);
+    }
+
+    /// Add one timer step.
+    pub fn tick(&mut self, delta_ms: u64) {
+        self.elapsed_ms = self.elapsed_ms.saturating_add(delta_ms);
+    }
+
+    /// True when the delay elapses and the prefix holds two or more children
+    /// (design section 18).
+    pub fn is_open(&self) -> bool {
+        self.elapsed_ms >= self.delay_ms && self.rows.len() >= 2
+    }
+
+    /// Clear the sequence and the rows (R-69).
+    pub fn close(&mut self) {
+        self.pending.clear();
+        self.rows.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use bower_config::Keymap;
+    use bower_core::{build_keymap, full_registry, parse_sequence};
+
+    use super::*;
+
+    /// The leader of `keymap.toml` (design section 3.6).
+    const LEADER: &str = "\\";
+
+    /// `g` calls Top, and `gg` calls Bottom.
+    const TWO_BINDINGS: &str = r#"
+[mgr]
+g = "cursor:top"
+gg = "cursor:bottom"
+"#;
+
+    /// `g` calls Top, and `gt` calls Bottom.
+    const REMAP: &str = r#"
+[mgr]
+g = "cursor:top"
+gt = "cursor:bottom"
+"#;
+
+    /// Twelve chords below the prefix `z` in the sidebar section.
+    const TWELVE_CHORDS: &str = r#"
+[sidebar]
+za = "cursor:down"
+zb = "cursor:down"
+zc = "cursor:down"
+zd = "cursor:down"
+ze = "cursor:down"
+zf = "cursor:down"
+zg = "cursor:down"
+zh = "cursor:down"
+zi = "cursor:down"
+zj = "cursor:down"
+zk = "cursor:down"
+zl = "cursor:down"
+"#;
+
+    fn bindings_of(text: &str) -> Bindings {
+        let keymap = Keymap::from_text(Path::new("keymap.toml"), text).unwrap();
+        build_keymap(&keymap, &full_registry(), LEADER).unwrap()
+    }
+
+    fn prefix(text: &str) -> Vec<Chord> {
+        parse_sequence(text).unwrap().chords().to_vec()
+    }
+
+    #[test]
+    fn a_prefix_row_names_the_child_chord_and_the_command_title() {
+        let bindings = bindings_of(TWO_BINDINGS);
+        let list = rows(&bindings, &full_registry(), Section::Mgr, &prefix("g"));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].key, "g");
+        assert_eq!(list[0].section, "mgr");
+        assert_eq!(list[0].title, "Bottom");
+    }
+
+    #[test]
+    fn the_panel_opens_only_after_the_delay() {
+        let bindings = bindings_of(TWO_BINDINGS);
+        let registry = full_registry();
+        let mut panel = HintPanel::new(Section::Mgr, prefix("Ctrl+w"), 300);
+        panel.refresh(&bindings, &registry);
+        assert!(panel.rows.len() >= 2);
+        assert!(!panel.is_open());
+        panel.tick(299);
+        assert!(!panel.is_open());
+        panel.tick(1);
+        assert!(panel.is_open());
+    }
+
+    #[test]
+    fn a_refresh_reads_a_new_chord_with_no_restart() {
+        let registry = full_registry();
+        let mut panel = HintPanel::new(Section::Mgr, prefix("g"), 0);
+        panel.refresh(&bindings_of(TWO_BINDINGS), &registry);
+        assert_eq!(panel.rows.len(), 1);
+        assert_eq!(panel.rows[0].key, "g");
+        assert_eq!(panel.rows[0].title, "Bottom");
+
+        panel.refresh(&bindings_of(REMAP), &registry);
+        assert!(panel.is_open());
+        assert_eq!(panel.rows.len(), 2);
+        assert_eq!(panel.rows[0].key, "g");
+        assert_eq!(panel.rows[0].title, "Top");
+        assert_eq!(panel.rows[1].key, "t");
+        assert_eq!(panel.rows[1].title, "Bottom");
+    }
+
+    #[test]
+    fn the_rows_stop_at_the_maximum() {
+        let bindings = bindings_of(TWELVE_CHORDS);
+        let pending = prefix("z");
+        assert_eq!(bindings.children(Section::Sidebar, &pending).len(), 12);
+        let list = rows(&bindings, &full_registry(), Section::Sidebar, &pending);
+        assert_eq!(list.len(), MAX_ROWS);
+        assert_eq!(list[0].key, "a");
+        assert_eq!(list[MAX_ROWS - 1].key, "j");
+        assert!(list.iter().all(|row| row.title == "Down"));
+    }
+
+    #[test]
+    fn close_drops_the_rows() {
+        let registry = full_registry();
+        let mut panel = HintPanel::new(Section::Mgr, prefix("g"), 0);
+        panel.refresh(&bindings_of(REMAP), &registry);
+        assert!(panel.is_open());
+        panel.close();
+        assert!(panel.pending.is_empty());
+        assert!(panel.rows.is_empty());
+        assert!(!panel.is_open());
+    }
+}
