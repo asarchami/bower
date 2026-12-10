@@ -8,6 +8,8 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[cfg(feature = "portal")]
+use bower::portal;
 use bower::{cli, file_manager, instance};
 
 /// The time that the app waits for the file manager service (R-55).
@@ -73,6 +75,33 @@ fn main() -> ExitCode {
         Ok(Err(error)) => eprintln!("the file manager service is off: {error}"),
         Ok(Ok(())) => {}
         Err(error) => eprintln!("the file manager service gives no answer: {error}"),
+    }
+    // The desktop starts the app through `org.freedesktop.Application` (R-53).
+    // The channel carries each request to the window loop of W9. The receiver
+    // stays in scope until the exit, because the drop closes the channel.
+    #[cfg(feature = "portal")]
+    let (portal_requests, _portal_received) = mpsc::channel();
+    // A failed bus prints one line, and the app keeps running.
+    #[cfg(feature = "portal")]
+    {
+        let (report, started) = mpsc::channel();
+        std::thread::spawn(move || match portal::serve(portal_requests) {
+            // The parked thread holds the connection open until the exit.
+            Ok(_connection) => {
+                let _ = report.send(Ok(()));
+                loop {
+                    std::thread::park();
+                }
+            }
+            Err(error) => {
+                let _ = report.send(Err(error));
+            }
+        });
+        match started.recv_timeout(SERVICE_START_TIMEOUT) {
+            Ok(Err(error)) => eprintln!("the desktop service is off: {error}"),
+            Ok(Ok(())) => {}
+            Err(error) => eprintln!("the desktop service gives no answer: {error}"),
+        }
     }
     println!("bower {}", env!("CARGO_PKG_VERSION"));
     println!("{at}");

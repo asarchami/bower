@@ -7,9 +7,9 @@ set -euo pipefail
 : "${HOME:?The HOME variable is not set.}"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-SOURCE="$SCRIPT_DIR/assets/bower.desktop"
+SOURCE="$SCRIPT_DIR/assets/org.bower.Bower.desktop"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-TARGET="$DATA_HOME/applications/bower.desktop"
+TARGET="$DATA_HOME/applications/org.bower.Bower.desktop"
 
 check_entry() {
     if ! command -v desktop-file-validate >/dev/null 2>&1; then

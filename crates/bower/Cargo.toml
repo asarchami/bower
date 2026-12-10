@@ -6,6 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["portal"]
+# R-53: the `org.freedesktop.Application` service. The flag gates the module
+# only, because `zbus` is already a dependency.
+portal = []
+
 [dependencies]
 bower-core.workspace = true
 bower-shared.workspace = true
