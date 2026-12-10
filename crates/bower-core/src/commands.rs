@@ -6,6 +6,7 @@ use bower_shared::Location;
 
 use crate::plan::{ConflictPolicy, PlanKind, PlanRequest, build_plan};
 use crate::state::AppState;
+use crate::tabs;
 use crate::task::{Priority, TaskState};
 use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome, Sequence};
 
@@ -366,6 +367,238 @@ impl Command for PasteMove {
     }
 }
 
+/// The home location for a new tab (design section 6).
+///
+/// The call reads `HOME` and falls back to the root directory.
+fn home_of(_cx: &CmdCtx) -> Location {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+    Location::new_local(home)
+}
+
+/// Open a tab at the directory of the active pane (R-43).
+///
+/// The default chord `t` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TabNew;
+
+impl Command for TabNew {
+    fn id(&self) -> CommandId {
+        CommandId("tab:new")
+    }
+
+    fn title(&self) -> &'static str {
+        "New tab"
+    }
+
+    fn group(&self) -> Group {
+        Group::Tab
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let id = tabs::next_id(cx.state);
+        tabs::duplicate(cx.state, id);
+        Outcome::Handled
+    }
+}
+
+/// Close the active tab (R-43).
+///
+/// The default chord `q` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TabClose;
+
+impl Command for TabClose {
+    fn id(&self) -> CommandId {
+        CommandId("tab:close")
+    }
+
+    fn title(&self) -> &'static str {
+        "Close tab"
+    }
+
+    fn group(&self) -> Group {
+        Group::Tab
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let home = home_of(cx);
+        let active = cx.state.active;
+        if tabs::close(cx.state, active, &home) {
+            Outcome::Handled
+        } else {
+            Outcome::rejected("the tab list holds no tab")
+        }
+    }
+}
+
+/// Ask for a new title of the active tab (R-43, R-56).
+///
+/// The default chord `r` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TabRename;
+
+impl Command for TabRename {
+    fn id(&self) -> CommandId {
+        CommandId("tab:rename")
+    }
+
+    fn title(&self) -> &'static str {
+        "Rename tab"
+    }
+
+    fn group(&self) -> Group {
+        Group::Tab
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let title = cx
+            .state
+            .active_tab()
+            .map(|tab| tab.title.clone())
+            .unwrap_or_default();
+        Outcome::NeedsInput(InputSpec::with_initial("Tab name", title))
+    }
+}
+
+/// Swap the active tab with the next tab (R-43).
+///
+/// The default chord `x` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TabSwap;
+
+impl Command for TabSwap {
+    fn id(&self) -> CommandId {
+        CommandId("tab:swap")
+    }
+
+    fn title(&self) -> &'static str {
+        "Swap tabs"
+    }
+
+    fn group(&self) -> Group {
+        Group::Tab
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let len = cx.state.tabs.len();
+        if len < 2 {
+            return Outcome::rejected("the tab list holds no second tab");
+        }
+        let active = cx.state.active;
+        let other = (active + 1) % len;
+        tabs::swap(cx.state, active, other);
+        Outcome::Handled
+    }
+}
+
+/// Make the tab after the active tab active (R-43).
+///
+/// The default chord `]` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TabNext;
+
+impl Command for TabNext {
+    fn id(&self) -> CommandId {
+        CommandId("tab:next")
+    }
+
+    fn title(&self) -> &'static str {
+        "Next tab"
+    }
+
+    fn group(&self) -> Group {
+        Group::Tab
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        tabs::next(cx.state);
+        Outcome::Handled
+    }
+}
+
+/// Make the tab before the active tab active (R-43).
+///
+/// The default chord `[` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TabPrev;
+
+impl Command for TabPrev {
+    fn id(&self) -> CommandId {
+        CommandId("tab:prev")
+    }
+
+    fn title(&self) -> &'static str {
+        "Previous tab"
+    }
+
+    fn group(&self) -> Group {
+        Group::Tab
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        tabs::prev(cx.state);
+        Outcome::Handled
+    }
+}
+
+/// Make the tab at the select index active (R-43, R-56).
+///
+/// The default chords `1` to `9` live in `keymap.toml` and in design section
+/// 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TabSelect;
+
+impl Command for TabSelect {
+    fn id(&self) -> CommandId {
+        CommandId("tab:select")
+    }
+
+    fn title(&self) -> &'static str {
+        "Select a tab"
+    }
+
+    fn group(&self) -> Group {
+        Group::Tab
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let index = cx.state.tab_select;
+        if tabs::activate(cx.state, index) {
+            Outcome::Handled
+        } else {
+            Outcome::rejected("the tab list holds no tab at the index")
+        }
+    }
+}
+
 /// The file commands that wave 4 ships (design section 9.1).
 ///
 /// The full registry table of design section 9.1 joins here in W6.
@@ -392,6 +625,21 @@ pub fn task_commands() -> Vec<Box<dyn Command>> {
 /// The full registry table of design section 9.1 joins here in W6.
 pub fn preview_commands() -> Vec<Box<dyn Command>> {
     vec![Box::new(TogglePreview)]
+}
+
+/// The tab commands that wave 5 ships (design section 9.1).
+///
+/// The full registry table of design section 9.1 joins here in W6.
+pub fn tab_commands() -> Vec<Box<dyn Command>> {
+    vec![
+        Box::new(TabNew),
+        Box::new(TabClose),
+        Box::new(TabRename),
+        Box::new(TabSwap),
+        Box::new(TabNext),
+        Box::new(TabPrev),
+        Box::new(TabSelect),
+    ]
 }
 
 #[cfg(test)]
@@ -1014,6 +1262,66 @@ mod tests {
                 .stat(&Location::new_local(target.path().join("a.txt")))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn the_tab_commands_hold_their_ids_and_groups() {
+        let commands = tab_commands();
+        let rows = [
+            ("tab:new", "New tab"),
+            ("tab:close", "Close tab"),
+            ("tab:rename", "Rename tab"),
+            ("tab:swap", "Swap tabs"),
+            ("tab:next", "Next tab"),
+            ("tab:prev", "Previous tab"),
+            ("tab:select", "Select a tab"),
+        ];
+        assert_eq!(commands.len(), rows.len());
+        for (command, (id, title)) in commands.iter().zip(rows) {
+            assert_eq!(command.id().as_str(), id);
+            assert_eq!(command.title(), title);
+            assert_eq!(command.group(), Group::Tab);
+            assert!(command.default_keys().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_tab_rename_asks_for_the_name() {
+        let storage: Arc<dyn Storage> = Arc::new(Local);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = state();
+        state.tabs[0].title = "Work".to_string();
+        let mut cx = CmdCtx {
+            state: &mut state,
+            storage: &storage,
+            tasks: &tasks,
+            target: FocusId::Pane(PaneId(1)),
+        };
+        assert_eq!(
+            TabRename.run(&mut cx),
+            Outcome::NeedsInput(InputSpec::with_initial("Tab name", "Work"))
+        );
+    }
+
+    #[test]
+    fn a_tab_new_adds_one_tab() {
+        let storage: Arc<dyn Storage> = Arc::new(Local);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = state();
+        let at = state.tabs[0].focused().expect("the first pane").at.clone();
+        let mut cx = CmdCtx {
+            state: &mut state,
+            storage: &storage,
+            tasks: &tasks,
+            target: FocusId::Pane(PaneId(1)),
+        };
+        assert_eq!(TabNew.run(&mut cx), Outcome::Handled);
+        assert_eq!(state.tabs.len(), 2);
+        assert_eq!(state.active, 1);
+        assert_eq!(state.tabs[1].id, TabId(2));
+        let tab = state.active_tab().expect("the new tab");
+        assert_eq!(tab.len(), 1);
+        assert_eq!(tab.focused().expect("the pane").at, at);
     }
 
     #[test]

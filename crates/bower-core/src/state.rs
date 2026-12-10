@@ -155,6 +155,8 @@ impl MarkSet {
 pub struct AppState {
     pub tabs: Vec<Tab>,
     pub active: usize,
+    /// The index that `tab:select` activates (R-43, R-56).
+    pub tab_select: usize,
     pub marks: MarkSet,
     pub focus: FocusId,
     pub sidebar: SidebarState,
