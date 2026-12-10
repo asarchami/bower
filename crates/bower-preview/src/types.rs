@@ -5,7 +5,6 @@
 //! (D-14).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use bower_shared::{Entry, IconId, Location};
 
@@ -112,27 +111,9 @@ impl PreviewBody {
 
 /// The cancel flag of one request.
 ///
-/// A clone points at the same flag. The provider reads it, and the request
-/// owner sets it.
-#[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
-
-impl CancelToken {
-    /// A token that no one cancels.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Set the flag. Every clone sees the cancel.
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    /// True after one `cancel` call.
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-}
+/// The type lives in `bower-shared`, because `bower-fs`, `bower-core`, and
+/// this crate all read it (D-37). This re-export keeps the preview path.
+pub use bower_shared::CancelToken;
 
 #[cfg(test)]
 mod tests {

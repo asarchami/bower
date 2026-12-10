@@ -2,6 +2,7 @@
 //!
 //! This crate holds no file system call and no UI type (design section 3.1).
 
+pub mod cancel;
 pub mod entry;
 pub mod error;
 pub mod format;
@@ -11,6 +12,7 @@ pub mod keys;
 pub mod listing;
 pub mod location;
 
+pub use cancel::CancelToken;
 pub use entry::{Entry, Kind, Perms};
 pub use error::{BowerError, ErrorKind, Result};
 pub use icon::IconId;

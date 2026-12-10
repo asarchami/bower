@@ -15,6 +15,11 @@ use crate::layout::Tab;
 /// (D-36). This re-export keeps the wave 1 path.
 pub use bower_shared::IconId;
 
+/// The cancel flag of one task (design section 3.5).
+///
+/// The type lives in `bower-shared`, because `bower-fs` reads it too (D-37).
+pub use bower_shared::CancelToken;
+
 /// The kind of one sidebar row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaceKind {

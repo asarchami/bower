@@ -370,7 +370,7 @@ pub struct TaskView {
     pub total: Option<u64>,
     pub state: TaskState,                       // Running | Done | Failed | Cancelled
 }
-pub struct CancelToken(Arc<AtomicBool>);         // cancel() and is_cancelled()
+pub struct CancelToken(Arc<AtomicBool>);         // bower-shared, D-37
 impl CancelToken {
     pub fn new() -> Self;
     pub fn cancel(&self);
