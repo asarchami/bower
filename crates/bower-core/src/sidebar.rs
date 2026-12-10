@@ -89,6 +89,97 @@ pub fn load_into(
     state.clamp_cursor();
 }
 
+/// The name and the path of each favorite row, in draw order.
+pub fn favorite_rows(state: &SidebarState) -> Vec<(String, String)> {
+    state
+        .places
+        .iter()
+        .filter(|place| place.kind == PlaceKind::Favorite)
+        .map(|place| (place.name.clone(), place.at.to_string()))
+        .collect()
+}
+
+/// The place index of each favorite row, in draw order.
+fn favorite_positions(state: &SidebarState) -> Vec<usize> {
+    state
+        .places
+        .iter()
+        .enumerate()
+        .filter(|(_, place)| place.kind == PlaceKind::Favorite)
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// Add one favorite row at the end of the list (R-7).
+///
+/// A path that a favorite row already holds gives `false` (design section 7).
+pub fn add_favorite(state: &mut SidebarState, name: &str, at: &Location) -> bool {
+    let known = state
+        .places
+        .iter()
+        .any(|place| place.kind == PlaceKind::Favorite && place.at == *at);
+    if known {
+        return false;
+    }
+    state.places.push(Place {
+        name: name.to_string(),
+        icon: IconId::new("dir"),
+        at: at.clone(),
+        kind: PlaceKind::Favorite,
+    });
+    true
+}
+
+/// Drop the favorite row at `index` and give it.
+///
+/// The index counts only the favorite rows, in draw order. A fixed row or a
+/// missing index gives `None` (R-7).
+pub fn remove_favorite(state: &mut SidebarState, index: usize) -> Option<Place> {
+    let positions = favorite_positions(state);
+    let at = *positions.get(index)?;
+    let place = state.places.remove(at);
+    state.clamp_cursor();
+    Some(place)
+}
+
+/// Give the favorite row at `index` a new name (R-7).
+///
+/// A fixed row or a missing index gives `false`.
+pub fn rename_favorite(state: &mut SidebarState, index: usize, name: &str) -> bool {
+    let positions = favorite_positions(state);
+    let Some(at) = positions.get(index).copied() else {
+        return false;
+    };
+    let Some(place) = state.places.get_mut(at) else {
+        return false;
+    };
+    place.name = name.to_string();
+    true
+}
+
+/// Move the favorite row at `from` to the place `to`, in draw order (R-7).
+///
+/// A missing index gives `false`.
+pub fn move_favorite(state: &mut SidebarState, from: usize, to: usize) -> bool {
+    let positions = favorite_positions(state);
+    if from >= positions.len() || to >= positions.len() {
+        return false;
+    }
+    if from == to {
+        return true;
+    }
+    let mut rows: Vec<Place> = positions
+        .iter()
+        .map(|at| state.places[*at].clone())
+        .collect();
+    let row = rows.remove(from);
+    rows.insert(to, row);
+    for (at, row) in positions.iter().zip(rows) {
+        state.places[*at] = row;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +292,79 @@ mod tests {
         assert_eq!(state.places[6], favorite);
         assert_eq!(state.cursor, 6);
         assert_eq!(state.current(), Some(&favorite));
+    }
+
+    /// One favorite row for a test.
+    fn favorite(name: &str, path: &str) -> Place {
+        Place {
+            name: name.to_string(),
+            icon: IconId::new("dir"),
+            at: at(path),
+            kind: PlaceKind::Favorite,
+        }
+    }
+
+    /// One sidebar with a fixed Home row and the given favorite rows.
+    fn sidebar(favorites: &[(&str, &str)]) -> SidebarState {
+        let mut places = vec![fixed_row("Home", "home", at("/home/ada"))];
+        for (name, path) in favorites {
+            places.push(favorite(name, path));
+        }
+        SidebarState {
+            places,
+            cursor: 0,
+            collapsed: false,
+        }
+    }
+
+    #[test]
+    fn an_add_keeps_a_known_path_out_and_appends_a_new_one() {
+        let mut state = sidebar(&[("Work", "/work")]);
+        assert!(!add_favorite(&mut state, "Again", &at("/work")));
+        assert_eq!(state.places.len(), 2);
+        assert!(add_favorite(&mut state, "Notes", &at("/notes")));
+        assert_eq!(
+            favorite_rows(&state),
+            vec![
+                ("Work".to_string(), "/work".to_string()),
+                ("Notes".to_string(), "/notes".to_string()),
+            ]
+        );
+        assert_eq!(state.places[2].kind, PlaceKind::Favorite);
+    }
+
+    #[test]
+    fn a_remove_index_counts_only_the_favorite_rows() {
+        let mut state = sidebar(&[("Work", "/work"), ("Notes", "/notes")]);
+        let dropped = remove_favorite(&mut state, 0).expect("the first favorite row");
+        assert_eq!(dropped.name, "Work");
+        assert_eq!(
+            remove_favorite(&mut state, 0).map(|place| place.name),
+            Some("Notes".to_string())
+        );
+        assert!(remove_favorite(&mut state, 0).is_none());
+        assert_eq!(state.places.len(), 1);
+        assert_eq!(state.places[0].kind, PlaceKind::Fixed);
+    }
+
+    #[test]
+    fn a_rename_changes_one_name() {
+        let mut state = sidebar(&[("Work", "/work")]);
+        assert!(rename_favorite(&mut state, 0, "Office"));
+        assert_eq!(state.places[1].name, "Office");
+        assert!(!rename_favorite(&mut state, 3, "Missing"));
+    }
+
+    #[test]
+    fn a_move_reorders_the_favorite_rows_after_the_fixed_rows() {
+        let mut state = sidebar(&[("Work", "/work"), ("Notes", "/notes")]);
+        assert!(move_favorite(&mut state, 0, 1));
+        let names: Vec<String> = favorite_rows(&state)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, vec!["Notes", "Work"]);
+        assert_eq!(state.places[0].name, "Home");
+        assert!(!move_favorite(&mut state, 0, 5));
     }
 }

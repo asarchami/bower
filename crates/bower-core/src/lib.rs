@@ -16,16 +16,20 @@ pub mod task;
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
 pub use command::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 pub use commands::{
-    FileCopy, FileDelete, FileMove, FileTrash, PasteCopy, PasteMove, TabClose, TabNew, TabNext,
-    TabPrev, TabRename, TabSelect, TabSwap, TaskCancel, TaskList, TogglePreview, file_commands,
-    preview_commands, tab_commands, task_commands,
+    FavoriteAdd, FavoriteMoveDown, FavoriteMoveUp, FavoriteRemove, FavoriteRename, FileCopy,
+    FileDelete, FileMove, FileTrash, PasteCopy, PasteMove, TabClose, TabNew, TabNext, TabPrev,
+    TabRename, TabSelect, TabSwap, TaskCancel, TaskList, TogglePreview, file_commands,
+    preview_commands, sidebar_commands, tab_commands, task_commands,
 };
 pub use focus::FocusId;
 pub use history::DirHistory;
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
 pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
 pub use registry::Registry;
-pub use sidebar::{FixedFolders, fixed_places, mount_places};
+pub use sidebar::{
+    FixedFolders, add_favorite, favorite_rows, fixed_places, mount_places, move_favorite,
+    remove_favorite, rename_favorite,
+};
 pub use state::{AppState, MarkSet, Place, PlaceKind, PreviewState, SidebarState};
 pub use tabs::{activate, close, duplicate, next, prev, rename, swap};
 pub use task::{Priority, TaskEngine, TaskId, TaskState, TaskView};

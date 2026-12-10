@@ -5,7 +5,8 @@
 use bower_shared::Location;
 
 use crate::plan::{ConflictPolicy, PlanKind, PlanRequest, build_plan};
-use crate::state::AppState;
+use crate::sidebar;
+use crate::state::{AppState, PlaceKind};
 use crate::tabs;
 use crate::task::{Priority, TaskState};
 use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome, Sequence};
@@ -599,6 +600,213 @@ impl Command for TabSelect {
     }
 }
 
+/// The index of the favorite row at the sidebar cursor and its name.
+///
+/// The index counts only the favorite rows, in draw order. A fixed row gives
+/// `None` (R-7).
+fn favorite_at_cursor(state: &AppState) -> Option<(usize, String)> {
+    let place = state.sidebar.places.get(state.sidebar.cursor)?;
+    if place.kind != PlaceKind::Favorite {
+        return None;
+    }
+    let index = state.sidebar.places[..state.sidebar.cursor]
+        .iter()
+        .filter(|place| place.kind == PlaceKind::Favorite)
+        .count();
+    Some((index, place.name.clone()))
+}
+
+/// The number of favorite rows in the sidebar.
+fn favorite_count(state: &AppState) -> usize {
+    state
+        .sidebar
+        .places
+        .iter()
+        .filter(|place| place.kind == PlaceKind::Favorite)
+        .count()
+}
+
+/// The directory name of the focused pane (R-7).
+fn focused_dir_name(state: &AppState) -> Option<String> {
+    let id = state.focused_pane()?;
+    let pane = state.active_tab()?.panes.get(&id)?;
+    Some(match pane.at.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => pane.at.to_string(),
+    })
+}
+
+/// Ask for a name and add the focused pane directory as a favorite (R-7).
+///
+/// The default chord `Ctrl+w a` lives in `keymap.toml` and in design section
+/// 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FavoriteAdd;
+
+impl Command for FavoriteAdd {
+    fn id(&self) -> CommandId {
+        CommandId("sidebar:favorite-add")
+    }
+
+    fn title(&self) -> &'static str {
+        "Add a favorite"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some(name) = focused_dir_name(cx.state) else {
+            return Outcome::rejected("the tab holds no focused pane");
+        };
+        Outcome::NeedsInput(InputSpec::with_initial("Favorite name", name))
+    }
+}
+
+/// Drop the favorite row at the sidebar cursor (R-7).
+///
+/// The default chord `d` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FavoriteRemove;
+
+impl Command for FavoriteRemove {
+    fn id(&self) -> CommandId {
+        CommandId("sidebar:favorite-remove")
+    }
+
+    fn title(&self) -> &'static str {
+        "Remove a favorite"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some((index, _)) = favorite_at_cursor(cx.state) else {
+            return Outcome::rejected("the sidebar row is not a favorite");
+        };
+        if sidebar::remove_favorite(&mut cx.state.sidebar, index).is_some() {
+            Outcome::Handled
+        } else {
+            Outcome::rejected("the sidebar row is not a favorite")
+        }
+    }
+}
+
+/// Ask for a new name of the favorite row at the sidebar cursor (R-7).
+///
+/// The default chord `r` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FavoriteRename;
+
+impl Command for FavoriteRename {
+    fn id(&self) -> CommandId {
+        CommandId("sidebar:favorite-rename")
+    }
+
+    fn title(&self) -> &'static str {
+        "Rename a favorite"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some((_, name)) = favorite_at_cursor(cx.state) else {
+            return Outcome::rejected("the sidebar row is not a favorite");
+        };
+        Outcome::NeedsInput(InputSpec::with_initial("Favorite name", name))
+    }
+}
+
+/// Move the favorite row at the sidebar cursor one place up (R-7).
+///
+/// The default chord `K` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FavoriteMoveUp;
+
+impl Command for FavoriteMoveUp {
+    fn id(&self) -> CommandId {
+        CommandId("sidebar:favorite-move-up")
+    }
+
+    fn title(&self) -> &'static str {
+        "Move up"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some((index, _)) = favorite_at_cursor(cx.state) else {
+            return Outcome::rejected("the sidebar row is not a favorite");
+        };
+        let to = index.saturating_sub(1);
+        if sidebar::move_favorite(&mut cx.state.sidebar, index, to) {
+            Outcome::Handled
+        } else {
+            Outcome::rejected("the sidebar row is not a favorite")
+        }
+    }
+}
+
+/// Move the favorite row at the sidebar cursor one place down (R-7).
+///
+/// The default chord `J` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FavoriteMoveDown;
+
+impl Command for FavoriteMoveDown {
+    fn id(&self) -> CommandId {
+        CommandId("sidebar:favorite-move-down")
+    }
+
+    fn title(&self) -> &'static str {
+        "Move down"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some((index, _)) = favorite_at_cursor(cx.state) else {
+            return Outcome::rejected("the sidebar row is not a favorite");
+        };
+        let last = favorite_count(cx.state).saturating_sub(1);
+        let to = (index + 1).min(last);
+        if sidebar::move_favorite(&mut cx.state.sidebar, index, to) {
+            Outcome::Handled
+        } else {
+            Outcome::rejected("the sidebar row is not a favorite")
+        }
+    }
+}
+
 /// The file commands that wave 4 ships (design section 9.1).
 ///
 /// The full registry table of design section 9.1 joins here in W6.
@@ -642,6 +850,19 @@ pub fn tab_commands() -> Vec<Box<dyn Command>> {
     ]
 }
 
+/// The sidebar commands that wave 5 ships (design section 9.1).
+///
+/// The full registry table of design section 9.1 joins here in W6.
+pub fn sidebar_commands() -> Vec<Box<dyn Command>> {
+    vec![
+        Box::new(FavoriteAdd),
+        Box::new(FavoriteRemove),
+        Box::new(FavoriteRename),
+        Box::new(FavoriteMoveUp),
+        Box::new(FavoriteMoveDown),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use std::ops::Range;
@@ -650,13 +871,13 @@ mod tests {
     use std::time::Duration;
 
     use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
-    use bower_shared::{Entry, Listing, Location, PaneId, Result, Scheme, TabId};
+    use bower_shared::{Entry, IconId, Listing, Location, PaneId, Result, Scheme, TabId};
 
     use super::*;
     use crate::FocusId;
     use crate::layout::{Axis, Pane, Tab};
     use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
-    use crate::state::AppState;
+    use crate::state::{AppState, Place, PlaceKind};
     use crate::task::{Priority, TaskEngine};
 
     /// The size of the test file.
@@ -1328,5 +1549,142 @@ mod tests {
     fn the_copy_and_the_move_keep_the_mark_set() {
         assert_eq!(marks_after_one_run(&FileCopy), 2);
         assert_eq!(marks_after_one_run(&FileMove), 2);
+    }
+
+    /// One sidebar row with the given kind.
+    fn sidebar_place(name: &str, path: &str, kind: PlaceKind) -> Place {
+        Place {
+            name: name.to_string(),
+            icon: IconId::new("dir"),
+            at: Location::new_local(path),
+            kind,
+        }
+    }
+
+    /// One state with a fixed Home row and the given favorite rows.
+    fn sidebar_state(favorites: &[(&str, &str)]) -> AppState {
+        let mut state = state();
+        let mut places = vec![sidebar_place("Home", "/home/ada", PlaceKind::Fixed)];
+        for (name, path) in favorites {
+            places.push(sidebar_place(name, path, PlaceKind::Favorite));
+        }
+        state.sidebar.places = places;
+        state
+    }
+
+    #[test]
+    fn the_favorite_commands_hold_their_ids_and_groups() {
+        let commands = sidebar_commands();
+        let rows = [
+            ("sidebar:favorite-add", "Add a favorite"),
+            ("sidebar:favorite-remove", "Remove a favorite"),
+            ("sidebar:favorite-rename", "Rename a favorite"),
+            ("sidebar:favorite-move-up", "Move up"),
+            ("sidebar:favorite-move-down", "Move down"),
+        ];
+        assert_eq!(commands.len(), rows.len());
+        for (command, (id, title)) in commands.iter().zip(rows) {
+            assert_eq!(command.id().as_str(), id);
+            assert_eq!(command.title(), title);
+            assert_eq!(command.group(), Group::File);
+            assert!(command.default_keys().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_favorite_add_asks_for_the_name_of_the_pane_directory() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(dir.path(), &["a.txt"]);
+        let name = dir
+            .path()
+            .file_name()
+            .expect("the directory name")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            run_command(&FavoriteAdd, &mut state, &storage, &tasks),
+            Outcome::NeedsInput(InputSpec::with_initial("Favorite name", name))
+        );
+    }
+
+    #[test]
+    fn a_favorite_remove_on_a_fixed_row_is_rejected() {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = sidebar_state(&[]);
+        assert_eq!(
+            run_command(&FavoriteRemove, &mut state, &storage, &tasks),
+            Outcome::rejected("the sidebar row is not a favorite")
+        );
+        assert_eq!(state.sidebar.places.len(), 1);
+    }
+
+    #[test]
+    fn a_favorite_remove_drops_the_row_at_the_cursor() {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]);
+        state.sidebar.cursor = 1;
+        assert_eq!(
+            run_command(&FavoriteRemove, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let names: Vec<String> = crate::sidebar::favorite_rows(&state.sidebar)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, vec!["Notes".to_string()]);
+    }
+
+    #[test]
+    fn a_favorite_rename_asks_for_the_current_name() {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]);
+        state.sidebar.cursor = 2;
+        assert_eq!(
+            run_command(&FavoriteRename, &mut state, &storage, &tasks),
+            Outcome::NeedsInput(InputSpec::with_initial("Favorite name", "Notes"))
+        );
+    }
+
+    #[test]
+    fn a_favorite_move_down_reorders_two_rows() {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]);
+        state.sidebar.cursor = 1;
+        assert_eq!(
+            run_command(&FavoriteMoveDown, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            crate::sidebar::favorite_rows(&state.sidebar),
+            vec![
+                ("Notes".to_string(), "/notes".to_string()),
+                ("Work".to_string(), "/work".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_favorite_move_up_reorders_two_rows() {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]);
+        state.sidebar.cursor = 2;
+        assert_eq!(
+            run_command(&FavoriteMoveUp, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            crate::sidebar::favorite_rows(&state.sidebar),
+            vec![
+                ("Notes".to_string(), "/notes".to_string()),
+                ("Work".to_string(), "/work".to_string()),
+            ]
+        );
     }
 }
