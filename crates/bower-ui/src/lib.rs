@@ -2,6 +2,7 @@
 //! section 2).
 
 pub mod colour;
+pub mod dropzone;
 pub mod gpui_prelude;
 pub mod hints;
 pub mod input;

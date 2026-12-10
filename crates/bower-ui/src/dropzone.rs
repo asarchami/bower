@@ -1,0 +1,197 @@
+//! The drop zones: a pane, a place row, a tab chip, and the preview panel
+//! (design section 17, R-60 to R-63).
+//!
+//! Each zone answers with one `ZoneAnswer`. The answer names the target
+//! directory and the action of the drop. `plan_for` builds the plan from one
+//! answer. This module holds plain data and pure functions, so a view calls it
+//! with no gpui context.
+
+use bower_core::{DragAction, DragOrigin, DragSession, DropZone, Plan, plan_of, zone_for};
+use bower_shared::Location;
+
+/// The surface that takes one drop (R-60 to R-63).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoneKind {
+    /// The body of one pane (R-60).
+    Pane,
+    /// One row of the sidebar (R-61).
+    Place,
+    /// One chip of the tab bar (R-62).
+    Tab,
+    /// The preview panel (R-63).
+    Preview,
+}
+
+/// The answer of one drop zone during a drag (R-60 to R-63).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoneAnswer {
+    pub kind: ZoneKind,
+    pub target: Location,
+    pub accepts: bool,
+    pub action: DragAction,
+}
+
+/// The directory that holds the dragged entries.
+///
+/// A drop on this directory gives a rejected target (design section 17). An
+/// entry without a parent gives `None`, and the zone accepts.
+fn source_dir(session: &DragSession) -> Option<Location> {
+    session.entries.first().and_then(|entry| entry.parent())
+}
+
+/// The answer of one zone, with the source directory rule applied (R-64).
+fn zone_answer(
+    kind: ZoneKind,
+    session: &DragSession,
+    target: &Location,
+    shift: bool,
+) -> ZoneAnswer {
+    let zone = zone_for(session, target.clone(), source_dir(session).as_ref());
+    ZoneAnswer {
+        kind,
+        target: zone.target,
+        accepts: zone.accepts,
+        action: DragAction::from_shift(shift),
+    }
+}
+
+/// The answer of a pane body (R-60).
+///
+/// The target is the directory of the pane. A drag from a pane over its own
+/// directory gives a rejected answer (design section 17).
+pub fn pane_zone(session: &DragSession, pane_at: &Location, shift: bool) -> ZoneAnswer {
+    zone_answer(ZoneKind::Pane, session, pane_at, shift)
+}
+
+/// The answer of one sidebar place row (R-61).
+///
+/// The target is the place directory. `Shift` at the drop gives a move.
+pub fn place_zone(session: &DragSession, place_at: &Location, shift: bool) -> ZoneAnswer {
+    zone_answer(ZoneKind::Place, session, place_at, shift)
+}
+
+/// The answer of one tab chip (R-62, D-21).
+///
+/// A drag from a tab chip reorders the tabs, so this zone rejects it and the
+/// tab directory is the target. A drag from a pane accepts and lands in the
+/// tab directory.
+pub fn tab_zone(session: &DragSession, tab_dir: &Location, shift: bool) -> ZoneAnswer {
+    let mut answer = zone_answer(ZoneKind::Tab, session, tab_dir, shift);
+    if session.origin == DragOrigin::Tab {
+        answer.accepts = false;
+    }
+    answer
+}
+
+/// The answer of the preview panel (R-63, D-20).
+///
+/// The panel is a viewer and not a container, so it forwards the drop to the
+/// focused pane. The answer holds the pane target with the `Preview` kind.
+pub fn preview_zone(session: &DragSession, focused_pane_at: &Location, shift: bool) -> ZoneAnswer {
+    let mut answer = pane_zone(session, focused_pane_at, shift);
+    answer.kind = ZoneKind::Preview;
+    answer
+}
+
+/// Build the plan for one drop (design section 17, section 21).
+///
+/// A rejected answer gives `None`. The action of the answer sets the plan
+/// kind, so a `Shift` drop gives a move plan and a plain drop gives a copy
+/// plan (R-60). The plan builder reads the entries, the origin, and the
+/// action. It reads no press point, so this call passes a zero point.
+pub fn plan_for(session: &DragSession, answer: &ZoneAnswer) -> Option<Plan> {
+    if !answer.accepts {
+        return None;
+    }
+    let mut dropped = DragSession::new(session.entries.clone(), session.origin, (0.0, 0.0));
+    dropped.set_action(answer.action);
+    let zone = DropZone {
+        target: answer.target.clone(),
+        accepts: true,
+    };
+    plan_of(&dropped, &zone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bower_core::PlanKind;
+
+    fn source_drag() -> DragSession {
+        let source = Location::new_local("/tmp/source");
+        DragSession::new(
+            vec![source.join("a.txt"), source.join("b.txt")],
+            DragOrigin::Pane,
+            (10.0, 10.0),
+        )
+    }
+
+    #[test]
+    fn a_pane_zone_accepts_and_shift_gives_a_move_plan() {
+        let drag = source_drag();
+        let target = Location::new_local("/tmp/target");
+        let answer = pane_zone(&drag, &target, true);
+        assert_eq!(answer.kind, ZoneKind::Pane);
+        assert_eq!(answer.target, target);
+        assert!(answer.accepts);
+        assert_eq!(answer.action, DragAction::Move);
+        let plan = plan_for(&drag, &answer).expect("a plan for the accepted pane");
+        assert_eq!(plan.kind, PlanKind::Move);
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan.items[0].to, target.join("a.txt"));
+        assert_eq!(plan.items[1].to, target.join("b.txt"));
+    }
+
+    #[test]
+    fn a_pane_zone_on_the_source_directory_is_rejected_and_gives_no_plan() {
+        let drag = source_drag();
+        let source = Location::new_local("/tmp/source");
+        let answer = pane_zone(&drag, &source, false);
+        assert!(!answer.accepts);
+        assert_eq!(answer.target, source);
+        assert_eq!(plan_for(&drag, &answer), None);
+    }
+
+    #[test]
+    fn a_place_zone_accepts_and_a_plain_drop_gives_a_copy_plan() {
+        let drag = source_drag();
+        let place = Location::new_local("/tmp/Downloads");
+        let answer = place_zone(&drag, &place, false);
+        assert_eq!(answer.kind, ZoneKind::Place);
+        assert!(answer.accepts);
+        assert_eq!(answer.action, DragAction::Copy);
+        let plan = plan_for(&drag, &answer).expect("a plan for the accepted place");
+        assert_eq!(plan.kind, PlanKind::Copy);
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan.items[0].to, place.join("a.txt"));
+    }
+
+    #[test]
+    fn a_tab_zone_from_a_tab_is_rejected_and_a_drag_from_a_pane_accepts() {
+        let mut drag = source_drag();
+        drag.origin = DragOrigin::Tab;
+        let tab_dir = Location::new_local("/tmp/target");
+        let from_tab = tab_zone(&drag, &tab_dir, false);
+        assert_eq!(from_tab.kind, ZoneKind::Tab);
+        assert!(!from_tab.accepts);
+        assert_eq!(from_tab.target, tab_dir);
+        assert_eq!(plan_for(&drag, &from_tab), None);
+
+        drag.origin = DragOrigin::Pane;
+        let from_pane = tab_zone(&drag, &tab_dir, false);
+        assert!(from_pane.accepts);
+        let plan = plan_for(&drag, &from_pane).expect("a plan for the accepted tab");
+        assert_eq!(plan.len(), 2);
+    }
+
+    #[test]
+    fn a_preview_zone_carries_the_preview_kind_and_targets_the_focused_pane() {
+        let drag = source_drag();
+        let focused = Location::new_local("/tmp/focused");
+        let answer = preview_zone(&drag, &focused, false);
+        assert_eq!(answer.kind, ZoneKind::Preview);
+        assert_eq!(answer.target, focused);
+        let plan = plan_for(&drag, &answer).expect("a plan for the preview drop");
+        assert_eq!(plan.items[0].to, focused.join("a.txt"));
+    }
+}
