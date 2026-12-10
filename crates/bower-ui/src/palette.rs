@@ -1,1 +1,391 @@
-//! The palette view. Wave 6 fills it.
+//! The command palette and the `:` line (R-42, R-70, design section 9).
+//!
+//! The palette lists every command of the registry and filters on a fuzzy
+//! match. The `:` line names one command and its arguments. The module holds
+//! plain data and pure functions, so a test reads it with no window.
+
+use bower_core::Registry;
+
+/// The points of one matched character.
+const CHAR_POINTS: u32 = 1;
+
+/// The extra points of a match at the first character of the text.
+const START_BONUS: u32 = 10;
+
+/// The extra points of a match next to the match before it.
+const ADJACENT_BONUS: u32 = 5;
+
+/// The score of one query against one text, or `None` for no match.
+///
+/// Every character of the query must appear in the text, in order, and the
+/// ASCII case does not count. Each matched character gives one point. A match
+/// at the first character gives the start bonus, and a match next to the match
+/// before it gives the adjacency bonus. The scan takes the leftmost match of
+/// each character, so the score is not always the highest possible one. An
+/// empty query gives the score 0 for every text.
+pub fn score(query: &str, text: &str) -> Option<u32> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let mut wanted = query.chars();
+    let mut target = wanted.next()?;
+    let mut total = 0;
+    let mut last: Option<usize> = None;
+    for (index, character) in text.chars().enumerate() {
+        if !character.eq_ignore_ascii_case(&target) {
+            continue;
+        }
+        total += CHAR_POINTS;
+        if index == 0 {
+            total += START_BONUS;
+        }
+        if last.is_some_and(|last| last + 1 == index) {
+            total += ADJACENT_BONUS;
+        }
+        last = Some(index);
+        match wanted.next() {
+            Some(next) => target = next,
+            None => return Some(total),
+        }
+    }
+    None
+}
+
+/// One row of the palette. The id is a command id of the registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaletteRow {
+    pub id: &'static str,
+    pub title: String,
+    pub score: u32,
+}
+
+/// Every command of the registry that matches the query, best score first.
+///
+/// A command takes the score of its title. A command with no title match takes
+/// the score of its id, so a user reaches a command by its id too. A command
+/// with no match on either text gives no row. Two rows with the same score
+/// stand in title order.
+pub fn rows(commands: &Registry, query: &str) -> Vec<PaletteRow> {
+    let mut rows: Vec<PaletteRow> = commands
+        .iter()
+        .filter_map(|command| {
+            let id = command.id().as_str();
+            let score = score(query, command.title()).or_else(|| score(query, id))?;
+            Some(PaletteRow {
+                id,
+                title: command.title().to_string(),
+                score,
+            })
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| left.title.cmp(&right.title))
+    });
+    rows
+}
+
+/// The command name and the arguments of one `:` line.
+///
+/// A leading `:` is optional, so `":tab:select 3"` and `"tab:select 3"` give
+/// the same pair. The line splits on whitespace. A double quote keeps a space
+/// inside one argument, so `"file:create-file \"new name\""` gives one
+/// argument. Empty text and a line with no command name give `None`.
+pub fn parse_line(text: &str) -> Option<(String, Vec<String>)> {
+    let body = text.trim();
+    let body = body.strip_prefix(':').unwrap_or(body);
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for character in body.chars() {
+        match character {
+            '"' => quoted = !quoted,
+            character if character.is_whitespace() && !quoted => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(character),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    let mut tokens = tokens.into_iter();
+    let name = tokens.next()?;
+    Some((name, tokens.collect()))
+}
+
+/// The palette of the window: the query, the cursor, and the listed rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub query: String,
+    pub cursor: usize,
+    pub rows: Vec<PaletteRow>,
+}
+
+impl Palette {
+    /// A palette with an empty query, so it lists every command.
+    pub fn new(commands: &Registry) -> Self {
+        Self {
+            query: String::new(),
+            cursor: 0,
+            rows: rows(commands, ""),
+        }
+    }
+
+    /// Take a new query, rebuild the rows, and keep the cursor inside them.
+    pub fn set_query(&mut self, query: &str, commands: &Registry) {
+        self.query = query.to_string();
+        self.rows = rows(commands, query);
+        self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+    }
+
+    /// The row under the cursor.
+    pub fn selected(&self) -> Option<&PaletteRow> {
+        self.rows.get(self.cursor)
+    }
+
+    /// Move the cursor to the next row, and wrap at the last row.
+    pub fn down(&mut self) {
+        if self.rows.is_empty() {
+            return;
+        }
+        self.cursor = (self.cursor + 1) % self.rows.len();
+    }
+
+    /// Move the cursor to the row before, and wrap at the first row.
+    pub fn up(&mut self) {
+        if self.rows.is_empty() {
+            return;
+        }
+        self.cursor = (self.cursor + self.rows.len() - 1) % self.rows.len();
+    }
+
+    /// The command name and the arguments of the query as a `:` line.
+    pub fn line_command(&self) -> Option<(String, Vec<String>)> {
+        parse_line(&self.query)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bower_core::{CmdCtx, Command, CommandId, Group, Outcome};
+
+    struct Fake {
+        id: CommandId,
+        title: &'static str,
+    }
+
+    impl Command for Fake {
+        fn id(&self) -> CommandId {
+            self.id
+        }
+
+        fn title(&self) -> &'static str {
+            self.title
+        }
+
+        fn group(&self) -> Group {
+            Group::Tab
+        }
+
+        fn default_keys(&self) -> &'static [&'static str] {
+            &[]
+        }
+
+        fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+            Outcome::Handled
+        }
+    }
+
+    fn fake(id: &'static str, title: &'static str) -> Box<dyn Command> {
+        Box::new(Fake {
+            id: CommandId(id),
+            title,
+        })
+    }
+
+    /// Three commands: two tab commands and one file command.
+    fn three_commands() -> Registry {
+        let mut registry = Registry::new();
+        registry.add(fake("tab:close", "Tab close")).unwrap();
+        registry.add(fake("tab:new", "Tab new")).unwrap();
+        registry.add(fake("file:trash", "File trash")).unwrap();
+        registry
+    }
+
+    fn titles(rows: &[PaletteRow]) -> Vec<&str> {
+        rows.iter().map(|row| row.title.as_str()).collect()
+    }
+
+    fn selected_title(palette: &Palette) -> Option<&str> {
+        palette.selected().map(|row| row.title.as_str())
+    }
+
+    #[test]
+    fn an_empty_query_scores_every_text() {
+        assert_eq!(score("", "Tab close"), Some(0));
+        assert_eq!(score("", ""), Some(0));
+    }
+
+    #[test]
+    fn a_missing_character_gives_no_score() {
+        assert_eq!(score("tz", "Tab close"), None);
+        assert_eq!(score("tab", "Ta"), None);
+    }
+
+    #[test]
+    fn a_start_and_adjacent_characters_score_higher() {
+        let start = score("tab", "Table").expect("a score");
+        let inside = score("tab", "x table").expect("a score");
+        assert!(start > inside);
+        let adjacent = score("ab", "xab").expect("a score");
+        let apart = score("ab", "xa b").expect("a score");
+        assert!(adjacent > apart);
+    }
+
+    #[test]
+    fn the_case_does_not_count() {
+        assert_eq!(score("Tab", "tab"), score("tab", "Tab"));
+        assert_eq!(score("TAB", "tab"), Some(23));
+    }
+
+    #[test]
+    fn a_fuzzy_title_match_selects_one_command() {
+        let registry = three_commands();
+        let rows = rows(&registry, "tc");
+        assert_eq!(titles(&rows), ["Tab close"]);
+        assert_eq!(rows[0].id, "tab:close");
+    }
+
+    #[test]
+    fn an_empty_query_lists_every_command() {
+        let registry = three_commands();
+        let rows = rows(&registry, "");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(titles(&rows), ["File trash", "Tab close", "Tab new"]);
+    }
+
+    #[test]
+    fn the_rows_put_the_best_score_first_and_break_a_tie_by_title() {
+        let registry = three_commands();
+        let rows = rows(&registry, "t");
+        assert_eq!(titles(&rows), ["Tab close", "Tab new", "File trash"]);
+    }
+
+    #[test]
+    fn a_title_match_comes_before_an_id_match() {
+        let mut registry = Registry::new();
+        registry
+            .add(fake("file:trash", "Delete the entry"))
+            .unwrap();
+        registry
+            .add(fake("file:delete", "Trash the entry"))
+            .unwrap();
+        let rows = rows(&registry, "trash");
+        assert_eq!(titles(&rows), ["Trash the entry", "Delete the entry"]);
+    }
+
+    #[test]
+    fn a_line_splits_the_command_and_its_arguments() {
+        assert_eq!(
+            parse_line("tab:select 3"),
+            Some(("tab:select".to_string(), vec!["3".to_string()]))
+        );
+        assert_eq!(
+            parse_line(":tab:select 3"),
+            Some(("tab:select".to_string(), vec!["3".to_string()]))
+        );
+        assert_eq!(
+            parse_line(":app:quit"),
+            Some(("app:quit".to_string(), Vec::new()))
+        );
+        assert_eq!(parse_line(""), None);
+        assert_eq!(parse_line("   "), None);
+        assert_eq!(parse_line(":"), None);
+    }
+
+    #[test]
+    fn a_quoted_argument_keeps_its_space() {
+        assert_eq!(
+            parse_line("file:create-file \"new name.txt\""),
+            Some((
+                "file:create-file".to_string(),
+                vec!["new name.txt".to_string()]
+            ))
+        );
+        assert_eq!(
+            parse_line("file:create-file  first   second"),
+            Some((
+                "file:create-file".to_string(),
+                vec!["first".to_string(), "second".to_string()]
+            ))
+        );
+    }
+
+    #[test]
+    fn the_palette_moves_the_cursor_and_wraps() {
+        let registry = three_commands();
+        let mut palette = Palette::new(&registry);
+        assert_eq!(palette.cursor, 0);
+        assert_eq!(selected_title(&palette), Some("File trash"));
+        palette.down();
+        assert_eq!(selected_title(&palette), Some("Tab close"));
+        palette.down();
+        palette.down();
+        assert_eq!(palette.cursor, 0);
+        palette.up();
+        assert_eq!(palette.cursor, 2);
+        assert_eq!(selected_title(&palette), Some("Tab new"));
+    }
+
+    #[test]
+    fn a_new_query_clamps_the_cursor() {
+        let registry = three_commands();
+        let mut palette = Palette::new(&registry);
+        palette.down();
+        palette.down();
+        assert_eq!(palette.cursor, 2);
+        palette.set_query("tc", &registry);
+        assert_eq!(palette.rows.len(), 1);
+        assert_eq!(palette.cursor, 0);
+        assert_eq!(selected_title(&palette), Some("Tab close"));
+        palette.set_query("zzz", &registry);
+        assert!(palette.rows.is_empty());
+        assert_eq!(palette.cursor, 0);
+        assert!(palette.selected().is_none());
+        palette.down();
+        palette.up();
+        assert_eq!(palette.cursor, 0);
+    }
+
+    #[test]
+    fn the_line_command_reads_the_query() {
+        let registry = three_commands();
+        let mut palette = Palette::new(&registry);
+        assert_eq!(palette.line_command(), None);
+        palette.set_query("tab:select 3", &registry);
+        assert_eq!(
+            palette.line_command(),
+            Some(("tab:select".to_string(), vec!["3".to_string()]))
+        );
+    }
+
+    #[test]
+    fn a_tab_select_line_resolves_only_with_the_registry_row() {
+        let mut registry = Registry::new();
+        registry.add(fake("tab:select", "Select a tab")).unwrap();
+        let (id, arguments) = parse_line("tab:select 3").expect("a command line");
+        assert_eq!(id, "tab:select");
+        assert_eq!(arguments, ["3"]);
+        assert_eq!(rows(&registry, &id).len(), 1);
+        assert_eq!(rows(&registry, &id)[0].id, "tab:select");
+
+        let other = three_commands();
+        assert!(rows(&other, &id).iter().all(|row| row.id != id));
+    }
+}
