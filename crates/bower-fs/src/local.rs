@@ -128,7 +128,8 @@ impl Storage for Local {
     }
 
     fn trash(&self, at: &Location) -> Result<()> {
-        Err(later(at, "the trash call lands in W4-T3"))
+        // The task list reports the remove substitution in W4-T4 (D-6).
+        crate::trash::send(at).map(|_outcome| ())
     }
 
     fn rename(&self, from: &Location, to: &Location) -> Result<()> {

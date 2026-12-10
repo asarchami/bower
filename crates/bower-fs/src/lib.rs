@@ -10,6 +10,7 @@ pub mod filter;
 pub mod local;
 pub mod sort;
 pub mod storage;
+pub mod trash;
 pub mod walk;
 
 pub use copy_stream::{CHUNK, copy_chunked, move_chunked};
@@ -19,6 +20,7 @@ pub use sort::{SortKey, sort_entries};
 pub use storage::{
     BoxReader, Mount, Progress, ProgressMsg, Storage, WatchEvent, WatchSink, WatcherHandle,
 };
+pub use trash::{FreedesktopTrash, TrashBackend, TrashOutcome, send, send_with};
 pub use walk::{WalkOptions, walk};
 
 pub use bower_shared::{BowerError, ErrorKind, Result};

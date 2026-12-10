@@ -8,6 +8,7 @@ authors.workspace = true
 
 [dependencies]
 bower-shared.workspace = true
+trash.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
