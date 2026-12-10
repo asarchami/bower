@@ -1,1 +1,665 @@
-//! The catalog module. Wave 6 fills it.
+//! The command table of design section 9.1 (D-29).
+//!
+//! The table is the source of truth. A test reads `docs/initial/design.md`
+//! and this module, so a stray id or a missing row fails the test.
+
+use crate::commands;
+use crate::{CmdCtx, Command, CommandId, Group, Outcome, Registry};
+
+/// One row of the table in design section 9.1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandRow {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub group: Group,
+    /// The keymap section that holds the default chords.
+    pub section: &'static str,
+    pub chords: &'static [&'static str],
+    /// The requirement id. A dash means an app rule (design section 9.1).
+    pub requirement: &'static str,
+}
+
+/// One table row, for the table below.
+const fn row(
+    id: &'static str,
+    title: &'static str,
+    group: Group,
+    section: &'static str,
+    chords: &'static [&'static str],
+    requirement: &'static str,
+) -> CommandRow {
+    CommandRow {
+        id,
+        title,
+        group,
+        section,
+        chords,
+        requirement,
+    }
+}
+
+/// Every row of design section 9.1, in table order.
+pub fn rows() -> &'static [CommandRow] {
+    ROWS
+}
+
+const ROWS: &[CommandRow] = &[
+    row(
+        "pane:enter",
+        "Enter",
+        Group::Navigate,
+        "mgr",
+        &["l", "Enter"],
+        "R-4",
+    ),
+    row(
+        "pane:parent",
+        "Parent",
+        Group::Navigate,
+        "mgr",
+        &["h"],
+        "R-4",
+    ),
+    row(
+        "pane:close",
+        "Close pane",
+        Group::View,
+        "mgr",
+        &["Ctrl+w c"],
+        "R-16",
+    ),
+    row(
+        "pane:history-back",
+        "Back",
+        Group::Navigate,
+        "mgr",
+        &["H"],
+        "R-10",
+    ),
+    row(
+        "pane:history-forward",
+        "Forward",
+        Group::Navigate,
+        "mgr",
+        &["L"],
+        "R-10",
+    ),
+    row(
+        "cursor:down",
+        "Down",
+        Group::Navigate,
+        "mgr",
+        &["j", "Down"],
+        "R-3",
+    ),
+    row(
+        "cursor:up",
+        "Up",
+        Group::Navigate,
+        "mgr",
+        &["k", "Up"],
+        "R-3",
+    ),
+    row("cursor:top", "Top", Group::Navigate, "mgr", &["gg"], "R-3"),
+    row(
+        "cursor:bottom",
+        "Bottom",
+        Group::Navigate,
+        "mgr",
+        &["G"],
+        "R-3",
+    ),
+    row(
+        "cursor:page-down",
+        "Page down",
+        Group::Navigate,
+        "mgr",
+        &["Ctrl+d", "PageDown"],
+        "R-3",
+    ),
+    row(
+        "cursor:page-up",
+        "Page up",
+        Group::Navigate,
+        "mgr",
+        &["Ctrl+u", "PageUp"],
+        "R-3",
+    ),
+    row(
+        "focus:next",
+        "Next region",
+        Group::View,
+        "mgr",
+        &["Ctrl+w f"],
+        "R-13, D-32",
+    ),
+    row(
+        "focus:left",
+        "Focus left",
+        Group::View,
+        "mgr",
+        &["Ctrl+w h"],
+        "R-13",
+    ),
+    row(
+        "focus:down",
+        "Focus down",
+        Group::View,
+        "mgr",
+        &["Ctrl+w j"],
+        "R-13",
+    ),
+    row(
+        "focus:up",
+        "Focus up",
+        Group::View,
+        "mgr",
+        &["Ctrl+w k"],
+        "R-13",
+    ),
+    row(
+        "focus:right",
+        "Focus right",
+        Group::View,
+        "mgr",
+        &["Ctrl+w l"],
+        "R-13",
+    ),
+    row(
+        "view:split-v",
+        "Split vertical",
+        Group::View,
+        "mgr",
+        &["Ctrl+w v"],
+        "R-11",
+    ),
+    row(
+        "view:split-h",
+        "Split horizontal",
+        Group::View,
+        "mgr",
+        &["Ctrl+w s"],
+        "R-11",
+    ),
+    row(
+        "view:sort-name",
+        "Sort by name",
+        Group::View,
+        "mgr",
+        &["", "n"],
+        "R-32",
+    ),
+    row(
+        "view:sort-size",
+        "Sort by size",
+        Group::View,
+        "mgr",
+        &["", "s"],
+        "R-32",
+    ),
+    row(
+        "view:sort-mtime",
+        "Sort by time",
+        Group::View,
+        "mgr",
+        &["", "m"],
+        "R-32",
+    ),
+    row(
+        "view:sort-ext",
+        "Sort by extension",
+        Group::View,
+        "mgr",
+        &["", "e"],
+        "R-32",
+    ),
+    row(
+        "view:sort-reverse",
+        "Reverse the order",
+        Group::View,
+        "mgr",
+        &["", "r"],
+        "R-32",
+    ),
+    row("view:filter", "Filter", Group::View, "mgr", &["f"], "R-33"),
+    row(
+        "view:toggle-hidden",
+        "Hidden files",
+        Group::View,
+        "mgr",
+        &["Ctrl+h"],
+        "R-35",
+    ),
+    row(
+        "view:cycle-linemode",
+        "Row columns",
+        Group::View,
+        "mgr",
+        &["", "c"],
+        "R-35",
+    ),
+    row(
+        "sidebar:toggle",
+        "Toggle sidebar",
+        Group::View,
+        "mgr",
+        &["Ctrl+b"],
+        "R-9",
+    ),
+    row(
+        "preview:toggle",
+        "Toggle preview",
+        Group::View,
+        "mgr",
+        &["Ctrl+p"],
+        "R-9",
+    ),
+    row(
+        "sidebar:cursor-down",
+        "Next place",
+        Group::Navigate,
+        "sidebar",
+        &["j"],
+        "R-6, R-7",
+    ),
+    row(
+        "sidebar:cursor-up",
+        "Previous place",
+        Group::Navigate,
+        "sidebar",
+        &["k"],
+        "R-6, R-7",
+    ),
+    row(
+        "sidebar:goto",
+        "Open the place",
+        Group::Navigate,
+        "sidebar",
+        &["l", "Enter"],
+        "R-8",
+    ),
+    row(
+        "sidebar:favorite-add",
+        "Add a favorite",
+        Group::File,
+        "mgr",
+        &["Ctrl+w a"],
+        "R-7",
+    ),
+    row(
+        "sidebar:favorite-remove",
+        "Remove a favorite",
+        Group::File,
+        "sidebar",
+        &["d"],
+        "R-7",
+    ),
+    row(
+        "sidebar:favorite-rename",
+        "Rename a favorite",
+        Group::File,
+        "sidebar",
+        &["r"],
+        "R-7",
+    ),
+    row(
+        "sidebar:favorite-move-up",
+        "Move up",
+        Group::File,
+        "sidebar",
+        &["K"],
+        "R-7",
+    ),
+    row(
+        "sidebar:favorite-move-down",
+        "Move down",
+        Group::File,
+        "sidebar",
+        &["J"],
+        "R-7",
+    ),
+    row(
+        "select:toggle",
+        "Toggle a mark",
+        Group::Select,
+        "mgr",
+        &["Space"],
+        "R-25",
+    ),
+    row(
+        "select:visual",
+        "Range select",
+        Group::Select,
+        "mgr",
+        &["v"],
+        "R-26",
+    ),
+    row(
+        "select:clear",
+        "Clear the marks",
+        Group::Select,
+        "mgr",
+        &["Ctrl+Shift+Space"],
+        "R-26",
+    ),
+    row(
+        "paste:copy",
+        "Copy to the other pane",
+        Group::File,
+        "mgr",
+        &["yc"],
+        "R-14",
+    ),
+    row(
+        "paste:move",
+        "Move to the other pane",
+        Group::File,
+        "mgr",
+        &["ym"],
+        "R-14",
+    ),
+    row("file:copy", "Copy", Group::File, "mgr", &["y"], "R-27"),
+    row("file:move", "Move", Group::File, "mgr", &["x"], "R-27"),
+    row(
+        "file:trash",
+        "Move to trash",
+        Group::File,
+        "mgr",
+        &["d"],
+        "R-27",
+    ),
+    row("file:delete", "Delete", Group::File, "mgr", &["D"], "R-27"),
+    row(
+        "file:rename",
+        "Rename",
+        Group::File,
+        "mgr",
+        &["Ctrl+r"],
+        "R-29",
+    ),
+    row(
+        "file:create-dir",
+        "New directory",
+        Group::File,
+        "mgr",
+        &["md"],
+        "R-28",
+    ),
+    row(
+        "file:create-file",
+        "New file",
+        Group::File,
+        "mgr",
+        &["mf"],
+        "R-28",
+    ),
+    row(
+        "file:create-symlink",
+        "New symlink",
+        Group::File,
+        "mgr",
+        &["ms"],
+        "R-28",
+    ),
+    row(
+        "file:create-hardlink",
+        "New hard link",
+        Group::File,
+        "mgr",
+        &["mh"],
+        "R-28",
+    ),
+    row(
+        "file:open-with",
+        "Open with",
+        Group::File,
+        "mgr",
+        &["<leader>o"],
+        "R-36",
+    ),
+    row(
+        "file:extract",
+        "Extract",
+        Group::File,
+        "mgr",
+        &["Ctrl+e"],
+        "R-38",
+    ),
+    row(
+        "file:compress",
+        "Compress",
+        Group::File,
+        "mgr",
+        &["Ctrl+Shift+e"],
+        "R-38",
+    ),
+    row(
+        "file:keymap-reset",
+        "Reset one binding",
+        Group::App,
+        "keymap",
+        &["r"],
+        "R-48",
+    ),
+    row(
+        "file:keymap-reset-all",
+        "Reset the keymap",
+        Group::App,
+        "keymap",
+        &["R"],
+        "R-48, D-31",
+    ),
+    row(
+        "find:current",
+        "Find here",
+        Group::Navigate,
+        "mgr",
+        &["<leader>f"],
+        "R-73",
+    ),
+    row(
+        "find:recursive",
+        "Find below",
+        Group::Navigate,
+        "mgr",
+        &["<leader>/"],
+        "R-34",
+    ),
+    row("task:list", "Task list", Group::App, "mgr", &["?"], "R-30"),
+    row(
+        "task:cancel",
+        "Cancel a task",
+        Group::App,
+        "task",
+        &["d"],
+        "R-30",
+    ),
+    row("tab:new", "New tab", Group::Tab, "mgr", &["t"], "R-43"),
+    row(
+        "tab:close",
+        "Close tab",
+        Group::Tab,
+        "tab",
+        &["q", "Ctrl+w q"],
+        "R-43",
+    ),
+    row(
+        "tab:rename",
+        "Rename tab",
+        Group::Tab,
+        "tab",
+        &["r", "Ctrl+w r"],
+        "R-43",
+    ),
+    row(
+        "tab:swap",
+        "Swap tabs",
+        Group::Tab,
+        "tab",
+        &["x", "Ctrl+w x"],
+        "R-43",
+    ),
+    row("tab:next", "Next tab", Group::Tab, "tab", &["]"], "R-43"),
+    row(
+        "tab:prev",
+        "Previous tab",
+        Group::Tab,
+        "tab",
+        &["["],
+        "R-43",
+    ),
+    row(
+        "tab:select",
+        "Select a tab",
+        Group::Tab,
+        "tab",
+        &["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+        "R-43, R-56",
+    ),
+    row(
+        "drag:cancel",
+        "Cancel the drag",
+        Group::File,
+        "drag",
+        &["Esc"],
+        "R-65",
+    ),
+    row(
+        "input:cancel",
+        "Cancel the input",
+        Group::App,
+        "input",
+        &["Esc"],
+        "R-69",
+    ),
+    row(
+        "input:context-menu",
+        "Context menu",
+        Group::App,
+        "mgr",
+        &["Ctrl+Shift+M"],
+        "R-40",
+    ),
+    row(
+        "app:palette",
+        "Command palette",
+        Group::App,
+        "mgr",
+        &["Ctrl+Shift+P"],
+        "R-42",
+    ),
+    row(
+        "app:shell",
+        "Shell command",
+        Group::App,
+        "mgr",
+        &["!"],
+        "R-37",
+    ),
+    row(
+        "app:terminal",
+        "Terminal",
+        Group::App,
+        "mgr",
+        &["Ctrl+w t"],
+        "R-37",
+    ),
+    row(
+        "app:keymap-editor",
+        "Keymap editor",
+        Group::App,
+        "mgr",
+        &["<leader>e"],
+        "R-47",
+    ),
+    row(
+        "app:open-config",
+        "Open the config file",
+        Group::App,
+        "keymap",
+        &["o"],
+        "R-48",
+    ),
+    row("app:quit", "Quit", Group::App, "mgr", &["q"], "-"),
+];
+
+/// One command of a row that a later wave implements.
+#[derive(Clone, Copy, Debug)]
+struct CatalogCommand {
+    row: CommandRow,
+}
+
+impl Command for CatalogCommand {
+    fn id(&self) -> CommandId {
+        CommandId(self.row.id)
+    }
+
+    fn title(&self) -> &'static str {
+        self.row.title
+    }
+
+    fn group(&self) -> Group {
+        self.row.group
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        self.row.chords
+    }
+
+    fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+        Outcome::rejected(format!("{} lands in a later wave", self.row.id))
+    }
+}
+
+/// Build the registry of design section 9.1 (D-29).
+///
+/// A real command of `commands.rs` keeps its own row. A row without a real
+/// command gets a `CatalogCommand`.
+pub fn full_registry() -> Registry {
+    let mut registry = Registry::new();
+    let shipped = commands::preview_commands()
+        .into_iter()
+        .chain(commands::task_commands())
+        .chain(commands::file_commands())
+        .chain(commands::tab_commands())
+        .chain(commands::sidebar_commands());
+    for command in shipped {
+        let _ = registry.add(command);
+    }
+    for row in rows() {
+        if registry.get(CommandId(row.id)).is_some() {
+            continue;
+        }
+        // The id is new, so this add cannot fail.
+        let _ = registry.add(Box::new(CatalogCommand { row: *row }));
+    }
+    registry
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_holds_no_duplicate_id() {
+        let mut ids: Vec<&str> = rows().iter().map(|row| row.id).collect();
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), count);
+    }
+
+    #[test]
+    fn every_id_holds_a_colon() {
+        for row in rows() {
+            assert!(row.id.contains(':'), "{} holds no colon", row.id);
+        }
+    }
+
+    #[test]
+    fn the_full_registry_holds_one_command_for_each_row() {
+        let registry = full_registry();
+        assert_eq!(registry.len(), rows().len());
+        assert!(!registry.is_empty());
+    }
+}

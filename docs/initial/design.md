@@ -316,14 +316,16 @@ rules = [
 "r"      = "tab:rename"
 "x"      = "tab:swap"
 
-[preview]
-"J" = "preview:scroll-down"         # later release (R-24)
 ```
 
 The keymap is a table of sections. A section is one focus context. A chord
 string parses into a `Sequence`. The loader expands `<leader>` before the
 parse, so the trie holds a plain chord (R-76, D-23).
-The loader rejects a duplicate chord inside one section (R-47).
+The loader rejects a duplicate chord inside one section (R-47). A value holds a
+command id and an optional argument after one space, for example
+`"1" = "tab:select 1"`, so the loader reads the id for the registry check and
+the trie binding. A preview scroll row arrives with R-24, so the shipped file
+names no preview command.
 
 ### 3.7 Support types
 

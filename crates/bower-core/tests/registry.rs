@@ -1,0 +1,84 @@
+// The registry test reads the design table, so the test needs the file
+// system. The ban covers the crate source, not this test (design section 2).
+#![allow(clippy::disallowed_methods)]
+
+use std::path::PathBuf;
+
+use bower_core::catalog::{full_registry, rows};
+use bower_core::{Command, commands};
+
+/// The text of the design file.
+fn design() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/initial/design.md");
+    std::fs::read_to_string(&path).expect("the design file")
+}
+
+/// The ids of the table in design section 9.1, in table order.
+///
+/// The filter on `| \`` skips the header row and the separator row.
+fn table_ids() -> Vec<String> {
+    let text = design();
+    let mut inside = false;
+    let mut ids = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("### 9.1") {
+            inside = true;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        if line.starts_with('#') {
+            break;
+        }
+        if !line.starts_with("| `") {
+            continue;
+        }
+        let cell = line
+            .split('|')
+            .nth(1)
+            .expect("the table row holds a first cell");
+        ids.push(cell.trim().trim_matches('`').to_string());
+    }
+    ids
+}
+
+/// The real commands of `commands.rs`.
+fn real_commands() -> Vec<Box<dyn Command>> {
+    let mut commands = commands::preview_commands();
+    commands.extend(commands::task_commands());
+    commands.extend(commands::file_commands());
+    commands.extend(commands::tab_commands());
+    commands.extend(commands::sidebar_commands());
+    commands
+}
+
+#[test]
+fn the_registry_holds_one_command_for_each_row() {
+    let registry = full_registry();
+    let mut expected: Vec<&str> = rows().iter().map(|row| row.id).collect();
+    expected.sort_unstable();
+    assert_eq!(registry.ids(), expected);
+}
+
+#[test]
+fn the_rows_match_the_design_table() {
+    let mut table = table_ids();
+    assert!(!table.is_empty(), "the test reads no table row");
+    table.sort();
+    let mut listed: Vec<String> = rows().iter().map(|row| row.id.to_string()).collect();
+    listed.sort();
+    assert_eq!(table, listed);
+}
+
+#[test]
+fn a_real_command_answers_the_chords_of_its_row() {
+    for command in real_commands() {
+        let id = command.id().as_str();
+        let row = rows()
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap_or_else(|| panic!("the table holds no row for {id}"));
+        assert_eq!(row.chords, command.default_keys(), "{id}");
+    }
+}

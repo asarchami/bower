@@ -15,6 +15,7 @@ pub mod state;
 pub mod tabs;
 pub mod task;
 
+pub use catalog::{CommandRow, full_registry, rows};
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
 pub use command::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 pub use commands::{
@@ -25,6 +26,7 @@ pub use commands::{
 };
 pub use focus::FocusId;
 pub use history::DirHistory;
+pub use keymap::{Bindings, KeymapError, Section, build as build_keymap};
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
 pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
 pub use registry::Registry;

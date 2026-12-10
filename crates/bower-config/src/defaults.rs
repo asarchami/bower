@@ -84,8 +84,6 @@ pub const KEYMAP_TEXT: &str = r##"# ~/.config/bower/keymap.toml  (R-50)
 "r"      = "tab:rename"
 "x"      = "tab:swap"
 
-[preview]
-"J" = "preview:scroll-down"         # later release (R-24)
 "##;
 
 pub const THEME_TEXT: &str = r##"# ~/.config/bower/theme.toml
