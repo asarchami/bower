@@ -10,6 +10,7 @@ pub mod defaults;
 pub mod error;
 pub mod favorites;
 pub mod keymap;
+pub mod keymap_edit;
 pub mod reload;
 pub mod theme;
 
@@ -17,6 +18,7 @@ pub use config::{Config, ConfirmDelete, LineMode, SearchEngine, SortName};
 pub use error::ConfigError;
 pub use favorites::{FavoriteRow, add_row, move_row, read_rows, remove_row, rename_row};
 pub use keymap::Keymap;
+pub use keymap_edit::{BindingRow, read_bindings, write_bindings};
 pub use theme::Theme;
 
 use std::path::Path;
