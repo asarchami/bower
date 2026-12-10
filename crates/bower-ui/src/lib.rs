@@ -7,5 +7,6 @@ pub mod input;
 pub mod pane;
 pub mod preview;
 pub mod shell;
+pub mod sidebar;
 pub mod tabbar;
 pub mod tasks;

@@ -1,0 +1,236 @@
+//! The sidebar view: the place rows, the focus mark, and the drop target
+//! (R-8, R-61, R-64, design sections 7 and 17).
+//!
+//! The view reads one `SidebarState`. A click names the place of a row, and a
+//! drop on a row builds a copy or a move target (D-18).
+
+use bower_config::Theme;
+use bower_core::{PlaceKind, SidebarState};
+use bower_shared::{IconId, Location, Scheme};
+
+use crate::colour::hex;
+// An explicit list, because the prelude glob also brings gpui's `test` name.
+use crate::gpui_prelude::{
+    Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
+};
+
+/// One drawn row of the sidebar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SidebarRow {
+    pub index: usize,
+    pub name: String,
+    pub icon: IconId,
+    pub favorite: bool,
+    pub at: Location,
+}
+
+/// The place that takes the entries of one drop (R-61, D-18).
+///
+/// A plain drop copies, and a `Shift` drop moves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropTarget {
+    pub at: Location,
+    pub copy: bool,
+}
+
+/// The sidebar view of the window.
+pub struct SidebarView {
+    pub state: SidebarState,
+    pub focused: bool,
+    pub highlight: Option<usize>,
+    pub theme: Theme,
+}
+
+impl SidebarView {
+    pub fn new(state: SidebarState, focused: bool, theme: Theme) -> Self {
+        Self {
+            state,
+            focused,
+            highlight: None,
+            theme,
+        }
+    }
+
+    /// One row for each place, in draw order (design section 7).
+    pub fn rows(&self) -> Vec<SidebarRow> {
+        self.state
+            .places
+            .iter()
+            .enumerate()
+            .map(|(index, place)| SidebarRow {
+                index,
+                name: place.name.clone(),
+                icon: place.icon.clone(),
+                favorite: place.kind == PlaceKind::Favorite,
+                at: place.at.clone(),
+            })
+            .collect()
+    }
+
+    /// The place of the row at `index`, for a click on it (R-8).
+    ///
+    /// A missing index gives `None`.
+    pub fn click(&self, index: usize) -> Option<Location> {
+        self.state.places.get(index).map(|place| place.at.clone())
+    }
+
+    /// Mark the row under the pointer during a drag (R-64).
+    pub fn drag_over(&mut self, index: usize) {
+        self.highlight = Some(index);
+    }
+
+    /// Drop the mark when the pointer leaves the rows (R-65).
+    pub fn drag_leave(&mut self) {
+        self.highlight = None;
+    }
+
+    /// The target of a drop on the row at `index` (R-61, R-64).
+    ///
+    /// A row that does not hold a directory of this backend gives `None`.
+    /// A plain drop copies, and a `Shift` drop moves (D-18).
+    pub fn drop_on(&self, index: usize, shift: bool) -> Option<DropTarget> {
+        let place = self.state.places.get(index)?;
+        if place.at.scheme != Scheme::Local {
+            return None;
+        }
+        Some(DropTarget {
+            at: place.at.clone(),
+            copy: !shift,
+        })
+    }
+
+    fn colour(&self, group: &str, name: &str, fallback: &str) -> Rgba {
+        let value = self.theme.color(group, name).unwrap_or(fallback);
+        hex(value)
+    }
+
+    /// The column of rows.
+    ///
+    /// The row at the cursor reads `row/cursor_bg` when the sidebar holds the
+    /// focus. The row under a drag reads `row/marked_bg` (R-64).
+    pub fn element(&self) -> Div {
+        let text_colour = self.colour("row", "name", "#e6e6e6");
+        let cursor_colour = self.colour("row", "cursor_bg", "#c8a15a");
+        let mark_colour = self.colour("row", "marked_bg", "#7a5c1e");
+        let mut column = div().flex().flex_col().gap(px(2.0)).px(px(8.0)).py(px(6.0));
+        for row in self.rows() {
+            let mut line = div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .text_size(px(12.0))
+                .text_color(text_colour)
+                .child(row.icon.to_string())
+                .child(row.name);
+            if self.focused && row.index == self.state.cursor {
+                line = line.bg(cursor_colour);
+            }
+            if self.highlight == Some(row.index) {
+                line = line.bg(mark_colour);
+            }
+            column = column.child(line);
+        }
+        column
+    }
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bower_core::Place;
+
+    use super::*;
+
+    fn place(name: &str, icon: &str, path: &str, kind: PlaceKind) -> Place {
+        Place {
+            name: name.to_string(),
+            icon: IconId::new(icon),
+            at: Location::new_local(path),
+            kind,
+        }
+    }
+
+    fn state() -> SidebarState {
+        SidebarState {
+            places: vec![
+                place("Home", "home", "/home/ada", PlaceKind::Fixed),
+                place("Work", "dir", "/home/ada/work", PlaceKind::Favorite),
+                place("Notes", "dir", "/home/ada/notes", PlaceKind::Favorite),
+            ],
+            cursor: 0,
+            collapsed: false,
+        }
+    }
+
+    fn view() -> SidebarView {
+        SidebarView::new(state(), true, Theme::default())
+    }
+
+    #[test]
+    fn three_places_give_three_rows_with_a_name_an_icon_and_a_favorite_flag() {
+        let rows = view().rows();
+        assert_eq!(rows.len(), 3);
+        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["Home", "Work", "Notes"]);
+        assert_eq!(rows[0].icon, IconId::new("home"));
+        assert_eq!(rows[2].icon, IconId::new("dir"));
+        assert!(!rows[0].favorite);
+        assert!(rows[1].favorite);
+        assert_eq!(rows[2].index, 2);
+        assert_eq!(rows[2].at, Location::new_local("/home/ada/notes"));
+    }
+
+    #[test]
+    fn a_click_gives_the_location_of_the_row_and_a_missing_index_gives_none() {
+        let view = view();
+        assert_eq!(view.click(1), Some(Location::new_local("/home/ada/work")));
+        assert_eq!(view.click(9), None);
+    }
+
+    #[test]
+    fn a_drag_over_a_row_sets_the_highlight_and_a_leave_clears_it() {
+        let mut view = view();
+        assert_eq!(view.highlight, None);
+        view.drag_over(2);
+        assert_eq!(view.highlight, Some(2));
+        view.drag_leave();
+        assert_eq!(view.highlight, None);
+    }
+
+    #[test]
+    fn a_plain_drop_copies_and_a_shift_drop_moves() {
+        let view = view();
+        let copy = view.drop_on(0, false).expect("the first row takes a drop");
+        assert_eq!(copy.at, Location::new_local("/home/ada"));
+        assert!(copy.copy);
+        let moved = view.drop_on(0, true).expect("the first row takes a drop");
+        assert!(!moved.copy);
+        assert_eq!(view.drop_on(9, false), None);
+    }
+
+    #[test]
+    fn a_place_outside_the_local_backend_refuses_a_drop() {
+        let mut state = state();
+        state.places[0].at = Location::from_parts(
+            Scheme::Ssh {
+                alias: "host".to_string(),
+            },
+            "/home/ada".into(),
+        );
+        let view = SidebarView::new(state, true, Theme::default());
+        assert_eq!(view.drop_on(0, false), None);
+    }
+
+    #[test]
+    fn a_focused_view_and_an_unfocused_view_hold_the_same_rows() {
+        let focused = view();
+        let unfocused = SidebarView::new(state(), false, Theme::default());
+        assert_eq!(focused.rows(), unfocused.rows());
+        assert_eq!(focused.state.cursor, unfocused.state.cursor);
+    }
+}
