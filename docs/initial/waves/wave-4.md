@@ -2,7 +2,7 @@
 
 The plan, the stream, the task list, and the confirm. Edges: W2, W3.
 
-- [ ] W4-T1 Add the plan builder and the conflict policy: `Replace`, `KeepBoth`, `Skip`, `Ask each` (design 21, DR-9) | test: each policy produces the expected `PlanItem` list | commit: `feat(fs): add the plan builder`
+- [x] W4-T1 Add the plan builder and the conflict policy: `Replace`, `KeepBoth`, `Skip`, `Ask each` (design 21, DR-9) | test: each policy produces the expected `PlanItem` list | commit: `feat(core): add the plan builder`
 - [ ] W4-T2 Add the chunked copy and move stream with a 1 MiB chunk and a cancel check (R-31, design 4) | test: a 5 MiB copy reports `Progress` and a cancel stops inside one chunk | commit: `feat(fs): add the chunked transfer`
 - [ ] W4-T3 Add the `trash` call and the `remove` fallback (D-6, design 3.2) | test: a `tempfile` entry reaches the trash and a backend without trash falls back | commit: `feat(fs): add the trash call`
 - [ ] W4-T4 Add `TaskEngine::submit`, `cancel`, and `snapshot` on the io pool (design 3.5, R-30) | test: two plans run at once and one cancel leaves the other running | commit: `feat(core): add the task engine`

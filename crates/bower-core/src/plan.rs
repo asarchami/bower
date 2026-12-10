@@ -1,0 +1,267 @@
+//! The plan builder and the conflict policy (design section 21, DR-9).
+//!
+//! A request becomes a `Plan`. The task engine runs the plan (design section
+//! 3.5). This module reads the backend through the `Storage` seam and holds no
+//! file system call of its own.
+
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+use bower_fs::Storage;
+use bower_shared::{Location, Result};
+
+/// The operation of one plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanKind {
+    Copy,
+    Move,
+    Trash,
+    Delete,
+    Extract,
+    Compress,
+}
+
+/// The answer to a conflict (R-27, DR-9).
+///
+/// The caller asks once for the whole plan. `Ask` marks the item and the
+/// caller builds the plan again with one answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictPolicy {
+    Ask,
+    Replace,
+    KeepBoth,
+    Skip,
+}
+
+/// One step of a plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanItem {
+    pub from: Location,
+    pub to: Location,
+    pub policy: ConflictPolicy,
+}
+
+/// One operation over a list of items (design section 3.5).
+///
+/// `total_bytes` stays `None` here. The task engine fills it from its stat
+/// walk (W4-T4).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub kind: PlanKind,
+    pub items: Vec<PlanItem>,
+    pub total_bytes: Option<u64>,
+}
+
+impl Plan {
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+/// One request for a plan.
+pub struct PlanRequest<'a> {
+    pub kind: PlanKind,
+    pub sources: Vec<Location>,
+    pub target: Location,
+    pub policy: ConflictPolicy,
+    pub storage: &'a dyn Storage,
+}
+
+/// A free name beside the taken name.
+///
+/// `notes.txt` gives `notes (1).txt`, then `notes (2).txt`. A name without a
+/// dot, or with a dot at the first character, gives `notes (1)` or
+/// `.bashrc (1)`.
+pub fn keep_both_name(name: &OsStr, taken: &dyn Fn(&OsStr) -> bool) -> OsString {
+    let path = Path::new(name);
+    let stem = match path.file_stem() {
+        Some(stem) => stem,
+        None => name,
+    };
+    let suffix = path.extension().map(|extension| {
+        let mut suffix = OsString::from(".");
+        suffix.push(extension);
+        suffix
+    });
+    let mut number = 1u64;
+    loop {
+        let mut candidate = OsString::from(stem);
+        candidate.push(format!(" ({number})"));
+        if let Some(suffix) = &suffix {
+            candidate.push(suffix);
+        }
+        if !taken(&candidate) {
+            return candidate;
+        }
+        number += 1;
+    }
+}
+
+/// Build the plan for one request (design section 21).
+///
+/// A source without a file name drops from the plan. A conflict reads the
+/// request policy. `KeepBoth` takes the first free name from
+/// `keep_both_name`.
+pub fn build_plan(req: &PlanRequest) -> Result<Plan> {
+    let mut items = Vec::new();
+    for from in &req.sources {
+        let name = match from.file_name() {
+            Some(name) => name,
+            None => continue,
+        };
+        let candidate = req.target.join(name);
+        if req.storage.stat(&candidate).is_err() {
+            items.push(PlanItem {
+                from: from.clone(),
+                to: candidate,
+                policy: ConflictPolicy::Replace,
+            });
+            continue;
+        }
+        match req.policy {
+            ConflictPolicy::Skip => {}
+            ConflictPolicy::Replace => items.push(PlanItem {
+                from: from.clone(),
+                to: candidate,
+                policy: ConflictPolicy::Replace,
+            }),
+            ConflictPolicy::KeepBoth => {
+                let target = &req.target;
+                let storage = req.storage;
+                let taken = |name: &OsStr| storage.stat(&target.join(name)).is_ok();
+                items.push(PlanItem {
+                    from: from.clone(),
+                    to: req.target.join(keep_both_name(name, &taken)),
+                    policy: ConflictPolicy::Replace,
+                });
+            }
+            ConflictPolicy::Ask => items.push(PlanItem {
+                from: from.clone(),
+                to: candidate,
+                policy: ConflictPolicy::Ask,
+            }),
+        }
+    }
+    Ok(Plan {
+        kind: req.kind,
+        items,
+        total_bytes: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use bower_fs::Local;
+
+    use super::*;
+
+    /// A target directory that holds `a.txt` and a source directory that holds
+    /// `a.txt` and `b.txt`.
+    fn fixture() -> (tempfile::TempDir, tempfile::TempDir, Local) {
+        let target = tempfile::tempdir().expect("target directory");
+        let sources = tempfile::tempdir().expect("source directory");
+        let storage = Local::new();
+        for name in ["a.txt", "b.txt"] {
+            let at = Location::new_local(sources.path().join(name));
+            storage.write(&at, b"source").expect("write the source");
+        }
+        let at = Location::new_local(target.path().join("a.txt"));
+        storage.write(&at, b"target").expect("write the target");
+        (target, sources, storage)
+    }
+
+    fn request<'a>(
+        storage: &'a Local,
+        policy: ConflictPolicy,
+        target: &tempfile::TempDir,
+        sources: &tempfile::TempDir,
+    ) -> PlanRequest<'a> {
+        PlanRequest {
+            kind: PlanKind::Copy,
+            sources: vec![
+                Location::new_local(sources.path().join("a.txt")),
+                Location::new_local(sources.path().join("b.txt")),
+            ],
+            target: Location::new_local(target.path()),
+            policy,
+            storage,
+        }
+    }
+
+    fn name_at(item: &PlanItem) -> Option<&OsStr> {
+        item.to.path.file_name()
+    }
+
+    #[test]
+    fn replace_policy_keeps_the_target_name() {
+        let (target, sources, storage) = fixture();
+        let req = request(&storage, ConflictPolicy::Replace, &target, &sources);
+        let plan = build_plan(&req).expect("build the plan");
+        assert_eq!(plan.kind, PlanKind::Copy);
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan.items[0].policy, ConflictPolicy::Replace);
+        assert_eq!(name_at(&plan.items[0]), Some(OsStr::new("a.txt")));
+        assert_eq!(name_at(&plan.items[1]), Some(OsStr::new("b.txt")));
+        assert_eq!(plan.total_bytes, None);
+    }
+
+    #[test]
+    fn skip_policy_drops_the_conflict() {
+        let (target, sources, storage) = fixture();
+        let req = request(&storage, ConflictPolicy::Skip, &target, &sources);
+        let plan = build_plan(&req).expect("build the plan");
+        assert_eq!(plan.len(), 1);
+        assert_eq!(name_at(&plan.items[0]), Some(OsStr::new("b.txt")));
+    }
+
+    #[test]
+    fn keep_both_policy_takes_a_free_name() {
+        let (target, sources, storage) = fixture();
+        let req = request(&storage, ConflictPolicy::KeepBoth, &target, &sources);
+        let plan = build_plan(&req).expect("build the plan");
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan.items[0].policy, ConflictPolicy::Replace);
+        assert_eq!(name_at(&plan.items[0]), Some(OsStr::new("a (1).txt")));
+        assert_eq!(name_at(&plan.items[1]), Some(OsStr::new("b.txt")));
+    }
+
+    #[test]
+    fn ask_policy_marks_the_conflict_for_the_caller() {
+        let (target, sources, storage) = fixture();
+        let req = request(&storage, ConflictPolicy::Ask, &target, &sources);
+        let plan = build_plan(&req).expect("build the plan");
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan.items[0].policy, ConflictPolicy::Ask);
+        assert_eq!(
+            plan.items[0].to,
+            Location::new_local(target.path().join("a.txt"))
+        );
+        assert_eq!(plan.items[1].policy, ConflictPolicy::Replace);
+    }
+
+    #[test]
+    fn keep_both_name_adds_a_number_before_the_suffix() {
+        let free = |_: &OsStr| false;
+        assert_eq!(
+            keep_both_name(OsStr::new("notes.txt"), &free),
+            OsString::from("notes (1).txt")
+        );
+        assert_eq!(
+            keep_both_name(OsStr::new("notes"), &free),
+            OsString::from("notes (1)")
+        );
+        assert_eq!(
+            keep_both_name(OsStr::new(".bashrc"), &free),
+            OsString::from(".bashrc (1)")
+        );
+        let taken = |name: &OsStr| name == OsStr::new("notes (1).txt");
+        assert_eq!(
+            keep_both_name(OsStr::new("notes.txt"), &taken),
+            OsString::from("notes (2).txt")
+        );
+    }
+}

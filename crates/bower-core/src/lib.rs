@@ -6,6 +6,7 @@ pub mod commands;
 pub mod focus;
 pub mod history;
 pub mod layout;
+pub mod plan;
 pub mod registry;
 pub mod state;
 
@@ -15,5 +16,6 @@ pub use commands::{TogglePreview, preview_commands};
 pub use focus::FocusId;
 pub use history::DirHistory;
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
+pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
 pub use registry::Registry;
 pub use state::{AppState, MarkSet, Place, PlaceKind, PreviewState, SidebarState};

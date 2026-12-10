@@ -826,6 +826,7 @@ dependencies = [
  "bower-fs",
  "bower-preview",
  "bower-shared",
+ "tempfile",
 ]
 
 [[package]]

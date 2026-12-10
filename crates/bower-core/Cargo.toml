@@ -10,3 +10,6 @@ authors.workspace = true
 bower-fs.workspace = true
 bower-preview.workspace = true
 bower-shared.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
