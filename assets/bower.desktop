@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Bower
+Comment=Collect your files
+Exec=bower %U
+Icon=bower
+Terminal=false
+Categories=System;FileManager;
+MimeType=inode/directory;
+StartupNotify=true
+Keywords=files;file manager;
