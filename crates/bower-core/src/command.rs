@@ -4,6 +4,7 @@ use std::sync::Arc;
 use bower_fs::Storage;
 
 use crate::state::AppState;
+use crate::task::TaskEngine;
 use crate::{FocusId, Sequence};
 
 /// The stable name of one command (design section 9.1, D-29).
@@ -93,11 +94,12 @@ impl fmt::Display for Outcome {
 
 /// The handles that a command reads.
 ///
-/// The `tasks` and `notify` fields join in W4-T4 and W9-T4. The three fields
-/// below are frozen in W1 (tasks.md section 5).
+/// The `notify` field joins in W9-T4. W1 fixes the other fields (tasks.md
+/// section 5).
 pub struct CmdCtx<'a> {
     pub state: &'a mut AppState,
     pub storage: &'a Arc<dyn Storage>,
+    pub tasks: &'a TaskEngine,
     pub target: FocusId,
 }
 

@@ -160,6 +160,7 @@ pub struct AppState {
     pub sidebar: SidebarState,
     pub preview: PreviewState,
     pub tasks_open: bool,
+    pub task_cursor: usize,
 }
 
 impl AppState {
@@ -177,6 +178,11 @@ impl AppState {
 
     pub fn active_tab(&self) -> Option<&Tab> {
         self.tabs.get(self.active)
+    }
+
+    /// Keep the task cursor inside a list of `len` tasks.
+    pub fn clamp_task_cursor(&mut self, len: usize) {
+        self.task_cursor = self.task_cursor.min(len.saturating_sub(1));
     }
 
     pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
@@ -398,5 +404,16 @@ mod tests {
         assert!(!preview.restore());
         assert!(!preview.collapsed);
         assert_eq!(preview.width, 0.31);
+    }
+
+    #[test]
+    fn the_task_cursor_clamps_to_the_list_length() {
+        let mut state = AppState::default();
+        assert_eq!(state.task_cursor, 0);
+        state.task_cursor = 4;
+        state.clamp_task_cursor(3);
+        assert_eq!(state.task_cursor, 2);
+        state.clamp_task_cursor(0);
+        assert_eq!(state.task_cursor, 0);
     }
 }
