@@ -4,7 +4,9 @@ use std::ops::Range;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::sync::Arc;
 
-use bower_shared::{BowerError, Entry, ErrorKind, Kind, Listing, Location, Perms, Result, Scheme};
+use bower_shared::{
+    BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, Perms, Result, Scheme,
+};
 
 use crate::storage::{BoxReader, Mount, Progress, Storage, WatchSink, WatcherHandle};
 
@@ -136,19 +138,7 @@ impl Storage for Local {
     fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
         let mut source = fs::File::open(&from.path).map_err(|error| fail(from, error))?;
         let mut target = fs::File::create(&to.path).map_err(|error| fail(to, error))?;
-        let mut chunk = vec![0u8; 1024 * 1024];
-        let mut done = 0u64;
-        loop {
-            let read = source.read(&mut chunk).map_err(|error| fail(from, error))?;
-            if read == 0 {
-                break;
-            }
-            std::io::Write::write_all(&mut target, &chunk[..read])
-                .map_err(|error| fail(to, error))?;
-            done += read as u64;
-            watch.send(crate::storage::ProgressMsg::Bytes(done));
-        }
-        watch.send(crate::storage::ProgressMsg::Done);
+        crate::copy_stream::copy_chunked(&mut source, &mut target, &CancelToken::new(), &watch)?;
         Ok(())
     }
 

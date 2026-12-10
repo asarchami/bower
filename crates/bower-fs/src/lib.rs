@@ -5,12 +5,14 @@
 
 #![allow(clippy::disallowed_methods)]
 
+pub mod copy_stream;
 pub mod filter;
 pub mod local;
 pub mod sort;
 pub mod storage;
 pub mod walk;
 
+pub use copy_stream::{CHUNK, copy_chunked, move_chunked};
 pub use filter::Glob;
 pub use local::Local;
 pub use sort::{SortKey, sort_entries};
