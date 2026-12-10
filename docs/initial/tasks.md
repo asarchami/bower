@@ -23,7 +23,7 @@ task. Read no other doc first.
 | --- | --- |
 | Waves | 9 |
 | Tasks | 63 |
-| Done | 45 |
+| Done | 46 |
 | Next | W7-T3 |
 
 ## 3. Wave index
@@ -34,7 +34,7 @@ task. Read no other doc first.
 - [x] W4 7/7 tasks — file operations and tasks [wave-4.md](waves/wave-4.md)
 - [x] W5 7/7 tasks — sidebar, tabs, session [wave-5.md](waves/wave-5.md)
 - [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
-- [ ] W7 4/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
+- [ ] W7 5/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [ ] W8 0/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
 - [ ] W9 0/7 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 

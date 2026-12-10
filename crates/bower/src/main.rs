@@ -5,8 +5,13 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::Duration;
 
-use bower::{cli, instance};
+use bower::{cli, file_manager, instance};
+
+/// The time that the app waits for the file manager service (R-55).
+const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
     let args = match cli::parse(std::env::args_os().skip(1)) {
@@ -46,6 +51,28 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         println!("the socket {name} is not free ({error}), so a second window starts");
+    }
+    // The desktop calls `ShowItems` and `ShowItemProperties` (R-55). The
+    // channel carries each request to the window loop of W9.
+    let (requests, _received) = mpsc::channel();
+    let (report, started) = mpsc::channel();
+    std::thread::spawn(move || match file_manager::serve(requests) {
+        // The parked thread holds the connection open until the exit.
+        Ok(_connection) => {
+            let _ = report.send(Ok(()));
+            loop {
+                std::thread::park();
+            }
+        }
+        Err(error) => {
+            let _ = report.send(Err(error));
+        }
+    });
+    // A failed bus prints one line, and the app keeps running.
+    match started.recv_timeout(SERVICE_START_TIMEOUT) {
+        Ok(Err(error)) => eprintln!("the file manager service is off: {error}"),
+        Ok(Ok(())) => {}
+        Err(error) => eprintln!("the file manager service gives no answer: {error}"),
     }
     println!("bower {}", env!("CARGO_PKG_VERSION"));
     println!("{at}");

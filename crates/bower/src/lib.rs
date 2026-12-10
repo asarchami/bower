@@ -7,5 +7,6 @@
 #![allow(clippy::disallowed_methods)]
 
 pub mod cli;
+pub mod file_manager;
 pub mod instance;
 pub mod session;
