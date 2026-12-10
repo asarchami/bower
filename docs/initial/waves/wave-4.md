@@ -7,5 +7,5 @@ The plan, the stream, the task list, and the confirm. Edges: W2, W3.
 - [x] W4-T3 Add the `trash` call and the `remove` fallback (D-6, design 3.2) | test: a `tempfile` entry reaches the trash and a backend without trash falls back | commit: `feat(fs): add the trash call`
 - [x] W4-T4 Add `TaskEngine::submit`, `cancel`, and `snapshot` on the io pool (design 3.5, R-30) | test: two plans run at once and one cancel leaves the other running | commit: `feat(core): add the task engine`
 - [x] W4-T5 Add the task list panel and the `task:list` and `task:cancel` commands (R-30) | test: the panel shows a byte count and a cancel row | commit: `feat(ui): add the task list panel`
-- [ ] W4-T6 Add the confirm row and the conflict row as palette input rows (R-27, AG-1, R-70) | test: `confirm_delete = "never"` skips the row and `"always"` shows it | commit: `feat(ui): add the confirm and conflict rows`
+- [x] W4-T6 Add the confirm row and the conflict row as palette input rows (R-27, AG-1, R-70) | test: `confirm_delete = "never"` skips the row and `"always"` shows it | commit: `feat(ui): add the confirm and conflict rows`
 - [ ] W4-T7 Wire `file:copy`, `file:move`, `file:trash`, `file:delete`, `paste:copy`, `paste:move` to the plan builder (R-14, R-27) | test: each command builds one plan from the mark set, or from the cursor entry | commit: `feat(core): wire the file commands`

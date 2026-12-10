@@ -23,15 +23,15 @@ task. Read no other doc first.
 | --- | --- |
 | Waves | 9 |
 | Tasks | 63 |
-| Done | 26 |
-| Next | W4-T6 |
+| Done | 27 |
+| Next | W4-T7 |
 
 ## 3. Wave index
 
 - [x] W1 8/8 tasks — foundations [wave-1.md](waves/wave-1.md)
 - [x] W2 8/8 tasks — pane, layout, focus [wave-2.md](waves/wave-2.md)
 - [x] W3 5/5 tasks — preview [wave-3.md](waves/wave-3.md)
-- [ ] W4 5/7 tasks — file operations and tasks [wave-4.md](waves/wave-4.md)
+- [ ] W4 6/7 tasks — file operations and tasks [wave-4.md](waves/wave-4.md)
 - [ ] W5 0/7 tasks — sidebar, tabs, session [wave-5.md](waves/wave-5.md)
 - [ ] W6 0/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [ ] W7 0/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
@@ -142,4 +142,4 @@ Run this list on Hyprland with fractional scaling at 1.5, then at 2.0.
 
 ## 13. Next task
 
-W4-T6: the confirm row and the conflict row.
+W4-T7: wire the file commands.
