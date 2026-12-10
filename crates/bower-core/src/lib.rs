@@ -9,6 +9,7 @@ pub mod layout;
 pub mod plan;
 pub mod registry;
 pub mod state;
+pub mod task;
 
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
 pub use command::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
@@ -19,3 +20,4 @@ pub use layout::{Axis, Crossing, Node, Pane, Tab};
 pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
 pub use registry::Registry;
 pub use state::{AppState, MarkSet, Place, PlaceKind, PreviewState, SidebarState};
+pub use task::{Priority, TaskEngine, TaskId, TaskState, TaskView};
