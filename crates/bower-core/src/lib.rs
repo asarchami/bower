@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod chord;
 pub mod command;
 pub mod commands;
+pub mod drag;
 pub mod focus;
 pub mod history;
 pub mod keymap;
@@ -24,6 +25,7 @@ pub use commands::{
     TabRename, TabSelect, TabSwap, TaskCancel, TaskList, TogglePreview, file_commands,
     preview_commands, sidebar_commands, tab_commands, task_commands,
 };
+pub use drag::{DragAction, DragOrigin, DragSession, DropZone, START_PX, plan_of, zone_for};
 pub use focus::FocusId;
 pub use history::DirHistory;
 pub use keymap::{Bindings, KeymapError, Section, build as build_keymap};
