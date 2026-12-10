@@ -1,0 +1,209 @@
+//! The tab bar: one chip for each tab (R-56, design section 6).
+//!
+//! A chip shows the index, a dot when a task runs in the tab, and the title.
+//! A digit from `1` to `9` selects a tab (R-56).
+
+use bower_config::Theme;
+use bower_core::Tab;
+
+use crate::colour::hex;
+// An explicit list, because the prelude glob also brings gpui's `test` name.
+use crate::gpui_prelude::{
+    Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
+};
+
+/// One drawn chip of the tab bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabChip {
+    pub index: usize,
+    pub title: String,
+    pub active: bool,
+    pub task: bool,
+}
+
+/// The text of one chip: the index, the title, and a dot for a task.
+///
+/// A chip without a title reads as the index alone, for example `"1"`.
+pub fn chip_text(chip: &TabChip) -> String {
+    let mut text = chip.index.to_string();
+    if !chip.title.is_empty() {
+        text.push(' ');
+        text.push_str(&chip.title);
+    }
+    if chip.task {
+        text.push_str(" *");
+    }
+    text
+}
+
+/// One chip for each tab, in tab order.
+///
+/// The index starts at 1. A tab without an entry in `task_tabs` shows no dot.
+pub fn chips(tabs: &[Tab], active: usize, task_tabs: &[bool]) -> Vec<TabChip> {
+    tabs.iter()
+        .enumerate()
+        .map(|(index, tab)| TabChip {
+            index: index + 1,
+            title: tab.title.clone(),
+            active: index == active,
+            task: task_tabs.get(index).copied().unwrap_or(false),
+        })
+        .collect()
+}
+
+/// The tab index of a digit, for `1` to `9` (R-56).
+///
+/// A different character, or an index past the list, gives `None`.
+pub fn selected_by_digit(chip_count: usize, digit: char) -> Option<usize> {
+    let value = digit.to_digit(10)?;
+    if value == 0 {
+        return None;
+    }
+    let index = (value - 1) as usize;
+    if index < chip_count {
+        Some(index)
+    } else {
+        None
+    }
+}
+
+/// The tab bar of the window (R-56).
+pub struct TabBar {
+    pub chips: Vec<TabChip>,
+    pub theme: Theme,
+}
+
+impl TabBar {
+    pub fn new(chips: Vec<TabChip>, theme: Theme) -> Self {
+        Self { chips, theme }
+    }
+
+    fn colour(&self, group: &str, name: &str, fallback: &str) -> Rgba {
+        let value = self.theme.color(group, name).unwrap_or(fallback);
+        hex(value)
+    }
+
+    /// The row of chips.
+    pub fn element(&self) -> Div {
+        let active_colour = self.colour("row", "cursor_bg", "#c8a15a");
+        let idle_colour = self.colour("region", "border", "#8a8a8a");
+        let mut row = div().flex().flex_row().gap(px(4.0)).px(px(8.0)).py(px(4.0));
+        for chip in &self.chips {
+            let mark = if chip.active {
+                active_colour
+            } else {
+                idle_colour
+            };
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .text_size(px(12.0))
+                    .bg(mark)
+                    .child(chip_text(chip)),
+            );
+        }
+        row
+    }
+}
+
+impl Render for TabBar {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bower_core::{AppState, Pane, rename};
+    use bower_shared::{Listing, Location, PaneId, TabId};
+
+    use super::*;
+
+    fn tab(id: u64, path: &str) -> Tab {
+        let pane = Pane::new(PaneId(id), Listing::empty(Location::new_local(path), 0));
+        Tab::new(TabId(id), pane)
+    }
+
+    fn three_tabs() -> Vec<Tab> {
+        vec![tab(1, "/tmp/one"), tab(2, "/tmp/two"), tab(3, "/tmp/three")]
+    }
+
+    #[test]
+    fn three_tabs_give_three_chips_with_an_index_and_a_title() {
+        let chips = chips(&three_tabs(), 1, &[false, true, false]);
+        assert_eq!(chips.len(), 3);
+        let texts: Vec<String> = chips.iter().map(chip_text).collect();
+        assert_eq!(texts, ["1 one", "2 two *", "3 three"]);
+        assert_eq!(chips[0].index, 1);
+        assert_eq!(chips[2].index, 3);
+        assert_eq!(chips[2].title, "three");
+    }
+
+    #[test]
+    fn the_active_chip_follows_the_active_index() {
+        let chips = chips(&three_tabs(), 1, &[false, true, false]);
+        assert!(!chips[0].active);
+        assert!(chips[1].active);
+        assert!(!chips[2].active);
+    }
+
+    #[test]
+    fn only_the_chip_with_a_task_shows_a_dot() {
+        let chips = chips(&three_tabs(), 0, &[false, true, false]);
+        assert!(!chips[0].task);
+        assert!(chips[1].task);
+        assert!(!chips[2].task);
+        assert!(!chip_text(&chips[0]).ends_with('*'));
+    }
+
+    #[test]
+    fn a_missing_task_entry_shows_no_dot() {
+        let chips = chips(&three_tabs(), 0, &[true]);
+        assert!(chips[0].task);
+        assert!(!chips[1].task);
+        assert_eq!(chip_text(&chips[1]), "2 two");
+    }
+
+    #[test]
+    fn a_chip_without_a_title_reads_as_the_index() {
+        let chip = TabChip {
+            index: 1,
+            title: String::new(),
+            active: false,
+            task: false,
+        };
+        assert_eq!(chip_text(&chip), "1");
+    }
+
+    #[test]
+    fn a_digit_selects_a_tab_inside_the_list() {
+        assert_eq!(selected_by_digit(3, '2'), Some(1));
+        assert_eq!(selected_by_digit(3, '1'), Some(0));
+        assert_eq!(selected_by_digit(9, '9'), Some(8));
+    }
+
+    #[test]
+    fn a_digit_outside_the_list_gives_none() {
+        assert_eq!(selected_by_digit(3, '9'), None);
+        assert_eq!(selected_by_digit(0, '1'), None);
+    }
+
+    #[test]
+    fn a_character_that_is_not_a_digit_gives_none() {
+        assert_eq!(selected_by_digit(3, 'x'), None);
+        assert_eq!(selected_by_digit(3, '0'), None);
+    }
+
+    #[test]
+    fn a_rename_changes_the_chip_text() {
+        let mut state = AppState::new(tab(1, "/tmp/work"));
+        let before = chip_text(&chips(&state.tabs, 0, &[])[0]);
+        assert!(rename(&mut state, 0, "Design"));
+        let after = chip_text(&chips(&state.tabs, 0, &[])[0]);
+        assert_eq!(before, "1 work");
+        assert_eq!(after, "1 Design");
+    }
+}
