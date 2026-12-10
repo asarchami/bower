@@ -186,7 +186,7 @@ const ROWS: &[CommandRow] = &[
         "Sort by name",
         Group::View,
         "mgr",
-        &["", "n"],
+        &[", n"],
         "R-32",
     ),
     row(
@@ -194,7 +194,7 @@ const ROWS: &[CommandRow] = &[
         "Sort by size",
         Group::View,
         "mgr",
-        &["", "s"],
+        &[", s"],
         "R-32",
     ),
     row(
@@ -202,7 +202,7 @@ const ROWS: &[CommandRow] = &[
         "Sort by time",
         Group::View,
         "mgr",
-        &["", "m"],
+        &[", m"],
         "R-32",
     ),
     row(
@@ -210,7 +210,7 @@ const ROWS: &[CommandRow] = &[
         "Sort by extension",
         Group::View,
         "mgr",
-        &["", "e"],
+        &[", e"],
         "R-32",
     ),
     row(
@@ -218,7 +218,7 @@ const ROWS: &[CommandRow] = &[
         "Reverse the order",
         Group::View,
         "mgr",
-        &["", "r"],
+        &[", r"],
         "R-32",
     ),
     row("view:filter", "Filter", Group::View, "mgr", &["f"], "R-33"),
@@ -235,7 +235,7 @@ const ROWS: &[CommandRow] = &[
         "Row columns",
         Group::View,
         "mgr",
-        &["", "c"],
+        &[", c"],
         "R-35",
     ),
     row(
