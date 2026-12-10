@@ -12,6 +12,8 @@ pub mod native_drag;
 pub mod palette;
 pub mod pane;
 pub mod preview;
+pub mod rename;
+pub mod search;
 pub mod shell;
 pub mod sidebar;
 pub mod tabbar;
