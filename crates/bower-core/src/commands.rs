@@ -2,8 +2,12 @@
 //!
 //! A command holds no state. It changes the app state through `CmdCtx`.
 
-use crate::task::TaskState;
-use crate::{CmdCtx, Command, CommandId, Group, Outcome, Sequence};
+use bower_shared::Location;
+
+use crate::plan::{ConflictPolicy, PlanKind, PlanRequest, build_plan};
+use crate::state::AppState;
+use crate::task::{Priority, TaskState};
+use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome, Sequence};
 
 /// Collapse or restore the preview panel (R-9).
 ///
@@ -100,6 +104,282 @@ impl Command for TaskCancel {
     }
 }
 
+/// The items that one file command acts on (design section 21).
+///
+/// The mark set wins when it holds an entry. A command without a mark acts on
+/// the entry under the cursor of the focused pane. A focused pane without a
+/// cursor entry gives an empty list.
+fn item_sources(state: &AppState) -> Vec<Location> {
+    if !state.marks.is_empty() {
+        return state.marks.sorted();
+    }
+    let Some(id) = state.focused_pane() else {
+        return Vec::new();
+    };
+    let Some(pane) = state.active_tab().and_then(|tab| tab.panes.get(&id)) else {
+        return Vec::new();
+    };
+    match pane.current() {
+        Some(entry) => vec![pane.at.join(&entry.name)],
+        None => Vec::new(),
+    }
+}
+
+/// The directory that receives the plan items.
+///
+/// The call gives the directory of the focused pane. When `other` is true, it
+/// gives the directory of the pane beside the focused pane, and the tab must
+/// hold two panes (R-14).
+fn target_dir(state: &AppState, other: bool) -> Option<Location> {
+    let tab = state.active_tab()?;
+    let focused = state.focused_pane()?;
+    if !other {
+        return tab.panes.get(&focused).map(|pane| pane.at.clone());
+    }
+    if tab.panes.len() != 2 {
+        return None;
+    }
+    tab.panes
+        .keys()
+        .find(|id| **id != focused)
+        .and_then(|id| tab.panes.get(id))
+        .map(|pane| pane.at.clone())
+}
+
+/// Build one plan from the item list and the target directory.
+///
+/// The call asks once for the whole plan when the target holds a name (R-27,
+/// DR-9). The `confirm` flag adds the delete prompt, because the view holds
+/// the `confirm_delete` rule from `config.toml` (W6).
+fn submit_plan(cx: &mut CmdCtx, kind: PlanKind, other_target: bool, confirm: bool) -> Outcome {
+    let sources = item_sources(cx.state);
+    if sources.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let Some(target) = target_dir(cx.state, other_target) else {
+        return Outcome::rejected("the tab holds no second pane");
+    };
+    let request = PlanRequest {
+        kind,
+        sources,
+        target,
+        policy: ConflictPolicy::Ask,
+        storage: &**cx.storage,
+    };
+    let plan = match build_plan(&request) {
+        Ok(plan) => plan,
+        Err(error) => return Outcome::rejected(error.to_string()),
+    };
+    if plan
+        .items
+        .iter()
+        .any(|item| item.policy == ConflictPolicy::Ask)
+    {
+        return Outcome::NeedsInput(InputSpec::with_initial(
+            "The target holds an entry with this name",
+            "replace",
+        ));
+    }
+    if confirm {
+        return Outcome::NeedsInput(InputSpec::with_initial("Delete these entries?", "yes"));
+    }
+    let dropped = match kind {
+        PlanKind::Trash | PlanKind::Delete => plan
+            .items
+            .iter()
+            .map(|item| item.from.clone())
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    cx.tasks.submit(plan, Priority::User);
+    for from in &dropped {
+        cx.state.marks.remove(from);
+    }
+    Outcome::Handled
+}
+
+/// Copy the item list into the focused pane directory (R-27).
+///
+/// The default chord `y` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileCopy;
+
+impl Command for FileCopy {
+    fn id(&self) -> CommandId {
+        CommandId("file:copy")
+    }
+
+    fn title(&self) -> &'static str {
+        "Copy"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        submit_plan(cx, PlanKind::Copy, false, false)
+    }
+}
+
+/// Move the item list into the focused pane directory (R-27).
+///
+/// The default chord `x` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileMove;
+
+impl Command for FileMove {
+    fn id(&self) -> CommandId {
+        CommandId("file:move")
+    }
+
+    fn title(&self) -> &'static str {
+        "Move"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        submit_plan(cx, PlanKind::Move, false, false)
+    }
+}
+
+/// Send the item list to the trash (R-27).
+///
+/// The default chord `d` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileTrash;
+
+impl Command for FileTrash {
+    fn id(&self) -> CommandId {
+        CommandId("file:trash")
+    }
+
+    fn title(&self) -> &'static str {
+        "Move to trash"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        submit_plan(cx, PlanKind::Trash, false, false)
+    }
+}
+
+/// Delete the item list (R-27).
+///
+/// The default chord `D` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileDelete;
+
+impl Command for FileDelete {
+    fn id(&self) -> CommandId {
+        CommandId("file:delete")
+    }
+
+    fn title(&self) -> &'static str {
+        "Delete"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        submit_plan(cx, PlanKind::Delete, false, true)
+    }
+}
+
+/// Copy the item list into the other pane directory (R-14).
+///
+/// The default chord `yc` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PasteCopy;
+
+impl Command for PasteCopy {
+    fn id(&self) -> CommandId {
+        CommandId("paste:copy")
+    }
+
+    fn title(&self) -> &'static str {
+        "Copy to the other pane"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        submit_plan(cx, PlanKind::Copy, true, false)
+    }
+}
+
+/// Move the item list into the other pane directory (R-14).
+///
+/// The default chord `ym` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PasteMove;
+
+impl Command for PasteMove {
+    fn id(&self) -> CommandId {
+        CommandId("paste:move")
+    }
+
+    fn title(&self) -> &'static str {
+        "Move to the other pane"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [Sequence] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        submit_plan(cx, PlanKind::Move, true, false)
+    }
+}
+
+/// The file commands that wave 4 ships (design section 9.1).
+///
+/// The full registry table of design section 9.1 joins here in W6.
+pub fn file_commands() -> Vec<Box<dyn Command>> {
+    vec![
+        Box::new(FileCopy),
+        Box::new(FileMove),
+        Box::new(FileTrash),
+        Box::new(FileDelete),
+        Box::new(PasteCopy),
+        Box::new(PasteMove),
+    ]
+}
+
 /// The commands that wave 4 ships.
 ///
 /// The full registry table of design section 9.1 joins here in W6.
@@ -126,7 +406,7 @@ mod tests {
 
     use super::*;
     use crate::FocusId;
-    use crate::layout::{Pane, Tab};
+    use crate::layout::{Axis, Pane, Tab};
     use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
     use crate::state::AppState;
     use crate::task::{Priority, TaskEngine};
@@ -406,5 +686,339 @@ mod tests {
         gate.release();
         let view = tasks.wait(id, TIMEOUT).expect("the target task ends");
         assert_eq!(view.state, TaskState::Cancelled);
+    }
+
+    /// One listing of `names` in the directory `at`.
+    fn listing_of(at: &Path, names: &[&str]) -> Listing {
+        Listing {
+            at: Location::new_local(at),
+            entries: Arc::from(
+                names
+                    .iter()
+                    .map(|name| Entry::file(*name))
+                    .collect::<Vec<Entry>>(),
+            ),
+            generation: 1,
+            readable: true,
+            truncated: false,
+        }
+    }
+
+    /// One state with one pane at `at` and one listing of `names`.
+    fn pane_state(at: &Path, names: &[&str]) -> AppState {
+        let pane = Pane::new(PaneId(1), listing_of(at, names));
+        AppState::new(Tab::new(TabId(1), pane))
+    }
+
+    /// Move one pane to `at` and give it an empty listing there.
+    fn place_pane(tab: &mut Tab, id: PaneId, at: &Path) {
+        let pane = tab.panes.get_mut(&id).expect("the tab holds the pane");
+        pane.at = Location::new_local(at);
+        pane.listing = Listing::empty(pane.at.clone(), 1);
+        pane.cursor = 0;
+    }
+
+    /// Write one file of `size` bytes and give its location.
+    fn write_file(storage: &dyn Storage, dir: &Path, name: &str, size: usize) -> Location {
+        let at = Location::new_local(dir.join(name));
+        storage
+            .write(&at, &vec![3u8; size])
+            .expect("write the test file");
+        at
+    }
+
+    /// Run one command over `state` and give the outcome.
+    fn run_command(
+        command: &dyn Command,
+        state: &mut AppState,
+        storage: &Arc<dyn Storage>,
+        tasks: &TaskEngine,
+    ) -> Outcome {
+        let target = state.focus;
+        let mut cx = CmdCtx {
+            state,
+            storage,
+            tasks,
+            target,
+        };
+        command.run(&mut cx)
+    }
+
+    /// Run one command over two marks and give the mark count after the run.
+    fn marks_after_one_run(command: &dyn Command) -> usize {
+        let sources = tempfile::tempdir().expect("the source directory");
+        let target = tempfile::tempdir().expect("the target directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(target.path(), &["a.txt", "b.txt"]);
+        state
+            .marks
+            .insert(write_file(&*storage, sources.path(), "a.txt", 3));
+        state
+            .marks
+            .insert(write_file(&*storage, sources.path(), "b.txt", 5));
+        assert_eq!(
+            run_command(command, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let id = tasks.snapshot()[0].id;
+        tasks.wait(id, TIMEOUT).expect("the task ends");
+        state.marks.len()
+    }
+
+    /// One storage that records each copy pair, then passes the call to
+    /// `Local`.
+    struct RecordStorage {
+        inner: Local,
+        copies: Mutex<Vec<(Location, Location)>>,
+    }
+
+    impl RecordStorage {
+        fn new() -> Self {
+            Self {
+                inner: Local::new(),
+                copies: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// The copy pairs that the storage holds, in call order.
+        fn copies(&self) -> Vec<(Location, Location)> {
+            self.copies.lock().expect("the copies lock").clone()
+        }
+    }
+
+    impl Storage for RecordStorage {
+        fn scheme(&self) -> Scheme {
+            self.inner.scheme()
+        }
+
+        fn read_dir(&self, at: &Location) -> Result<Listing> {
+            self.inner.read_dir(at)
+        }
+
+        fn stat(&self, at: &Location) -> Result<Entry> {
+            self.inner.stat(at)
+        }
+
+        fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
+            self.inner.read_prefix(at, max)
+        }
+
+        fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
+            self.inner.read(at, range)
+        }
+
+        fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
+            self.inner.write(at, data)
+        }
+
+        fn create_dir(&self, at: &Location) -> Result<()> {
+            self.inner.create_dir(at)
+        }
+
+        fn create_file(&self, at: &Location) -> Result<()> {
+            self.inner.create_file(at)
+        }
+
+        fn remove(&self, at: &Location) -> Result<()> {
+            self.inner.remove(at)
+        }
+
+        fn trash(&self, at: &Location) -> Result<()> {
+            self.inner.trash(at)
+        }
+
+        fn rename(&self, from: &Location, to: &Location) -> Result<()> {
+            self.inner.rename(from, to)
+        }
+
+        fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+            self.copies
+                .lock()
+                .expect("the copies lock")
+                .push((from.clone(), to.clone()));
+            self.inner.copy(from, to, watch)
+        }
+
+        fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
+            self.inner.symlink(target, at)
+        }
+
+        fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
+            self.inner.hard_link(from, to)
+        }
+
+        fn free_space(&self, at: &Location) -> Result<Option<u64>> {
+            self.inner.free_space(at)
+        }
+
+        fn mounts(&self) -> Result<Vec<Mount>> {
+            self.inner.mounts()
+        }
+
+        fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
+            self.inner.watch(at, sink)
+        }
+    }
+
+    #[test]
+    fn the_file_commands_hold_their_ids_and_groups() {
+        let commands = file_commands();
+        let rows = [
+            ("file:copy", "Copy"),
+            ("file:move", "Move"),
+            ("file:trash", "Move to trash"),
+            ("file:delete", "Delete"),
+            ("paste:copy", "Copy to the other pane"),
+            ("paste:move", "Move to the other pane"),
+        ];
+        assert_eq!(commands.len(), rows.len());
+        for (command, (id, title)) in commands.iter().zip(rows) {
+            assert_eq!(command.id().as_str(), id);
+            assert_eq!(command.title(), title);
+            assert_eq!(command.group(), Group::File);
+            assert!(command.default_keys().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_copy_on_the_cursor_entry_builds_one_item() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let record = Arc::new(RecordStorage::new());
+        let storage: Arc<dyn Storage> = record.clone();
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(dir.path(), &["a.txt", "b.txt"]);
+        assert_eq!(
+            run_command(&FileCopy, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].kind, PlanKind::Copy);
+        tasks
+            .wait(views[0].id, TIMEOUT)
+            .expect("the copy task ends");
+        let copies = record.copies();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].1, Location::new_local(dir.path().join("a.txt")));
+    }
+
+    #[test]
+    fn a_two_mark_copy_builds_two_items_and_keeps_the_marks() {
+        let sources = tempfile::tempdir().expect("the source directory");
+        let target = tempfile::tempdir().expect("the target directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(target.path(), &["a.txt", "b.txt"]);
+        state
+            .marks
+            .insert(write_file(&*storage, sources.path(), "a.txt", 3));
+        state
+            .marks
+            .insert(write_file(&*storage, sources.path(), "b.txt", 5));
+        assert_eq!(
+            run_command(&FileCopy, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let id = tasks.snapshot()[0].id;
+        let view = tasks.wait(id, TIMEOUT).expect("the copy task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(view.total, Some(8));
+        assert!(
+            storage
+                .stat(&Location::new_local(target.path().join("a.txt")))
+                .is_ok()
+        );
+        assert!(
+            storage
+                .stat(&Location::new_local(target.path().join("b.txt")))
+                .is_ok()
+        );
+        assert_eq!(state.marks.len(), 2);
+    }
+
+    #[test]
+    fn a_two_mark_trash_builds_two_items_and_removes_the_marks() {
+        let sources = tempfile::tempdir().expect("the source directory");
+        let target = tempfile::tempdir().expect("the target directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(target.path(), &["a.txt", "b.txt"]);
+        state
+            .marks
+            .insert(write_file(&*storage, sources.path(), "a.txt", 3));
+        state
+            .marks
+            .insert(write_file(&*storage, sources.path(), "b.txt", 5));
+        assert_eq!(
+            run_command(&FileTrash, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert!(state.marks.is_empty());
+        let id = tasks.snapshot()[0].id;
+        let view = tasks.wait(id, TIMEOUT).expect("the trash task ends");
+        assert_eq!(view.total, Some(8));
+    }
+
+    #[test]
+    fn a_delete_asks_for_a_confirm_and_submits_no_task() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(dir.path(), &["a.txt", "b.txt"]);
+        assert_eq!(
+            run_command(&FileDelete, &mut state, &storage, &tasks),
+            Outcome::NeedsInput(InputSpec::with_initial("Delete these entries?", "yes"))
+        );
+        assert!(tasks.snapshot().is_empty());
+    }
+
+    #[test]
+    fn a_name_that_the_target_holds_asks_for_the_whole_plan() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        write_file(&*storage, dir.path(), "a.txt", 3);
+        let mut state = pane_state(dir.path(), &["a.txt", "b.txt"]);
+        assert_eq!(
+            run_command(&FileCopy, &mut state, &storage, &tasks),
+            Outcome::NeedsInput(InputSpec::with_initial(
+                "The target holds an entry with this name",
+                "replace"
+            ))
+        );
+        assert!(tasks.snapshot().is_empty());
+    }
+
+    #[test]
+    fn a_paste_copy_targets_the_other_pane() {
+        let sources = tempfile::tempdir().expect("the source directory");
+        let target = tempfile::tempdir().expect("the target directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let pane = Pane::new(PaneId(1), listing_of(sources.path(), &["a.txt", "b.txt"]));
+        let mut tab = Tab::new(TabId(1), pane);
+        let other = tab.split(Axis::Horizontal, 0.5).expect("the tab splits");
+        place_pane(&mut tab, other, target.path());
+        let mut state = AppState::new(tab);
+        write_file(&*storage, sources.path(), "a.txt", 3);
+        assert_eq!(
+            run_command(&PasteCopy, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let id = tasks.snapshot()[0].id;
+        let view = tasks.wait(id, TIMEOUT).expect("the copy task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(
+            storage
+                .stat(&Location::new_local(target.path().join("a.txt")))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_copy_and_the_move_keep_the_mark_set() {
+        assert_eq!(marks_after_one_run(&FileCopy), 2);
+        assert_eq!(marks_after_one_run(&FileMove), 2);
     }
 }

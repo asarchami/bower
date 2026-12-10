@@ -13,7 +13,10 @@ pub mod task;
 
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
 pub use command::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
-pub use commands::{TaskCancel, TaskList, TogglePreview, preview_commands, task_commands};
+pub use commands::{
+    FileCopy, FileDelete, FileMove, FileTrash, PasteCopy, PasteMove, TaskCancel, TaskList,
+    TogglePreview, file_commands, preview_commands, task_commands,
+};
 pub use focus::FocusId;
 pub use history::DirHistory;
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
