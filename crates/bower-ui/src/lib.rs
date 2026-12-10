@@ -8,6 +8,7 @@ pub mod hints;
 pub mod input;
 pub mod keymap_editor;
 pub mod menu;
+pub mod native_drag;
 pub mod palette;
 pub mod pane;
 pub mod preview;

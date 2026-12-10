@@ -257,3 +257,49 @@ mod tests {
         assert!(drag.entries.is_empty());
     }
 }
+
+use crate::{CmdCtx, Command, CommandId, Group, Outcome};
+
+/// Cancel one drag before the drop (R-65).
+///
+/// The view calls `NativeDrag::cancel` on the same `Esc` key, because a
+/// command cannot reach the ui session. The command keeps the id in the
+/// registry (D-29).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DragCancel;
+
+impl Command for DragCancel {
+    fn id(&self) -> CommandId {
+        CommandId("drag:cancel")
+    }
+
+    fn title(&self) -> &'static str {
+        "Cancel the drag"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Esc"]
+    }
+
+    fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+        Outcome::Handled
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::{Command, DragCancel, Group};
+
+    #[test]
+    fn the_drag_cancel_command_holds_its_id_group_and_chord() {
+        let command = DragCancel;
+        assert_eq!(command.id().as_str(), "drag:cancel");
+        assert_eq!(command.title(), "Cancel the drag");
+        assert_eq!(command.group(), Group::File);
+        assert_eq!(command.default_keys(), &["Esc"][..]);
+    }
+}

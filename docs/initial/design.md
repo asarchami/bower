@@ -805,9 +805,12 @@ commands with the current chord (R-47).
 
 ## 12. Desktop integration
 
-- `bower.desktop` ships in the repository under `assets/`. An install target
-  copies it to `$XDG_DATA_HOME/applications/`. The file declares
-  `MimeType=inode/directory;` and `Exec=bower %U` (R-51, D-26).
+- `org.bower.Bower.desktop` ships in the repository under `assets/`. An
+  install target copies it to
+  `$XDG_DATA_HOME/applications/org.bower.Bower.desktop`. The file declares
+  `MimeType=inode/directory;`, `Exec=bower %U`, and `DBusActivatable=true`
+  (R-51, D-26, D-39). The file name follows the reverse-DNS rule, because the
+  validator refuses `DBusActivatable` otherwise.
 - `bower <path>` parses one path. With no argument it opens the current
   directory in the first tab (R-77, D-24).
 - A file path resolves to its parent directory. The pane puts the cursor on the
@@ -820,8 +823,11 @@ commands with the current chord (R-47).
   says so.
 - `zbus` registers `org.freedesktop.FileManager1` for `ShowItems` and
   `ShowItemProperties` (R-55 is COULD).
-- The portal `OpenDirectory` and `OpenURI` requests use the `ashpd` crate
-  behind a feature flag. The build enables it on a sandboxed session (R-53).
+- The portal reaches the app through `org.freedesktop.Application`: `Open`
+  takes the `%U` URIs and `Activate` takes no path (D-39). `bower.desktop` sets
+  `DBusActivatable=true` with the id `org.bower.Bower`. The `portal` feature
+  gates the module, and it is on by default. The `ashpd` crate stays out of
+  the tree, because it is a portal client and not a service (R-53).
 - Platform features: `gpui-kit` default features pull `x11`. The Linux build
   enables the `wayland` feature of `gpui_platform` and drops `x11` on a
   Wayland-only build. A startup check reports the backend in `--version`
