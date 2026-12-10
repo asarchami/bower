@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-use bower::cli;
+use bower::{cli, instance};
 
 fn main() -> ExitCode {
     let args = match cli::parse(std::env::args_os().skip(1)) {
@@ -32,6 +32,21 @@ fn main() -> ExitCode {
     let (at, _cursor) = cli::first_tab(args.path.as_deref(), &cwd, |path| {
         std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
     });
+    // The bound socket stays in scope until the exit, because the drop closes
+    // it. The window loop calls `instance.accept_one()` in W9 and adds one tab
+    // for every path that arrives.
+    let bound = instance::Instance::bind();
+    if let Err(error) = &bound {
+        let target = args
+            .path
+            .clone()
+            .map_or_else(|| cwd.clone(), |path| cwd.join(path));
+        let name = instance::socket_name();
+        if instance::Instance::send(&name, &target.to_string_lossy()).is_ok() {
+            return ExitCode::SUCCESS;
+        }
+        println!("the socket {name} is not free ({error}), so a second window starts");
+    }
     println!("bower {}", env!("CARGO_PKG_VERSION"));
     println!("{at}");
     ExitCode::SUCCESS
