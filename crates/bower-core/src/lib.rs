@@ -1,10 +1,12 @@
 //! State and commands. No gpui view code and no `std::fs` (design section 2).
 
+pub mod catalog;
 pub mod chord;
 pub mod command;
 pub mod commands;
 pub mod focus;
 pub mod history;
+pub mod keymap;
 pub mod layout;
 pub mod plan;
 pub mod registry;

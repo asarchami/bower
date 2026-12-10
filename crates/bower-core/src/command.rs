@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use bower_fs::Storage;
 
+use crate::FocusId;
 use crate::state::AppState;
 use crate::task::TaskEngine;
-use crate::{FocusId, Sequence};
 
 /// The stable name of one command (design section 9.1, D-29).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -108,7 +108,10 @@ pub trait Command: Send + Sync {
     fn id(&self) -> CommandId;
     fn title(&self) -> &'static str;
     fn group(&self) -> Group;
-    fn default_keys(&self) -> &'static [Sequence];
+    /// The default chords as text, for example `"Ctrl+w v"`. The keymap
+    /// loader parses them, and `file:keymap-reset-all` writes them into
+    /// `keymap.toml` (D-31, D-38).
+    fn default_keys(&self) -> &'static [&'static str];
     fn run(&self, cx: &mut CmdCtx) -> Outcome;
 }
 

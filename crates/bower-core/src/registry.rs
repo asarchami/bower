@@ -66,7 +66,7 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CmdCtx, InputSpec, Outcome, Sequence};
+    use crate::{CmdCtx, InputSpec, Outcome};
 
     struct Fake {
         id: CommandId,
@@ -86,7 +86,7 @@ mod tests {
             self.group
         }
 
-        fn default_keys(&self) -> &'static [Sequence] {
+        fn default_keys(&self) -> &'static [&'static str] {
             &[]
         }
 

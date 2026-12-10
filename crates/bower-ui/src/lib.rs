@@ -3,7 +3,11 @@
 
 pub mod colour;
 pub mod gpui_prelude;
+pub mod hints;
 pub mod input;
+pub mod keymap_editor;
+pub mod menu;
+pub mod palette;
 pub mod pane;
 pub mod preview;
 pub mod shell;

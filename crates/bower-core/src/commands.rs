@@ -9,7 +9,7 @@ use crate::sidebar;
 use crate::state::{AppState, PlaceKind};
 use crate::tabs;
 use crate::task::{Priority, TaskState};
-use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome, Sequence};
+use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 
 /// Collapse or restore the preview panel (R-9).
 ///
@@ -31,8 +31,8 @@ impl Command for TogglePreview {
         Group::View
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+p"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -60,8 +60,8 @@ impl Command for TaskList {
         Group::App
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["?"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -89,8 +89,8 @@ impl Command for TaskCancel {
         Group::App
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["d"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -219,8 +219,8 @@ impl Command for FileCopy {
         Group::File
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["y"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -247,8 +247,8 @@ impl Command for FileMove {
         Group::File
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["x"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -275,8 +275,8 @@ impl Command for FileTrash {
         Group::File
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["d"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -303,8 +303,8 @@ impl Command for FileDelete {
         Group::File
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["D"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -331,8 +331,8 @@ impl Command for PasteCopy {
         Group::File
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["yc"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -359,8 +359,8 @@ impl Command for PasteMove {
         Group::File
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["ym"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -395,8 +395,8 @@ impl Command for TabNew {
         Group::Tab
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["t"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -425,8 +425,8 @@ impl Command for TabClose {
         Group::Tab
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["q", "Ctrl+w q"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -459,8 +459,8 @@ impl Command for TabRename {
         Group::Tab
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["r", "Ctrl+w r"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -492,8 +492,8 @@ impl Command for TabSwap {
         Group::Tab
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["x", "Ctrl+w x"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -527,8 +527,8 @@ impl Command for TabNext {
         Group::Tab
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["]"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -556,8 +556,8 @@ impl Command for TabPrev {
         Group::Tab
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["["]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -586,8 +586,8 @@ impl Command for TabSelect {
         Group::Tab
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["1", "2", "3", "4", "5", "6", "7", "8", "9"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -656,8 +656,8 @@ impl Command for FavoriteAdd {
         Group::File
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w a"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -687,8 +687,8 @@ impl Command for FavoriteRemove {
         Group::File
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["d"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -722,8 +722,8 @@ impl Command for FavoriteRename {
         Group::File
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["r"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -753,8 +753,8 @@ impl Command for FavoriteMoveUp {
         Group::File
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["K"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -789,8 +789,8 @@ impl Command for FavoriteMoveDown {
         Group::File
     }
 
-    fn default_keys(&self) -> &'static [Sequence] {
-        &[]
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["J"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -1030,7 +1030,7 @@ mod tests {
         assert_eq!(command.id().area(), "preview");
         assert_eq!(command.title(), "Toggle preview");
         assert_eq!(command.group(), Group::View);
-        assert!(command.default_keys().is_empty());
+        assert!(!command.default_keys().is_empty());
     }
 
     #[test]
@@ -1043,7 +1043,7 @@ mod tests {
         assert_eq!(commands[1].id().as_str(), "task:cancel");
         assert_eq!(commands[1].title(), "Cancel a task");
         assert_eq!(commands[1].group(), Group::App);
-        assert!(commands[1].default_keys().is_empty());
+        assert!(!commands[1].default_keys().is_empty());
     }
 
     #[test]
@@ -1346,7 +1346,7 @@ mod tests {
             assert_eq!(command.id().as_str(), id);
             assert_eq!(command.title(), title);
             assert_eq!(command.group(), Group::File);
-            assert!(command.default_keys().is_empty());
+            assert!(!command.default_keys().is_empty());
         }
     }
 
@@ -1502,7 +1502,7 @@ mod tests {
             assert_eq!(command.id().as_str(), id);
             assert_eq!(command.title(), title);
             assert_eq!(command.group(), Group::Tab);
-            assert!(command.default_keys().is_empty());
+            assert!(!command.default_keys().is_empty());
         }
     }
 
@@ -1587,7 +1587,7 @@ mod tests {
             assert_eq!(command.id().as_str(), id);
             assert_eq!(command.title(), title);
             assert_eq!(command.group(), Group::File);
-            assert!(command.default_keys().is_empty());
+            assert!(!command.default_keys().is_empty());
         }
     }
 

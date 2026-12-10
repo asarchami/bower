@@ -139,7 +139,7 @@ pub trait Command: Send + Sync {
     fn id(&self) -> CommandId;
     fn title(&self) -> &'static str;
     fn group(&self) -> Group;                   // Navigate | Select | File | View | App
-    fn default_keys(&self) -> &'static [Sequence];
+    fn default_keys(&self) -> &'static [&'static str];   // "Ctrl+w v", D-38
     fn run(&self, cx: &mut CmdCtx) -> Outcome;
 }
 
@@ -154,6 +154,11 @@ pub struct CmdCtx<'a> {
 
 The `tasks` field joins `CmdCtx` in W4-T4 and the `notify` field in W9-T4.
 The three fields above are frozen in W1 (`tasks.md` section 5).
+
+`default_keys` answers chord text, not a parsed `Sequence`, because a
+`Sequence` holds a `Box<[Chord]>` and no value of that type can be `'static`
+(D-38). The keymap loader parses the text at start, and
+`file:keymap-reset-all` writes it back into `keymap.toml` unchanged (D-31).
 
 `Outcome` is `Handled`, `NeedsInput(InputSpec)`, or `Rejected(reason)`. A
 command never opens a dialog on its own. It returns `NeedsInput`, and the view
