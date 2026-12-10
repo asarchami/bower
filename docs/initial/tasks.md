@@ -23,8 +23,8 @@ task. Read no other doc first.
 | --- | --- |
 | Waves | 9 |
 | Tasks | 63 |
-| Done | 40 |
-| Next | W6-T5 |
+| Done | 41 |
+| Next | W7-T1 |
 
 ## 3. Wave index
 
@@ -33,7 +33,7 @@ task. Read no other doc first.
 - [x] W3 5/5 tasks — preview [wave-3.md](waves/wave-3.md)
 - [x] W4 7/7 tasks — file operations and tasks [wave-4.md](waves/wave-4.md)
 - [x] W5 7/7 tasks — sidebar, tabs, session [wave-5.md](waves/wave-5.md)
-- [ ] W6 5/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
+- [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [ ] W7 0/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [ ] W8 0/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
 - [ ] W9 0/7 tasks — hardening and release [wave-9.md](waves/wave-9.md)
@@ -142,4 +142,4 @@ Run this list on Hyprland with fractional scaling at 1.5, then at 2.0.
 
 ## 13. Next task
 
-W6-T5: the context menu.
+W7-T1: the drag model.
