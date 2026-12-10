@@ -806,6 +806,13 @@ dependencies = [
 [[package]]
 name = "bower"
 version = "0.1.0"
+dependencies = [
+ "bower-core",
+ "bower-shared",
+ "serde",
+ "tempfile",
+ "toml 0.8.23",
+]
 
 [[package]]
 name = "bower-config"

@@ -1,0 +1,430 @@
+//! The session file at `$XDG_STATE_HOME/bower/session.toml` (R-44, D-26,
+//! design section 6).
+//!
+//! The file holds one record per tab. A tab record holds the title, the active
+//! flag, the focused directory, the split, and one record per pane. The loader
+//! falls back to the home directory when a directory no longer exists.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use bower_core::layout::RATIO;
+use bower_core::{AppState, Axis, FocusId, Node, Pane, Tab};
+use bower_shared::{Listing, Location, PaneId, TabId};
+use serde::{Deserialize, Serialize};
+
+/// The direction of a stored split.
+///
+/// `bower-core` holds no serde derive, so the session file names the axis
+/// itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionAxis {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+/// The whole session file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Session {
+    pub tabs: Vec<SessionTab>,
+}
+
+/// One tab record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionTab {
+    pub title: String,
+    /// True for the tab that the window shows.
+    pub active: bool,
+    /// The directory of the focused pane.
+    pub root: String,
+    /// The axis of the split. A tab with one pane keeps the default.
+    pub axis: SessionAxis,
+    /// The share of the first pane. A tab with one pane keeps the default.
+    pub ratio: f32,
+    pub panes: Vec<SessionPane>,
+}
+
+impl Default for SessionTab {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            active: false,
+            root: String::new(),
+            axis: SessionAxis::Horizontal,
+            ratio: 0.5,
+            panes: Vec::new(),
+        }
+    }
+}
+
+/// One pane record: the directory and the cursor.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionPane {
+    pub path: String,
+    pub cursor: usize,
+}
+
+/// The session file path: `<state_home>/bower/session.toml` (D-26).
+///
+/// A `None` value reads `$XDG_STATE_HOME`. A missing value falls back to
+/// `$HOME/.local/state`.
+pub fn session_path(state_home: Option<PathBuf>) -> PathBuf {
+    let home = state_home.unwrap_or_else(state_home_from_env);
+    home.join("bower").join("session.toml")
+}
+
+/// The state directory from the environment (D-26).
+fn state_home_from_env() -> PathBuf {
+    match std::env::var_os("XDG_STATE_HOME") {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => user_home().join(".local").join("state"),
+    }
+}
+
+/// The user home directory from the environment.
+fn user_home() -> PathBuf {
+    match std::env::var_os("HOME") {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => PathBuf::from("/"),
+    }
+}
+
+/// Take the session of the app (R-44).
+pub fn from_state(state: &AppState) -> Session {
+    let tabs = state
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| SessionTab {
+            title: tab.title.clone(),
+            active: index == state.active,
+            root: tab
+                .focused()
+                .map(|pane| pane.at.to_string())
+                .unwrap_or_default(),
+            axis: stored_axis(tab),
+            ratio: stored_ratio(tab),
+            panes: tab
+                .panes
+                .values()
+                .map(|pane| SessionPane {
+                    path: pane.at.to_string(),
+                    cursor: pane.cursor,
+                })
+                .collect(),
+        })
+        .collect();
+    Session { tabs }
+}
+
+/// The axis of the split of one tab. A tab with one pane gives the default.
+fn stored_axis(tab: &Tab) -> SessionAxis {
+    match &tab.root {
+        Node::Split { axis, .. } => match axis {
+            Axis::Horizontal => SessionAxis::Horizontal,
+            Axis::Vertical => SessionAxis::Vertical,
+        },
+        Node::Leaf(_) => SessionAxis::Horizontal,
+    }
+}
+
+/// The ratio of the split of one tab. A tab with one pane gives the default.
+fn stored_ratio(tab: &Tab) -> f32 {
+    match &tab.root {
+        Node::Split { ratio, .. } => *ratio,
+        Node::Leaf(_) => 0.5,
+    }
+}
+
+/// Build the app state of one session (R-44).
+///
+/// A pane whose directory no longer exists falls back to `home` (design
+/// section 6). A session with no tab gives one tab at `home`.
+pub fn to_state(session: &Session, exists: impl Fn(&Path) -> bool, home: &Location) -> AppState {
+    if session.tabs.is_empty() {
+        return AppState::new(one_pane_tab(TabId(1), home.clone(), 0));
+    }
+    let active = session.tabs.iter().position(|tab| tab.active).unwrap_or(0);
+    let mut tabs = Vec::with_capacity(session.tabs.len());
+    let mut next_pane = 1;
+    for (index, stored) in session.tabs.iter().enumerate() {
+        let id = TabId(index as u64 + 1);
+        tabs.push(restore_tab(stored, id, &mut next_pane, &exists, home));
+    }
+    let mut state = AppState::new(tabs.remove(0));
+    state.tabs.extend(tabs);
+    state.active = active.min(state.tabs.len() - 1);
+    if let Some(focus) = state.active_tab().map(|tab| tab.focus) {
+        state.focus = FocusId::Pane(focus);
+    }
+    state
+}
+
+/// Build one tab from one record.
+fn restore_tab(
+    stored: &SessionTab,
+    id: TabId,
+    next_pane: &mut u64,
+    exists: &impl Fn(&Path) -> bool,
+    home: &Location,
+) -> Tab {
+    // `root` names the focused pane, so the pane records hold the same path.
+    // Read `root` only when the tab holds no pane record.
+    let at = match stored.panes.first() {
+        Some(pane) => resolve(Some(pane.path.as_str()), exists, home),
+        None => resolve(Some(stored.root.as_str()), exists, home),
+    };
+    let mut tab = one_pane_tab(id, at, *next_pane);
+    *next_pane += 1;
+    if !stored.title.is_empty() {
+        tab.title = stored.title.clone();
+    }
+    if stored.panes.len() >= 2 {
+        // The first release gives one split room per tab (R-15, D-9).
+        let axis = match stored.axis {
+            SessionAxis::Horizontal => Axis::Horizontal,
+            SessionAxis::Vertical => Axis::Vertical,
+        };
+        let ratio = stored.ratio.clamp(*RATIO.start(), *RATIO.end());
+        if tab.split(axis, ratio).is_ok() {
+            *next_pane += 1;
+        }
+    }
+    for (leaf, record) in tab.root.leaves().iter().zip(stored.panes.iter()) {
+        let Some(pane) = tab.panes.get_mut(leaf) else {
+            continue;
+        };
+        let at = resolve(Some(record.path.as_str()), exists, home);
+        pane.listing = Listing::empty(at.clone(), 0);
+        pane.at = at;
+        pane.cursor = record.cursor;
+    }
+    tab
+}
+
+/// One tab with one empty pane at `at`.
+fn one_pane_tab(id: TabId, at: Location, pane_id: u64) -> Tab {
+    let pane = Pane::new(PaneId(pane_id), Listing::empty(at, 0));
+    Tab::new(id, pane)
+}
+
+/// One directory from a record. A path that does not exist gives `home`.
+fn resolve(path: Option<&str>, exists: &impl Fn(&Path) -> bool, home: &Location) -> Location {
+    match path {
+        Some(path) if !path.is_empty() => {
+            let at = Location::new_local(path);
+            if exists(&at.path) { at } else { home.clone() }
+        }
+        _ => home.clone(),
+    }
+}
+
+/// Write the session of the app (R-44).
+///
+/// The call creates the parent directory first.
+pub fn save(state: &AppState, path: &Path) -> io::Result<()> {
+    let session = from_state(state);
+    let text = toml::to_string(&session)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, text)
+}
+
+/// Read the session file (R-44).
+///
+/// A missing file gives `(None, None)`. A bad file gives `(None, Some(reason))`,
+/// so the caller starts one tab and logs the reason (design section 6).
+pub fn load(path: &Path) -> (Option<Session>, Option<String>) {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return (None, None),
+        Err(error) => {
+            return (
+                None,
+                Some(format!("cannot read {}: {error}", path.display())),
+            );
+        }
+    };
+    match toml::from_str(&text) {
+        Ok(session) => (Some(session), None),
+        Err(error) => (
+            None,
+            Some(format!("cannot read {}: {error}", path.display())),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    use bower_core::Node;
+
+    /// Make one directory for the test.
+    fn make_dir(dir: &Path) -> PathBuf {
+        fs::create_dir_all(dir).expect("the test directory");
+        dir.to_path_buf()
+    }
+
+    /// Two tabs. The first holds a split at 0.6 and two cursors.
+    fn sample_state(root: &Path) -> AppState {
+        let left = make_dir(&root.join("left"));
+        let right = make_dir(&root.join("right"));
+        let other = make_dir(&root.join("other"));
+        let mut first = Tab::new(
+            TabId(1),
+            Pane::new(PaneId(1), Listing::empty(Location::new_local(&left), 0)),
+        );
+        let second = first.split(Axis::Horizontal, 0.6).expect("one split");
+        for (id, at, cursor) in [(PaneId(1), &left, 2), (second, &right, 1)] {
+            let pane = first.panes.get_mut(&id).expect("the pane");
+            pane.at = Location::new_local(at);
+            pane.listing = Listing::empty(pane.at.clone(), 0);
+            pane.cursor = cursor;
+        }
+        let mut state = AppState::new(first);
+        let last = Pane::new(PaneId(3), Listing::empty(Location::new_local(&other), 0));
+        state.tabs.push(Tab::new(TabId(2), last));
+        state.active = 1;
+        state
+    }
+
+    #[test]
+    fn a_save_then_a_load_restores_the_tabs_the_split_and_the_cursors() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let state = sample_state(dir.path());
+        let path = dir.path().join("session.toml");
+        save(&state, &path).expect("the session write");
+        let text = fs::read_to_string(&path).expect("the session text");
+        assert!(text.contains("[[tabs]]"));
+        assert!(text.contains("[[tabs.panes]]"));
+        let (session, reason) = load(&path);
+        assert!(reason.is_none(), "{reason:?}");
+        let session = session.expect("the session file");
+        assert_eq!(session, from_state(&state));
+
+        let home = Location::new_local(dir.path());
+        let restored = to_state(&session, |path| path.is_dir(), &home);
+        assert_eq!(restored.tabs.len(), 2);
+        assert_eq!(restored.active, 1);
+        assert_eq!(restored.tabs[0].title, "left");
+        assert_eq!(restored.tabs[1].title, "other");
+        assert_eq!(restored.tabs[1].len(), 1);
+        assert_eq!(restored.tabs[0].root.leaves().len(), 2);
+        assert!((restored.tabs[0].ratio() - 0.6).abs() < 0.001);
+        let cursors: Vec<usize> = restored.tabs[0]
+            .root
+            .leaves()
+            .iter()
+            .map(|id| restored.tabs[0].panes[id].cursor)
+            .collect();
+        assert_eq!(cursors, vec![2, 1]);
+        assert_eq!(
+            restored.tabs[0].focused().expect("the pane").at,
+            Location::new_local(dir.path().join("left"))
+        );
+        assert_eq!(
+            restored.tabs[1].focused().expect("the pane").at,
+            Location::new_local(dir.path().join("other"))
+        );
+        let active_pane = restored.active_tab().expect("the active tab").focus;
+        assert_eq!(restored.focus, FocusId::Pane(active_pane));
+    }
+
+    #[test]
+    fn a_vertical_split_comes_back_as_vertical() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let at = make_dir(&dir.path().join("only"));
+        let mut tab = Tab::new(
+            TabId(1),
+            Pane::new(PaneId(1), Listing::empty(Location::new_local(&at), 0)),
+        );
+        tab.split(Axis::Vertical, 0.35).expect("one split");
+        let state = AppState::new(tab);
+        let path = dir.path().join("session.toml");
+        save(&state, &path).expect("the session write");
+        let session = load(&path).0.expect("the session file");
+        assert_eq!(session.tabs[0].axis, SessionAxis::Vertical);
+        let home = Location::new_local(dir.path());
+        let restored = to_state(&session, |path| path.is_dir(), &home);
+        match &restored.tabs[0].root {
+            Node::Split { axis, ratio, .. } => {
+                assert_eq!(*axis, Axis::Vertical);
+                assert!((ratio - 0.35).abs() < 0.001);
+            }
+            Node::Leaf(_) => panic!("the split is gone"),
+        }
+    }
+
+    #[test]
+    fn a_dead_path_falls_back_to_the_home_directory() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let session = Session {
+            tabs: vec![SessionTab {
+                title: "gone".to_string(),
+                active: true,
+                root: "/nowhere/at/all".to_string(),
+                panes: vec![SessionPane {
+                    path: "/nowhere/at/all".to_string(),
+                    cursor: 3,
+                }],
+                ..SessionTab::default()
+            }],
+        };
+        let home = Location::new_local(dir.path());
+        let state = to_state(&session, |path| path.is_dir(), &home);
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.active, 0);
+        let tab = state.active_tab().expect("the tab");
+        assert_eq!(tab.title, "gone");
+        assert_eq!(tab.focused().expect("the pane").at, home);
+    }
+
+    #[test]
+    fn a_session_without_a_tab_gives_one_tab_at_home() {
+        let home = Location::new_local("/home/test");
+        let state = to_state(&Session::default(), |_| false, &home);
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.active, 0);
+        assert_eq!(
+            state
+                .active_tab()
+                .expect("the tab")
+                .focused()
+                .expect("the pane")
+                .at,
+            home
+        );
+    }
+
+    #[test]
+    fn a_bad_file_gives_a_reason() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let path = dir.path().join("session.toml");
+        fs::write(&path, "[[tabs]]\nactive = \"yes\"\n").expect("the test file");
+        let (session, reason) = load(&path);
+        assert!(session.is_none());
+        assert!(reason.is_some_and(|text| !text.is_empty()));
+    }
+
+    #[test]
+    fn a_missing_file_gives_no_session_and_no_reason() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let path = dir.path().join("absent.toml");
+        assert_eq!(load(&path), (None, None));
+    }
+
+    #[test]
+    fn a_state_home_gives_its_session_file() {
+        let path = session_path(Some(PathBuf::from("/state")));
+        assert_eq!(path, PathBuf::from("/state/bower/session.toml"));
+    }
+}
