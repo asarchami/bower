@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = []
+# The in-memory fixtures of `bower_fs::testing` (design section 15).
+stress = []
+
 [dependencies]
 bower-shared.workspace = true
 flate2.workspace = true

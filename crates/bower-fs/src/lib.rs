@@ -12,6 +12,8 @@ pub mod find;
 pub mod local;
 pub mod sort;
 pub mod storage;
+#[cfg(feature = "stress")]
+pub mod testing;
 pub mod trash;
 pub mod walk;
 

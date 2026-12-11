@@ -1,0 +1,335 @@
+# The CI jobs of design section 24.2 in docs/initial/design.md (W9-T5).
+#
+# Every Rust job reads rust-toolchain.toml, so CI runs the same nightly pin as
+# a local build (C-1, D-35). One file holds the channel, and a job fails when
+# the channel drifts.
+# The desktop job needs no Rust channel, so it reads no toolchain.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libx11-dev \
+            libasound2-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            pkg-config \
+            desktop-file-utils
+      - name: Read the toolchain from rust-toolchain.toml
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          # actions/cache holds the cache, so the action keeps no second cache.
+          cache: false
+      - name: Show the toolchain
+        run: rustup show
+      - name: Cache the cargo registry and the target directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-
+      - name: Check the format
+        run: cargo fmt --all -- --check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libx11-dev \
+            libasound2-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            pkg-config \
+            desktop-file-utils
+      - name: Read the toolchain from rust-toolchain.toml
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          # actions/cache holds the cache, so the action keeps no second cache.
+          cache: false
+      - name: Show the toolchain
+        run: rustup show
+      - name: Cache the cargo registry and the target directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-
+      - name: Run clippy with warnings as errors
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libx11-dev \
+            libasound2-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            pkg-config \
+            desktop-file-utils
+      - name: Read the toolchain from rust-toolchain.toml
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          # actions/cache holds the cache, so the action keeps no second cache.
+          cache: false
+      - name: Show the toolchain
+        run: rustup show
+      - name: Cache the cargo registry and the target directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-
+      - name: Run the workspace tests
+        run: cargo test --workspace
+      - name: Run the portal tests
+        run: cargo test -p bower --features portal
+
+  # DR-6: the two window feature sets build from one manifest (R-54).
+  build-wayland:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libasound2-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            pkg-config
+      - name: Read the toolchain from rust-toolchain.toml
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      - name: Show the toolchain
+        run: rustup show
+      - name: Cache the cargo registry and the target directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-wayland-${{ hashFiles('Cargo.lock',
+            'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-wayland-
+            cargo-
+      - name: Build with the wayland backend only
+        run: cargo build -p bower-ui --no-default-features --features wayland
+
+  build-x11:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libx11-dev \
+            libasound2-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            pkg-config
+      - name: Read the toolchain from rust-toolchain.toml
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      - name: Show the toolchain
+        run: rustup show
+      - name: Cache the cargo registry and the target directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-x11-${{ hashFiles('Cargo.lock',
+            'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-x11-
+            cargo-
+      - name: Build with the x11 backend
+        run: cargo build -p bower-ui
+
+  deny:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libx11-dev \
+            libasound2-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            pkg-config \
+            desktop-file-utils
+      - name: Read the toolchain from rust-toolchain.toml
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          # actions/cache holds the cache, so the action keeps no second cache.
+          cache: false
+      - name: Show the toolchain
+        run: rustup show
+      - name: Cache the cargo registry and the target directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Check the licences and the advisories
+        run: cargo deny check
+
+  layer:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libx11-dev \
+            libasound2-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            pkg-config \
+            desktop-file-utils
+      - name: Read the toolchain from rust-toolchain.toml
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          # actions/cache holds the cache, so the action keeps no second cache.
+          cache: false
+      - name: Show the toolchain
+        run: rustup show
+      - name: Cache the cargo registry and the target directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-
+      - name: Run the layer test
+        run: cargo test -p bower-core --test layer
+
+  # The desktop entry check of design section 12 (R-51). The job builds no
+  # Rust code, so it needs no toolchain and no cache.
+  desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
+      - name: Validate the desktop entry
+        run: desktop-file-validate assets/org.bower.Bower.desktop

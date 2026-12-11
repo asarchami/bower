@@ -1,0 +1,85 @@
+# The tag build of design section 24.2 in docs/initial/design.md (W9-T5).
+#
+# A tag v* runs the tests, builds the release binary, and uploads the binary
+# with the assets and the notes. The notes name install.sh (C-3, C-9).
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libx11-dev \
+            libasound2-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            pkg-config \
+            desktop-file-utils
+      - name: Read the toolchain from rust-toolchain.toml
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          # actions/cache holds the cache, so the action keeps no second cache.
+          cache: false
+      - name: Show the toolchain
+        run: rustup show
+      - name: Cache the cargo registry and the target directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-
+      - name: Run the workspace tests
+        run: cargo test --workspace
+      - name: Build the release binary
+        run: cargo build --release -p bower
+      - name: Write the release notes
+        run: |
+          cat > release-notes.md <<'NOTES'
+          # Bower release notes
+
+          The artifact holds the `bower` binary, the `assets` directory, and
+          this file.
+
+          Copy the `bower` binary to `~/.local/bin/`.
+
+          Run `./install.sh` from the repository to install the desktop entry.
+          The script copies the entry to `$XDG_DATA_HOME/applications/`, and
+          it asks before the write.
+          NOTES
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the binary and the assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: bower-${{ github.ref_name }}-linux-x86_64
+          path: |
+            target/release/bower
+            assets/
+            release-notes.md
