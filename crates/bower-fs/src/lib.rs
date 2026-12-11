@@ -8,6 +8,7 @@
 pub mod archive;
 pub mod copy_stream;
 pub mod filter;
+pub mod find;
 pub mod local;
 pub mod sort;
 pub mod storage;
@@ -17,6 +18,7 @@ pub mod walk;
 pub use archive::{ArchiveFormat, compress, extract, format_of, list};
 pub use copy_stream::{CHUNK, copy_chunked, move_chunked};
 pub use filter::Glob;
+pub use find::{Engine, RowStream, choose, from_setting};
 pub use local::Local;
 pub use sort::{SortKey, sort_entries};
 pub use storage::{
