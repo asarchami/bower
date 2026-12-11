@@ -35,6 +35,7 @@ pub use keymap::{Bindings, KeymapError, Section, build as build_keymap};
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
 pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
 pub use registry::Registry;
+pub use search::{SearchState, filter_rows, score, search_entries};
 pub use sidebar::{
     FixedFolders, add_favorite, favorite_rows, fixed_places, mount_places, move_favorite,
     remove_favorite, rename_favorite,

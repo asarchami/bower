@@ -5,6 +5,7 @@
 
 #![allow(clippy::disallowed_methods)]
 
+pub mod archive;
 pub mod copy_stream;
 pub mod filter;
 pub mod local;
@@ -13,6 +14,7 @@ pub mod storage;
 pub mod trash;
 pub mod walk;
 
+pub use archive::{ArchiveFormat, compress, extract, format_of, list};
 pub use copy_stream::{CHUNK, copy_chunked, move_chunked};
 pub use filter::Glob;
 pub use local::Local;

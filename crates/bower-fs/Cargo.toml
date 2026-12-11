@@ -8,8 +8,11 @@ authors.workspace = true
 
 [dependencies]
 bower-shared.workspace = true
+flate2.workspace = true
+tar.workspace = true
 trash.workspace = true
 walkdir.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -14,6 +14,9 @@ allow = [
     "MPL-2.0",
     "CC0-1.0",
     "BSL-1.0",
+    # The bzip2 crate of the zip tree (R-38, D-27). The licence is
+    # permissive and GPL compatible.
+    "bzip2-1.0.6",
 ]
 confidence-threshold = 0.9
 
