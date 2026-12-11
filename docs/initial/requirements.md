@@ -277,6 +277,7 @@ D-18 to D-25 also come from an answer. The user confirmed D-18 in the text.
 | D-37 | `CancelToken` lives in `bower-shared`. `bower-core` and `bower-preview` re-export it. | `bower-fs` must stop a copy inside one chunk (R-31), and `bower-fs` cannot read `bower-core`. One shared type keeps one cancel path (D-34). |
 | D-38 | `Command::default_keys` returns chord text, as `&'static [&'static str]`. The keymap loader parses the text at start, and `file:keymap-reset-all` writes the text into `keymap.toml`. | A `Sequence` holds a `Box<[Chord]>`, so the old signature could only ever answer an empty list, and D-31 needs a real default. Text is the form that the reset writes (R-48). |
 | D-39 | The app answers `org.freedesktop.Application.Open` and `Activate` through `zbus`, and `bower.desktop` sets `DBusActivatable=true` with the id `org.bower.Bower`. The ashpd crate stays out of the tree. | ashpd is a portal client, and an incoming `OpenURI` or `OpenDirectory` request never reaches an app directly. The portal launches the handler with `%U` or starts the D-Bus-activated app, so the service interface is the real seam (R-53). One dependency tree stays small (C-6). |
+| D-40 | `bower-core` builds a `ProcessSpec` for `app:shell` and `app:terminal`, and the app spawns the child. `CmdCtx` holds the two command templates. | A test cannot read a child process, so the core answers a value that the caller starts (R-37). The child inherits the pane directory, and the app waits for nothing. |
 
 ## 10. Answered questions (OQ)
 
