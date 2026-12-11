@@ -1,6 +1,7 @@
 //! The gpui-kit views. Every gpui name comes from `gpui_prelude` (design
 //! section 2).
 
+pub mod accessibility;
 pub mod colour;
 pub mod dropzone;
 pub mod gpui_prelude;
@@ -9,6 +10,7 @@ pub mod input;
 pub mod keymap_editor;
 pub mod menu;
 pub mod native_drag;
+pub mod notification;
 pub mod palette;
 pub mod pane;
 pub mod preview;

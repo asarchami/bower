@@ -10,6 +10,7 @@ pub mod history;
 pub mod i18n;
 pub mod keymap;
 pub mod layout;
+pub mod notifier;
 pub mod opener;
 pub mod plan;
 pub mod process;
