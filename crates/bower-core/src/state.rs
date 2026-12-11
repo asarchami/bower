@@ -163,6 +163,8 @@ pub struct AppState {
     pub preview: PreviewState,
     pub tasks_open: bool,
     pub task_cursor: usize,
+    /// The columns of every pane row (R-35).
+    pub linemode: bower_config::LineMode,
 }
 
 impl AppState {
@@ -284,6 +286,8 @@ mod tests {
 
     use bower_shared::{Entry, Listing, TabId};
 
+    use bower_config::LineMode;
+
     use crate::layout::{Axis, Pane};
 
     fn tab() -> Tab {
@@ -314,6 +318,11 @@ mod tests {
 
     fn cursor_of(state: &AppState, pane: PaneId) -> usize {
         state.active_tab().unwrap().panes.get(&pane).unwrap().cursor
+    }
+
+    #[test]
+    fn a_new_state_starts_in_name_mode() {
+        assert_eq!(AppState::default().linemode, LineMode::Name);
     }
 
     #[test]

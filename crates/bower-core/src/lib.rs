@@ -23,11 +23,12 @@ pub use catalog::{CommandRow, full_registry, rows};
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
 pub use command::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 pub use commands::{
-    AppShell, AppTerminal, FavoriteAdd, FavoriteMoveDown, FavoriteMoveUp, FavoriteRemove,
-    FavoriteRename, FileCopy, FileDelete, FileMove, FileTrash, PasteCopy, PasteMove, TabClose,
-    TabNew, TabNext, TabPrev, TabRename, TabSelect, TabSwap, TaskCancel, TaskList, TogglePreview,
-    app_commands, file_commands, preview_commands, shell_spec, sidebar_commands, tab_commands,
-    task_commands,
+    AppShell, AppTerminal, CycleLinemode, FavoriteAdd, FavoriteMoveDown, FavoriteMoveUp,
+    FavoriteRemove, FavoriteRename, FileCopy, FileDelete, FileMove, FileTrash, PasteCopy,
+    PasteMove, SortExt, SortMtime, SortName, SortReverse, SortSize, TabClose, TabNew, TabNext,
+    TabPrev, TabRename, TabSelect, TabSwap, TaskCancel, TaskList, ToggleHidden, TogglePreview,
+    ViewFilter, app_commands, apply_filter, file_commands, preview_commands, shell_spec,
+    sidebar_commands, tab_commands, task_commands, view_commands,
 };
 pub use drag::{DragAction, DragOrigin, DragSession, DropZone, START_PX, plan_of, zone_for};
 pub use focus::FocusId;

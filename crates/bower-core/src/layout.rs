@@ -4,9 +4,10 @@
 //! second split with a notification.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bower_fs::{Glob, SortKey};
-use bower_shared::{BowerError, ErrorKind, Listing, Location, PaneId, Result, TabId};
+use bower_shared::{BowerError, Entry, ErrorKind, Listing, Location, PaneId, Result, TabId};
 
 use crate::DirHistory;
 
@@ -147,9 +148,13 @@ pub struct Pane {
     pub id: PaneId,
     pub at: Location,
     pub listing: Listing,
+    /// Every row of the last read. `listing.entries` holds the drawn rows
+    /// (R-32, R-33, R-35).
+    pub full: Arc<[Entry]>,
     pub cursor: usize,
     pub scroll: f32,
     pub sort: SortKey,
+    pub reverse: bool,
     pub filter: Option<Glob>,
     pub show_hidden: bool,
     pub history: DirHistory,
@@ -159,13 +164,16 @@ pub struct Pane {
 
 impl Pane {
     pub fn new(id: PaneId, listing: Listing) -> Self {
+        let full = Arc::clone(&listing.entries);
         Self {
             id,
             at: listing.at.clone(),
             listing,
+            full,
             cursor: 0,
             scroll: 0.0,
             sort: SortKey::Name,
+            reverse: false,
             filter: None,
             show_hidden: false,
             history: DirHistory::default(),
@@ -174,8 +182,26 @@ impl Pane {
     }
 
     /// The entry under the cursor.
-    pub fn current(&self) -> Option<&bower_shared::Entry> {
+    pub fn current(&self) -> Option<&Entry> {
         self.listing.get(self.cursor)
+    }
+
+    /// Build the drawn rows from the last read (R-32, R-33, R-35).
+    ///
+    /// `full` keeps every row of the read, so a hidden toggle and an empty
+    /// pattern give the rows back. A hidden row drops when `show_hidden` is
+    /// false, and a row that the glob rejects drops. The sort runs last.
+    pub fn resort(&mut self) {
+        let mut rows: Vec<Entry> = self
+            .full
+            .iter()
+            .filter(|entry| self.show_hidden || !entry.hidden)
+            .filter(|entry| self.filter.as_ref().is_none_or(|glob| glob.matches(entry)))
+            .cloned()
+            .collect();
+        bower_fs::sort_entries(&mut rows, self.sort, self.reverse);
+        self.listing.entries = Arc::from(rows);
+        self.clamp_cursor();
     }
 
     /// Keep the cursor inside the row count.
@@ -186,6 +212,7 @@ impl Pane {
     /// Move the directory and record the jump in the history (R-10).
     pub fn move_to(&mut self, to: Location, listing: Listing) {
         self.history.visit(self.at.clone());
+        self.full = Arc::clone(&listing.entries);
         self.back_stack
             .push(std::mem::replace(&mut self.listing, listing));
         if self.back_stack.len() > 8 {
@@ -343,6 +370,31 @@ mod tests {
         Tab::new(TabId(1), pane(1))
     }
 
+    /// One listing of `names` in `/tmp`.
+    fn listing(names: &[&str]) -> Listing {
+        Listing {
+            at: Location::new_local("/tmp"),
+            entries: Arc::from(
+                names
+                    .iter()
+                    .map(|name| Entry::file(*name))
+                    .collect::<Vec<Entry>>(),
+            ),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        }
+    }
+
+    /// The drawn names of one pane.
+    fn names(pane: &Pane) -> Vec<String> {
+        pane.listing
+            .entries
+            .iter()
+            .map(|entry| entry.name_lossy().into_owned())
+            .collect()
+    }
+
     #[test]
     fn one_split_makes_two_leaves() {
         let mut tab = tab();
@@ -405,5 +457,34 @@ mod tests {
         assert_eq!(pane.back_stack.len(), 1);
         assert_eq!(pane.cursor, 0);
         assert_eq!(pane.step_back().unwrap().path, std::path::Path::new("/tmp"));
+    }
+
+    #[test]
+    fn a_hidden_toggle_gives_every_row_back() {
+        let mut pane = Pane::new(PaneId(1), listing(&["a", ".b"]));
+        pane.resort();
+        assert_eq!(names(&pane), ["a"]);
+        pane.show_hidden = true;
+        pane.resort();
+        assert_eq!(names(&pane), [".b", "a"]);
+    }
+
+    #[test]
+    fn a_filter_drops_a_row_and_an_empty_pattern_gives_it_back() {
+        let mut pane = Pane::new(PaneId(1), listing(&["a.txt", "b.rs"]));
+        pane.filter = Some(Glob::parse("*.txt").expect("the pattern parses"));
+        pane.resort();
+        assert_eq!(names(&pane), ["a.txt"]);
+        pane.filter = None;
+        pane.resort();
+        assert_eq!(names(&pane), ["a.txt", "b.rs"]);
+    }
+
+    #[test]
+    fn a_reverse_flips_the_sorted_rows() {
+        let mut pane = Pane::new(PaneId(1), listing(&["a", "b"]));
+        pane.reverse = true;
+        pane.resort();
+        assert_eq!(names(&pane), ["b", "a"]);
     }
 }

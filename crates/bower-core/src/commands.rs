@@ -4,10 +4,12 @@
 
 use std::path::Path;
 
+use bower_config::LineMode;
 use bower_config::config::OpenerRule;
-use bower_fs::Storage;
+use bower_fs::{Glob, SortKey, Storage};
 use bower_shared::{BowerError, Entry, ErrorKind, Location};
 
+use crate::layout::Pane;
 use crate::opener::{self, OpenAction};
 use crate::plan::{ConflictPolicy, PlanKind, PlanRequest, build_plan};
 use crate::process::{self, ProcessSpec};
@@ -1177,6 +1179,281 @@ pub fn sidebar_commands() -> Vec<Box<dyn Command>> {
     ]
 }
 
+/// The view commands that wave 8 ships (design section 9.1).
+///
+/// The catalog holds the chords of these eight ids (D-29), so `default_keys`
+/// stays empty here.
+pub fn view_commands() -> Vec<Box<dyn Command>> {
+    vec![
+        Box::new(SortName),
+        Box::new(SortSize),
+        Box::new(SortMtime),
+        Box::new(SortExt),
+        Box::new(SortReverse),
+        Box::new(ViewFilter),
+        Box::new(ToggleHidden),
+        Box::new(CycleLinemode),
+    ]
+}
+
+/// The focused pane of the active tab (design section 3.4).
+fn focused_pane(state: &mut AppState) -> Option<&mut Pane> {
+    state.active_tab_mut()?.focused_mut()
+}
+
+/// Sort the focused pane on one key and build its rows (R-32).
+fn set_sort(cx: &mut CmdCtx, key: SortKey) -> Outcome {
+    let Some(pane) = focused_pane(cx.state) else {
+        return Outcome::rejected("the pane is gone");
+    };
+    pane.sort = key;
+    pane.resort();
+    Outcome::Handled
+}
+
+/// Sort the focused pane by name (R-32).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SortName;
+
+impl Command for SortName {
+    fn id(&self) -> CommandId {
+        CommandId("view:sort-name")
+    }
+
+    fn title(&self) -> &'static str {
+        "Sort by name"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        set_sort(cx, SortKey::Name)
+    }
+}
+
+/// Sort the focused pane by size (R-32).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SortSize;
+
+impl Command for SortSize {
+    fn id(&self) -> CommandId {
+        CommandId("view:sort-size")
+    }
+
+    fn title(&self) -> &'static str {
+        "Sort by size"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        set_sort(cx, SortKey::Size)
+    }
+}
+
+/// Sort the focused pane by modification time (R-32).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SortMtime;
+
+impl Command for SortMtime {
+    fn id(&self) -> CommandId {
+        CommandId("view:sort-mtime")
+    }
+
+    fn title(&self) -> &'static str {
+        "Sort by time"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        set_sort(cx, SortKey::Mtime)
+    }
+}
+
+/// Sort the focused pane by extension (R-32).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SortExt;
+
+impl Command for SortExt {
+    fn id(&self) -> CommandId {
+        CommandId("view:sort-ext")
+    }
+
+    fn title(&self) -> &'static str {
+        "Sort by extension"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        set_sort(cx, SortKey::Ext)
+    }
+}
+
+/// Reverse the order of the focused pane (R-32).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SortReverse;
+
+impl Command for SortReverse {
+    fn id(&self) -> CommandId {
+        CommandId("view:sort-reverse")
+    }
+
+    fn title(&self) -> &'static str {
+        "Reverse the order"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some(pane) = focused_pane(cx.state) else {
+            return Outcome::rejected("the pane is gone");
+        };
+        pane.reverse = !pane.reverse;
+        pane.resort();
+        Outcome::Handled
+    }
+}
+
+/// Ask for a glob pattern for the focused pane (R-33).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ViewFilter;
+
+impl Command for ViewFilter {
+    fn id(&self) -> CommandId {
+        CommandId("view:filter")
+    }
+
+    fn title(&self) -> &'static str {
+        "Filter"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+        Outcome::NeedsInput(InputSpec::with_initial("Filter pattern", ""))
+    }
+}
+
+/// Apply one glob pattern to the focused pane (R-33).
+///
+/// An empty pattern drops the filter. Any other pattern parses first, so a bad
+/// pattern gives its error and leaves the pane unchanged.
+pub fn apply_filter(state: &mut AppState, pattern: &str) -> bower_shared::Result<()> {
+    let Some(pane) = focused_pane(state) else {
+        return Err(BowerError::new(ErrorKind::NotFound, "the pane is gone"));
+    };
+    if pattern.is_empty() {
+        pane.filter = None;
+        pane.resort();
+        return Ok(());
+    }
+    let glob = Glob::parse(pattern)?;
+    pane.filter = Some(glob);
+    pane.resort();
+    Ok(())
+}
+
+/// Show or hide the hidden rows of the focused pane (R-35).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ToggleHidden;
+
+impl Command for ToggleHidden {
+    fn id(&self) -> CommandId {
+        CommandId("view:toggle-hidden")
+    }
+
+    fn title(&self) -> &'static str {
+        "Hidden files"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some(pane) = focused_pane(cx.state) else {
+            return Outcome::rejected("the pane is gone");
+        };
+        pane.show_hidden = !pane.show_hidden;
+        pane.resort();
+        Outcome::Handled
+    }
+}
+
+/// Walk the row columns of every pane (R-35).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CycleLinemode;
+
+impl Command for CycleLinemode {
+    fn id(&self) -> CommandId {
+        CommandId("view:cycle-linemode")
+    }
+
+    fn title(&self) -> &'static str {
+        "Row columns"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        cx.state.linemode = match cx.state.linemode {
+            LineMode::Name => LineMode::Permissions,
+            LineMode::Permissions => LineMode::Size,
+            LineMode::Size => LineMode::Time,
+            LineMode::Time => LineMode::Name,
+        };
+        Outcome::Handled
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ops::Range;
@@ -2207,5 +2484,171 @@ mod tests {
         assert_eq!(spec.program, "sh");
         assert_eq!(spec.args, vec!["-c".to_string(), "ls".to_string()]);
         assert_eq!(spec.cwd, dir.path);
+    }
+
+    /// One state with one pane and three rows, one of them hidden.
+    fn view_state() -> AppState {
+        pane_state(Path::new("/tmp"), &[".hidden", "b.rs", "a.txt"])
+    }
+
+    /// The focused pane of the active tab.
+    fn pane_of(state: &AppState) -> &Pane {
+        state
+            .active_tab()
+            .expect("the active tab")
+            .focused()
+            .expect("the focused pane")
+    }
+
+    /// The drawn names of the focused pane.
+    fn rows_of(state: &AppState) -> Vec<String> {
+        pane_of(state)
+            .listing
+            .entries
+            .iter()
+            .map(|entry| entry.name_lossy().into_owned())
+            .collect()
+    }
+
+    /// Run one view command over one state with a local backend.
+    fn run_view(command: &dyn Command, state: &mut AppState) -> Outcome {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        run_command(command, state, &storage, &tasks)
+    }
+
+    #[test]
+    fn the_view_list_holds_eight_commands() {
+        let commands = view_commands();
+        let rows = [
+            ("view:sort-name", "Sort by name"),
+            ("view:sort-size", "Sort by size"),
+            ("view:sort-mtime", "Sort by time"),
+            ("view:sort-ext", "Sort by extension"),
+            ("view:sort-reverse", "Reverse the order"),
+            ("view:filter", "Filter"),
+            ("view:toggle-hidden", "Hidden files"),
+            ("view:cycle-linemode", "Row columns"),
+        ];
+        assert_eq!(commands.len(), rows.len());
+        for (command, (id, title)) in commands.iter().zip(rows) {
+            assert_eq!(command.id().as_str(), id);
+            assert_eq!(command.title(), title);
+            assert_eq!(command.group(), Group::View);
+            assert!(command.default_keys().is_empty());
+        }
+    }
+
+    #[test]
+    fn each_sort_command_sets_the_pane_key() {
+        let cases: [(&dyn Command, SortKey); 4] = [
+            (&SortName, SortKey::Name),
+            (&SortSize, SortKey::Size),
+            (&SortMtime, SortKey::Mtime),
+            (&SortExt, SortKey::Ext),
+        ];
+        for (command, key) in cases {
+            let mut state = view_state();
+            assert_eq!(run_view(command, &mut state), Outcome::Handled);
+            assert_eq!(pane_of(&state).sort, key);
+            assert_eq!(rows_of(&state).len(), 2);
+        }
+    }
+
+    #[test]
+    fn the_reverse_command_flips_the_pane_order() {
+        let mut state = view_state();
+        assert_eq!(run_view(&SortReverse, &mut state), Outcome::Handled);
+        assert!(pane_of(&state).reverse);
+        assert_eq!(rows_of(&state), ["b.rs", "a.txt"]);
+        assert_eq!(run_view(&SortReverse, &mut state), Outcome::Handled);
+        assert!(!pane_of(&state).reverse);
+        assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+    }
+
+    #[test]
+    fn a_sort_survives_a_tab_switch() {
+        let mut state = view_state();
+        let second = Tab::new(
+            TabId(2),
+            Pane::new(PaneId(2), Listing::empty(Location::new_local("/var"), 0)),
+        );
+        state.tabs.push(second);
+        assert_eq!(run_view(&SortSize, &mut state), Outcome::Handled);
+        assert!(tabs::activate(&mut state, 1));
+        assert!(tabs::activate(&mut state, 0));
+        let pane = state.tabs[0].panes.get(&PaneId(1)).expect("the first pane");
+        assert_eq!(pane.sort, SortKey::Size);
+        assert_eq!(pane.at.path, std::path::Path::new("/tmp"));
+    }
+
+    #[test]
+    fn the_hidden_command_flips_the_pane_and_gives_every_row_back() {
+        let mut state = view_state();
+        assert_eq!(run_view(&ToggleHidden, &mut state), Outcome::Handled);
+        assert!(pane_of(&state).show_hidden);
+        assert_eq!(rows_of(&state), [".hidden", "a.txt", "b.rs"]);
+        assert_eq!(run_view(&ToggleHidden, &mut state), Outcome::Handled);
+        assert!(!pane_of(&state).show_hidden);
+        assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+    }
+
+    #[test]
+    fn the_linemode_command_walks_four_values() {
+        let mut state = view_state();
+        let mut seen = vec![state.linemode];
+        for _ in 0..4 {
+            assert_eq!(run_view(&CycleLinemode, &mut state), Outcome::Handled);
+            seen.push(state.linemode);
+        }
+        assert_eq!(
+            seen,
+            [
+                LineMode::Name,
+                LineMode::Permissions,
+                LineMode::Size,
+                LineMode::Time,
+                LineMode::Name,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_filter_command_asks_for_a_pattern() {
+        let mut state = view_state();
+        assert_eq!(
+            run_view(&ViewFilter, &mut state),
+            Outcome::NeedsInput(InputSpec::with_initial("Filter pattern", ""))
+        );
+        assert_eq!(rows_of(&state), [".hidden", "b.rs", "a.txt"]);
+    }
+
+    #[test]
+    fn a_filter_keeps_the_matching_rows() {
+        let mut state = view_state();
+        apply_filter(&mut state, "*.txt").expect("the pattern parses");
+        assert_eq!(
+            pane_of(&state).filter.as_ref().map(Glob::pattern),
+            Some("*.txt")
+        );
+        assert_eq!(rows_of(&state), ["a.txt"]);
+    }
+
+    #[test]
+    fn an_empty_pattern_gives_the_rows_back() {
+        let mut state = view_state();
+        apply_filter(&mut state, "*.txt").expect("the pattern parses");
+        apply_filter(&mut state, "").expect("the empty pattern clears the filter");
+        assert!(pane_of(&state).filter.is_none());
+        assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+    }
+
+    #[test]
+    fn a_bad_pattern_gives_an_error_and_keeps_the_rows() {
+        let mut state = view_state();
+        let error = apply_filter(&mut state, "[").expect_err("the class has no end");
+        assert_eq!(error.kind, ErrorKind::Parse);
+        assert!(pane_of(&state).filter.is_none());
+        assert_eq!(rows_of(&state), [".hidden", "b.rs", "a.txt"]);
     }
 }
