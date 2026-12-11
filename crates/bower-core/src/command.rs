@@ -94,13 +94,17 @@ impl fmt::Display for Outcome {
 
 /// The handles that a command reads.
 ///
-/// The `notify` field joins in W9-T4. W1 fixes the other fields (tasks.md
-/// section 5).
+/// The two template fields join in W8-T4 (D-40). The `notify` field joins in
+/// W9-T4. W1 fixes the other fields (tasks.md section 5).
 pub struct CmdCtx<'a> {
     pub state: &'a mut AppState,
     pub storage: &'a Arc<dyn Storage>,
     pub tasks: &'a TaskEngine,
     pub target: FocusId,
+    /// The `[shell]` template of `config.toml` (R-37).
+    pub shell_template: &'a str,
+    /// The `[terminal]` template of `config.toml` (R-37, D-16).
+    pub terminal_template: &'a str,
 }
 
 /// One app action (D-3, D-22).

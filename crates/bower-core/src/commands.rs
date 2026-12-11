@@ -10,6 +10,7 @@ use bower_shared::{BowerError, Entry, ErrorKind, Location};
 
 use crate::opener::{self, OpenAction};
 use crate::plan::{ConflictPolicy, PlanKind, PlanRequest, build_plan};
+use crate::process::{self, ProcessSpec};
 use crate::sidebar;
 use crate::state::{AppState, PlaceKind};
 use crate::tabs;
@@ -1020,6 +1021,92 @@ impl Command for FavoriteMoveDown {
     }
 }
 
+/// The app commands that wave 8 ships (design section 9.1).
+///
+/// The list stays apart from the other lists, so each earlier list keeps its
+/// size. The catalog keeps the chords of these two ids (D-29).
+pub fn app_commands() -> Vec<Box<dyn Command>> {
+    vec![Box::new(AppShell), Box::new(AppTerminal)]
+}
+
+/// Ask for a shell command and run it in the pane directory (R-37).
+///
+/// The command text arrives from the palette input row (R-70). The view calls
+/// `shell_spec` with the typed text after the row accepts it. The call takes
+/// the template from the `[shell]` section of `config.toml`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AppShell;
+
+impl Command for AppShell {
+    fn id(&self) -> CommandId {
+        CommandId("app:shell")
+    }
+
+    fn title(&self) -> &'static str {
+        "Shell command"
+    }
+
+    fn group(&self) -> Group {
+        Group::App
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if cx.shell_template.is_empty() {
+            return Outcome::rejected("the config holds no command");
+        }
+        Outcome::NeedsInput(InputSpec::with_initial("Shell command", ""))
+    }
+}
+
+/// Start the user terminal in the pane directory (R-37, D-16).
+///
+/// The call takes the template from the `[terminal]` section of `config.toml`.
+/// It starts the child and waits for nothing (design section 21).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AppTerminal;
+
+impl Command for AppTerminal {
+    fn id(&self) -> CommandId {
+        CommandId("app:terminal")
+    }
+
+    fn title(&self) -> &'static str {
+        "Terminal"
+    }
+
+    fn group(&self) -> Group {
+        Group::App
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if cx.terminal_template.is_empty() {
+            return Outcome::rejected("the config holds no command");
+        }
+        let Some(dir) = target_dir(cx.state, false) else {
+            return Outcome::rejected("the tab holds no focused pane");
+        };
+        match process::spawn(&process::spec_of(cx.terminal_template, &dir)) {
+            Ok(()) => Outcome::Handled,
+            Err(error) => Outcome::rejected(error.to_string()),
+        }
+    }
+}
+
+/// Describe the shell child of one typed command (R-37, R-70).
+///
+/// The view calls this function with the typed text and the pane directory.
+pub fn shell_spec(template: &str, dir: &Location) -> ProcessSpec {
+    process::spec_of(template, dir)
+}
+
 /// The file commands that wave 4 ships (design section 9.1).
 ///
 /// The full registry table of design section 9.1 joins here in W6.
@@ -1285,6 +1372,8 @@ mod tests {
                 storage: &storage,
                 tasks: &tasks,
                 target: FocusId::Preview,
+                shell_template: "",
+                terminal_template: "",
             };
             assert_eq!(TogglePreview.run(&mut cx), Outcome::Handled);
         }
@@ -1296,6 +1385,8 @@ mod tests {
                 storage: &storage,
                 tasks: &tasks,
                 target: FocusId::Preview,
+                shell_template: "",
+                terminal_template: "",
             };
             assert_eq!(TogglePreview.run(&mut cx), Outcome::Handled);
         }
@@ -1322,6 +1413,8 @@ mod tests {
                 storage: &storage,
                 tasks: &tasks,
                 target: FocusId::Sidebar,
+                shell_template: "",
+                terminal_template: "",
             };
             assert_eq!(TaskList.run(&mut cx), Outcome::Handled);
             assert_eq!(state.tasks_open, open);
@@ -1338,6 +1431,8 @@ mod tests {
             storage: &storage,
             tasks: &tasks,
             target: FocusId::Sidebar,
+            shell_template: "",
+            terminal_template: "",
         };
         assert_eq!(
             TaskCancel.run(&mut cx),
@@ -1376,6 +1471,8 @@ mod tests {
                 storage: &storage,
                 tasks: &tasks,
                 target: FocusId::Sidebar,
+                shell_template: "",
+                terminal_template: "",
             };
             assert_eq!(TaskCancel.run(&mut cx), Outcome::Handled);
         }
@@ -1436,6 +1533,8 @@ mod tests {
             storage,
             tasks,
             target,
+            shell_template: "",
+            terminal_template: "",
         };
         command.run(&mut cx)
     }
@@ -1861,6 +1960,8 @@ mod tests {
             storage: &storage,
             tasks: &tasks,
             target: FocusId::Pane(PaneId(1)),
+            shell_template: "",
+            terminal_template: "",
         };
         assert_eq!(
             TabRename.run(&mut cx),
@@ -1879,6 +1980,8 @@ mod tests {
             storage: &storage,
             tasks: &tasks,
             target: FocusId::Pane(PaneId(1)),
+            shell_template: "",
+            terminal_template: "",
         };
         assert_eq!(TabNew.run(&mut cx), Outcome::Handled);
         assert_eq!(state.tabs.len(), 2);
@@ -2030,5 +2133,79 @@ mod tests {
                 ("Work".to_string(), "/work".to_string()),
             ]
         );
+    }
+
+    /// Run one command with the two template values and give the outcome.
+    fn run_app_command(
+        command: &dyn Command,
+        state: &mut AppState,
+        shell_template: &str,
+        terminal_template: &str,
+    ) -> Outcome {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let target = state.focus;
+        let mut cx = CmdCtx {
+            state,
+            storage: &storage,
+            tasks: &tasks,
+            target,
+            shell_template,
+            terminal_template,
+        };
+        command.run(&mut cx)
+    }
+
+    #[test]
+    fn the_app_commands_hold_their_ids_and_groups() {
+        let commands = app_commands();
+        let rows = [("app:shell", "Shell command"), ("app:terminal", "Terminal")];
+        assert_eq!(commands.len(), rows.len());
+        for (command, (id, title)) in commands.iter().zip(rows) {
+            assert_eq!(command.id().as_str(), id);
+            assert_eq!(command.title(), title);
+            assert_eq!(command.group(), Group::App);
+            assert!(command.default_keys().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_shell_command_asks_for_the_command_text() {
+        let mut state = state();
+        assert_eq!(
+            run_app_command(&AppShell, &mut state, "$SHELL -l", ""),
+            Outcome::NeedsInput(InputSpec::with_initial("Shell command", ""))
+        );
+    }
+
+    #[test]
+    fn an_empty_template_is_rejected() {
+        let mut state = state();
+        assert_eq!(
+            run_app_command(&AppShell, &mut state, "", ""),
+            Outcome::rejected("the config holds no command")
+        );
+        assert_eq!(
+            run_app_command(&AppTerminal, &mut state, "", ""),
+            Outcome::rejected("the config holds no command")
+        );
+    }
+
+    #[test]
+    fn a_terminal_starts_the_child_and_returns() {
+        let mut state = state();
+        assert_eq!(
+            run_app_command(&AppTerminal, &mut state, "", "true"),
+            Outcome::Handled
+        );
+    }
+
+    #[test]
+    fn a_shell_spec_holds_the_pane_directory() {
+        let dir = Location::new_local("/tmp");
+        let spec = shell_spec("ls", &dir);
+        assert_eq!(spec.program, "sh");
+        assert_eq!(spec.args, vec!["-c".to_string(), "ls".to_string()]);
+        assert_eq!(spec.cwd, dir.path);
     }
 }

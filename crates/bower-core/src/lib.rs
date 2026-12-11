@@ -23,10 +23,11 @@ pub use catalog::{CommandRow, full_registry, rows};
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
 pub use command::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 pub use commands::{
-    FavoriteAdd, FavoriteMoveDown, FavoriteMoveUp, FavoriteRemove, FavoriteRename, FileCopy,
-    FileDelete, FileMove, FileTrash, PasteCopy, PasteMove, TabClose, TabNew, TabNext, TabPrev,
-    TabRename, TabSelect, TabSwap, TaskCancel, TaskList, TogglePreview, file_commands,
-    preview_commands, sidebar_commands, tab_commands, task_commands,
+    AppShell, AppTerminal, FavoriteAdd, FavoriteMoveDown, FavoriteMoveUp, FavoriteRemove,
+    FavoriteRename, FileCopy, FileDelete, FileMove, FileTrash, PasteCopy, PasteMove, TabClose,
+    TabNew, TabNext, TabPrev, TabRename, TabSelect, TabSwap, TaskCancel, TaskList, TogglePreview,
+    app_commands, file_commands, preview_commands, shell_spec, sidebar_commands, tab_commands,
+    task_commands,
 };
 pub use drag::{DragAction, DragOrigin, DragSession, DropZone, START_PX, plan_of, zone_for};
 pub use focus::FocusId;
@@ -35,6 +36,7 @@ pub use keymap::{Bindings, KeymapError, Section, build as build_keymap};
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
 pub use opener::{OpenAction, resolve};
 pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
+pub use process::{ProcessSpec, spawn, spec_of};
 pub use registry::Registry;
 pub use search::{SearchState, filter_rows, score, search_entries};
 pub use sidebar::{
