@@ -2,8 +2,13 @@
 //!
 //! A command holds no state. It changes the app state through `CmdCtx`.
 
-use bower_shared::Location;
+use std::path::Path;
 
+use bower_config::config::OpenerRule;
+use bower_fs::Storage;
+use bower_shared::{BowerError, Entry, ErrorKind, Location};
+
+use crate::opener::{self, OpenAction};
 use crate::plan::{ConflictPolicy, PlanKind, PlanRequest, build_plan};
 use crate::sidebar;
 use crate::state::{AppState, PlaceKind};
@@ -366,6 +371,214 @@ impl Command for PasteMove {
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         submit_plan(cx, PlanKind::Move, true, false)
     }
+}
+
+/// The entry that a create command makes (R-28, design section 21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreateKind {
+    Dir,
+    File,
+    Symlink,
+    HardLink,
+}
+
+/// The failure of a link create without a source path.
+fn link_without_source() -> BowerError {
+    BowerError::new(ErrorKind::Conflict, "the link needs a source entry")
+}
+
+/// Build one entry in `dir` through the `Storage` seam (R-28).
+///
+/// The call answers the location of the new entry. A symlink and a hard link
+/// take their source path from `link_from`. A missing source path rejects the
+/// call with `ErrorKind::Conflict`.
+pub fn apply_create(
+    storage: &dyn Storage,
+    kind: CreateKind,
+    dir: &Location,
+    name: &str,
+    link_from: Option<&Location>,
+) -> bower_shared::Result<Location> {
+    let at = dir.join(name);
+    match kind {
+        CreateKind::Dir => storage.create_dir(&at)?,
+        CreateKind::File => storage.create_file(&at)?,
+        CreateKind::Symlink => {
+            let Some(source) = link_from else {
+                return Err(link_without_source());
+            };
+            storage.symlink(source, &at)?;
+        }
+        CreateKind::HardLink => {
+            let Some(source) = link_from else {
+                return Err(link_without_source());
+            };
+            storage.hard_link(source, &at)?;
+        }
+    }
+    Ok(at)
+}
+
+/// Ask for the name of one new entry (R-28, design section 21).
+///
+/// The call reads the directory of the focused pane and rejects a state
+/// without one.
+fn ask_create(state: &AppState, prompt: &str) -> Outcome {
+    if target_dir(state, false).is_none() {
+        return Outcome::rejected("the tab holds no focused pane");
+    }
+    Outcome::NeedsInput(InputSpec::with_initial(prompt, ""))
+}
+
+/// Ask for the name of a new directory (R-28).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileCreateDir;
+
+impl Command for FileCreateDir {
+    fn id(&self) -> CommandId {
+        CommandId("file:create-dir")
+    }
+
+    fn title(&self) -> &'static str {
+        "New directory"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        ask_create(cx.state, "New directory name")
+    }
+}
+
+/// Ask for the name of a new file (R-28).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileCreateFile;
+
+impl Command for FileCreateFile {
+    fn id(&self) -> CommandId {
+        CommandId("file:create-file")
+    }
+
+    fn title(&self) -> &'static str {
+        "New file"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        ask_create(cx.state, "New file name")
+    }
+}
+
+/// Ask for the name of a new symlink (R-28).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileCreateSymlink;
+
+impl Command for FileCreateSymlink {
+    fn id(&self) -> CommandId {
+        CommandId("file:create-symlink")
+    }
+
+    fn title(&self) -> &'static str {
+        "New symlink"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        ask_create(cx.state, "New symlink name")
+    }
+}
+
+/// Ask for the name of a new hard link (R-28).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileCreateHardlink;
+
+impl Command for FileCreateHardlink {
+    fn id(&self) -> CommandId {
+        CommandId("file:create-hardlink")
+    }
+
+    fn title(&self) -> &'static str {
+        "New hard link"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        ask_create(cx.state, "New hard link name")
+    }
+}
+
+/// Ask for the program that opens the entry (R-36).
+///
+/// The command holds no rule of its own. The view reads `[opener]` and calls
+/// `opener_action`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileOpenWith;
+
+impl Command for FileOpenWith {
+    fn id(&self) -> CommandId {
+        CommandId("file:open-with")
+    }
+
+    fn title(&self) -> &'static str {
+        "Open with"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+        Outcome::NeedsInput(InputSpec::with_initial("Open with", ""))
+    }
+}
+
+/// Build the action of `file:open-with` for one entry (R-36).
+///
+/// The caller reads the MIME value, because `bower-core` holds no MIME table.
+/// A rule without a match gives `None`.
+pub fn opener_action(
+    rules: &[OpenerRule],
+    entry: &Entry,
+    at: &Location,
+    mime: Option<&str>,
+) -> Option<OpenAction> {
+    let suffix = Path::new(&entry.name)
+        .extension()
+        .and_then(|extension| extension.to_str());
+    let open = opener::resolve(rules, suffix, mime)?;
+    let path = at.join(&entry.name).to_string();
+    Some(OpenAction::of(&open, &path))
 }
 
 /// The home location for a new tab (design section 6).
@@ -818,6 +1031,20 @@ pub fn file_commands() -> Vec<Box<dyn Command>> {
         Box::new(FileDelete),
         Box::new(PasteCopy),
         Box::new(PasteMove),
+    ]
+}
+
+/// The create and opener commands that wave 8 ships (design section 9.1).
+///
+/// The list stays apart from `file_commands`, so the wave 4 list keeps its
+/// size. The catalog keeps the chords of these five ids (D-29).
+pub fn create_commands() -> Vec<Box<dyn Command>> {
+    vec![
+        Box::new(FileCreateDir),
+        Box::new(FileCreateFile),
+        Box::new(FileCreateSymlink),
+        Box::new(FileCreateHardlink),
+        Box::new(FileOpenWith),
     ]
 }
 
@@ -1483,6 +1710,123 @@ mod tests {
                 .stat(&Location::new_local(target.path().join("a.txt")))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn the_create_and_opener_commands_hold_their_ids_and_groups() {
+        let commands = create_commands();
+        let rows = [
+            ("file:create-dir", "New directory"),
+            ("file:create-file", "New file"),
+            ("file:create-symlink", "New symlink"),
+            ("file:create-hardlink", "New hard link"),
+            ("file:open-with", "Open with"),
+        ];
+        assert_eq!(commands.len(), rows.len());
+        for (command, (id, title)) in commands.iter().zip(rows) {
+            assert_eq!(command.id().as_str(), id);
+            assert_eq!(command.title(), title);
+            assert_eq!(command.group(), Group::File);
+            assert!(command.default_keys().is_empty());
+        }
+        assert_eq!(file_commands().len(), 6);
+    }
+
+    #[test]
+    fn each_create_command_asks_for_a_name() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(dir.path(), &[]);
+        let commands: Vec<Box<dyn Command>> = vec![
+            Box::new(FileCreateDir),
+            Box::new(FileCreateFile),
+            Box::new(FileCreateSymlink),
+            Box::new(FileCreateHardlink),
+        ];
+        let prompts = [
+            "New directory name",
+            "New file name",
+            "New symlink name",
+            "New hard link name",
+        ];
+        for (command, prompt) in commands.iter().zip(prompts) {
+            assert_eq!(
+                run_command(&**command, &mut state, &storage, &tasks),
+                Outcome::NeedsInput(InputSpec::with_initial(prompt, ""))
+            );
+        }
+        assert_eq!(
+            run_command(&FileOpenWith, &mut state, &storage, &tasks),
+            Outcome::NeedsInput(InputSpec::with_initial("Open with", ""))
+        );
+        assert!(tasks.snapshot().is_empty());
+    }
+
+    #[test]
+    fn apply_create_makes_a_directory_a_file_a_symlink_and_a_hard_link() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let storage = Local::new();
+        let at = Location::new_local(dir.path());
+        let source = write_file(&storage, dir.path(), "source.txt", 3);
+
+        let made = apply_create(&storage, CreateKind::Dir, &at, "new-dir", None)
+            .expect("the directory is made");
+        assert!(storage.stat(&made).is_ok());
+
+        let made = apply_create(&storage, CreateKind::File, &at, "new.txt", None)
+            .expect("the file is made");
+        assert!(storage.stat(&made).is_ok());
+
+        let link = apply_create(
+            &storage,
+            CreateKind::Symlink,
+            &at,
+            "soft.txt",
+            Some(&source),
+        )
+        .expect("the symlink is made");
+        let entry = storage.stat(&link).expect("the symlink exists");
+        assert!(entry.link_to.is_some());
+
+        let link = apply_create(
+            &storage,
+            CreateKind::HardLink,
+            &at,
+            "hard.txt",
+            Some(&source),
+        )
+        .expect("the hard link is made");
+        assert!(storage.stat(&link).is_ok());
+        assert_eq!(storage.stat(&source).expect("the source exists").size, 3);
+    }
+
+    #[test]
+    fn a_link_create_without_a_source_entry_is_rejected() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let storage = Local::new();
+        let at = Location::new_local(dir.path());
+        for kind in [CreateKind::Symlink, CreateKind::HardLink] {
+            let error = apply_create(&storage, kind, &at, "link", None)
+                .expect_err("the call rejects a link without a source");
+            assert_eq!(error.kind, ErrorKind::Conflict);
+        }
+    }
+
+    #[test]
+    fn the_opener_action_takes_a_mime_rule_over_a_suffix_rule() {
+        let rules = bower_config::config::Opener::default().rules;
+        let at = Location::new_local("/tmp");
+        let file = Entry::file("a.rs");
+        assert_eq!(
+            opener_action(&rules, &file, &at, None),
+            Some(OpenAction::Run("code /tmp/a.rs".to_string()))
+        );
+        assert_eq!(
+            opener_action(&rules, &file, &at, Some("inode/directory")),
+            Some(OpenAction::SelfOpen)
+        );
+        assert_eq!(opener_action(&[], &file, &at, None), None);
     }
 
     #[test]

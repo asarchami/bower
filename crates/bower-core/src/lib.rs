@@ -33,6 +33,7 @@ pub use focus::FocusId;
 pub use history::DirHistory;
 pub use keymap::{Bindings, KeymapError, Section, build as build_keymap};
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
+pub use opener::{OpenAction, resolve};
 pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
 pub use registry::Registry;
 pub use search::{SearchState, filter_rows, score, search_entries};
