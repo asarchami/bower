@@ -820,7 +820,6 @@ name = "bower-config"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "bower-shared",
  "notify",
  "serde",
  "tempfile",

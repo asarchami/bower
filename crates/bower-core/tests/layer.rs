@@ -68,7 +68,10 @@ fn the_workspace_pins_one_window_layer() {
         text.contains("gpui-kit = \"=0.12.0\""),
         "C-7 pin is missing"
     );
-    assert!(text.contains("gpui = \"=0.2.2\""), "C-7 pin is missing");
+    assert!(
+        !text.contains("gpui = \""),
+        "the workspace names a second gpui pin, and gpui-kit holds the real one (C-7)"
+    );
 }
 
 #[test]

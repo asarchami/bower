@@ -10,6 +10,7 @@ members = [
     "crates/bower-ui",
 ]
 
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
@@ -23,10 +24,10 @@ bower-core = { path = "crates/bower-core" }
 bower-fs = { path = "crates/bower-fs" }
 bower-preview = { path = "crates/bower-preview" }
 bower-shared = { path = "crates/bower-shared" }
-bower-ui = { path = "crates/bower-ui" }
 
-# C-7: one minor version of gpui-kit, one pin of gpui.
-gpui = "=0.2.2"
+# C-7: one minor version of gpui-kit. It holds the exact gpui-pre pin
+# (=0.3.15) itself, so this list names no second pin. `bower-ui` joins the
+# list when the window boot lands in W9.
 gpui-kit = "=0.12.0"
 
 notify = "9"

@@ -22,7 +22,7 @@ keeps the UI code away from the file system calls (N-3, N-10).
 | `bower-core` | State: layout tree, panes, marks, commands, keymap resolution, focus ring, task engine, `i18n` module. No gpui view code, no `std::fs`. | `bower-fs`, `bower-config`, `bower-preview` |
 | `bower-fs` | `Storage` trait, the local backend, sort, filter, walk, watch, operation plans, the archive engine, the `trash` call, the `fd` and `rg` runners. | `bower-shared` |
 | `bower-preview` | Preview providers: the metadata and kind-icon providers in the first release, plus the provider interface for text, image, directory, archive, and external tool later (D-14). | `bower-fs`, `bower-shared` |
-| `bower-config` | TOML schema, defaults, validation, hot reload, `toml_edit` writer. | `bower-shared` |
+| `bower-config` | TOML schema, defaults, validation, hot reload, `toml_edit` writer. | none |
 | `bower-ui` | gpui-kit views: sidebar, pane, preview, task list, tab bar, keymap editor, palette, context menu, hint panel, notifications. | `bower-core`, `bower-preview`, `bower-config` |
 | `bower-shared` | `Location`, `Entry`, `Kind`, ids, errors, the icon id, the size and time text, small helpers. | none |
 
@@ -888,7 +888,7 @@ one directory for the N-2 test. It runs only with the `stress` feature.
 
 | ID | Risk | Mitigation |
 | --- | --- | --- |
-| DR-1 | `gpui` 0.2 and `gpui-kit` 0.12 change API. | C-7 pins one minor version. All gpui calls sit behind `bower-ui/src/gpui_prelude.rs`. |
+| DR-1 | `gpui-pre` 0.3 and `gpui-kit` 0.12 change API. | C-7 pins one minor version. All gpui calls sit behind `bower-ui/src/gpui_prelude.rs`. |
 | DR-2 | Wayland fractional scaling is weak in gpui 0.2. | W1-T7 answered it. gpui reads `wp_fractional_scale_v1` and draws a 13 px row with no clipping at scale 1.6 (`spike-scaling.md`). |
 | DR-3 | A 100 000 entry directory is slow to read and to sort. | `Arc<[Entry]>`, one allocation per listing, sort in the io pool, no per-row clone. |
 | DR-4 | An image decode holds the texture memory. | Cap at `image_max_px` physical pixels, drop the texture on a cursor move, one texture per panel. It applies when R-19 lands (R-19, N-6). |
@@ -1112,7 +1112,7 @@ a row that differs.
 
 | Crate | Use | Expected licence |
 | --- | --- | --- |
-| `gpui-kit` 0.12, `gpui` 0.2 | the window and the list views (C-2, C-7) | permissive, recorded by W1-T8 |
+| `gpui-kit` 0.12, `gpui-pre` 0.3.15 | the window and the list views (C-2, C-7) | permissive, recorded by W1-T8 |
 | `nucleo-matcher` | fuzzy search (R-74) | MPL-2.0, allowed as a library, not linked code |
 | `syntect` | syntax highlight, later release (R-18, D-33) | MIT |
 | `serde`, `toml`, `toml_edit` | config read and write (R-45, D-11) | MIT or Apache-2.0 |
