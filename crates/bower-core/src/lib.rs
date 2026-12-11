@@ -7,6 +7,7 @@ pub mod commands;
 pub mod drag;
 pub mod focus;
 pub mod history;
+pub mod i18n;
 pub mod keymap;
 pub mod layout;
 pub mod opener;
@@ -33,6 +34,7 @@ pub use commands::{
 pub use drag::{DragAction, DragOrigin, DragSession, DropZone, START_PX, plan_of, zone_for};
 pub use focus::FocusId;
 pub use history::DirHistory;
+pub use i18n::Bundle;
 pub use keymap::{Bindings, KeymapError, Section, build as build_keymap};
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
 pub use opener::{OpenAction, resolve};

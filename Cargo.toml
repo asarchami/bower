@@ -34,12 +34,15 @@ gpui-kit = "=0.12.0"
 notify = "9"
 arc-swap = "1"
 flate2 = "1"
+fluent-bundle = "0.15"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 tar = "0.4"
 toml = "0.8"
 toml_edit = "0.22"
 trash = "5"
+# The `langid!` macro names the one locale with no runtime parse.
+unic-langid = { version = "0.9", features = ["macros"] }
 walkdir = "2"
 zbus = "5"
 zip = "9"

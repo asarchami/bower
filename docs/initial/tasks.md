@@ -23,7 +23,7 @@ task. Read no other doc first.
 | --- | --- |
 | Waves | 9 |
 | Tasks | 64 |
-| Done | 58 |
+| Done | 59 |
 | Next | W8-T1 |
 
 ## 3. Wave index
@@ -36,7 +36,7 @@ task. Read no other doc first.
 - [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [x] W7 7/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [x] W8 8/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
-- [ ] W9 2/8 tasks — hardening and release [wave-9.md](waves/wave-9.md)
+- [ ] W9 3/8 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 
 ## 4. Wave rules
 
@@ -142,4 +142,4 @@ Run this list on Hyprland with fractional scaling at 1.5, then at 2.0.
 
 ## 13. Next task
 
-W9-T2: the text bundle.
+W9-T3: the accessibility labels.
