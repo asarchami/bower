@@ -807,8 +807,11 @@ dependencies = [
 name = "bower"
 version = "0.1.0"
 dependencies = [
+ "bower-config",
  "bower-core",
+ "bower-fs",
  "bower-shared",
+ "bower-ui",
  "serde",
  "tempfile",
  "toml 0.8.23",

@@ -13,6 +13,7 @@ pub mod palette;
 pub mod pane;
 pub mod preview;
 pub mod rename;
+pub mod root;
 pub mod search;
 pub mod shell;
 pub mod sidebar;

@@ -4,6 +4,7 @@
 // workspace lint that keeps `bower-core` and `bower-ui` free of file calls.
 #![allow(clippy::disallowed_methods)]
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -11,6 +12,16 @@ use std::time::Duration;
 #[cfg(feature = "portal")]
 use bower::portal;
 use bower::{cli, file_manager, instance};
+use bower_config::{LineMode, Theme, defaults};
+use bower_core::{AppState, Pane, Tab};
+use bower_fs::{Local, Storage};
+use bower_shared::{Listing, PaneId, TabId};
+use bower_ui::gpui_prelude::{
+    AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, application, init,
+    open_window, point, px, size,
+};
+use bower_ui::pane::PaneView;
+use bower_ui::root::Root;
 
 /// The time that the app waits for the file manager service (R-55).
 const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(2);
@@ -35,10 +46,18 @@ fn main() -> ExitCode {
         eprintln!("cannot read the current directory");
         return ExitCode::from(1);
     };
-    // The window boot arrives in W7. This build prints the first tab instead.
     let (at, _cursor) = cli::first_tab(args.path.as_deref(), &cwd, |path| {
         std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
     });
+    // The boot reads the first tab directory (R-77, D-24). A failed read keeps
+    // the window with an empty listing.
+    let listing = match Local::new().read_dir(&at) {
+        Ok(listing) => listing,
+        Err(error) => {
+            eprintln!("cannot read {at}: {error}");
+            Listing::unreadable(at.clone(), 0)
+        }
+    };
     // The bound socket stays in scope until the exit, because the drop closes
     // it. The window loop calls `instance.accept_one()` in W9 and adds one tab
     // for every path that arrives.
@@ -103,7 +122,42 @@ fn main() -> ExitCode {
             Err(error) => eprintln!("the desktop service gives no answer: {error}"),
         }
     }
-    println!("bower {}", env!("CARGO_PKG_VERSION"));
-    println!("{at}");
+    // The window runs the event loop until the user closes it. The theme falls
+    // back to the default values when the file is absent.
+    let theme = Theme::from_text(Path::new("theme.toml"), defaults::THEME_TEXT)
+        .unwrap_or_else(|_| Theme::default());
+    let pane = Pane::new(PaneId(1), listing);
+    let state = AppState::new(Tab::new(TabId(1), pane));
+    application().run(move |cx| {
+        init(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(200.0), px(200.0)),
+                size: size(px(1000.0), px(700.0)),
+            })),
+            titlebar: Some(TitlebarOptions {
+                title: Some("bower".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        open_window(options, cx, move |window, cx| {
+            let list = state
+                .active_tab()
+                .and_then(|tab| tab.focused())
+                .map(|pane| {
+                    // The row mode comes from the config file in a later wave.
+                    let marked = vec![false; pane.listing.entries.len()];
+                    PaneView::new(pane, LineMode::Name, marked).state(window, cx)
+                });
+            let root = Root::new(state, theme);
+            let root = match list {
+                Some(list) => root.with_pane_list(list),
+                None => root,
+            };
+            cx.new(|_| root)
+        })
+        .expect("the window opens");
+    });
     ExitCode::SUCCESS
 }

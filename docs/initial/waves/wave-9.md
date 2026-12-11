@@ -9,3 +9,4 @@ The quality gates. Edges: every earlier wave.
 - [ ] W9-T5 Add the CI jobs from design 24.2 and the tag build (DR-6, C-6) | test: `act -j test` or one green CI run on the tag commit | commit: `ci: add the build matrix`
 - [ ] W9-T6 Write `README.md` with the install steps, the default chords, and one screenshot (C-9) | test: a fresh shell follows the README and reaches a window | commit: `docs: add the readme`
 - [ ] W9-T7 Run the manual checklist in `tasks.md` section 12 and record each result (design 15) | test: every box in section 12 carries a pass or a logged defect | commit: `docs: record the manual checklist`
+- [x] W9-T8 Boot the window: build one tab from the path and mount the shell, the tab bar, the pane list, the sidebar, and the preview (design 1, 6, 7, 8) | test: `cargo build -p bower` and `cargo test -p bower-ui` build the view tree for one tab | commit: `feat(app): boot the window`

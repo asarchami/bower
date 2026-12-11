@@ -19,6 +19,9 @@ keeps the UI code away from the file system calls (N-3, N-10).
 | Crate | Job | Depends on |
 | --- | --- | --- |
 | `bower` | Binary: argument parsing, single instance, window boot, desktop entry install, session file. | `bower-ui` |
+
+The window boot was missing from the wave files until W9-T8. The binary
+printed the first directory and exited, so no view reached a window.
 | `bower-core` | State: layout tree, panes, marks, commands, keymap resolution, focus ring, task engine, `i18n` module. No gpui view code, no `std::fs`. | `bower-fs`, `bower-config`, `bower-preview` |
 | `bower-fs` | `Storage` trait, the local backend, sort, filter, walk, watch, operation plans, the archive engine, the `trash` call, the `fd` and `rg` runners. | `bower-shared` |
 | `bower-preview` | Preview providers: the metadata and kind-icon providers in the first release, plus the provider interface for text, image, directory, archive, and external tool later (D-14). | `bower-fs`, `bower-shared` |
@@ -1123,7 +1126,7 @@ a row that differs.
 | `walkdir` | the search fallback (D-30) | MIT or Unlicense |
 | `trash` | the freedesktop trash call (D-6) | MIT |
 | `zip`, `tar`, `flate2` | the archive engine (D-27) | MIT or Apache-2.0 |
-| `zbus`, `ashpd` | the D-Bus and portal calls (R-53, R-55) | MIT |
+| `zbus` | the D-Bus file manager and portal calls (R-53, R-55, D-39) | MIT |
 | `fluent-bundle` | the text bundle (D-28) | Apache-2.0 or MIT |
 | `tempfile` | the test trees (section 15) | MIT or Apache-2.0 |
 | `criterion` | the io benchmark (section 15) | Apache-2.0 or MIT |

@@ -24,6 +24,7 @@ bower-core = { path = "crates/bower-core" }
 bower-fs = { path = "crates/bower-fs" }
 bower-preview = { path = "crates/bower-preview" }
 bower-shared = { path = "crates/bower-shared" }
+bower-ui = { path = "crates/bower-ui" }
 
 # C-7: one minor version of gpui-kit. It holds the exact gpui-pre pin
 # (=0.3.15) itself, so this list names no second pin. `bower-ui` joins the

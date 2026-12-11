@@ -13,8 +13,11 @@ default = ["portal"]
 portal = []
 
 [dependencies]
+bower-config.workspace = true
 bower-core.workspace = true
+bower-fs.workspace = true
 bower-shared.workspace = true
+bower-ui.workspace = true
 serde.workspace = true
 toml.workspace = true
 zbus.workspace = true

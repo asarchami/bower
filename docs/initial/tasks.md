@@ -22,8 +22,8 @@ task. Read no other doc first.
 | Item | Value |
 | --- | --- |
 | Waves | 9 |
-| Tasks | 63 |
-| Done | 48 |
+| Tasks | 64 |
+| Done | 49 |
 | Next | W8-T1 |
 
 ## 3. Wave index
@@ -36,7 +36,7 @@ task. Read no other doc first.
 - [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [x] W7 7/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [ ] W8 0/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
-- [ ] W9 0/7 tasks — hardening and release [wave-9.md](waves/wave-9.md)
+- [ ] W9 1/8 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 
 ## 4. Wave rules
 

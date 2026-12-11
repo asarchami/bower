@@ -160,7 +160,7 @@ impl PaneView {
     pub fn state(
         self,
         window: &mut Window,
-        cx: &mut Context<ListState<PaneDelegate>>,
+        cx: &mut impl AppContext,
     ) -> Entity<ListState<PaneDelegate>> {
         let selected = Some(self.rows.cursor);
         let delegate = PaneDelegate {
