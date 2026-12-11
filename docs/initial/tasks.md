@@ -23,7 +23,7 @@ task. Read no other doc first.
 | --- | --- |
 | Waves | 9 |
 | Tasks | 65 |
-| Done | 60 |
+| Done | 62 |
 | Next | W9-T3 |
 
 ## 3. Wave index
