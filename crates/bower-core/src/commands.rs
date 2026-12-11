@@ -7,9 +7,10 @@ use std::path::Path;
 use bower_config::LineMode;
 use bower_config::config::OpenerRule;
 use bower_fs::{Glob, SortKey, Storage};
-use bower_shared::{BowerError, Entry, ErrorKind, Location};
+use bower_shared::{BowerError, Entry, ErrorKind, Kind, Location};
 
-use crate::layout::Pane;
+use crate::FocusId;
+use crate::layout::{Axis, Crossing, Pane};
 use crate::opener::{self, OpenAction};
 use crate::plan::{ConflictPolicy, PlanKind, PlanRequest, build_plan};
 use crate::process::{self, ProcessSpec};
@@ -1454,6 +1455,753 @@ impl Command for CycleLinemode {
     }
 }
 
+// The navigation commands of wave 9. The catalog holds the same chords, so a
+// reset writes the design text (R-48, D-38).
+
+/// One cursor move inside the focused pane (R-3).
+#[derive(Clone, Copy, Debug)]
+enum CursorStep {
+    Down,
+    Up,
+    Top,
+    Bottom,
+    PageDown,
+    PageUp,
+}
+
+/// Move the cursor of the focused pane and keep it inside the row count.
+fn step_cursor(cx: &mut CmdCtx, step: CursorStep) -> Outcome {
+    let rows = cx.state.page_rows;
+    let Some(pane) = focused_pane(cx.state) else {
+        return Outcome::rejected("the pane is gone");
+    };
+    let last = pane.listing.entries.len().saturating_sub(1);
+    pane.cursor = match step {
+        CursorStep::Down => (pane.cursor + 1).min(last),
+        CursorStep::Up => pane.cursor.saturating_sub(1),
+        CursorStep::Top => 0,
+        CursorStep::Bottom => last,
+        CursorStep::PageDown => pane.cursor.saturating_add(rows).min(last),
+        CursorStep::PageUp => pane.cursor.saturating_sub(rows),
+    };
+    Outcome::Handled
+}
+
+/// Move the cursor of the focused pane one row down (R-3).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CursorDown;
+
+impl Command for CursorDown {
+    fn id(&self) -> CommandId {
+        CommandId("cursor:down")
+    }
+
+    fn title(&self) -> &'static str {
+        "Down"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["j", "Down"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_cursor(cx, CursorStep::Down)
+    }
+}
+
+/// Move the cursor of the focused pane one row up (R-3).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CursorUp;
+
+impl Command for CursorUp {
+    fn id(&self) -> CommandId {
+        CommandId("cursor:up")
+    }
+
+    fn title(&self) -> &'static str {
+        "Up"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["k", "Up"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_cursor(cx, CursorStep::Up)
+    }
+}
+
+/// Put the cursor of the focused pane on the first row (R-3).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CursorTop;
+
+impl Command for CursorTop {
+    fn id(&self) -> CommandId {
+        CommandId("cursor:top")
+    }
+
+    fn title(&self) -> &'static str {
+        "Top"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["gg"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_cursor(cx, CursorStep::Top)
+    }
+}
+
+/// Put the cursor of the focused pane on the last row (R-3).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CursorBottom;
+
+impl Command for CursorBottom {
+    fn id(&self) -> CommandId {
+        CommandId("cursor:bottom")
+    }
+
+    fn title(&self) -> &'static str {
+        "Bottom"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["G"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_cursor(cx, CursorStep::Bottom)
+    }
+}
+
+/// Move the cursor of the focused pane down by one page (R-3).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CursorPageDown;
+
+impl Command for CursorPageDown {
+    fn id(&self) -> CommandId {
+        CommandId("cursor:page-down")
+    }
+
+    fn title(&self) -> &'static str {
+        "Page down"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+d", "PageDown"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_cursor(cx, CursorStep::PageDown)
+    }
+}
+
+/// Move the cursor of the focused pane up by one page (R-3).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CursorPageUp;
+
+impl Command for CursorPageUp {
+    fn id(&self) -> CommandId {
+        CommandId("cursor:page-up")
+    }
+
+    fn title(&self) -> &'static str {
+        "Page up"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+u", "PageUp"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_cursor(cx, CursorStep::PageUp)
+    }
+}
+
+/// The place and the kind of the entry under the focused cursor.
+fn cursor_entry(state: &AppState) -> Option<(Location, Kind)> {
+    let pane = state.active_tab()?.focused()?;
+    let entry = pane.current()?;
+    Some((pane.at.join(&entry.name), entry.kind))
+}
+
+/// Read one place through the storage seam and move the focused pane to it.
+fn move_pane(cx: &mut CmdCtx, to: Location) -> Outcome {
+    let listing = match cx.storage.read_dir(&to) {
+        Ok(listing) => listing,
+        Err(error) => return Outcome::rejected(error.to_string()),
+    };
+    let Some(pane) = focused_pane(cx.state) else {
+        return Outcome::rejected("the pane is gone");
+    };
+    pane.move_to(to, listing);
+    Outcome::Handled
+}
+
+/// Move the focused pane to a place that the history answers (R-10).
+///
+/// `Pane::move_to` records the place that the pane leaves and clears the
+/// forward stack. The history step already moves both stacks, so this call
+/// gives them back after the move.
+fn history_move(cx: &mut CmdCtx, to: Location) -> Outcome {
+    let listing = match cx.storage.read_dir(&to) {
+        Ok(listing) => listing,
+        Err(error) => return Outcome::rejected(error.to_string()),
+    };
+    let Some(pane) = focused_pane(cx.state) else {
+        return Outcome::rejected("the pane is gone");
+    };
+    let history = std::mem::take(&mut pane.history);
+    pane.move_to(to, listing);
+    pane.history = history;
+    Outcome::Handled
+}
+
+/// Enter the entry under the cursor of the focused pane (R-4).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaneEnter;
+
+impl Command for PaneEnter {
+    fn id(&self) -> CommandId {
+        CommandId("pane:enter")
+    }
+
+    fn title(&self) -> &'static str {
+        "Enter"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["l", "Enter"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some((at, kind)) = cursor_entry(cx.state) else {
+            return Outcome::rejected("the pane holds no entry at the cursor");
+        };
+        if !matches!(kind, Kind::Dir | Kind::Symlink) {
+            return Outcome::rejected("the entry is not a directory");
+        }
+        move_pane(cx, at)
+    }
+}
+
+/// Leave to the parent directory of the focused pane (R-4).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaneParent;
+
+impl Command for PaneParent {
+    fn id(&self) -> CommandId {
+        CommandId("pane:parent")
+    }
+
+    fn title(&self) -> &'static str {
+        "Parent"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["h"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some(pane) = cx.state.active_tab().and_then(|tab| tab.focused()) else {
+            return Outcome::rejected("the pane is gone");
+        };
+        let Some(parent) = pane.at.parent() else {
+            return Outcome::rejected("the pane is at the root");
+        };
+        move_pane(cx, parent)
+    }
+}
+
+/// Close the focused pane and give its space to the other pane (R-16).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaneClose;
+
+impl Command for PaneClose {
+    fn id(&self) -> CommandId {
+        CommandId("pane:close")
+    }
+
+    fn title(&self) -> &'static str {
+        "Close pane"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w c"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some(id) = cx.state.focused_pane() else {
+            return Outcome::rejected("the pane is gone");
+        };
+        let Some(tab) = cx.state.active_tab_mut() else {
+            return Outcome::rejected("the tab is gone");
+        };
+        match tab.close(id) {
+            Ok(()) => {
+                let focus = tab.focus;
+                cx.state.focus = FocusId::Pane(focus);
+                Outcome::Handled
+            }
+            Err(error) => Outcome::rejected(error.to_string()),
+        }
+    }
+}
+
+/// Step back in the directory history of the focused pane (R-10).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaneHistoryBack;
+
+impl Command for PaneHistoryBack {
+    fn id(&self) -> CommandId {
+        CommandId("pane:history-back")
+    }
+
+    fn title(&self) -> &'static str {
+        "Back"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["H"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let place = match cx.state.active_tab_mut().and_then(|tab| tab.focused_mut()) {
+            Some(pane) => pane.step_back(),
+            None => return Outcome::rejected("the pane is gone"),
+        };
+        let Some(place) = place else {
+            return Outcome::rejected("the history holds no earlier place");
+        };
+        history_move(cx, place)
+    }
+}
+
+/// Step forward in the directory history of the focused pane (R-10).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaneHistoryForward;
+
+impl Command for PaneHistoryForward {
+    fn id(&self) -> CommandId {
+        CommandId("pane:history-forward")
+    }
+
+    fn title(&self) -> &'static str {
+        "Forward"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["L"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let place = match cx.state.active_tab_mut().and_then(|tab| tab.focused_mut()) {
+            Some(pane) => pane.step_forward(),
+            None => return Outcome::rejected("the pane is gone"),
+        };
+        let Some(place) = place else {
+            return Outcome::rejected("the history holds no later place");
+        };
+        history_move(cx, place)
+    }
+}
+
+/// Move the focus one region forward in the walk order (R-13, D-32).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FocusNext;
+
+impl Command for FocusNext {
+    fn id(&self) -> CommandId {
+        CommandId("focus:next")
+    }
+
+    fn title(&self) -> &'static str {
+        "Next region"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w f"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        cx.state.focus_next();
+        Outcome::Handled
+    }
+}
+
+/// Move the focus across the split that holds it (R-13).
+fn step_focus(cx: &mut CmdCtx, crossing: Crossing) -> Outcome {
+    let Some(tab) = cx.state.active_tab_mut() else {
+        return Outcome::rejected("the tab is gone");
+    };
+    if !tab.focus_step(crossing) {
+        return Outcome::rejected("the focus holds no second pane in that direction");
+    }
+    let focus = tab.focus;
+    cx.state.focus = FocusId::Pane(focus);
+    Outcome::Handled
+}
+
+/// Move the focus to the pane on the left (R-13).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FocusLeft;
+
+impl Command for FocusLeft {
+    fn id(&self) -> CommandId {
+        CommandId("focus:left")
+    }
+
+    fn title(&self) -> &'static str {
+        "Focus left"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w h"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_focus(cx, Crossing::LeftRight)
+    }
+}
+
+/// Move the focus to the pane on the right (R-13).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FocusRight;
+
+impl Command for FocusRight {
+    fn id(&self) -> CommandId {
+        CommandId("focus:right")
+    }
+
+    fn title(&self) -> &'static str {
+        "Focus right"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w l"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_focus(cx, Crossing::LeftRight)
+    }
+}
+
+/// Move the focus to the pane above (R-13).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FocusUp;
+
+impl Command for FocusUp {
+    fn id(&self) -> CommandId {
+        CommandId("focus:up")
+    }
+
+    fn title(&self) -> &'static str {
+        "Focus up"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w k"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_focus(cx, Crossing::UpDown)
+    }
+}
+
+/// Move the focus to the pane below (R-13).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FocusDown;
+
+impl Command for FocusDown {
+    fn id(&self) -> CommandId {
+        CommandId("focus:down")
+    }
+
+    fn title(&self) -> &'static str {
+        "Focus down"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w j"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_focus(cx, Crossing::UpDown)
+    }
+}
+
+/// Split the focused pane on one axis (R-11, R-15).
+fn split_pane(cx: &mut CmdCtx, axis: Axis) -> Outcome {
+    let Some(tab) = cx.state.active_tab_mut() else {
+        return Outcome::rejected("the tab is gone");
+    };
+    match tab.split(axis, 0.5) {
+        Ok(_) => Outcome::Handled,
+        Err(error) => Outcome::rejected(error.to_string()),
+    }
+}
+
+/// Split the focused pane into two panes side by side (R-11).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SplitV;
+
+impl Command for SplitV {
+    fn id(&self) -> CommandId {
+        CommandId("view:split-v")
+    }
+
+    fn title(&self) -> &'static str {
+        "Split vertical"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w v"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        // The divider runs down the window, so the two panes sit side by side.
+        split_pane(cx, Axis::Horizontal)
+    }
+}
+
+/// Stack the two panes of the focused split (R-11).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SplitH;
+
+impl Command for SplitH {
+    fn id(&self) -> CommandId {
+        CommandId("view:split-h")
+    }
+
+    fn title(&self) -> &'static str {
+        "Split horizontal"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w s"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        // The divider runs across the window, so the two panes stack.
+        split_pane(cx, Axis::Vertical)
+    }
+}
+
+/// Toggle the mark of the entry under the cursor (R-25).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SelectToggle;
+
+impl Command for SelectToggle {
+    fn id(&self) -> CommandId {
+        CommandId("select:toggle")
+    }
+
+    fn title(&self) -> &'static str {
+        "Toggle a mark"
+    }
+
+    fn group(&self) -> Group {
+        Group::Select
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Space"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some((at, _)) = cursor_entry(cx.state) else {
+            return Outcome::rejected("the pane holds no entry at the cursor");
+        };
+        cx.state.marks.toggle(at);
+        Outcome::Handled
+    }
+}
+
+/// The places of the rows between two cursor positions (R-26).
+fn rows_between(pane: &Pane, start: usize, end: usize) -> Vec<Location> {
+    let entries = &pane.listing.entries;
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let last = entries.len() - 1;
+    let low = start.min(end).min(last);
+    let high = start.max(end).min(last);
+    entries[low..=high]
+        .iter()
+        .map(|entry| pane.at.join(&entry.name))
+        .collect()
+}
+
+/// Open a range at the cursor, or mark the rows of the open range (R-26).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SelectVisual;
+
+impl Command for SelectVisual {
+    fn id(&self) -> CommandId {
+        CommandId("select:visual")
+    }
+
+    fn title(&self) -> &'static str {
+        "Range select"
+    }
+
+    fn group(&self) -> Group {
+        Group::Select
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["v"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let start = cx.state.visual_start;
+        let (rows, cursor) = {
+            let Some(pane) = cx.state.active_tab().and_then(|tab| tab.focused()) else {
+                return Outcome::rejected("the pane is gone");
+            };
+            let rows = start.map(|start| rows_between(pane, start, pane.cursor));
+            (rows, pane.cursor)
+        };
+        match rows {
+            Some(rows) => {
+                for at in rows {
+                    cx.state.marks.insert(at);
+                }
+                cx.state.visual_start = None;
+            }
+            None => cx.state.visual_start = Some(cursor),
+        }
+        Outcome::Handled
+    }
+}
+
+/// Drop every mark (R-26).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SelectClear;
+
+impl Command for SelectClear {
+    fn id(&self) -> CommandId {
+        CommandId("select:clear")
+    }
+
+    fn title(&self) -> &'static str {
+        "Clear the marks"
+    }
+
+    fn group(&self) -> Group {
+        Group::Select
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+Shift+Space"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        cx.state.marks.clear();
+        Outcome::Handled
+    }
+}
+
+/// Leave the open range and keep the marks (R-26, R-69).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InputCancel;
+
+impl Command for InputCancel {
+    fn id(&self) -> CommandId {
+        CommandId("input:cancel")
+    }
+
+    fn title(&self) -> &'static str {
+        "Cancel the input"
+    }
+
+    fn group(&self) -> Group {
+        Group::App
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Esc"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        cx.state.visual_start = None;
+        Outcome::Handled
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ops::Range;
@@ -1466,7 +2214,7 @@ mod tests {
 
     use super::*;
     use crate::FocusId;
-    use crate::layout::{Axis, Pane, Tab};
+    use crate::layout::{Axis, Node, Pane, Tab};
     use crate::notifier::Notifier;
     use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
     use crate::state::{AppState, Place, PlaceKind};
@@ -2669,5 +3417,409 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::Parse);
         assert!(pane_of(&state).filter.is_none());
         assert_eq!(rows_of(&state), [".hidden", "b.rs", "a.txt"]);
+    }
+
+    /// One local backend over a fresh test directory.
+    fn local_tree() -> (tempfile::TempDir, Arc<dyn Storage>) {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        (dir, storage)
+    }
+
+    /// One state with one pane at `dir` and the real rows of that directory.
+    fn local_state(dir: &Path, storage: &Arc<dyn Storage>) -> AppState {
+        let at = Location::new_local(dir);
+        let listing = storage.read_dir(&at).expect("the test read");
+        AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)))
+    }
+
+    /// Put the cursor of the focused pane on the row of `name`.
+    fn put_cursor_on(state: &mut AppState, name: &str) {
+        let pane = state
+            .active_tab_mut()
+            .expect("the active tab")
+            .focused_mut()
+            .expect("the focused pane");
+        pane.cursor = pane
+            .listing
+            .entries
+            .iter()
+            .position(|entry| entry.name_lossy() == name)
+            .unwrap_or_else(|| panic!("the pane holds the row {name}"));
+    }
+
+    /// The cursor of the focused pane.
+    fn cursor_of(state: &AppState) -> usize {
+        pane_of(state).cursor
+    }
+
+    #[test]
+    fn the_navigation_list_answers_the_ids_and_chords_of_the_table() {
+        let commands = crate::nav_commands();
+        let rows = crate::rows();
+        assert_eq!(commands.len(), 22);
+        for command in commands {
+            let id = command.id().as_str();
+            let row = rows
+                .iter()
+                .find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("the table holds the row {id}"));
+            assert_eq!(command.title(), row.title, "{id}");
+            assert_eq!(command.group(), row.group, "{id}");
+            assert_eq!(command.default_keys(), row.chords, "{id}");
+            assert!(!command.default_keys().is_empty(), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_cursor_step_moves_one_row_and_a_page_step_moves_by_page_rows() {
+        let (dir, storage) = local_tree();
+        for name in ["a", "b", "c", "d", "e"] {
+            storage
+                .write(&Location::new_local(dir.path().join(name)), b"")
+                .expect("write the test row");
+        }
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        assert_eq!(state.page_rows, 40);
+
+        assert_eq!(
+            run_command(&CursorDown, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(cursor_of(&state), 1);
+        assert_eq!(
+            run_command(&CursorUp, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(cursor_of(&state), 0);
+        assert_eq!(
+            run_command(&CursorBottom, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(cursor_of(&state), 4);
+        assert_eq!(
+            run_command(&CursorDown, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(cursor_of(&state), 4);
+        assert_eq!(
+            run_command(&CursorTop, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(cursor_of(&state), 0);
+
+        state.page_rows = 2;
+        assert_eq!(
+            run_command(&CursorPageDown, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(cursor_of(&state), 2);
+        assert_eq!(
+            run_command(&CursorPageDown, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(cursor_of(&state), 4);
+        assert_eq!(
+            run_command(&CursorPageUp, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(cursor_of(&state), 2);
+        assert_eq!(
+            run_command(&CursorPageUp, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(cursor_of(&state), 0);
+    }
+
+    #[test]
+    fn entering_a_directory_moves_the_pane_and_records_the_history() {
+        let (dir, storage) = local_tree();
+        let sub = dir.path().join("sub");
+        storage
+            .create_dir(&Location::new_local(&sub))
+            .expect("make the test directory");
+        storage
+            .write(&Location::new_local(sub.join("inner.txt")), b"")
+            .expect("write the inner row");
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        put_cursor_on(&mut state, "sub");
+        assert_eq!(
+            run_command(&PaneEnter, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let pane = pane_of(&state);
+        assert_eq!(pane.at, Location::new_local(&sub));
+        assert_eq!(pane.history.back_len(), 1);
+        assert_eq!(rows_of(&state), ["inner.txt"]);
+    }
+
+    #[test]
+    fn entering_a_file_is_rejected() {
+        let (dir, storage) = local_tree();
+        storage
+            .write(&Location::new_local(dir.path().join("a.txt")), b"")
+            .expect("write the test row");
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        put_cursor_on(&mut state, "a.txt");
+        assert_eq!(
+            run_command(&PaneEnter, &mut state, &storage, &tasks),
+            Outcome::rejected("the entry is not a directory")
+        );
+        assert_eq!(pane_of(&state).at, Location::new_local(dir.path()));
+    }
+
+    #[test]
+    fn the_parent_command_reads_the_parent_directory() {
+        let (dir, storage) = local_tree();
+        let sub = dir.path().join("sub");
+        storage
+            .create_dir(&Location::new_local(&sub))
+            .expect("make the test directory");
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = local_state(&sub, &storage);
+        assert_eq!(
+            run_command(&PaneParent, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(pane_of(&state).at, Location::new_local(dir.path()));
+        assert_eq!(rows_of(&state), ["sub"]);
+
+        let mut root = local_state(Path::new("/"), &storage);
+        assert_eq!(
+            run_command(&PaneParent, &mut root, &storage, &tasks),
+            Outcome::rejected("the pane is at the root")
+        );
+    }
+
+    #[test]
+    fn a_split_makes_two_panes_and_a_second_split_is_rejected() {
+        let (dir, storage) = local_tree();
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        assert_eq!(
+            run_command(&SplitV, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let tab = state.active_tab().expect("the active tab");
+        assert_eq!(tab.len(), 2);
+        assert!(matches!(
+            tab.root,
+            Node::Split {
+                axis: Axis::Horizontal,
+                ..
+            }
+        ));
+        assert_eq!(
+            run_command(&SplitH, &mut state, &storage, &tasks),
+            Outcome::rejected("the first release holds two panes (conflict)")
+        );
+    }
+
+    #[test]
+    fn a_focus_step_crosses_the_split_and_rejects_the_other_axis() {
+        let (dir, storage) = local_tree();
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        assert_eq!(
+            run_command(&SplitV, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            run_command(&FocusRight, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
+        assert_eq!(
+            run_command(&FocusUp, &mut state, &storage, &tasks),
+            Outcome::rejected("the focus holds no second pane in that direction")
+        );
+        assert_eq!(
+            run_command(&FocusNext, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.focus, FocusId::Preview);
+    }
+
+    #[test]
+    fn a_close_gives_the_space_back_and_moves_the_app_focus() {
+        let (dir, storage) = local_tree();
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        assert_eq!(
+            run_command(&PaneClose, &mut state, &storage, &tasks),
+            Outcome::rejected("the last pane stays open (conflict)")
+        );
+        assert_eq!(
+            run_command(&SplitV, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            run_command(&FocusRight, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            run_command(&PaneClose, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let tab = state.active_tab().expect("the active tab");
+        assert_eq!(tab.len(), 1);
+        assert_eq!(tab.focus, PaneId(1));
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
+    }
+
+    #[test]
+    fn the_history_commands_step_between_the_places() {
+        let (dir, storage) = local_tree();
+        let sub = dir.path().join("sub");
+        storage
+            .create_dir(&Location::new_local(&sub))
+            .expect("make the test directory");
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        put_cursor_on(&mut state, "sub");
+        assert_eq!(
+            run_command(&PaneEnter, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            run_command(&PaneHistoryBack, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(pane_of(&state).at, Location::new_local(dir.path()));
+        assert_eq!(
+            run_command(&PaneHistoryForward, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(pane_of(&state).at, Location::new_local(&sub));
+        assert_eq!(
+            run_command(&PaneHistoryBack, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(pane_of(&state).at, Location::new_local(dir.path()));
+        assert_eq!(
+            run_command(&PaneHistoryBack, &mut state, &storage, &tasks),
+            Outcome::rejected("the history holds no earlier place")
+        );
+        assert_eq!(
+            run_command(&PaneHistoryForward, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(pane_of(&state).at, Location::new_local(&sub));
+        assert_eq!(
+            run_command(&PaneHistoryForward, &mut state, &storage, &tasks),
+            Outcome::rejected("the history holds no later place")
+        );
+    }
+
+    #[test]
+    fn a_toggle_marks_the_cursor_row_and_the_mark_survives_a_move() {
+        let (dir, storage) = local_tree();
+        let sub = dir.path().join("sub");
+        storage
+            .create_dir(&Location::new_local(&sub))
+            .expect("make the test directory");
+        storage
+            .write(&Location::new_local(dir.path().join("a.txt")), b"")
+            .expect("write the test row");
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        put_cursor_on(&mut state, "a.txt");
+        assert_eq!(
+            run_command(&SelectToggle, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.marks.len(), 1);
+        assert!(
+            state
+                .marks
+                .contains(&Location::new_local(dir.path().join("a.txt")))
+        );
+        assert_eq!(
+            run_command(&SelectToggle, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert!(state.marks.is_empty());
+
+        put_cursor_on(&mut state, "sub");
+        assert_eq!(
+            run_command(&SelectToggle, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            run_command(&PaneEnter, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert!(state.marks.contains(&Location::new_local(&sub)));
+    }
+
+    #[test]
+    fn the_visual_command_marks_the_rows_of_the_range() {
+        let (dir, storage) = local_tree();
+        for name in ["a", "b", "c"] {
+            storage
+                .write(&Location::new_local(dir.path().join(name)), b"")
+                .expect("write the test row");
+        }
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        assert_eq!(
+            run_command(&SelectVisual, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.visual_start, Some(0));
+        assert!(state.marks.is_empty());
+        assert_eq!(
+            run_command(&CursorBottom, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            run_command(&SelectVisual, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.visual_start, None);
+        assert_eq!(state.marks.len(), 3);
+        assert_eq!(
+            run_command(&SelectVisual, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            run_command(&InputCancel, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.visual_start, None);
+        assert_eq!(state.marks.len(), 3);
+        assert_eq!(
+            run_command(&SelectClear, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert!(state.marks.is_empty());
+    }
+
+    #[test]
+    fn the_shipped_keymap_still_binds_the_navigation_chords() {
+        let keymap = bower_config::Keymap::from_text(
+            Path::new("keymap.toml"),
+            bower_config::defaults::KEYMAP_TEXT,
+        )
+        .expect("the shipped keymap parses");
+        let bindings = crate::build_keymap(&keymap, &crate::full_registry(), "\\")
+            .expect("the shipped keymap builds");
+        let cases = [
+            ("j", "cursor:down"),
+            ("k", "cursor:up"),
+            ("Ctrl+w h", "focus:left"),
+            ("H", "pane:history-back"),
+        ];
+        for (text, id) in cases {
+            let sequence = crate::parse_sequence(text).expect("the chord parses");
+            assert_eq!(
+                bindings.lookup(crate::Section::Mgr, &sequence),
+                Some(CommandId(id)),
+                "{text}"
+            );
+        }
     }
 }

@@ -150,8 +150,11 @@ impl MarkSet {
     }
 }
 
+/// The visible row count of one page step before the view measures a page.
+const PAGE_ROWS: usize = 40;
+
 /// The whole app state.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct AppState {
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -165,6 +168,29 @@ pub struct AppState {
     pub task_cursor: usize,
     /// The columns of every pane row (R-35).
     pub linemode: bower_config::LineMode,
+    /// The visible row count of one page step (R-3).
+    pub page_rows: usize,
+    /// The first row of the range that `select:visual` opens (R-26).
+    pub visual_start: Option<usize>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: 0,
+            tab_select: 0,
+            marks: MarkSet::default(),
+            focus: FocusId::Sidebar,
+            sidebar: SidebarState::default(),
+            preview: PreviewState::default(),
+            tasks_open: false,
+            task_cursor: 0,
+            linemode: bower_config::LineMode::default(),
+            page_rows: PAGE_ROWS,
+            visual_start: None,
+        }
+    }
 }
 
 impl AppState {

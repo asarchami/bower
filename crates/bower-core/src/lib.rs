@@ -25,12 +25,15 @@ pub use catalog::{CommandRow, full_registry, rows};
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
 pub use command::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 pub use commands::{
-    AppShell, AppTerminal, CycleLinemode, FavoriteAdd, FavoriteMoveDown, FavoriteMoveUp,
-    FavoriteRemove, FavoriteRename, FileCopy, FileDelete, FileMove, FileTrash, PasteCopy,
-    PasteMove, SortExt, SortMtime, SortName, SortReverse, SortSize, TabClose, TabNew, TabNext,
-    TabPrev, TabRename, TabSelect, TabSwap, TaskCancel, TaskList, ToggleHidden, TogglePreview,
-    ViewFilter, app_commands, apply_filter, file_commands, preview_commands, shell_spec,
-    sidebar_commands, tab_commands, task_commands, view_commands,
+    AppShell, AppTerminal, CursorBottom, CursorDown, CursorPageDown, CursorPageUp, CursorTop,
+    CursorUp, CycleLinemode, FavoriteAdd, FavoriteMoveDown, FavoriteMoveUp, FavoriteRemove,
+    FavoriteRename, FileCopy, FileDelete, FileMove, FileTrash, FocusDown, FocusLeft, FocusNext,
+    FocusRight, FocusUp, InputCancel, PaneClose, PaneEnter, PaneHistoryBack, PaneHistoryForward,
+    PaneParent, PasteCopy, PasteMove, SelectClear, SelectToggle, SelectVisual, SortExt, SortMtime,
+    SortName, SortReverse, SortSize, SplitH, SplitV, TabClose, TabNew, TabNext, TabPrev, TabRename,
+    TabSelect, TabSwap, TaskCancel, TaskList, ToggleHidden, TogglePreview, ViewFilter,
+    app_commands, apply_filter, file_commands, preview_commands, shell_spec, sidebar_commands,
+    tab_commands, task_commands, view_commands,
 };
 pub use drag::{DragAction, DragOrigin, DragSession, DropZone, START_PX, plan_of, zone_for};
 pub use focus::FocusId;
@@ -51,3 +54,34 @@ pub use sidebar::{
 pub use state::{AppState, MarkSet, Place, PlaceKind, PreviewState, SidebarState};
 pub use tabs::{activate, close, duplicate, next, prev, rename, swap};
 pub use task::{Priority, TaskEngine, TaskId, TaskState, TaskView};
+
+/// The navigation commands that wave 9 ships (design section 9.1).
+///
+/// A command holds the same chords as its catalog row, so a real command keeps
+/// the default keys when it replaces the stub (D-38).
+pub fn nav_commands() -> Vec<Box<dyn Command>> {
+    vec![
+        Box::new(commands::PaneEnter),
+        Box::new(commands::PaneParent),
+        Box::new(commands::PaneClose),
+        Box::new(commands::PaneHistoryBack),
+        Box::new(commands::PaneHistoryForward),
+        Box::new(commands::CursorDown),
+        Box::new(commands::CursorUp),
+        Box::new(commands::CursorTop),
+        Box::new(commands::CursorBottom),
+        Box::new(commands::CursorPageDown),
+        Box::new(commands::CursorPageUp),
+        Box::new(commands::FocusNext),
+        Box::new(commands::FocusLeft),
+        Box::new(commands::FocusRight),
+        Box::new(commands::FocusUp),
+        Box::new(commands::FocusDown),
+        Box::new(commands::SplitV),
+        Box::new(commands::SplitH),
+        Box::new(commands::SelectToggle),
+        Box::new(commands::SelectVisual),
+        Box::new(commands::SelectClear),
+        Box::new(commands::InputCancel),
+    ]
+}

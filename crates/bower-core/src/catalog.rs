@@ -622,7 +622,8 @@ pub fn full_registry() -> Registry {
         .chain(commands::task_commands())
         .chain(commands::file_commands())
         .chain(commands::tab_commands())
-        .chain(commands::sidebar_commands());
+        .chain(commands::sidebar_commands())
+        .chain(crate::nav_commands());
     for command in shipped {
         let _ = registry.add(command);
     }
