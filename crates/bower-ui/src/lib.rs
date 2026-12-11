@@ -3,6 +3,7 @@
 
 pub mod accessibility;
 pub mod colour;
+pub mod dispatch;
 pub mod dropzone;
 pub mod gpui_prelude;
 pub mod hints;

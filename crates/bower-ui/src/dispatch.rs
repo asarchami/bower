@@ -1,0 +1,183 @@
+//! The key dispatch: the trie walk and the command run (design sections 3.3,
+//! 9, and 18).
+//!
+//! The module holds plain data and pure functions, so a test walks the keymap
+//! with no window.
+
+use bower_core::{Bindings, Chord, CmdCtx, CommandId, Outcome, Registry, Section, Sequence};
+
+/// The answer of one chord press (design section 9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The pending chords are a prefix. The keymap waits for more keys.
+    Prefix,
+    /// The pending chords call a command.
+    Run(CommandId),
+    /// The pending chords call no command and lead to no longer binding.
+    Miss,
+}
+
+/// The state of the key walk (design sections 9 and 18).
+pub struct Dispatcher {
+    pub bindings: Bindings,
+    pub registry: Registry,
+    /// The chords that the trie holds at this moment.
+    pub pending: Vec<Chord>,
+    pub section: Section,
+}
+
+impl Dispatcher {
+    /// Build a dispatcher for the manager section. `mgr` holds the pane keys.
+    pub fn new(bindings: Bindings, registry: Registry) -> Self {
+        Self {
+            bindings,
+            registry,
+            pending: Vec::new(),
+            section: Section::Mgr,
+        }
+    }
+
+    /// Walk one chord into the trie and answer the step (design section 9).
+    ///
+    /// An exact command runs even when the node holds children, so `g` and
+    /// `gg` live together. A complete chord clears the pending list. A
+    /// sequence with no command and no child clears it too (design section 18).
+    pub fn press(&mut self, chord: Chord) -> Step {
+        self.pending.push(chord);
+        let sequence = Sequence(self.pending.clone().into_boxed_slice());
+        if let Some(id) = self.bindings.lookup(self.section, &sequence) {
+            self.pending.clear();
+            return Step::Run(id);
+        }
+        if self.bindings.is_prefix(self.section, &sequence) {
+            return Step::Prefix;
+        }
+        self.pending.clear();
+        Step::Miss
+    }
+
+    /// Clear the pending list, for example on `Esc` (R-69).
+    pub fn reset(&mut self) {
+        self.pending.clear();
+    }
+
+    /// The children of the pending prefix, for the hint panel (R-67).
+    ///
+    /// The list is empty while no chord waits, because the panel draws no row
+    /// before the first chord of a sequence.
+    pub fn hints(&self) -> Vec<(String, Option<CommandId>)> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
+        self.bindings
+            .children(self.section, &self.pending)
+            .into_iter()
+            .map(|(chord, id)| (chord.to_string(), id))
+            .collect()
+    }
+}
+
+/// Run one command through the registry and answer its outcome.
+///
+/// A missing id answers a rejected outcome, so the view shows a notice and the
+/// app keeps running.
+pub fn run(registry: &Registry, id: CommandId, cx: &mut CmdCtx) -> Outcome {
+    match registry.get(id) {
+        Some(command) => command.run(cx),
+        None => Outcome::rejected("the command is missing"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use bower_config::{Keymap, defaults};
+    use bower_core::{AppState, FocusId, Notifier, TaskEngine, build_keymap};
+    use bower_fs::{Local, Storage};
+
+    use super::*;
+
+    /// The leader of `keymap.toml` (design section 3.6).
+    const LEADER: &str = "\\";
+
+    /// The bindings of the shipped keymap over the full registry.
+    fn bindings() -> Bindings {
+        let keymap = Keymap::from_text(Path::new("keymap.toml"), defaults::KEYMAP_TEXT).unwrap();
+        build_keymap(&keymap, &bower_core::full_registry(), LEADER).unwrap()
+    }
+
+    fn dispatcher() -> Dispatcher {
+        Dispatcher::new(bindings(), bower_core::full_registry())
+    }
+
+    fn chord(text: &str) -> Chord {
+        bower_core::parse_sequence(text).unwrap().chords()[0].clone()
+    }
+
+    #[test]
+    fn one_key_runs_one_command() {
+        let mut dispatcher = dispatcher();
+        assert_eq!(
+            dispatcher.press(chord("j")),
+            Step::Run(CommandId("cursor:down"))
+        );
+        assert!(dispatcher.pending.is_empty());
+    }
+
+    #[test]
+    fn a_prefix_waits_and_the_second_key_runs_the_command() {
+        let mut dispatcher = dispatcher();
+        assert_eq!(dispatcher.press(chord("g")), Step::Prefix);
+        assert_eq!(dispatcher.pending.len(), 1);
+        assert_eq!(
+            dispatcher.press(chord("g")),
+            Step::Run(CommandId("cursor:top"))
+        );
+        assert!(dispatcher.pending.is_empty());
+    }
+
+    #[test]
+    fn an_unbound_key_answers_miss_and_clears_the_pending_list() {
+        let mut dispatcher = dispatcher();
+        assert_eq!(dispatcher.press(chord("g")), Step::Prefix);
+        assert_eq!(dispatcher.press(chord("z")), Step::Miss);
+        assert!(dispatcher.pending.is_empty());
+        assert_eq!(dispatcher.press(chord("z")), Step::Miss);
+    }
+
+    #[test]
+    fn the_hints_of_a_prefix_name_the_children() {
+        let mut dispatcher = dispatcher();
+        dispatcher.press(chord("g"));
+        assert_eq!(
+            dispatcher.hints(),
+            vec![("g".to_string(), Some(CommandId("cursor:top")))]
+        );
+        dispatcher.reset();
+        assert!(dispatcher.hints().is_empty());
+    }
+
+    #[test]
+    fn a_missing_command_answers_a_rejected_outcome() {
+        let registry = bower_core::full_registry();
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let notify = Notifier::new();
+        let mut state = AppState::default();
+        let mut cx = CmdCtx {
+            state: &mut state,
+            storage: &storage,
+            tasks: &tasks,
+            notify: &notify,
+            target: FocusId::Sidebar,
+            shell_template: "",
+            terminal_template: "",
+        };
+        assert_eq!(
+            run(&registry, CommandId("no:such"), &mut cx),
+            Outcome::rejected("the command is missing")
+        );
+    }
+}
