@@ -7,6 +7,7 @@
 #![allow(clippy::disallowed_methods)]
 
 pub mod cli;
+pub mod crash;
 pub mod file_manager;
 pub mod instance;
 #[cfg(feature = "portal")]

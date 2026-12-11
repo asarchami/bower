@@ -9,6 +9,7 @@ use bower_config::LineMode;
 use bower_core::Pane;
 use bower_shared::Entry;
 
+use crate::accessibility;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListState};
 use crate::gpui_prelude::{
@@ -114,10 +115,12 @@ impl ListDelegate for PaneDelegate {
     ) -> Option<Self::Item> {
         let index = ix.row;
         let entry = self.source.entry(index)?;
-        let label = self.source.label(index);
+        let marked = self.source.is_marked(index);
+        let current = Some(index) == self.selected;
+        let label = accessibility::row_label(&self.source.label(index), marked, current);
         let mut row = ListItem::new(("row", index))
             .accessibility_label(label)
-            .selected(Some(index) == self.selected)
+            .selected(current)
             .child(
                 div()
                     .flex()
@@ -128,8 +131,8 @@ impl ListDelegate for PaneDelegate {
         if let Some(columns) = self.source.columns(index) {
             row = row.child(div().child(columns));
         }
-        if self.source.is_marked(index) {
-            row = row.child(div().child("*"));
+        if marked {
+            row = row.child(div().child(accessibility::ROW_MARKED));
         }
         Some(row)
     }

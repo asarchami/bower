@@ -7,6 +7,7 @@ use bower_config::Theme;
 use bower_core::{PlanKind, TaskId, TaskState, TaskView};
 use bower_shared::format::size_label;
 
+use crate::accessibility;
 use crate::colour::hex;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
@@ -125,7 +126,7 @@ impl TaskPanel {
                     div()
                         .text_size(px(11.0))
                         .text_color(cancel_colour)
-                        .child("cancel"),
+                        .child(accessibility::CANCEL_ACTION),
                 );
             }
             column = column.child(line);

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use bower_fs::Storage;
 
 use crate::FocusId;
+use crate::notifier::Notifier;
 use crate::state::AppState;
 use crate::task::TaskEngine;
 
@@ -100,6 +101,8 @@ pub struct CmdCtx<'a> {
     pub state: &'a mut AppState,
     pub storage: &'a Arc<dyn Storage>,
     pub tasks: &'a TaskEngine,
+    /// The notification area (R-41).
+    pub notify: &'a Notifier,
     pub target: FocusId,
     /// The `[shell]` template of `config.toml` (R-37).
     pub shell_template: &'a str,

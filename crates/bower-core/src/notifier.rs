@@ -1,1 +1,119 @@
-//! The notifier. Wave 9 fills it.
+//! The notification area (R-41, design section 13).
+//!
+//! One `Notice` records one recoverable error or one finished task. The
+//! `Notifier` keeps the list of notices. A poisoned lock gives its inner
+//! value, so one panic never stops the notification area.
+
+use std::sync::{Mutex, MutexGuard};
+
+/// The source of one notice (R-41).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    Info,
+    Error,
+    Task,
+}
+
+/// One row of the notification area (R-41).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub text: String,
+    /// The name of the action, for example `Retry` or `Open log`.
+    pub action: Option<String>,
+}
+
+/// The list of notices (R-41, design section 13).
+///
+/// Every view reads the list through `snapshot`, so a draw holds a copy and
+/// takes no lock.
+pub struct Notifier {
+    entries: Mutex<Vec<Notice>>,
+}
+
+impl Notifier {
+    pub fn new() -> Self {
+        Self {
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Add one notice to the end of the list.
+    pub fn push(&self, notice: Notice) {
+        lock(&self.entries).push(notice);
+    }
+
+    /// A copy of the current list.
+    pub fn snapshot(&self) -> Vec<Notice> {
+        lock(&self.entries).clone()
+    }
+
+    /// Remove every notice.
+    pub fn clear(&self) {
+        lock(&self.entries).clear();
+    }
+
+    /// The number of notices.
+    pub fn len(&self) -> usize {
+        lock(&self.entries).len()
+    }
+
+    /// True when the list holds no notice.
+    pub fn is_empty(&self) -> bool {
+        lock(&self.entries).is_empty()
+    }
+}
+
+impl Default for Notifier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Lock one mutex. A poisoned lock gives its inner value.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notice(text: &str) -> Notice {
+        Notice {
+            kind: NoticeKind::Task,
+            text: text.to_string(),
+            action: None,
+        }
+    }
+
+    #[test]
+    fn one_push_adds_one_notice() {
+        let notifier = Notifier::new();
+        assert!(notifier.is_empty());
+        notifier.push(notice("the copy ends"));
+        assert_eq!(notifier.len(), 1);
+        assert_eq!(notifier.snapshot(), vec![notice("the copy ends")]);
+    }
+
+    #[test]
+    fn a_snapshot_is_a_copy() {
+        let notifier = Notifier::new();
+        notifier.push(notice("the copy fails"));
+        let mut copy = notifier.snapshot();
+        copy.clear();
+        assert_eq!(notifier.len(), 1);
+        assert_eq!(notifier.snapshot()[0].text, "the copy fails");
+    }
+
+    #[test]
+    fn a_clear_removes_every_notice() {
+        let notifier = Notifier::new();
+        notifier.push(notice("one"));
+        notifier.push(notice("two"));
+        assert_eq!(notifier.len(), 2);
+        notifier.clear();
+        assert!(notifier.is_empty());
+        assert!(notifier.snapshot().is_empty());
+    }
+}

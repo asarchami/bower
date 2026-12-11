@@ -1467,6 +1467,7 @@ mod tests {
     use super::*;
     use crate::FocusId;
     use crate::layout::{Axis, Pane, Tab};
+    use crate::notifier::Notifier;
     use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
     use crate::state::{AppState, Place, PlaceKind};
     use crate::task::{Priority, TaskEngine};
@@ -1644,9 +1645,11 @@ mod tests {
         let mut state = state();
         state.preview.width = 0.24;
         {
+            let notify = Notifier::new();
             let mut cx = CmdCtx {
                 state: &mut state,
                 storage: &storage,
+                notify: &notify,
                 tasks: &tasks,
                 target: FocusId::Preview,
                 shell_template: "",
@@ -1657,9 +1660,11 @@ mod tests {
         assert!(state.preview.collapsed);
         assert_eq!(state.preview.width, 0.24);
         {
+            let notify = Notifier::new();
             let mut cx = CmdCtx {
                 state: &mut state,
                 storage: &storage,
+                notify: &notify,
                 tasks: &tasks,
                 target: FocusId::Preview,
                 shell_template: "",
@@ -1685,9 +1690,11 @@ mod tests {
         let mut state = state();
         assert!(!state.tasks_open);
         for open in [true, false] {
+            let notify = Notifier::new();
             let mut cx = CmdCtx {
                 state: &mut state,
                 storage: &storage,
+                notify: &notify,
                 tasks: &tasks,
                 target: FocusId::Sidebar,
                 shell_template: "",
@@ -1703,9 +1710,11 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(Local);
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let mut state = state();
+        let notify = Notifier::new();
         let mut cx = CmdCtx {
             state: &mut state,
             storage: &storage,
+            notify: &notify,
             tasks: &tasks,
             target: FocusId::Sidebar,
             shell_template: "",
@@ -1743,9 +1752,11 @@ mod tests {
         let mut state = state();
         state.task_cursor = 1;
         {
+            let notify = Notifier::new();
             let mut cx = CmdCtx {
                 state: &mut state,
                 storage: &storage,
+                notify: &notify,
                 tasks: &tasks,
                 target: FocusId::Sidebar,
                 shell_template: "",
@@ -1805,10 +1816,12 @@ mod tests {
         tasks: &TaskEngine,
     ) -> Outcome {
         let target = state.focus;
+        let notify = Notifier::new();
         let mut cx = CmdCtx {
             state,
             storage,
             tasks,
+            notify: &notify,
             target,
             shell_template: "",
             terminal_template: "",
@@ -2232,9 +2245,11 @@ mod tests {
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let mut state = state();
         state.tabs[0].title = "Work".to_string();
+        let notify = Notifier::new();
         let mut cx = CmdCtx {
             state: &mut state,
             storage: &storage,
+            notify: &notify,
             tasks: &tasks,
             target: FocusId::Pane(PaneId(1)),
             shell_template: "",
@@ -2252,9 +2267,11 @@ mod tests {
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let mut state = state();
         let at = state.tabs[0].focused().expect("the first pane").at.clone();
+        let notify = Notifier::new();
         let mut cx = CmdCtx {
             state: &mut state,
             storage: &storage,
+            notify: &notify,
             tasks: &tasks,
             target: FocusId::Pane(PaneId(1)),
             shell_template: "",
@@ -2422,9 +2439,11 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let target = state.focus;
+        let notify = Notifier::new();
         let mut cx = CmdCtx {
             state,
             storage: &storage,
+            notify: &notify,
             tasks: &tasks,
             target,
             shell_template,

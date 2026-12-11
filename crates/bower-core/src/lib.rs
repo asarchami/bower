@@ -38,6 +38,7 @@ pub use history::DirHistory;
 pub use i18n::Bundle;
 pub use keymap::{Bindings, KeymapError, Section, build as build_keymap};
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
+pub use notifier::{Notice, NoticeKind, Notifier};
 pub use opener::{OpenAction, resolve};
 pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
 pub use process::{ProcessSpec, spawn, spec_of};

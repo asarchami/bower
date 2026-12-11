@@ -17,10 +17,9 @@ const DRAWN: [&str; 2] = [".child(\"", ".accessibility_label(\""];
 /// A drawn literal that the views still hold, as (file, line). The scan
 /// reports a new literal and fails. W9-T3 adds the access labels and the marked
 /// state, and it moves both lines to the bundle.
-const ALLOWED: [(&str, usize); 2] = [
-    ("crates/bower-ui/src/pane.rs", 132),
-    ("crates/bower-ui/src/tasks.rs", 128),
-];
+// No view holds a drawn literal after W9-T3. A new row here names a file
+// and a line, and the reason belongs in a comment beside it.
+const ALLOWED: [(&str, usize); 0] = [];
 
 /// The text of one source file below `crates/bower-ui/src`.
 fn view_sources() -> Vec<(PathBuf, String)> {

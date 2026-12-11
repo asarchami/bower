@@ -1,1 +1,115 @@
-//! The notification module. Wave 9 fills it.
+//! The notification area: one row for each notice (R-41, design section 13).
+//!
+//! A row reads `<kind>: <text>`. A notice with an action adds ` [<action>]`.
+//! The area draws an error row in the rejected colour and every other row in
+//! the muted colour.
+
+use bower_config::Theme;
+use bower_core::{Notice, NoticeKind};
+
+use crate::colour::hex;
+// An explicit list, because the prelude glob also brings gpui's `test` name.
+use crate::gpui_prelude::{
+    Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
+};
+
+/// The short name of one notice kind, for a row.
+fn kind_label(kind: NoticeKind) -> &'static str {
+    match kind {
+        NoticeKind::Info => "info",
+        NoticeKind::Error => "error",
+        NoticeKind::Task => "task",
+    }
+}
+
+/// The rows of the notification area (R-41).
+pub fn rows(notices: &[Notice]) -> Vec<String> {
+    notices
+        .iter()
+        .map(|notice| {
+            let mut row = format!("{}: {}", kind_label(notice.kind), notice.text);
+            if let Some(action) = &notice.action {
+                row.push_str(" [");
+                row.push_str(action);
+                row.push(']');
+            }
+            row
+        })
+        .collect()
+}
+
+/// The notification area of the window (R-41).
+pub struct NotificationArea {
+    pub notices: Vec<Notice>,
+    pub theme: Theme,
+}
+
+impl NotificationArea {
+    /// One palette token of the theme, for example `palette.rejected`.
+    fn palette(&self, name: &str, fallback: &str) -> Rgba {
+        let token = format!("palette.{name}");
+        let value = self.theme.resolve(&token).unwrap_or(fallback);
+        hex(value)
+    }
+
+    /// The column of the notification area.
+    pub fn element(&self) -> Div {
+        let error = self.palette("rejected", "#b34141");
+        let other = self.palette("muted", "#8a8a8a");
+        let mut column = div().flex().flex_col().gap(px(4.0)).px(px(8.0)).py(px(6.0));
+        for (notice, row) in self.notices.iter().zip(rows(&self.notices)) {
+            let colour = match notice.kind {
+                NoticeKind::Error => error,
+                _ => other,
+            };
+            column = column.child(div().text_size(px(12.0)).text_color(colour).child(row));
+        }
+        column
+    }
+}
+
+impl Render for NotificationArea {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notice(kind: NoticeKind, text: &str, action: Option<&str>) -> Notice {
+        Notice {
+            kind,
+            text: text.to_string(),
+            action: action.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn the_three_kinds_and_the_action_join_one_row() {
+        let notices = [
+            notice(NoticeKind::Info, "the copy starts", None),
+            notice(NoticeKind::Error, "the copy stops", Some("Retry")),
+            notice(NoticeKind::Task, "the copy ends", Some("Open log")),
+        ];
+        assert_eq!(
+            rows(&notices),
+            [
+                "info: the copy starts",
+                "error: the copy stops [Retry]",
+                "task: the copy ends [Open log]",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_list_gives_no_row() {
+        assert!(rows(&[]).is_empty());
+        let area = NotificationArea {
+            notices: Vec::new(),
+            theme: Theme::default(),
+        };
+        assert!(rows(&area.notices).is_empty());
+    }
+}

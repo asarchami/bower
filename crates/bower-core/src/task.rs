@@ -242,7 +242,14 @@ fn run_worker(shared: &Arc<Shared>) {
     }
 }
 
+/// The failure text of one item step that panics (design section 13).
+const WORKER_PANIC: &str = "the worker panicked";
+
 /// Run every item of one plan.
+///
+/// One item step runs inside `catch_unwind`. A panic becomes a `Failed` state
+/// and stops the plan. The worker thread lives, so the next job still runs
+/// (design section 13).
 fn run_job(shared: &Arc<Shared>, job: Job) {
     let Job { id, plan, token } = job;
     let total = total_of(&*shared.storage, &plan);
@@ -254,7 +261,19 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
         }
         let base = shared.done_of(id);
         let sink = shared.progress(id, base);
-        match run_item(&*shared.storage, plan.kind, item, sink) {
+        let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_item(&*shared.storage, plan.kind, item, sink)
+        }));
+        let outcome = match step {
+            Ok(outcome) => outcome,
+            Err(_payload) => {
+                shared.update(id, |view| {
+                    view.state = TaskState::Failed(WORKER_PANIC.to_string());
+                });
+                return;
+            }
+        };
+        match outcome {
             Ok(()) => {}
             Err(error) if error.kind == ErrorKind::Cancelled => {
                 shared.update(id, |view| view.state = TaskState::Cancelled);
@@ -316,11 +335,12 @@ fn move_item(storage: &dyn Storage, item: &PlanItem, sink: Progress) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
     use std::path::Path;
     use std::time::Duration;
 
-    use bower_fs::Local;
-    use bower_shared::Location;
+    use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
+    use bower_shared::{Entry, Listing, Location, Result, Scheme};
 
     use super::*;
     use crate::plan::ConflictPolicy;
@@ -485,5 +505,102 @@ mod tests {
             TaskState::Failed(message) => assert!(!message.is_empty(), "the message is empty"),
             other => panic!("the task reached {other:?}"),
         }
+    }
+
+    /// One backend that panics inside `copy` (design section 13).
+    struct PanicStorage {
+        inner: Local,
+    }
+
+    impl PanicStorage {
+        fn new() -> Self {
+            Self {
+                inner: Local::new(),
+            }
+        }
+    }
+
+    impl Storage for PanicStorage {
+        fn scheme(&self) -> Scheme {
+            self.inner.scheme()
+        }
+
+        fn read_dir(&self, at: &Location) -> Result<Listing> {
+            self.inner.read_dir(at)
+        }
+
+        fn stat(&self, at: &Location) -> Result<Entry> {
+            self.inner.stat(at)
+        }
+
+        fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
+            self.inner.read_prefix(at, max)
+        }
+
+        fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
+            self.inner.read(at, range)
+        }
+
+        fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
+            self.inner.write(at, data)
+        }
+
+        fn create_dir(&self, at: &Location) -> Result<()> {
+            self.inner.create_dir(at)
+        }
+
+        fn create_file(&self, at: &Location) -> Result<()> {
+            self.inner.create_file(at)
+        }
+
+        fn remove(&self, at: &Location) -> Result<()> {
+            self.inner.remove(at)
+        }
+
+        fn trash(&self, at: &Location) -> Result<()> {
+            self.inner.trash(at)
+        }
+
+        fn rename(&self, from: &Location, to: &Location) -> Result<()> {
+            self.inner.rename(from, to)
+        }
+
+        fn copy(&self, _from: &Location, _to: &Location, _watch: Progress) -> Result<()> {
+            panic!("the test storage panics");
+        }
+
+        fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
+            self.inner.symlink(target, at)
+        }
+
+        fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
+            self.inner.hard_link(from, to)
+        }
+
+        fn free_space(&self, at: &Location) -> Result<Option<u64>> {
+            self.inner.free_space(at)
+        }
+
+        fn mounts(&self) -> Result<Vec<Mount>> {
+            self.inner.mounts()
+        }
+
+        fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
+            self.inner.watch(at, sink)
+        }
+    }
+
+    #[test]
+    fn a_panicked_item_fails_the_task_and_the_engine_runs_the_next_plan() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(PanicStorage::new());
+        let engine = TaskEngine::new(1, Arc::clone(&storage));
+        let first = engine.submit(many_items(dir.path(), 1), Priority::User);
+        let view = engine.wait(first, TIMEOUT).expect("the first task ends");
+        assert_eq!(view.state, TaskState::Failed(WORKER_PANIC.to_string()));
+
+        let next = engine.submit(many_items(dir.path(), 1), Priority::User);
+        let view = engine.wait(next, TIMEOUT).expect("the next task starts");
+        assert_eq!(view.state, TaskState::Failed(WORKER_PANIC.to_string()));
     }
 }
