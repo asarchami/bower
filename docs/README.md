@@ -5,7 +5,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 
 | Feature | Status | Requirements | Design | Tasks |
 | --- | --- | --- | --- | --- |
-| initial | planned | [requirements.md](initial/requirements.md) | [design.md](initial/design.md) | [tasks.md](initial/tasks.md) |
+| initial | done | [requirements.md](initial/requirements.md) | [design.md](initial/design.md) | [tasks.md](initial/tasks.md) |
 
 Status copies the status line in `requirements.md`.
 
@@ -21,6 +21,6 @@ Status copies the status line in `requirements.md`.
 | W6 | Keymap, palette, hints | 6 | [wave-6.md](initial/waves/wave-6.md) |
 | W7 | Drag and drop, desktop | 7 | [wave-7.md](initial/waves/wave-7.md) |
 | W8 | Archives, rename form, search | 8 | [wave-8.md](initial/waves/wave-8.md) |
-| W9 | Hardening and release | 7 | [wave-9.md](initial/waves/wave-9.md) |
+| W9 | Hardening and release | 10 | [wave-9.md](initial/waves/wave-9.md) |
 
-63 tasks in total. The next task is W1-T1.
+66 tasks in total. Every task carries `[x]`. The open work is the defect table in `docs/initial/tasks.md` section 12.

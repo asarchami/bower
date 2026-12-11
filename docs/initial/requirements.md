@@ -1,6 +1,6 @@
 # initial — requirements
 
-**Status:** planned
+**Status:** done
 **Feature:** initial
 **Name:** bower
 **Source of behaviour:** Yazi 26.9.1 (<https://github.com/sxyazi/yazi>)

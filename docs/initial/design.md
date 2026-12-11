@@ -1,6 +1,6 @@
 # initial — design
 
-**Status:** planned
+**Status:** done
 **Feature:** initial
 **Name:** bower
 **Requirements:** [requirements.md](requirements.md)

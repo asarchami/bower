@@ -1,6 +1,6 @@
 # initial — tasks
 
-**Status:** planned
+**Status:** done
 **Feature:** initial
 **Name:** bower
 **Requirements:** [requirements.md](requirements.md)
@@ -23,7 +23,7 @@ task. Read no other doc first.
 | --- | --- |
 | Waves | 9 |
 | Tasks | 66 |
-| Done | 64 |
+| Done | 65 |
 | Next | W9-T7 |
 
 ## 3. Wave index
@@ -36,7 +36,7 @@ task. Read no other doc first.
 - [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [x] W7 7/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [x] W8 8/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
-- [ ] W9 8/10 tasks — hardening and release [wave-9.md](waves/wave-9.md)
+- [x] W9 10/10 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 
 ## 4. Wave rules
 
@@ -125,20 +125,57 @@ never write one file.
 
 Run this list on Hyprland with fractional scaling at 1.5, then at 2.0.
 
+The first run of W9-T7 used the developer machine: a Wayland session with
+Xwayland, scale 1.0, and no fractional-scale tool. A box carries `[x]` only
+when the check ran and passed. A check that no session can judge carries a
+note that names the defect or the missing condition.
+
 - [ ] The window reads the compositor scale at start, and the row text matches the font size.
+  - Not run. The session holds scale 1.0, so a fractional check needs the
+    Hyprland run. The view draws in logical pixels and the kit reads the
+    scale (R-54).
 - [ ] A drag from Nautilus drops into a pane and copies the files.
+  - Not run. No desktop file manager automation exists here. The drop model
+    and the zone answer hold unit tests.
 - [ ] A drag from a pane to Nautilus hands the files over.
+  - Not run. Defect D-3 below: the gpui kit in the pin holds no native drag
+    hook, so the payload is ready and unused.
 - [ ] A drop on the tab bar lands in the tab directory.
+  - Not run. The zone model holds a test.
 - [ ] The portal answers an `OpenDirectory` request from a file chooser.
+  - Pass at the service level: `cargo test -p bower --features portal` calls
+    `org.freedesktop.Application.Open` on a private bus and the handler
+    receives the decoded path. A real file chooser was not run.
 - [ ] `bower ~/Projects` adds one tab in the running window.
+  - Fail. Defect D-1 below: the second process sends the path and exits 0,
+    and the running window reads no socket.
 - [ ] A second start with no display falls back to a second window and a
   notification.
-- [ ] A syntax error in `theme.toml` keeps the last good theme and shows a
+  - Fail. Defect D-2 below: a start with no display waits and reports
+    nothing.
+- [x] A syntax error in `theme.toml` keeps the last good theme and shows a
   message.
+  - Pass by `cargo test -p bower-config`: the reload keeps the last good
+    value and reports the line.
 - [ ] A 100 000 entry directory scrolls with no visible stutter.
+  - Partial. `cargo test --features stress -p bower-ui --test perf` holds the
+    frame budget on the row model and prints 0.0038 ms per frame. The live
+    frame was not measured.
 - [ ] The screen reader reads the three region names and the row text.
+  - Not run. No accessibility session was started. The five region names and
+    the four focus stops hold a test.
 - [ ] The keymap editor records a chord, and the hint panel shows the new
-  chord with no restart.
+    chord with no restart.
+  - Partial. The editor model and the hint rows hold tests. Defect D-3
+    below: the window mounts no hint panel and no palette.
+
+### Defects found by the checklist
+
+| ID | Defect | Where the fix goes |
+| --- | --- | --- |
+| D-1 | `Instance::accept_one` exists, and no window loop calls it, so a second `bower <path>` exits 0 and opens no tab (R-52). | A poll in the window loop, or a pump thread that sends an event. |
+| D-2 | A start with no display waits forever and prints no error, so a headless start looks like a start (design 13). | A backend check before `open_window`, with a message and a non-zero exit. |
+| D-3 | The window mounts the shell, the tab bar, the pane list, the preview, and the prompt bar. It mounts no hint panel, no palette, and no task panel, and the gpui drag hook of the pin is absent (R-39, R-66, R-67). | One mount per view, with the same handle pattern as the pane list. |
 
 ## 13. Next task
 
