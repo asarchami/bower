@@ -1,10 +1,10 @@
-# initial: wave 10
+# overlays: wave 10
 
-Depends on: W9
+Depends on: W9 of [initial](../../initial/design.md)
 Delivers: the hint panel, the palette, and the task list draw over the window.
 `Esc` closes each one (R-82, R-83, R-84, D-3).
-Shared interfaces: design section 25 (the `Overlay` value and the palette state
-fields).
+Shared interfaces: [design.md](../design.md) (the `Overlay` value and the
+palette state fields).
 
 - [x] W10-T1 Add the palette state fields and the `app:palette` command | files: crates/bower-core/src/state.rs, crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `feat(core): add the palette state and command`
   - Why: R-42, D-59
@@ -21,7 +21,7 @@ fields).
   - Context: `Root` fields at `crates/bower-ui/src/root.rs:100`. `rebuild_views` at `crates/bower-ui/src/root.rs:492`. The models sit in `crates/bower-ui/src/{hints,palette,tasks}.rs`.
   - Steps:
     1. Add `overlay: Overlay`, `hint: HintPanel`, `palette: Palette`, and `task_panel: TaskPanel` to `Root`, and build each one in `Root::new`.
-    2. Add `Overlay` with the four values of design section 25 and a `Root::derive_overlay` that reads the state flags in the order palette, task list, hint panel.
+    2. Add `Overlay` with the five values of [design.md](../design.md). Add a `Root::derive_overlay` that reads the state flags in the order palette, task list, hint panel.
     3. Refresh the palette, the task panel, and `hint.rows` in `rebuild_views`. The task rows come from `self.tasks.snapshot()`.
   - Done when: a test sets each state flag and reads the matching `Overlay`.
   - Watch: `Palette::new` takes the registry. Read it from `self.dispatcher.registry`.
@@ -43,7 +43,7 @@ fields).
   - Steps:
     1. Wrap the three regions in one element with `relative()` and no size change.
     2. Add `fn overlay_element(&self) -> Option<Div>` that builds the open panel: hint rows as key and title pairs, palette rows as titles, task rows as text.
-    3. Append the element with `absolute()`, and set the position per panel as design section 25 step 6.
+    3. Append the element with `absolute()`, and set the position per panel as step 5 of the approach.
   - Done when: a view test renders each of the three overlays and reads one panel element each.
   - Watch: an element inside the layout pushes the regions. Keep the overlay absolute, and keep the regions in their shares.
 

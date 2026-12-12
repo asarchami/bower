@@ -3685,9 +3685,15 @@ mod tests {
             run_answered(&AppShell, &mut state, "Shell command", "ls -l | head"),
             Outcome::Handled
         );
-        let spec = state.open_request.take().expect("the frame starts the child");
+        let spec = state
+            .open_request
+            .take()
+            .expect("the frame starts the child");
         assert_eq!(spec.program, "sh");
-        assert_eq!(spec.args, vec!["-c".to_string(), "ls -l | head".to_string()]);
+        assert_eq!(
+            spec.args,
+            vec!["-c".to_string(), "ls -l | head".to_string()]
+        );
     }
 
     #[test]
@@ -3711,11 +3717,20 @@ mod tests {
         );
         let pane = state.focused_pane().expect("the test focuses a pane");
         let tab = state.active_tab().expect("the tab is there");
-        assert!(tab.panes.get(&pane).is_some_and(|pane| pane.filter.is_some()));
+        assert!(
+            tab.panes
+                .get(&pane)
+                .is_some_and(|pane| pane.filter.is_some())
+        );
     }
 
     /// Run one command on a focused pane with one answered row.
-    fn run_answered(command: &dyn Command, state: &mut AppState, prompt: &str, text: &str) -> Outcome {
+    fn run_answered(
+        command: &dyn Command,
+        state: &mut AppState,
+        prompt: &str,
+        text: &str,
+    ) -> Outcome {
         state.focus = FocusId::Pane(PaneId(1));
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
         let tasks = TaskEngine::new(1, Arc::clone(&storage));

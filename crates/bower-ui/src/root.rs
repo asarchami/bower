@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use bower_config::{LineMode, Theme};
 use bower_core::{
-    Answer, AppState, Chord, CmdCtx, FocusId, Mods, Notice, NoticeKind, Notifier, Outcome, Pane, Tab,
-    TaskEngine,
+    Answer, AppState, Chord, CmdCtx, FocusId, Mods, Notice, NoticeKind, Notifier, Outcome, Pane,
+    Tab, TaskEngine,
 };
 use bower_fs::Storage;
 use bower_preview::{CancelToken, PreviewBody, PreviewKey, PreviewRegistry, PreviewRequest};
@@ -21,11 +21,11 @@ use bower_shared::PlatformKey;
 
 use crate::colour::token;
 use crate::dispatch::{self, Dispatcher, Step};
+use crate::gpui_prelude::component::IndexPath;
+use crate::gpui_prelude::component::list::ListState;
 use crate::hints::HintPanel;
 use crate::palette::{self, Palette};
 use crate::tasks::TaskPanel;
-use crate::gpui_prelude::component::IndexPath;
-use crate::gpui_prelude::component::list::ListState;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
     App, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
@@ -98,11 +98,11 @@ pub struct WindowHandles {
     pub terminal_template: String,
     /// The `[opener]` rules of `config.toml` (R-36).
     pub opener_rules: Vec<bower_config::config::OpenerRule>,
-    /// The delay before the hint panel opens, in ms (R-67, design section 25).
+    /// The delay before the hint panel opens, in ms (R-67, docs/overlays/design.md).
     pub hint_delay: u64,
 }
 
-/// The one overlay above the three regions (design section 25, D-59).
+/// The one overlay above the three regions (docs/overlays/design.md, D-59).
 ///
 /// `Root` derives the value from the state flags on each rebuild, so a command
 /// writes a flag and no view field.
@@ -140,7 +140,7 @@ pub struct Root {
     /// The prompt of the bottom bar. A waiting prefix and a command that needs
     /// input set it (design section 18, R-70).
     pub prompt: Option<String>,
-    /// The open overlay and its three models (design section 25).
+    /// The open overlay and its three models (docs/overlays/design.md).
     pub overlay: Overlay,
     pub palette: Palette,
     pub task_panel: TaskPanel,
@@ -178,11 +178,7 @@ impl Root {
     pub fn new(state: AppState, theme: Theme, handles: WindowHandles) -> Self {
         let hint_delay = handles.hint_delay;
         let palette = Palette::new(&handles.dispatcher.registry);
-        let task_panel = TaskPanel::new(
-            handles.tasks.snapshot(),
-            state.task_cursor,
-            theme.clone(),
-        );
+        let task_panel = TaskPanel::new(handles.tasks.snapshot(), state.task_cursor, theme.clone());
         let hint = HintPanel::new(bower_core::Section::Mgr, Vec::new(), hint_delay);
         let focused = state.focus == FocusId::Sidebar;
         let sidebar = SidebarView::new(state.sidebar.clone(), focused, theme.clone());
@@ -232,7 +228,7 @@ impl Root {
     /// The caller redraws the frame either way (design section 9, R-42).
     pub fn on_key(&mut self, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
         // The open overlay takes the key first, and an unused key still reaches
-        // the keymap (R-83, design section 25).
+        // the keymap (R-83, docs/overlays/design.md).
         if let Some(taken) = self.overlay_key(key, ctrl, alt) {
             return taken;
         }
@@ -327,7 +323,7 @@ impl Root {
             }
             Outcome::NeedsInput(spec) => {
                 // The rows wait for the answer, and the view draws the row
-                // (R-70, design section 25).
+                // (R-70, docs/overlays/design.md).
                 self.input_text = spec.initial.clone();
                 self.input = Some(spec);
                 self.input_origin = Some(id);
@@ -338,11 +334,7 @@ impl Root {
     }
 
     /// Run one command and answer its outcome, with no view change (R-70).
-    fn run_outcome(
-        &mut self,
-        id: bower_core::CommandId,
-        answer: Option<&Answer>,
-    ) -> Outcome {
+    fn run_outcome(&mut self, id: bower_core::CommandId, answer: Option<&Answer>) -> Outcome {
         let target = self.state.focus;
         let mut cx = CmdCtx {
             state: &mut self.state,
@@ -429,7 +421,7 @@ impl Root {
         Overlay::None
     }
 
-    /// Rebuild the three overlay models from the state (design section 25).
+    /// Rebuild the three overlay models from the state (docs/overlays/design.md).
     pub fn refresh_overlays(&mut self) {
         self.palette
             .set_query(&self.state.palette_query, &self.dispatcher.registry);
@@ -679,7 +671,11 @@ impl Root {
         let accent = self.colour("palette", "accent");
         let cursor = self.colour("row", "cursor_bg");
         let mut column = self.panel();
-        column = column.child(div().text_color(accent).child(self.state.palette_query.clone()));
+        column = column.child(
+            div()
+                .text_color(accent)
+                .child(self.state.palette_query.clone()),
+        );
         for (index, row) in self.palette.rows.iter().enumerate() {
             let mut line = div().px(px(6.0)).child(row.title.clone());
             if index == self.palette.cursor {

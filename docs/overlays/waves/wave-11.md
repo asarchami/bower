@@ -1,9 +1,9 @@
-# initial: wave 11
+# overlays: wave 11
 
 Depends on: W10
 Delivers: a command that needs an argument asks for it in the palette, and the
 typed answer runs the command (R-70, R-27).
-Shared interfaces: design section 25 step 5 and D-61.
+Shared interfaces: [design.md](../design.md) step 6 of the approach, and D-61.
 
 - [x] W11-T1 Add the answer field and the ask helper | files: crates/bower-core/src/command.rs | test: `cargo test -p bower-core` | commit: `feat(core): add the answer field and the ask helper`
   - Why: R-70, D-61
