@@ -99,6 +99,23 @@ impl SidebarView {
         })
     }
 
+    /// The one-character glyph of a place token.
+    ///
+    /// The glyph carries the place at a glance, and the row name follows it.
+    pub fn place_glyph(icon: &IconId) -> &'static str {
+        match icon.as_str() {
+            "home" => "~",
+            "desktop" => "▣",
+            "downloads" => "↓",
+            "documents" => "▤",
+            "pictures" => "▦",
+            "trash" => "⌫",
+            "mount" => "⏏",
+            "dir" => "▸",
+            _ => "·",
+        }
+    }
+
     /// The column of rows.
     ///
     /// The row at the cursor reads `row/cursor_bg` when the sidebar holds the
@@ -116,7 +133,11 @@ impl SidebarView {
                 .gap(px(6.0))
                 .text_size(px(12.0))
                 .text_color(text_colour)
-                .child(div().text_color(icon_colour).child(row.icon.to_string()))
+                .child(
+                    div()
+                        .text_color(icon_colour)
+                        .child(Self::place_glyph(&row.icon)),
+                )
                 .child(row.name);
             if self.focused && row.index == self.state.cursor {
                 line = line.bg(cursor_colour);

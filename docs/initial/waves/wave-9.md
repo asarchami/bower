@@ -46,5 +46,18 @@ The quality gates. Edges: every earlier wave.
 - The app opens a window on this Wayland session and runs its key dispatch.
 - [x] W9-T11 Give every row, chip, and region an explicit colour from the theme, with a contrast test (R-45, N-7, D-42) | test: the default theme holds a 4.5 contrast on every foreground pair | commit: `fix(ui): colour every row`
 - [x] W9-T12 Rebuild the pane list after a command and keep the cursor visible, so a directory enter shows the new rows (design 5, R-4) | test: one `on_key` run of `pane:enter` changes the boot rows | commit: `fix(ui): refresh the pane list`
-- [ ] W9-T13 Build the preview from the cursor entry every frame, so the panel follows the cursor and shows five rows (R-17, R-58, R-72) | test: a cursor move changes the preview rows and the icon is never `broken` for a live entry | commit: `fix(ui): follow the cursor in the preview`
-- [ ] W9-T14 Open a file on `pane:enter` through the opener rule or `xdg-open`, and load the sidebar places at boot (R-36, R-6, D-43) | test: a text entry asks for an open request, and the fixed places fill the sidebar | commit: `fix(app): open files and fill the sidebar`
+- [x] W9-T13 Build the preview from the cursor entry every frame, so the panel follows the cursor and shows five rows (R-17, R-58, R-72) | test: a cursor move changes the preview rows and the icon is never `broken` for a live entry | commit: `fix(ui): follow the cursor in the preview`
+- [x] W9-T14 Open a file on `pane:enter` through the opener rule or `xdg-open`, and load the sidebar places at boot (R-36, R-6, D-43) | test: a text entry asks for an open request, and the fixed places fill the sidebar | commit: `fix(app): open files and fill the sidebar`
+- [x] W9-T15 Draw a glyph for each place and each kind, so a row is more than text (R-6, R-58) | test: `cargo test -p bower-ui` reads one glyph per token | commit: `fix(ui): draw a glyph on the sidebar and the rows`
+
+## Second run of the app
+
+The first window showed no sidebar row, dark text on a dark surface, a
+preview that read `broken`, and a list that kept the boot rows. W9-T11 to
+W9-T15 answer those four reports. The palette follows the calm dark surface
+of the project at `~/Projects/oxeye`, and `deny.toml` holds one more
+permissive licence for the archive tree.
+
+A `grim` capture of the window after W9-T15 shows the sidebar with six place
+glyphs, the pane rows with a kind glyph, a cursor row with a soft tint and an
+accent bar, and five preview rows for the entry under the cursor.

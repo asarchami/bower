@@ -22,8 +22,8 @@ task. Read no other doc first.
 | Item | Value |
 | --- | --- |
 | Waves | 9 |
-| Tasks | 70 |
-| Done | 67 |
+| Tasks | 71 |
+| Done | 71 |
 | Next | W9-T13 |
 
 ## 3. Wave index
@@ -36,7 +36,7 @@ task. Read no other doc first.
 - [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [x] W7 7/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [x] W8 8/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
-- [ ] W9 12/14 tasks — hardening and release [wave-9.md](waves/wave-9.md)
+- [x] W9 15/15 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 
 ## 4. Wave rules
 
@@ -170,6 +170,16 @@ note that names the defect or the missing condition.
     below: the window mounts no hint panel and no palette.
 
 ### Defects found by the checklist
+
+| ID | Defect | State |
+| --- | --- | --- |
+| D-1 | `Instance::accept_one` exists, and no window loop calls it, so a second `bower <path>` exits 0 and opens no tab (R-52). | Open. A poll in the window loop. |
+| D-2 | A start with no display waits forever and prints no error, so a headless start looks like a start (design 13). | Open. A backend check before `open_window`. |
+| D-3 | The window mounts the shell, the tab bar, the pane list, the preview, the sidebar, and the prompt bar. It mounts no hint panel, no palette, and no task panel (R-39, R-66, R-67). | Open. One mount per view. |
+| D-4 | The pane rows, the chips, and the preview set no text colour, so dark text sat on the dark surface (R-45). | Fixed by W9-T11, with a contrast test. |
+| D-5 | A command changed the pane and the list kept the rows of the boot read (R-4). | Fixed by W9-T12. |
+| D-6 | The preview held one fixed message and the icon read `broken` (R-17, R-58). | Fixed by W9-T13. |
+| D-7 | The sidebar held no place, and a file on `pane:enter` did nothing (R-6, R-36). | Fixed by W9-T14. |
 
 | ID | Defect | Where the fix goes |
 | --- | --- | --- |

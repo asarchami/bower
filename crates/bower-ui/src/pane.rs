@@ -153,6 +153,16 @@ impl ListDelegate for PaneDelegate {
                     .flex_row()
                     .gap(px(6.0))
                     .text_color(text)
+                    .child(
+                        div()
+                            .w(px(10.0))
+                            .text_color(token(
+                                theme,
+                                "icon",
+                                &bower_preview::kind_icon(entry).to_string(),
+                            ))
+                            .child(crate::preview::glyph(&bower_preview::kind_icon(entry))),
+                    )
                     .child(entry.name_lossy().into_owned()),
             );
         if marked {
