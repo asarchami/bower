@@ -22,8 +22,8 @@ task. Read no other doc first.
 | Item | Value |
 | --- | --- |
 | Waves | 9 |
-| Tasks | 85 |
-| Done | 85 |
+| Tasks | 86 |
+| Done | 86 |
 | Next | W9-T13 |
 
 ## 3. Wave index
@@ -36,7 +36,7 @@ task. Read no other doc first.
 - [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [x] W7 7/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [x] W8 8/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
-- [x] W9 29/29 tasks — hardening and release [wave-9.md](waves/wave-9.md)
+- [x] W9 30/30 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 
 ## 4. Wave rules
 
@@ -192,19 +192,11 @@ note that names the defect or the missing condition.
 | D-17 | The dot key still ran nothing, because the event names a printable key through `key_char` and the listener read the platform key name. | Fixed by W9-T24: a printable key reads `key_char`, and `BOWER_KEY_LOG=1` prints the key line. |
 | D-18 | A fresh build and a stale window looked the same, so a reader could not tell which binary drew the frame. | Fixed by W9-T25: the first line names the version and the build time. |
 | D-19 | The dot key answered `view:toggle-hidden lands in a later wave`, because `full_registry` chained six command lists and not the view list. | Fixed by W9-T26: every list is chained, and a registry test fails on the stub text. |
-| D-20 | The row icons drew nothing, because the window registered no asset source and an SVG path resolved to nothing. | Fixed by W9-T27: the window registers `gpui_kit_assets::Assets`. |
+| D-20 | The row icons drew nothing, because the window registered no asset source and an SVG path resolved to nothing. | Fixed by W9-T27, and W9-T28 moves the register to `AllAssets`. |
 | D-21 | A file row drew no icon, because the default asset set holds no file-code, file-image, or file-music asset. | Fixed by W9-T28: the window registers `AllAssets`. |
 | D-22 | The pane kept the accent bar after a region move, because the in-place update swapped the rows and not the focus flag. | Fixed by W9-T28: the update swaps the flag, and `is_window_active` feeds it. |
-| D-23 | The pane hover read near white, and the sidebar row gave no hover mark. | Fixed by W9-T29: the row wrapper covers the kit hover, the sidebar tracks the pointer, and `row.hover_bg` is a soft tint. |
+| D-23 | The pane hover read near white, and the sidebar row gave no hover mark. | Fixed by W9-T29: the sidebar tracks the pointer and `row.hover_bg` is a soft tint. W9-T30 then moves the pane tint to one element. |
 | D-24 | A row showed two colours and a border, because a wrapper painted the middle and the kit painted the edges. | Fixed by W9-T30: one element per row, and the kit tokens carry the app tints. |
-| D-11 | The mouse did nothing on the sidebar, and a `Ctrl+h` move drew no sign on the row (R-8, R-13, R-72). | Fixed by W9-T19: a row press takes the focus and the row cursor, and the cursor row draws an accent bar. |
-| D-12 | A press on a pane row moved no app cursor and no focus (R-72). | Fixed by W9-T19: the root reads the kit selection and moves the cursor and the focus. |
-
-| ID | Defect | Where the fix goes |
-| --- | --- | --- |
-| D-1 | `Instance::accept_one` exists, and no window loop calls it, so a second `bower <path>` exits 0 and opens no tab (R-52). | A poll in the window loop, or a pump thread that sends an event. |
-| D-2 | A start with no display waits forever and prints no error, so a headless start looks like a start (design 13). | A backend check before `open_window`, with a message and a non-zero exit. |
-| D-3 | The window mounts the shell, the tab bar, the pane list, the preview, and the prompt bar. It mounts no hint panel, no palette, and no task panel, and the gpui drag hook of the pin is absent (R-39, R-66, R-67). | One mount per view, with the same handle pattern as the pane list. |
 
 ## 13. Next task
 

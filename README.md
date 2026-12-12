@@ -76,8 +76,23 @@ leader = "\\"
 
 ```toml
 [palette]
-bg = "#1b1b1f"
+bg = "#14161a"
 ```
+
+## Look and feel
+
+- The sidebar takes a darker surface than the pane, so the three regions read
+  as one window with three panels.
+- The cursor row of the focused pane takes a warm tint and a 2 px accent bar.
+  The cursor row of a pane without the focus takes a quiet tint and no bar.
+  Focus another window and both regions take the quiet tint (R-13).
+- A row under the pointer takes a soft tint, lighter than the cursor row.
+  A click sets the cursor of that row and gives the region the focus.
+- A dot file takes the muted text colour, so it steps back until you press `.`.
+- Each row holds a kit icon: a folder for a directory, a link for a symlink,
+  and a mark by suffix for a file (code, image, music, video, archive, text).
+- The mouse works in both regions: a sidebar row takes the focus and the row
+  cursor, and a second press opens that place in the pane.
 
 ## Default chords
 

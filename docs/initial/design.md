@@ -426,15 +426,18 @@ colour value.
 ```toml
 # ~/.config/bower/theme.toml
 [palette]
-bg          = "#1b1b1f"
-fg          = "#e6e6e6"
-muted       = "#8a8a8a"
-accent      = "#c8a15a"
-rejected    = "#b34141"
-marked      = "#7a5c1e"
+bg          = "#14161a"       # pane surface
+sidebar     = "#0f1115"       # one step darker than the pane
+fg          = "#e8e6e3"
+muted       = "#9aa0a6"
+accent      = "#d7a86e"
+rejected    = "#e06c75"
+marked      = "#2a2f37"       # marked row, and the cursor of a pane without focus
+cursor      = "#382f24"       # cursor row of the focused pane
+hover       = "#1b1e24"       # row under the pointer, softer than the cursor
 
 [region]
-sidebar_bg  = "palette.bg"
+sidebar_bg  = "palette.sidebar"
 pane_bg     = "palette.bg"
 preview_bg  = "palette.bg"
 border      = "palette.muted"
@@ -442,9 +445,10 @@ border      = "palette.muted"
 [row]
 name        = "palette.fg"
 meta        = "palette.muted"
+hidden      = "palette.muted"  # a dot file
 marked_bg   = "palette.marked"
-hover_bg    = "palette.marked"
-cursor_bg   = "palette.accent"
+hover_bg    = "palette.hover"
+cursor_bg   = "palette.cursor"
 
 [icon]
 dir         = "palette.accent"
@@ -502,6 +506,26 @@ builds one map and rejects a missing reference with a `ConfigError` (R-49).
   `history`. Both stacks cap at 64 locations. A fresh read follows in the
   background (R-10). `back_stack` holds the last 8 listings, so a step back
   paints with no read.
+
+Row states (D-55, D-57):
+
+- A row is one element with one background, so the colour holds from the left
+  edge to the right edge. A wrapper that paints only the content leaves the
+  edges to the kit, and the row then shows two colours.
+- The cursor row of the focused pane reads `row.cursor_bg`. The cursor row of a
+  pane without the focus reads `row.marked_bg` and holds no accent bar, so the
+  region of the focus is easy to see (R-13).
+- A row under the pointer reads `row.hover_bg`, a tint softer than the cursor.
+  The kit paints its own hover from `list_hover`, and `Root` sets that token to
+  `row.hover_bg` once. The kit also paints the selected row from `list_active`,
+  and `Root` sets that token to `row.cursor_bg`. The app cursor names the
+  current row, and an unfocused pane holds no kit selection.
+- A dot file reads `row.hidden`, so the eye passes over it.
+- The icon comes from the kit asset set through `icons.rs`: a folder for a
+  directory, a link for a symlink, and a suffix rule for a file (code, image,
+  music, video, archive, text). The window registers
+  `gpui_kit_assets::AllAssets`, because the default set holds no `file-code`,
+  `house`, `trash`, or `image` icon.
 
 ## 6. Tabs
 

@@ -109,3 +109,35 @@ to see a window, for example `open = "foot nvim {path}"`.
 - [x] W9-T28 Load the full icon set and follow the window focus (R-58, R-13, D-56) | test: a live window draws a file-code mark, a house mark, and a quiet cursor on region or window blur | commit: `fix(ui): read the window focus and load the full icon set`
 - [x] W9-T29 Paint a soft hover in the pane and the sidebar (R-13, R-45, D-57) | test: a live hover reads `srgb(27,30,36)` in both regions | commit: `fix(ui): paint a soft row hover in both regions`
 - [x] W9-T30 Draw one row in one element with one tint (D-57) | test: a live row reads one colour from end to end in all four states | commit: `fix(ui): draw each row in one element and one tint`
+
+## The app runs
+
+The first window opened after W9-T8. Ten runs after that found a defect that
+no test caught, because a test builds no window and presses no key.
+
+| Run | Report | Fix |
+| --- | --- | --- |
+| 1 | no sidebar row, dark text, `broken` preview | W9-T11 to W9-T15 |
+| 2 | `l` froze the window, `Enter` opened nothing | W9-T16 |
+| 3 | every key stuttered | W9-T17 |
+| 4 | no chord reached a pane region, no mouse | W9-T18, W9-T19 |
+| 5 | `j` moved the pane while the sidebar held the focus | W9-T20 |
+| 6 | the dot key ran no toggle | W9-T22, W9-T23 |
+| 7 | every view command, create command, and app command ran a stub | W9-T26 |
+| 8 | a row drew no icon | W9-T27 |
+| 9 | a row showed two colours and a stray border | W9-T30 |
+
+The current build holds these rules:
+
+- One element per row, one background per row. Four tints: cursor `#382f24`,
+  unfocused cursor `#2a2f37`, hover `#1b1e24`, surface `#14161a`.
+- The sidebar surface is `#0f1115`, one step darker than the pane.
+- The window registers `gpui_kit_assets::AllAssets` and works from one focus
+  handle on the root element.
+- `full_registry` chains every command list, so no wired id runs a stub.
+- The binary prints its build time on start, and `BOWER_KEY_LOG=1` prints one
+  line per key, step, outcome, and sidebar hover.
+
+`tasks.md` section 12 holds the defect table. Three defects stay open: the
+socket poll, the headless start, and the unmounted palette, hint panel, and
+task list.
