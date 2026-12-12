@@ -189,7 +189,11 @@ impl Root {
         } else {
             bower_core::Section::Mgr
         };
-        match self.dispatcher.press(chord) {
+        let step = self.dispatcher.press(chord);
+        if std::env::var_os("BOWER_KEY_LOG").is_some() {
+            eprintln!("bower step: {step:?}");
+        }
+        match step {
             Step::Prefix => {
                 self.prompt = Some(self.pending_text());
                 true
@@ -210,6 +214,9 @@ impl Root {
                     };
                     dispatch::run(&self.dispatcher.registry, id, &mut cx)
                 };
+                if std::env::var_os("BOWER_KEY_LOG").is_some() {
+                    eprintln!("bower outcome: {outcome:?}");
+                }
                 match outcome {
                     Outcome::Handled => {
                         // The key handler holds no window, so the next render
@@ -440,6 +447,9 @@ impl Root {
                 state.delegate_mut().source = source;
                 state.set_selected_index(Some(IndexPath::new(cursor)), window, cx);
                 state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Nearest, window, cx);
+                // A delegate swap changes the row count, so the list itself
+                // must repaint. Without this call the old rows stay (D-54).
+                cx.notify();
             });
             return;
         }

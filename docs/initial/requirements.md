@@ -291,6 +291,7 @@ D-18 to D-25 also come from an answer. The user confirmed D-18 in the text.
 | D-51 | `root::key_name` maps the Linux keysym names of the punctuation keys to their characters, for example `period` to `.`. | The platform reports a keysym name and the keymap holds a character, so a dot or a comma reached no command (R-35, R-42). |
 | D-52 | A printable key reads `keystroke.key_char`, and the punctuation fallback in `key_name` stays. A row icon comes from the kit asset set by kind, suffix, and place token. | The platform key name differed from the keymap text, so the dot key ran nothing (R-35). The kit holds the icon set, so a view needs no font glyph and no asset of its own (R-58). |
 | D-53 | The binary prints its version and its own modification time on start. | A stale window or a stale build looked the same as a fresh one (R-49). One line names the build, and a reader compares it with the commit time. |
+| D-54 | `full_registry` chains every `*_commands()` list, and a test runs a wired id and fails on the stub text. | Three lists were not chained, so the dot key, the sort keys, the filter, the create commands, and the two app commands ran the catalog stub (R-35, R-42). |
 
 ## 10. Answered questions (OQ)
 

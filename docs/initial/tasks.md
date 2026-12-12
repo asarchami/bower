@@ -22,8 +22,8 @@ task. Read no other doc first.
 | Item | Value |
 | --- | --- |
 | Waves | 9 |
-| Tasks | 80 |
-| Done | 80 |
+| Tasks | 81 |
+| Done | 81 |
 | Next | W9-T13 |
 
 ## 3. Wave index
@@ -36,7 +36,7 @@ task. Read no other doc first.
 - [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [x] W7 7/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [x] W8 8/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
-- [x] W9 24/24 tasks — hardening and release [wave-9.md](waves/wave-9.md)
+- [x] W9 25/25 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 
 ## 4. Wave rules
 
@@ -191,6 +191,7 @@ note that names the defect or the missing condition.
 | D-16 | A punctuation key reached no command, because the platform names the key `period` and the keymap holds `.`. | Fixed by W9-T23: one table maps the keysym names to their characters. |
 | D-17 | The dot key still ran nothing, because the event names a printable key through `key_char` and the listener read the platform key name. | Fixed by W9-T24: a printable key reads `key_char`, and `BOWER_KEY_LOG=1` prints the key line. |
 | D-18 | A fresh build and a stale window looked the same, so a reader could not tell which binary drew the frame. | Fixed by W9-T25: the first line names the version and the build time. |
+| D-19 | The dot key answered `view:toggle-hidden lands in a later wave`, because `full_registry` chained six command lists and not the view list. | Fixed by W9-T26: every list is chained, and a registry test fails on the stub text. |
 | D-11 | The mouse did nothing on the sidebar, and a `Ctrl+h` move drew no sign on the row (R-8, R-13, R-72). | Fixed by W9-T19: a row press takes the focus and the row cursor, and the cursor row draws an accent bar. |
 | D-12 | A press on a pane row moved no app cursor and no focus (R-72). | Fixed by W9-T19: the root reads the kit selection and moves the cursor and the focus. |
 
