@@ -239,7 +239,7 @@ fn main() -> ExitCode {
     let mut state = AppState::new(Tab::new(TabId(1), pane));
     state.sidebar.places = places;
     application()
-        .with_assets(bower_ui::gpui_prelude::assets::Assets)
+        .with_assets(bower_ui::gpui_prelude::assets::AllAssets)
         .run(move |cx| {
             init(cx);
             let options = WindowOptions {

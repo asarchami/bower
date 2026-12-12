@@ -127,6 +127,8 @@ pub struct Root {
     stale: bool,
     /// The handle of the root element, so every key reaches the listener.
     root_focus: Option<FocusHandle>,
+    /// True while the window holds the compositor focus (D-56).
+    window_active: bool,
     /// True after the first render builds the drawn views.
     built: bool,
 }
@@ -161,6 +163,7 @@ impl Root {
             rows,
             stale: false,
             root_focus: None,
+            window_active: true,
             built: false,
         }
     }
@@ -437,6 +440,7 @@ impl Root {
         };
         let marked = vec![false; pane.listing.entries.len()];
         let cursor = pane.cursor;
+        let focused = matches!(self.state.focus, FocusId::Pane(_)) && self.window_active;
         let source = RowSource::new(pane, linemode, marked);
         // The entity lives for the window lifetime. A key press swaps the row
         // source in place, because a new entity on each press costs a layout
@@ -445,6 +449,9 @@ impl Root {
             let list = list.clone();
             list.update(cx, |state, cx| {
                 state.delegate_mut().source = source;
+                // The focus tint belongs to the delegate, so a region move
+                // must swap it too (D-55).
+                state.delegate_mut().focused = focused;
                 state.set_selected_index(Some(IndexPath::new(cursor)), window, cx);
                 state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Nearest, window, cx);
                 // A delegate swap changes the row count, so the list itself
@@ -457,7 +464,6 @@ impl Root {
             return;
         };
         let marked = vec![false; pane.listing.entries.len()];
-        let focused = matches!(self.state.focus, FocusId::Pane(_));
         let list =
             PaneView::new(pane, linemode, marked, self.theme.clone(), focused).state(window, cx);
         list.update(cx, |state, cx| {
@@ -470,7 +476,7 @@ impl Root {
     /// Rebuild the sidebar, the tab bar, the preview, and the pane list from
     /// the state (design sections 5, 6, 7, and 8).
     pub fn rebuild_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.state.focus == FocusId::Sidebar;
+        let focused = self.state.focus == FocusId::Sidebar && self.window_active;
         self.sidebar = SidebarView::new(self.state.sidebar.clone(), focused, self.theme.clone());
         self.tabbar = TabBar::new(
             chips(&self.state.tabs, self.state.active, &[]),
@@ -639,6 +645,13 @@ impl Render for Root {
         }
         if !self.built {
             self.built = true;
+            self.rebuild_views(window, cx);
+        }
+        // A window without the compositor focus keeps the quiet cursor, so the
+        // app says which window answers (D-56).
+        let active = window.is_window_active();
+        if active != self.window_active {
+            self.window_active = active;
             self.rebuild_views(window, cx);
         }
         // The kit owns the row selection of the list. The root reads it, so a
