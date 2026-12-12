@@ -100,6 +100,7 @@ muted       = "#9aa0a6"
 accent      = "#d7a86e"
 marked      = "#2a2f37"
 cursor      = "#382f24"
+hover       = "#1b1e24"
 rejected    = "#e06c75"
 
 [region]
@@ -113,7 +114,7 @@ name        = "palette.fg"
 meta        = "palette.muted"
 hidden      = "palette.muted"
 marked_bg   = "palette.marked"
-hover_bg    = "palette.marked"
+hover_bg    = "palette.hover"
 cursor_bg   = "palette.cursor"
 
 [icon]

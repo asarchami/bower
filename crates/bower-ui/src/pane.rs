@@ -14,8 +14,8 @@ use crate::colour::token;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListState};
 use crate::gpui_prelude::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Window, div, px,
-    transparent_black,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, Window, div, px, transparent_black,
 };
 
 /// The height of one row at the default text size, in logical pixels.
@@ -111,6 +111,8 @@ pub struct PaneDelegate {
     pub theme: Theme,
     /// True when the pane holds the app focus (D-55).
     pub focused: bool,
+    /// The row under the pointer (D-57).
+    pub hover: Option<usize>,
 }
 
 impl ListDelegate for PaneDelegate {
@@ -124,7 +126,7 @@ impl ListDelegate for PaneDelegate {
         &mut self,
         ix: IndexPath,
         _window: &mut Window,
-        _cx: &mut Context<ListState<Self>>,
+        cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let index = ix.row;
         let entry = self.source.entry(index)?;
@@ -135,10 +137,51 @@ impl ListDelegate for PaneDelegate {
         let text = token(theme, "row", "name");
         let meta = token(theme, "row", "meta");
         let accent = token(theme, "palette", "accent");
-        // The kit paints its own accent on a selected row. The row names the
-        // theme tokens itself, so `selected` stays off and the cursor tint and
-        // the accent bar carry the state.
-        let mut row = ListItem::new(("row", index))
+        // The row paints every background itself, so the kit hover cannot show
+        // through. The cursor row takes the warm tint, a hovered row the light
+        // tint, and any other row the pane surface (D-55, D-57).
+        let background = if current {
+            if self.focused {
+                token(theme, "row", "cursor_bg")
+            } else {
+                token(theme, "row", "marked_bg")
+            }
+        } else if self.hover == Some(index) {
+            token(theme, "row", "hover_bg")
+        } else {
+            token(theme, "region", "pane_bg")
+        };
+        let mut inner = div()
+            .flex()
+            .flex_row()
+            .gap(px(6.0))
+            .size_full()
+            .bg(background)
+            .text_color(text)
+            .child(
+                div()
+                    .w(px(14.0))
+                    .text_color(token(
+                        theme,
+                        "icon",
+                        &bower_preview::kind_icon(entry).to_string(),
+                    ))
+                    .child(crate::icons::entry_icon(entry)),
+            )
+            .child(if entry.hidden {
+                div()
+                    .text_color(token(theme, "row", "hidden"))
+                    .child(entry.name_lossy().into_owned())
+            } else {
+                div().child(entry.name_lossy().into_owned())
+            });
+        if marked {
+            inner = inner.child(div().text_color(meta).child(accessibility::ROW_MARKED));
+        }
+        if let Some(columns) = self.source.columns(index) {
+            inner = inner.child(div().text_color(meta).child(columns));
+        }
+        let row = ListItem::new(("row", index))
             .accessibility_label(label)
             .h(px(row_height(theme)))
             .text_size(px(theme.text.size))
@@ -149,49 +192,14 @@ impl ListDelegate for PaneDelegate {
             } else {
                 transparent_black()
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(6.0))
-                    .text_color(text)
-                    .child(
-                        div()
-                            .w(px(14.0))
-                            .text_color(token(
-                                theme,
-                                "icon",
-                                &bower_preview::kind_icon(entry).to_string(),
-                            ))
-                            .child(crate::icons::entry_icon(entry)),
-                    )
-                    .child(if entry.hidden {
-                        div()
-                            .text_color(token(theme, "row", "hidden"))
-                            .child(entry.name_lossy().into_owned())
-                    } else {
-                        div().child(entry.name_lossy().into_owned())
-                    }),
-            );
-        if marked {
-            row = row.bg(token(theme, "row", "marked_bg"));
-        }
-        if current {
-            // A pane without the focus keeps a quieter cursor, so the region
-            // of the focus is easy to see (R-13, D-55).
-            let cursor_bg = if self.focused {
-                token(theme, "row", "cursor_bg")
-            } else {
-                token(theme, "row", "marked_bg")
-            };
-            row = row.bg(cursor_bg);
-        }
-        if let Some(columns) = self.source.columns(index) {
-            row = row.child(div().text_color(meta).child(columns));
-        }
-        if marked {
-            row = row.child(div().text_color(meta).child(accessibility::ROW_MARKED));
-        }
+            .child(inner)
+            .on_hover(cx.listener(move |state, hovered: &bool, _window, cx| {
+                let next = hovered.then_some(index);
+                if state.delegate().hover != next {
+                    state.delegate_mut().hover = next;
+                    cx.notify();
+                }
+            }));
         Some(row)
     }
 
@@ -239,6 +247,7 @@ impl PaneView {
             selected,
             theme: self.theme,
             focused: self.focused,
+            hover: None,
         };
         // A press on a row sets the kit selection, and the root mirrors that
         // selection into the app cursor (R-72, D-47).

@@ -672,6 +672,17 @@ impl Render for Root {
                     }
                     cx.notify();
                 }))
+                // A row under the pointer takes the light hover tint (D-57).
+                .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                    if std::env::var_os("BOWER_KEY_LOG").is_some() {
+                        eprintln!("bower hover: row {index} hovered={hovered}");
+                    }
+                    let next = hovered.then_some(index);
+                    if root.sidebar.hover != next {
+                        root.sidebar.hover = next;
+                        cx.notify();
+                    }
+                }))
                 .into_any_element()
         });
         let preview = self.preview.element();

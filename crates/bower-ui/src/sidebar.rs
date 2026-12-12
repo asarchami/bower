@@ -39,6 +39,8 @@ pub struct SidebarView {
     pub state: SidebarState,
     pub focused: bool,
     pub highlight: Option<usize>,
+    /// The row under the pointer, when the sidebar draws a hover (D-57).
+    pub hover: Option<usize>,
     pub theme: Theme,
 }
 
@@ -48,6 +50,7 @@ impl SidebarView {
             state,
             focused,
             highlight: None,
+            hover: None,
             theme,
         }
     }
@@ -145,6 +148,7 @@ impl SidebarView {
             let mut line = div()
                 .flex()
                 .flex_row()
+                .w_full()
                 .gap(px(6.0))
                 .text_size(px(12.0))
                 .text_color(text_colour)
@@ -163,6 +167,10 @@ impl SidebarView {
                 .child(row.name);
             if current {
                 line = line.bg(cursor_colour);
+            } else if self.hover == Some(row.index) {
+                // A row under the pointer reads a light tint, and the cursor
+                // row keeps its own colour (D-57).
+                line = line.bg(token(&self.theme, "row", "hover_bg"));
             }
             if self.highlight == Some(row.index) {
                 line = line.bg(mark_colour);
