@@ -186,6 +186,7 @@ note that names the defect or the missing condition.
 | D-11 | A `Ctrl+h` move gave no visible sign on the sidebar, because the view drew no focus mark. | Fixed by W9-T19: an accent bar marks the focused cursor row. |
 | D-12 | The mouse did nothing on the sidebar, and a pane click left the app cursor in place. | Fixed by W9-T19: one press path serves the mouse and the keyboard (D-47). |
 | D-13 | `j` and `k` moved the pane cursor while the focus sat on the sidebar, because the dispatcher always read the `mgr` section. | Fixed by W9-T20: the section follows the focus, and a pane command refuses a sidebar focus (D-48). |
+| D-14 | The boot rows held the dot files while `show_hidden` was off, so the dot key hid them first. | Fixed by W9-T21: `Pane::new` sorts and filters on the boot read, and the dot key reveals the hidden rows. |
 | D-11 | The mouse did nothing on the sidebar, and a `Ctrl+h` move drew no sign on the row (R-8, R-13, R-72). | Fixed by W9-T19: a row press takes the focus and the row cursor, and the cursor row draws an accent bar. |
 | D-12 | A press on a pane row moved no app cursor and no focus (R-72). | Fixed by W9-T19: the root reads the kit selection and moves the cursor and the focus. |
 
