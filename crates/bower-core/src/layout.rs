@@ -225,6 +225,9 @@ impl Pane {
         self.at = to;
         self.cursor = 0;
         self.scroll = 0.0;
+        // A new directory read passes the hidden flag, the sort key, and the
+        // filter before the frame draws it (R-33, R-35).
+        self.resort();
     }
 
     /// Step back in the history. Returns the place to read.

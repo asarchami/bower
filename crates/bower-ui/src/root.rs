@@ -24,7 +24,7 @@ use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    App, ClickEvent, Context, Div, Entity, Focusable as _, InteractiveElement, IntoElement,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, Rgba, ScrollStrategy, StatefulInteractiveElement, Styled,
     Window, div, px, relative,
 };
@@ -125,6 +125,8 @@ pub struct Root {
     rows: usize,
     /// True after a command run that may change the drawn views.
     stale: bool,
+    /// The handle of the root element, so every key reaches the listener.
+    root_focus: Option<FocusHandle>,
     /// True after the first render builds the drawn views.
     built: bool,
 }
@@ -158,6 +160,7 @@ impl Root {
             revision,
             rows,
             stale: false,
+            root_focus: None,
             built: false,
         }
     }
@@ -368,14 +371,11 @@ impl Root {
     /// The pane list holds the gpui focus. A sidebar region blurs it, so
     /// `Enter` reaches the root listener. A pane region gives the focus back.
     fn sync_keyboard_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.state.focus {
-            FocusId::Sidebar | FocusId::Preview => window.blur(cx),
-            FocusId::Pane(_) => {
-                if let Some(list) = &self.list {
-                    let handle = list.focus_handle(cx);
-                    window.focus(&handle, cx);
-                }
-            }
+        // The list keeps no gpui focus. It consumes `Enter` and a typed
+        // character, and the root listener then never sees the key. The root
+        // element holds the focus, so every chord reaches one place (D-50).
+        if let Some(handle) = &self.root_focus {
+            window.focus(handle, cx);
         }
     }
 
@@ -607,6 +607,11 @@ impl Render for Root {
         // The first frame builds the list one time. A later rebuild runs in
         // the key listener, because an entity build inside `render` starts a
         // second render and the loop never ends (design section 5).
+        if self.root_focus.is_none() {
+            let handle = cx.focus_handle();
+            handle.focus(window, cx);
+            self.root_focus = Some(handle);
+        }
         if !self.built {
             self.built = true;
             self.rebuild_views(window, cx);
@@ -661,12 +666,11 @@ impl Render for Root {
                 cx.stop_propagation();
             }
         });
-        div()
-            .flex()
-            .flex_row()
-            .size_full()
-            .bg(surface)
-            .on_key_down(keys)
+        let mut root = div().flex().flex_row().size_full().bg(surface);
+        if let Some(handle) = &self.root_focus {
+            root = root.track_focus(handle);
+        }
+        root.on_key_down(keys)
             .child(region(SIDEBAR_SHARE, sidebar_bg, border, sidebar))
             .child(main)
             .child(region(PREVIEW_SHARE, preview_bg, border, preview))
