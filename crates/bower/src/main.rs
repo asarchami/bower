@@ -13,7 +13,7 @@ use std::time::Duration;
 #[cfg(feature = "portal")]
 use bower::portal;
 use bower::{cli, file_manager, instance};
-use bower_config::{Config, Keymap, LineMode, Theme, defaults};
+use bower_config::{Config, Keymap, Theme, defaults};
 use bower_core::{
     AppState, Bindings, Notifier, Pane, Registry, Tab, TaskEngine, build_keymap, full_registry,
 };
@@ -24,7 +24,6 @@ use bower_ui::gpui_prelude::{
     AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, application, init,
     open_window, point, px, size,
 };
-use bower_ui::pane::PaneView;
 use bower_ui::root::{Root, WindowHandles};
 
 /// The time that the app waits for the file manager service (R-55).
@@ -180,20 +179,9 @@ fn main() -> ExitCode {
             }),
             ..Default::default()
         };
-        open_window(options, cx, move |window, cx| {
-            let list = state
-                .active_tab()
-                .and_then(|tab| tab.focused())
-                .map(|pane| {
-                    // The row mode comes from the config file in a later wave.
-                    let marked = vec![false; pane.listing.entries.len()];
-                    PaneView::new(pane, LineMode::Name, marked).state(window, cx)
-                });
+        open_window(options, cx, move |_window, cx| {
+            // The root builds the pane list on the first render (R-4).
             let root = Root::new(state, theme, handles);
-            let root = match list {
-                Some(list) => root.with_pane_list(list),
-                None => root,
-            };
             cx.new(|_| root)
         })
         .expect("the window opens");

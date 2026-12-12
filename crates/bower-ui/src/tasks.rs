@@ -8,10 +8,10 @@ use bower_core::{PlanKind, TaskId, TaskState, TaskView};
 use bower_shared::format::size_label;
 
 use crate::accessibility;
-use crate::colour::hex;
+use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
+    Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
 
 /// The byte count of one task against its total (R-30).
@@ -53,6 +53,7 @@ pub struct TaskRow {
     pub id: TaskId,
     pub text: String,
     pub cancel: bool,
+    pub failed: bool,
 }
 
 /// The task list panel (R-30).
@@ -86,6 +87,7 @@ impl TaskPanel {
                     state_label(view)
                 ),
                 cancel: view.state == TaskState::Running,
+                failed: matches!(view.state, TaskState::Failed(_)),
             })
             .collect()
     }
@@ -99,16 +101,12 @@ impl TaskPanel {
             .collect()
     }
 
-    fn colour(&self, group: &str, name: &str, fallback: &str) -> Rgba {
-        let value = self.theme.color(group, name).unwrap_or(fallback);
-        hex(value)
-    }
-
     /// The column of the panel.
     pub fn element(&self) -> Div {
-        let text_colour = self.colour("row", "name", "#e6e6e6");
-        let mark_colour = self.colour("row", "marked_bg", "#7a5c1e");
-        let cancel_colour = self.colour("row", "meta", "#8a8a8a");
+        let text_colour = token(&self.theme, "row", "name");
+        let cursor_colour = token(&self.theme, "row", "cursor_bg");
+        let cancel_colour = token(&self.theme, "row", "meta");
+        let error_colour = token(&self.theme, "palette", "rejected");
         let mut column = div().flex().flex_col().gap(px(4.0)).px(px(8.0)).py(px(6.0));
         for (index, row) in self.rows().into_iter().enumerate() {
             let mut line = div()
@@ -116,10 +114,14 @@ impl TaskPanel {
                 .flex_row()
                 .gap(px(8.0))
                 .text_size(px(12.0))
-                .text_color(text_colour)
+                .text_color(if row.failed {
+                    error_colour
+                } else {
+                    text_colour
+                })
                 .child(row.text);
             if index == self.cursor {
-                line = line.bg(mark_colour);
+                line = line.bg(cursor_colour);
             }
             if row.cancel {
                 line = line.child(
@@ -190,6 +192,15 @@ mod tests {
     fn a_failed_view_shows_the_failure_text() {
         let failed = view(4, TaskState::Failed("denied".to_string()), 0, None);
         assert_eq!(state_label(&failed), "denied");
-        assert_eq!(panel(vec![failed]).rows()[0].text, "copy 0 B / ? denied");
+        let rows = panel(vec![failed]).rows();
+        assert_eq!(rows[0].text, "copy 0 B / ? denied");
+        assert!(rows[0].failed, "a failed task names its error colour");
+        assert!(!rows[0].cancel);
+    }
+
+    #[test]
+    fn a_done_view_is_not_failed() {
+        let rows = panel(vec![view(5, TaskState::Done, MIB, Some(MIB))]).rows();
+        assert!(!rows[0].failed);
     }
 }

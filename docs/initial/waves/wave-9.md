@@ -44,3 +44,7 @@ The quality gates. Edges: every earlier wave.
 - D-35 check: `cargo +stable check -p bower-ui --lib` still fails on stable
   1.94.1 with `trim_prefix_suffix`. The pin stays.
 - The app opens a window on this Wayland session and runs its key dispatch.
+- [x] W9-T11 Give every row, chip, and region an explicit colour from the theme, with a contrast test (R-45, N-7, D-42) | test: the default theme holds a 4.5 contrast on every foreground pair | commit: `fix(ui): colour every row`
+- [x] W9-T12 Rebuild the pane list after a command and keep the cursor visible, so a directory enter shows the new rows (design 5, R-4) | test: one `on_key` run of `pane:enter` changes the boot rows | commit: `fix(ui): refresh the pane list`
+- [ ] W9-T13 Build the preview from the cursor entry every frame, so the panel follows the cursor and shows five rows (R-17, R-58, R-72) | test: a cursor move changes the preview rows and the icon is never `broken` for a live entry | commit: `fix(ui): follow the cursor in the preview`
+- [ ] W9-T14 Open a file on `pane:enter` through the opener rule or `xdg-open`, and load the sidebar places at boot (R-36, R-6, D-43) | test: a text entry asks for an open request, and the fixed places fill the sidebar | commit: `fix(app): open files and fill the sidebar`

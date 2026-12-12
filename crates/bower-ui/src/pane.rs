@@ -5,19 +5,29 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use bower_config::LineMode;
+use bower_config::{LineMode, Theme};
 use bower_core::Pane;
 use bower_shared::Entry;
 
 use crate::accessibility;
+use crate::colour::token;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListState};
 use crate::gpui_prelude::{
     App, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Window, div, px,
+    transparent_black,
 };
 
-/// The height of one row, in logical pixels.
+/// The height of one row at the default text size, in logical pixels.
 pub const ROW_HEIGHT: f32 = 22.0;
+
+/// The height of one row for a theme, in logical pixels.
+///
+/// The text size of the theme sets the height, and 9.0 remains for the space
+/// above and below the text.
+pub fn row_height(theme: &Theme) -> f32 {
+    theme.text.size + 9.0
+}
 
 /// The rows that one viewport shows, with the overscan of the kit.
 ///
@@ -98,6 +108,7 @@ impl RowSource {
 pub struct PaneDelegate {
     pub source: RowSource,
     pub selected: Option<usize>,
+    pub theme: Theme,
 }
 
 impl ListDelegate for PaneDelegate {
@@ -118,21 +129,43 @@ impl ListDelegate for PaneDelegate {
         let marked = self.source.is_marked(index);
         let current = Some(index) == self.selected;
         let label = accessibility::row_label(&self.source.label(index), marked, current);
+        let theme = &self.theme;
+        let text = token(theme, "row", "name");
+        let meta = token(theme, "row", "meta");
+        let accent = token(theme, "palette", "accent");
+        // The kit paints its own accent on a selected row. The row names the
+        // theme tokens itself, so `selected` stays off and the cursor tint and
+        // the accent bar carry the state.
         let mut row = ListItem::new(("row", index))
             .accessibility_label(label)
-            .selected(current)
+            .h(px(row_height(theme)))
+            .text_size(px(theme.text.size))
+            .text_color(text)
+            .border_l(px(2.0))
+            .border_color(if current {
+                accent.into()
+            } else {
+                transparent_black()
+            })
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .gap(px(6.0))
+                    .text_color(text)
                     .child(entry.name_lossy().into_owned()),
             );
+        if marked {
+            row = row.bg(token(theme, "row", "marked_bg"));
+        }
+        if current {
+            row = row.bg(token(theme, "row", "cursor_bg"));
+        }
         if let Some(columns) = self.source.columns(index) {
-            row = row.child(div().child(columns));
+            row = row.child(div().text_color(meta).child(columns));
         }
         if marked {
-            row = row.child(div().child(accessibility::ROW_MARKED));
+            row = row.child(div().text_color(meta).child(accessibility::ROW_MARKED));
         }
         Some(row)
     }
@@ -150,12 +183,14 @@ impl ListDelegate for PaneDelegate {
 /// The pane view: one list over one listing.
 pub struct PaneView {
     pub rows: RowSource,
+    pub theme: Theme,
 }
 
 impl PaneView {
-    pub fn new(pane: &Pane, linemode: LineMode, marked: Vec<bool>) -> Self {
+    pub fn new(pane: &Pane, linemode: LineMode, marked: Vec<bool>, theme: Theme) -> Self {
         Self {
             rows: RowSource::new(pane, linemode, marked),
+            theme,
         }
     }
 
@@ -169,6 +204,7 @@ impl PaneView {
         let delegate = PaneDelegate {
             source: self.rows,
             selected,
+            theme: self.theme,
         };
         cx.new(|cx| ListState::new(delegate, window, cx))
     }
@@ -182,7 +218,7 @@ impl PaneView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bower_shared::{Listing, Location};
+    use bower_shared::{Listing, Location, PaneId};
     use std::sync::Arc;
 
     fn entry(name: &str, size: u64) -> Entry {
@@ -215,6 +251,32 @@ mod tests {
         assert_eq!(scrolled.start, 10);
         assert!(scrolled.len() <= 42);
         assert_eq!(visible_rows(0.0, 0.0, ROW_HEIGHT, 100), 0..0);
+    }
+
+    #[test]
+    fn a_row_holds_the_theme_text_and_the_row_space() {
+        let theme = Theme::default();
+        assert_eq!(row_height(&theme), ROW_HEIGHT);
+        let mut larger = theme.clone();
+        larger.text.size = 15.0;
+        assert_eq!(row_height(&larger), 24.0);
+    }
+
+    #[test]
+    fn a_pane_view_keeps_the_theme_that_it_receives() {
+        let at = Location::new_local("/tmp");
+        let listing = Listing {
+            at,
+            entries: Arc::from(vec![entry("alpha.txt", 0)]),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        };
+        let pane = Pane::new(PaneId(1), listing);
+        let theme = Theme::default();
+        let view = PaneView::new(&pane, LineMode::Name, Vec::new(), theme.clone());
+        assert_eq!(view.theme, theme);
+        assert_eq!(view.rows.count(), 1);
     }
 
     #[test]

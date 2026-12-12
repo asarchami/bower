@@ -1,10 +1,11 @@
 //! The window root: the sidebar, the tab bar, the pane list, and the preview
 //! in one view tree (design sections 1, 6, 7, and 8).
 //!
-//! The root holds one app state and one theme. A caller attaches the pane list
-//! that the window builds, so the middle region draws a real list. The root
-//! also holds the key dispatch, so one chord runs one command and the next
-//! frame shows the result (design section 3.3, R-42).
+//! The root holds one app state and one theme. The root builds the pane list
+//! on the first render. It rebuilds the list after each command that changes
+//! the state, so the middle region draws a real list. The root holds the key
+//! dispatch, so one chord runs one command and the next frame shows the result
+//! (design section 3.3, R-42).
 
 use std::sync::Arc;
 
@@ -17,13 +18,14 @@ use bower_fs::Storage;
 use bower_preview::PreviewBody;
 use bower_shared::PlatformKey;
 
-use crate::colour::hex;
+use crate::colour::token;
 use crate::dispatch::{self, Dispatcher, Step};
+use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
     Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    Rgba, Styled, Window, div, px, relative,
+    Rgba, ScrollStrategy, Styled, Window, div, px, relative,
 };
 use crate::pane::{PaneDelegate, PaneView, RowSource};
 use crate::preview::PreviewView;
@@ -57,6 +59,27 @@ fn focus_pane(state: &AppState) -> Option<&Pane> {
     state.active_tab().and_then(Tab::focused)
 }
 
+/// The focused pane of the active tab, for a write.
+fn focus_pane_mut(state: &mut AppState) -> Option<&mut Pane> {
+    state.active_tab_mut().and_then(Tab::focused_mut)
+}
+
+/// The facts that the drawn list depends on: the active tab index, the
+/// focused pane id, and the cursor (design section 5, R-4).
+///
+/// A change of this triple, or of the row count, marks the list stale.
+pub fn revision_of(state: &AppState) -> (usize, usize, usize) {
+    match focus_pane(state) {
+        Some(pane) => (state.active, pane.id.0 as usize, pane.cursor),
+        None => (state.active, usize::MAX, 0),
+    }
+}
+
+/// The row count of the focused pane of the active tab.
+fn row_count(state: &AppState) -> usize {
+    focus_pane(state).map_or(0, |pane| pane.listing.entries.len())
+}
+
 /// The handles that one window gives to the root (design section 3.3).
 ///
 /// The dispatcher holds the keymap and the registry. The task engine and the
@@ -74,7 +97,8 @@ pub struct WindowHandles {
 pub struct Root {
     pub state: AppState,
     pub theme: Theme,
-    /// The pane list of the active tab. `None` before the window builds it.
+    /// The pane list of the active tab. `None` before the first render builds
+    /// it.
     pub list: Option<Entity<ListState<PaneDelegate>>>,
     pub sidebar: SidebarView,
     pub tabbar: TabBar,
@@ -88,6 +112,12 @@ pub struct Root {
     storage: Arc<dyn Storage>,
     shell_template: String,
     terminal_template: String,
+    /// The list facts that the drawn list shows (R-4).
+    revision: (usize, usize, usize),
+    /// The row count of the drawn list.
+    rows: usize,
+    /// True after a command run that may change the drawn views.
+    stale: bool,
 }
 
 impl Root {
@@ -98,6 +128,8 @@ impl Root {
         let tabbar = TabBar::new(chips(&state.tabs, state.active, &[]), theme.clone());
         let mut preview = PreviewView::new(theme.clone());
         preview.state.body = PreviewBody::Message(SELECT_ENTRY.to_string());
+        let revision = revision_of(&state);
+        let rows = row_count(&state);
         Self {
             state,
             theme,
@@ -112,6 +144,9 @@ impl Root {
             storage: handles.storage,
             shell_template: handles.shell_template,
             terminal_template: handles.terminal_template,
+            revision,
+            rows,
+            stale: false,
         }
     }
 
@@ -153,7 +188,13 @@ impl Root {
                     dispatch::run(&self.dispatcher.registry, id, &mut cx)
                 };
                 match outcome {
-                    Outcome::Handled => true,
+                    Outcome::Handled => {
+                        // The key handler holds no window, so the next render
+                        // rebuilds the list and the other views from the state
+                        // (R-4).
+                        self.stale = true;
+                        true
+                    }
                     Outcome::Rejected(reason) => {
                         self.notifier.push(Notice {
                             kind: NoticeKind::Error,
@@ -195,15 +236,67 @@ impl Root {
         self.prompt.clone()
     }
 
-    /// Attach the pane list that the window builds (design section 5).
-    pub fn with_pane_list(mut self, list: Entity<ListState<PaneDelegate>>) -> Self {
-        self.list = Some(list);
-        self
+    /// True when the drawn views no longer match the state (R-4).
+    ///
+    /// A command run marks the views stale. A state change from another seam
+    /// moves the revision or the row count. Both cases rebuild the views.
+    fn needs_rebuild(&self) -> bool {
+        if self.stale
+            || self.revision != revision_of(&self.state)
+            || self.rows != row_count(&self.state)
+        {
+            return true;
+        }
+        self.list.is_none() && focus_pane(&self.state).is_some()
     }
 
-    fn colour(&self, group: &str, name: &str, fallback: &str) -> Rgba {
-        let value = self.theme.color(group, name).unwrap_or(fallback);
-        hex(value)
+    /// Build the pane list of the focused pane of the active tab (R-4).
+    ///
+    /// The method clamps the cursor first, so a shorter listing keeps the
+    /// cursor inside the rows. The kit then scrolls the list to the cursor
+    /// row, so a directory enter shows the new rows.
+    pub fn rebuild_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = focus_pane_mut(&mut self.state) {
+            pane.clamp_cursor();
+        }
+        self.revision = revision_of(&self.state);
+        self.rows = row_count(&self.state);
+        self.stale = false;
+        let linemode = self.state.linemode;
+        let Some(pane) = focus_pane(&self.state) else {
+            self.list = None;
+            return;
+        };
+        let marked = vec![false; pane.listing.entries.len()];
+        let cursor = pane.cursor;
+        let list = PaneView::new(pane, linemode, marked, self.theme.clone()).state(window, cx);
+        list.update(cx, |state, cx| {
+            state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Top, window, cx);
+        });
+        self.list = Some(list);
+    }
+
+    /// Rebuild the sidebar, the tab bar, the preview, and the pane list from
+    /// the state (design sections 5, 6, 7, and 8).
+    pub fn rebuild_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.state.focus == FocusId::Sidebar;
+        self.sidebar = SidebarView::new(self.state.sidebar.clone(), focused, self.theme.clone());
+        self.tabbar = TabBar::new(
+            chips(&self.state.tabs, self.state.active, &[]),
+            self.theme.clone(),
+        );
+        self.preview.theme = self.theme.clone();
+        // The body follows the cursor in W9-T13. The flags come from the
+        // state here, so a collapse shows in the panel.
+        self.preview.state.collapsed = self.state.preview.collapsed;
+        self.preview.state.width = self.state.preview.width;
+        self.preview.state.key = self.state.preview.key.clone();
+        self.rebuild_list(window, cx);
+    }
+
+    /// Read one token as a colour, with the palette behind a missing token.
+    fn colour(&self, group: &str, name: &str) -> Rgba {
+        token(&self.theme, group, name)
     }
 
     /// The middle column: the tab bar over the pane list.
@@ -236,7 +329,7 @@ impl Root {
             .child(self.tabbar.element())
             .child(body);
         if let Some(prompt) = self.prompt_text() {
-            let accent = self.colour("palette", "accent", "#c8a15a");
+            let accent = self.colour("palette", "accent");
             column = column.child(
                 div()
                     .h(px(20.0))
@@ -300,10 +393,15 @@ fn region(share: f32, background: Rgba, border: Rgba, body: Div) -> Div {
 }
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let background = self.colour("region", "pane_bg", "#1b1b1f");
-        let border = self.colour("region", "border", "#8a8a8a");
-        let text_colour = self.colour("row", "name", "#e6e6e6");
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.needs_rebuild() {
+            self.rebuild_views(window, cx);
+        }
+        let surface = self.colour("region", "pane_bg");
+        let sidebar_bg = self.colour("region", "sidebar_bg");
+        let preview_bg = self.colour("region", "preview_bg");
+        let border = self.colour("region", "border");
+        let text_colour = self.colour("row", "name");
         let sidebar = self.sidebar.element();
         let preview = self.preview.element();
         let main = self.main_column(text_colour);
@@ -327,11 +425,11 @@ impl Render for Root {
             .flex()
             .flex_row()
             .size_full()
-            .bg(background)
+            .bg(surface)
             .on_key_down(keys)
-            .child(region(SIDEBAR_SHARE, background, border, sidebar))
+            .child(region(SIDEBAR_SHARE, sidebar_bg, border, sidebar))
             .child(main)
-            .child(region(PREVIEW_SHARE, background, border, preview))
+            .child(region(PREVIEW_SHARE, preview_bg, border, preview))
     }
 }
 
@@ -411,6 +509,45 @@ mod tests {
     fn a_state_without_a_tab_gives_no_rows() {
         let empty = AppState::default();
         assert!(boot_rows(&empty).is_empty());
+    }
+
+    /// One directory with one file and one subdirectory that holds one file.
+    fn entered_state(dir: &tempfile::TempDir) -> AppState {
+        let storage = bower_fs::Local::new();
+        let root = Location::new_local(dir.path());
+        let sub = root.join("sub");
+        storage.create_dir(&sub).unwrap();
+        storage.write(&root.join("top.txt"), b"").unwrap();
+        storage.write(&sub.join("inner.txt"), b"").unwrap();
+        let listing = storage.read_dir(&root).unwrap();
+        AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)))
+    }
+
+    #[test]
+    fn one_enter_run_changes_the_rows_of_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = Root::new(entered_state(&dir), Theme::default(), handles());
+        let index = root
+            .state
+            .active_tab()
+            .and_then(Tab::focused)
+            .and_then(|pane| {
+                pane.listing
+                    .entries
+                    .iter()
+                    .position(|entry| entry.name_lossy() == "sub")
+            })
+            .expect("the listing holds the subdirectory");
+        root.state
+            .active_tab_mut()
+            .and_then(Tab::focused_mut)
+            .expect("the tab holds a pane")
+            .cursor = index;
+        let before = revision_of(&root.state);
+        assert!(root.on_key("l", false, false, false));
+        assert_eq!(boot_rows(&root.state), ["inner.txt"]);
+        assert_ne!(revision_of(&root.state), before);
+        assert!(root.needs_rebuild());
     }
 
     #[test]

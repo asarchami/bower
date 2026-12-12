@@ -8,10 +8,10 @@ use bower_config::Theme;
 use bower_core::{PlaceKind, SidebarState};
 use bower_shared::{IconId, Location, Scheme};
 
-use crate::colour::hex;
+use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
+    Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
 
 /// One drawn row of the sidebar.
@@ -99,28 +99,24 @@ impl SidebarView {
         })
     }
 
-    fn colour(&self, group: &str, name: &str, fallback: &str) -> Rgba {
-        let value = self.theme.color(group, name).unwrap_or(fallback);
-        hex(value)
-    }
-
     /// The column of rows.
     ///
     /// The row at the cursor reads `row/cursor_bg` when the sidebar holds the
     /// focus. The row under a drag reads `row/marked_bg` (R-64).
     pub fn element(&self) -> Div {
-        let text_colour = self.colour("row", "name", "#e6e6e6");
-        let cursor_colour = self.colour("row", "cursor_bg", "#c8a15a");
-        let mark_colour = self.colour("row", "marked_bg", "#7a5c1e");
+        let text_colour = token(&self.theme, "row", "name");
+        let cursor_colour = token(&self.theme, "row", "cursor_bg");
+        let mark_colour = token(&self.theme, "row", "marked_bg");
         let mut column = div().flex().flex_col().gap(px(2.0)).px(px(8.0)).py(px(6.0));
         for row in self.rows() {
+            let icon_colour = token(&self.theme, "icon", &row.icon.to_string());
             let mut line = div()
                 .flex()
                 .flex_row()
                 .gap(px(6.0))
                 .text_size(px(12.0))
                 .text_color(text_colour)
-                .child(row.icon.to_string())
+                .child(div().text_color(icon_colour).child(row.icon.to_string()))
                 .child(row.name);
             if self.focused && row.index == self.state.cursor {
                 line = line.bg(cursor_colour);

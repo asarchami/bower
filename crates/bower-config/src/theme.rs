@@ -131,8 +131,8 @@ mod tests {
     fn the_default_theme_resolves_every_token() {
         let path = Path::new("/tmp/theme.toml");
         let theme = Theme::from_text(path, defaults::THEME_TEXT).unwrap();
-        assert_eq!(theme.color("row", "cursor_bg"), Some("#c8a15a"));
-        assert_eq!(theme.color("icon", "broken"), Some("#b34141"));
+        assert_eq!(theme.color("row", "cursor_bg"), Some("#382f24"));
+        assert_eq!(theme.color("icon", "broken"), Some("#e06c75"));
     }
 
     #[test]

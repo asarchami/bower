@@ -8,10 +8,10 @@ use bower_config::Theme;
 use bower_core::PreviewState;
 use bower_preview::{IconId, PreviewBody};
 
-use crate::colour::hex;
+use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
+    Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
 
 /// The window view of the preview panel.
@@ -66,15 +66,10 @@ impl PreviewView {
         self.state.toggle()
     }
 
-    fn colour(&self, group: &str, name: &str, fallback: &str) -> Rgba {
-        let value = self.theme.color(group, name).unwrap_or(fallback);
-        hex(value)
-    }
-
     /// The column of the panel.
     pub fn element(&self) -> Div {
-        let label_colour = self.colour("row", "meta", "#8a8a8a");
-        let value_colour = self.colour("row", "name", "#e6e6e6");
+        let label_colour = token(&self.theme, "row", "meta");
+        let value_colour = token(&self.theme, "row", "name");
         let mut column = div().flex().flex_col().gap(px(4.0)).px(px(8.0)).py(px(6.0));
         if self.state.collapsed {
             return column;

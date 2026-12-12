@@ -88,12 +88,13 @@ pub const KEYMAP_TEXT: &str = r##"# ~/.config/bower/keymap.toml  (R-50)
 
 pub const THEME_TEXT: &str = r##"# ~/.config/bower/theme.toml
 [palette]
-bg          = "#1b1b1f"
-fg          = "#e6e6e6"
-muted       = "#8a8a8a"
-accent      = "#c8a15a"
-rejected    = "#b34141"
-marked      = "#7a5c1e"
+bg          = "#14161a"
+fg          = "#e8e6e3"
+muted       = "#9aa0a6"
+accent      = "#d7a86e"
+marked      = "#2a2f37"
+cursor      = "#382f24"
+rejected    = "#e06c75"
 
 [region]
 sidebar_bg  = "palette.bg"
@@ -106,7 +107,7 @@ name        = "palette.fg"
 meta        = "palette.muted"
 marked_bg   = "palette.marked"
 hover_bg    = "palette.marked"
-cursor_bg   = "palette.accent"
+cursor_bg   = "palette.cursor"
 
 [icon]
 dir         = "palette.accent"

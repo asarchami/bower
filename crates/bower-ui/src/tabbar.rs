@@ -6,10 +6,10 @@
 use bower_config::Theme;
 use bower_core::Tab;
 
-use crate::colour::hex;
+use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
+    Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
 
 /// One drawn chip of the tab bar.
@@ -78,32 +78,29 @@ impl TabBar {
         Self { chips, theme }
     }
 
-    fn colour(&self, group: &str, name: &str, fallback: &str) -> Rgba {
-        let value = self.theme.color(group, name).unwrap_or(fallback);
-        hex(value)
-    }
-
     /// The row of chips.
     pub fn element(&self) -> Div {
-        let active_colour = self.colour("row", "cursor_bg", "#c8a15a");
-        let idle_colour = self.colour("region", "border", "#8a8a8a");
+        let text_colour = token(&self.theme, "row", "name");
+        let muted_colour = token(&self.theme, "row", "meta");
+        let active_bg = token(&self.theme, "row", "cursor_bg");
         let mut row = div().flex().flex_row().gap(px(4.0)).px(px(8.0)).py(px(4.0));
         for chip in &self.chips {
-            let mark = if chip.active {
-                active_colour
-            } else {
-                idle_colour
-            };
-            row = row.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .text_size(px(12.0))
-                    .bg(mark)
-                    .child(chip_text(chip)),
-            );
+            let mut chip_row = div()
+                .flex()
+                .flex_row()
+                .px(px(8.0))
+                .py(px(2.0))
+                .text_size(px(12.0))
+                .text_color(if chip.active {
+                    text_colour
+                } else {
+                    muted_colour
+                })
+                .child(chip_text(chip));
+            if chip.active {
+                chip_row = chip_row.bg(active_bg);
+            }
+            row = row.child(chip_row);
         }
         row
     }
