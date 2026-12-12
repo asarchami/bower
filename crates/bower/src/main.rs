@@ -184,6 +184,13 @@ fn main() -> ExitCode {
             Err(error) => eprintln!("the desktop service gives no answer: {error}"),
         }
     }
+    // One line names the binary that this process runs, so a stale build is
+    // easy to spot beside the commit time (D-53).
+    println!(
+        "bower {} (build {})",
+        env!("CARGO_PKG_VERSION"),
+        build_stamp()
+    );
     // The window runs the event loop until the user closes it. The theme falls
     // back to the default values when the file is absent or bad.
     let theme =
@@ -252,4 +259,13 @@ fn main() -> ExitCode {
         .expect("the window opens");
     });
     ExitCode::SUCCESS
+}
+
+/// The modification time of this binary as `YYYY-MM-DD HH:MM` in UTC.
+fn build_stamp() -> String {
+    let stamp = std::env::current_exe()
+        .ok()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|meta| meta.modified().ok());
+    bower_shared::format::stamp_label(stamp)
 }
