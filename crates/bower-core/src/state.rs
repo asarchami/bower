@@ -8,6 +8,7 @@ use bower_shared::{Location, PaneId};
 
 use crate::focus::FocusId;
 use crate::layout::Tab;
+use crate::process::ProcessSpec;
 
 /// One icon of the theme set (design section 3.8).
 ///
@@ -172,6 +173,11 @@ pub struct AppState {
     pub page_rows: usize,
     /// The first row of the range that `select:visual` opens (R-26).
     pub visual_start: Option<usize>,
+    /// The child process that the view starts after a command run (D-43).
+    ///
+    /// A command never starts a child. It stores the description here, and
+    /// the view reads the field after the run and clears it.
+    pub open_request: Option<ProcessSpec>,
 }
 
 impl Default for AppState {
@@ -189,6 +195,7 @@ impl Default for AppState {
             linemode: bower_config::LineMode::default(),
             page_rows: PAGE_ROWS,
             visual_start: None,
+            open_request: None,
         }
     }
 }

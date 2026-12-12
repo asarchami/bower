@@ -1682,7 +1682,58 @@ fn history_move(cx: &mut CmdCtx, to: Location) -> Outcome {
     Outcome::Handled
 }
 
-/// Enter the entry under the cursor of the focused pane (R-4).
+/// The shell text of one path. A path outside the plain set takes single quotes.
+///
+/// The call takes no path with a single quote. The caller rejects that path
+/// first, so the quoted text holds no quote character.
+fn shell_path(path: &str) -> String {
+    let plain = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+@,:%=".contains(c));
+    if plain {
+        path.to_string()
+    } else {
+        format!("'{path}'")
+    }
+}
+
+/// Ask the view to open one file (R-36, D-43).
+///
+/// The call reads the `[opener]` rules. A matching rule gives the command
+/// text. No matching rule gives `xdg-open`. The call stores the description
+/// in `open_request`, so a test runs with no child process.
+fn open_entry(cx: &mut CmdCtx, at: &Location) -> Outcome {
+    let path = at.to_string();
+    if path.contains('\'') {
+        return Outcome::rejected("the path holds a quote character");
+    }
+    let cwd = at.parent().unwrap_or_else(|| at.clone()).path;
+    let suffix = at.path.extension().and_then(|extension| extension.to_str());
+    let request = match opener::resolve(cx.opener_rules, suffix, None) {
+        Some(open) => match OpenAction::of(&open, &shell_path(&path)) {
+            OpenAction::SelfOpen => return Outcome::rejected("the entry is a directory"),
+            OpenAction::Run(text) => ProcessSpec {
+                program: "sh".to_string(),
+                args: vec!["-c".to_string(), text],
+                cwd,
+            },
+        },
+        None => ProcessSpec {
+            program: "sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "xdg-open \"$1\"".to_string(),
+                "sh".to_string(),
+                path,
+            ],
+            cwd,
+        },
+    };
+    cx.state.open_request = Some(request);
+    Outcome::Handled
+}
+
+/// Enter the entry under the cursor of the focused pane (R-4, R-36).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PaneEnter;
 
@@ -1707,10 +1758,10 @@ impl Command for PaneEnter {
         let Some((at, kind)) = cursor_entry(cx.state) else {
             return Outcome::rejected("the pane holds no entry at the cursor");
         };
-        if !matches!(kind, Kind::Dir | Kind::Symlink) {
-            return Outcome::rejected("the entry is not a directory");
+        if matches!(kind, Kind::Dir | Kind::Symlink) {
+            return move_pane(cx, at);
         }
-        move_pane(cx, at)
+        open_entry(cx, &at)
     }
 }
 
@@ -2402,6 +2453,7 @@ mod tests {
                 target: FocusId::Preview,
                 shell_template: "",
                 terminal_template: "",
+                opener_rules: &[],
             };
             assert_eq!(TogglePreview.run(&mut cx), Outcome::Handled);
         }
@@ -2417,6 +2469,7 @@ mod tests {
                 target: FocusId::Preview,
                 shell_template: "",
                 terminal_template: "",
+                opener_rules: &[],
             };
             assert_eq!(TogglePreview.run(&mut cx), Outcome::Handled);
         }
@@ -2447,6 +2500,7 @@ mod tests {
                 target: FocusId::Sidebar,
                 shell_template: "",
                 terminal_template: "",
+                opener_rules: &[],
             };
             assert_eq!(TaskList.run(&mut cx), Outcome::Handled);
             assert_eq!(state.tasks_open, open);
@@ -2467,6 +2521,7 @@ mod tests {
             target: FocusId::Sidebar,
             shell_template: "",
             terminal_template: "",
+            opener_rules: &[],
         };
         assert_eq!(
             TaskCancel.run(&mut cx),
@@ -2509,6 +2564,7 @@ mod tests {
                 target: FocusId::Sidebar,
                 shell_template: "",
                 terminal_template: "",
+                opener_rules: &[],
             };
             assert_eq!(TaskCancel.run(&mut cx), Outcome::Handled);
         }
@@ -2573,8 +2629,42 @@ mod tests {
             target,
             shell_template: "",
             terminal_template: "",
+            opener_rules: &[],
         };
         command.run(&mut cx)
+    }
+
+    /// Run one command with the opener rules of the test and give the outcome.
+    fn run_with_rules(
+        command: &dyn Command,
+        state: &mut AppState,
+        storage: &Arc<dyn Storage>,
+        tasks: &TaskEngine,
+        rules: &[OpenerRule],
+    ) -> Outcome {
+        let target = state.focus;
+        let notify = Notifier::new();
+        let mut cx = CmdCtx {
+            state,
+            storage,
+            tasks,
+            notify: &notify,
+            target,
+            shell_template: "",
+            terminal_template: "",
+            opener_rules: rules,
+        };
+        command.run(&mut cx)
+    }
+
+    /// The text of one open request, with the arguments joined by a space.
+    fn open_text(state: &AppState) -> String {
+        state
+            .open_request
+            .as_ref()
+            .expect("the run asks for an open request")
+            .args
+            .join(" ")
     }
 
     /// Run one command over two marks and give the mark count after the run.
@@ -3002,6 +3092,7 @@ mod tests {
             target: FocusId::Pane(PaneId(1)),
             shell_template: "",
             terminal_template: "",
+            opener_rules: &[],
         };
         assert_eq!(
             TabRename.run(&mut cx),
@@ -3024,6 +3115,7 @@ mod tests {
             target: FocusId::Pane(PaneId(1)),
             shell_template: "",
             terminal_template: "",
+            opener_rules: &[],
         };
         assert_eq!(TabNew.run(&mut cx), Outcome::Handled);
         assert_eq!(state.tabs.len(), 2);
@@ -3196,6 +3288,7 @@ mod tests {
             target,
             shell_template,
             terminal_template,
+            opener_rules: &[],
         };
         command.run(&mut cx)
     }
@@ -3556,7 +3649,7 @@ mod tests {
     }
 
     #[test]
-    fn entering_a_file_is_rejected() {
+    fn a_text_entry_asks_for_an_open_request() {
         let (dir, storage) = local_tree();
         storage
             .write(&Location::new_local(dir.path().join("a.txt")), b"")
@@ -3564,11 +3657,73 @@ mod tests {
         let mut state = local_state(dir.path(), &storage);
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         put_cursor_on(&mut state, "a.txt");
+        let rules = bower_config::config::Opener::default().rules;
         assert_eq!(
-            run_command(&PaneEnter, &mut state, &storage, &tasks),
-            Outcome::rejected("the entry is not a directory")
+            run_with_rules(&PaneEnter, &mut state, &storage, &tasks, &rules),
+            Outcome::Handled
+        );
+        let path = Location::new_local(dir.path()).join("a.txt").to_string();
+        let text = open_text(&state);
+        assert!(text.contains("xdg-open"));
+        assert!(text.contains(&path));
+        assert_eq!(
+            state.open_request.as_ref().expect("the request").cwd,
+            dir.path()
         );
         assert_eq!(pane_of(&state).at, Location::new_local(dir.path()));
+    }
+
+    #[test]
+    fn a_path_with_a_single_quote_is_rejected() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let mut state = pane_state(dir.path(), &["a'b.txt"]);
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let rules = bower_config::config::Opener::default().rules;
+        assert_eq!(
+            run_with_rules(&PaneEnter, &mut state, &storage, &tasks, &rules),
+            Outcome::rejected("the path holds a quote character")
+        );
+        assert!(state.open_request.is_none());
+    }
+
+    #[test]
+    fn a_self_rule_rejects_a_file_as_a_directory() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let mut state = pane_state(dir.path(), &["a.txt"]);
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let rules = [OpenerRule {
+            mime: None,
+            suffix: Some("txt".to_string()),
+            open: "self".to_string(),
+        }];
+        assert_eq!(
+            run_with_rules(&PaneEnter, &mut state, &storage, &tasks, &rules),
+            Outcome::rejected("the entry is a directory")
+        );
+        assert!(state.open_request.is_none());
+    }
+
+    #[test]
+    fn a_suffix_rule_builds_the_command_text() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let mut state = pane_state(dir.path(), &["a.txt"]);
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let rules = [OpenerRule {
+            mime: None,
+            suffix: Some("txt".to_string()),
+            open: "view {path}".to_string(),
+        }];
+        assert_eq!(
+            run_with_rules(&PaneEnter, &mut state, &storage, &tasks, &rules),
+            Outcome::Handled
+        );
+        let path = Location::new_local(dir.path()).join("a.txt").to_string();
+        let text = open_text(&state);
+        assert!(text.contains("view"));
+        assert!(text.contains(&path));
     }
 
     #[test]

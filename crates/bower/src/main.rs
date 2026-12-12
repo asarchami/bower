@@ -4,7 +4,7 @@
 // workspace lint that keeps `bower-core` and `bower-ui` free of file calls.
 #![allow(clippy::disallowed_methods)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -18,7 +18,7 @@ use bower_core::{
     AppState, Bindings, Notifier, Pane, Registry, Tab, TaskEngine, build_keymap, full_registry,
 };
 use bower_fs::{Local, Storage};
-use bower_shared::{Listing, PaneId, TabId};
+use bower_shared::{Listing, Location, PaneId, TabId};
 use bower_ui::dispatch::Dispatcher;
 use bower_ui::gpui_prelude::{
     AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, application, init,
@@ -28,6 +28,55 @@ use bower_ui::root::{Root, WindowHandles};
 
 /// The time that the app waits for the file manager service (R-55).
 const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The home directory of the user, or the root directory.
+fn home_dir() -> PathBuf {
+    match std::env::var_os("HOME") {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => PathBuf::from("/"),
+    }
+}
+
+/// The base directory of the user data: `$XDG_DATA_HOME` or `~/.local/share`.
+fn data_home() -> PathBuf {
+    match std::env::var_os("XDG_DATA_HOME") {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => home_dir().join(".local").join("share"),
+    }
+}
+
+/// The config directory of the app: `$XDG_CONFIG_HOME/bower` or
+/// `~/.config/bower`.
+fn config_dir() -> PathBuf {
+    match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(value) if !value.is_empty() => PathBuf::from(value).join("bower"),
+        _ => home_dir().join(".config").join("bower"),
+    }
+}
+
+/// The folder rows of the sidebar, from `xdg-user-dir` (R-6).
+///
+/// A failed call or an empty answer drops that row.
+fn user_dirs() -> Vec<(&'static str, PathBuf)> {
+    let mut dirs = Vec::new();
+    for (name, token) in bower_core::sidebar::USER_FOLDERS {
+        let Ok(output) = std::process::Command::new("xdg-user-dir")
+            .arg(token)
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if path.is_empty() {
+            continue;
+        }
+        dirs.push((name, PathBuf::from(path)));
+    }
+    dirs
+}
 
 /// The bindings of an empty keymap. No command row exists, so the build cannot
 /// fail.
@@ -133,9 +182,13 @@ fn main() -> ExitCode {
         }
     }
     // The window runs the event loop until the user closes it. The theme falls
-    // back to the default values when the file is absent.
-    let theme = Theme::from_text(Path::new(defaults::THEME_FILE), defaults::THEME_TEXT)
-        .unwrap_or_else(|_| Theme::default());
+    // back to the default values when the file is absent or bad.
+    let theme =
+        Theme::from_path(&config_dir().join(defaults::THEME_FILE)).unwrap_or_else(|error| {
+            eprintln!("the theme file does not load: {error}");
+            Theme::from_text(Path::new(defaults::THEME_FILE), defaults::THEME_TEXT)
+                .unwrap_or_default()
+        });
     let config = Config::from_text(Path::new(defaults::CONFIG_FILE), defaults::CONFIG_TEXT)
         .unwrap_or_else(|error| {
             eprintln!("the config does not load: {error}");
@@ -163,9 +216,18 @@ fn main() -> ExitCode {
         storage,
         shell_template: config.shell.command.clone(),
         terminal_template: config.terminal.command.clone(),
+        opener_rules: config.opener.rules.clone(),
     };
     let pane = Pane::new(PaneId(1), listing);
-    let state = AppState::new(Tab::new(TabId(1), pane));
+    // The sidebar holds the fixed places and the mounts at boot (R-6).
+    let home = Location::new_local(home_dir());
+    let mounts = handles.storage.mounts().unwrap_or_default();
+    let places =
+        bower_core::sidebar::boot_places(&home, &data_home(), &user_dirs(), &mounts, |at| {
+            std::fs::metadata(&at.path).is_ok()
+        });
+    let mut state = AppState::new(Tab::new(TabId(1), pane));
+    state.sidebar.places = places;
     application().run(move |cx| {
         init(cx);
         let options = WindowOptions {

@@ -174,6 +174,7 @@ mod tests {
             target: FocusId::Sidebar,
             shell_template: "",
             terminal_template: "",
+            opener_rules: &[],
         };
         assert_eq!(
             run(&registry, CommandId("no:such"), &mut cx),

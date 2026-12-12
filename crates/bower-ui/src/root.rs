@@ -15,7 +15,7 @@ use bower_core::{
     TaskEngine,
 };
 use bower_fs::Storage;
-use bower_preview::PreviewBody;
+use bower_preview::{CancelToken, PreviewBody, PreviewKey, PreviewRegistry, PreviewRequest};
 use bower_shared::PlatformKey;
 
 use crate::colour::token;
@@ -91,6 +91,8 @@ pub struct WindowHandles {
     pub storage: Arc<dyn Storage>,
     pub shell_template: String,
     pub terminal_template: String,
+    /// The `[opener]` rules of `config.toml` (R-36).
+    pub opener_rules: Vec<bower_config::config::OpenerRule>,
 }
 
 /// The view tree of one window (design section 1).
@@ -103,6 +105,8 @@ pub struct Root {
     pub sidebar: SidebarView,
     pub tabbar: TabBar,
     pub preview: PreviewView,
+    /// The providers of the preview panel (design section 8).
+    pub preview_registry: PreviewRegistry,
     pub dispatcher: Dispatcher,
     pub tasks: TaskEngine,
     pub notifier: Notifier,
@@ -112,12 +116,16 @@ pub struct Root {
     storage: Arc<dyn Storage>,
     shell_template: String,
     terminal_template: String,
+    /// The `[opener]` rules of `config.toml` (R-36).
+    opener_rules: Vec<bower_config::config::OpenerRule>,
     /// The list facts that the drawn list shows (R-4).
     revision: (usize, usize, usize),
     /// The row count of the drawn list.
     rows: usize,
     /// True after a command run that may change the drawn views.
     stale: bool,
+    /// True after the first render builds the drawn views.
+    built: bool,
 }
 
 impl Root {
@@ -137,6 +145,7 @@ impl Root {
             sidebar,
             tabbar,
             preview,
+            preview_registry: PreviewRegistry::new(vec![Box::new(bower_preview::MetaProvider)]),
             dispatcher: handles.dispatcher,
             tasks: handles.tasks,
             notifier: handles.notifier,
@@ -144,9 +153,11 @@ impl Root {
             storage: handles.storage,
             shell_template: handles.shell_template,
             terminal_template: handles.terminal_template,
+            opener_rules: handles.opener_rules,
             revision,
             rows,
             stale: false,
+            built: false,
         }
     }
 
@@ -184,6 +195,7 @@ impl Root {
                         target,
                         shell_template: &self.shell_template,
                         terminal_template: &self.terminal_template,
+                        opener_rules: &self.opener_rules,
                     };
                     dispatch::run(&self.dispatcher.registry, id, &mut cx)
                 };
@@ -193,6 +205,17 @@ impl Root {
                         // rebuilds the list and the other views from the state
                         // (R-4).
                         self.stale = true;
+                        // D-43: a command never starts a child. The frame
+                        // starts the request and clears the field.
+                        if let Some(spec) = self.state.open_request.take()
+                            && let Err(error) = bower_core::process::spawn(&spec)
+                        {
+                            self.notifier.push(Notice {
+                                kind: NoticeKind::Error,
+                                text: error.to_string(),
+                                action: None,
+                            });
+                        }
                         true
                     }
                     Outcome::Rejected(reason) => {
@@ -286,12 +309,43 @@ impl Root {
             self.theme.clone(),
         );
         self.preview.theme = self.theme.clone();
-        // The body follows the cursor in W9-T13. The flags come from the
-        // state here, so a collapse shows in the panel.
+        // The panel follows the state flags and the cursor entry (R-58, R-72).
         self.preview.state.collapsed = self.state.preview.collapsed;
         self.preview.state.width = self.state.preview.width;
-        self.preview.state.key = self.state.preview.key.clone();
         self.rebuild_list(window, cx);
+        // The list clamps the cursor, so the preview reads the row that the
+        // panel draws.
+        self.refresh_preview();
+        self.built = true;
+    }
+
+    /// Build the preview body from the entry under the cursor (R-17, R-58,
+    /// R-72).
+    ///
+    /// A live entry renders through the registry, and the panel stores the
+    /// key of that request. A pane with no entry stores the prompt message
+    /// and no key.
+    fn refresh_preview(&mut self) {
+        let request = focus_pane(&self.state).and_then(|pane| {
+            let entry = pane.listing.get(pane.cursor)?;
+            Some(PreviewRequest {
+                at: pane.at.join(&entry.name),
+                entry: entry.clone(),
+                generation: pane.listing.generation,
+            })
+        });
+        let Some(req) = request else {
+            self.preview.state.body = PreviewBody::Message(SELECT_ENTRY.to_string());
+            self.preview.state.key = None;
+            return;
+        };
+        let key = PreviewKey {
+            at: req.at.clone(),
+            generation: req.generation,
+            scroll: 0,
+        };
+        self.preview.state.body = self.preview_registry.render(&req, &CancelToken::new());
+        self.preview.state.key = Some(key);
     }
 
     /// Read one token as a colour, with the palette behind a missing token.
@@ -394,7 +448,7 @@ fn region(share: f32, background: Rgba, border: Rgba, body: Div) -> Div {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.needs_rebuild() {
+        if !self.built || self.needs_rebuild() {
             self.rebuild_views(window, cx);
         }
         let surface = self.colour("region", "pane_bg");
@@ -437,7 +491,7 @@ impl Render for Root {
 mod tests {
     use std::sync::Arc;
 
-    use bower_shared::{Entry, Listing, Location, PaneId, TabId};
+    use bower_shared::{Entry, IconId, Listing, Location, PaneId, TabId};
 
     use super::*;
 
@@ -482,6 +536,7 @@ mod tests {
             storage,
             shell_template: String::new(),
             terminal_template: String::new(),
+            opener_rules: Vec::new(),
         }
     }
 
@@ -548,6 +603,55 @@ mod tests {
         assert_eq!(boot_rows(&root.state), ["inner.txt"]);
         assert_ne!(revision_of(&root.state), before);
         assert!(root.needs_rebuild());
+    }
+
+    /// One state over the rows of one directory, in name order.
+    fn sorted_state(dir: &tempfile::TempDir) -> AppState {
+        let storage = bower_fs::Local::new();
+        let at = Location::new_local(dir.path());
+        let mut listing = storage.read_dir(&at).unwrap();
+        let mut entries: Vec<Entry> = listing.entries.to_vec();
+        entries.sort_by(|left, right| left.name_lossy().cmp(&right.name_lossy()));
+        listing.entries = Arc::from(entries);
+        AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)))
+    }
+
+    #[test]
+    fn the_preview_of_one_file_entry_holds_five_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = bower_fs::Local::new();
+        let at = Location::new_local(dir.path());
+        storage.write(&at.join("notes.txt"), b"").unwrap();
+        let mut root = Root::new(sorted_state(&dir), Theme::default(), handles());
+        root.refresh_preview();
+        let PreviewBody::Meta(view) = &root.preview.state.body else {
+            panic!("the metadata provider gives a metadata body");
+        };
+        assert_eq!(view.rows.len(), 5);
+        assert_eq!(view.rows[0].1, "notes.txt");
+        assert_ne!(root.preview.icon(), IconId::new("broken"));
+        assert!(root.preview.state.key.is_some());
+    }
+
+    #[test]
+    fn a_cursor_move_changes_the_preview_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = bower_fs::Local::new();
+        let at = Location::new_local(dir.path());
+        storage.write(&at.join("alpha.txt"), b"").unwrap();
+        storage.write(&at.join("beta.txt"), b"").unwrap();
+        let mut root = Root::new(sorted_state(&dir), Theme::default(), handles());
+        root.refresh_preview();
+        let first = root.preview.rows()[0].1.clone();
+        assert_eq!(first, "alpha.txt");
+        assert!(root.on_key("j", false, false, false));
+        assert!(root.needs_rebuild());
+        // The render path rebuilds the views and reads the preview again.
+        root.refresh_preview();
+        let moved = root.preview.rows()[0].1.clone();
+        assert_eq!(moved, "beta.txt");
+        assert_ne!(moved, first);
+        assert_ne!(root.preview.icon(), IconId::new("broken"));
     }
 
     #[test]

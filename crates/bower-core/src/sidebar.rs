@@ -5,6 +5,8 @@
 //! the values to rows, so `bower-core` touches no file system (design
 //! section 2).
 
+use std::path::{Path, PathBuf};
+
 use bower_fs::Mount;
 use bower_shared::{IconId, Location};
 
@@ -22,6 +24,45 @@ pub struct FixedFolders {
     pub documents: Option<Location>,
     pub pictures: Option<Location>,
     pub trash: Option<Location>,
+}
+
+/// The standard user folder names and their `xdg-user-dir` tokens, in the
+/// R-6 order (design section 7).
+pub const USER_FOLDERS: [(&str, &str); 4] = [
+    ("Desktop", "DESKTOP"),
+    ("Downloads", "DOWNLOAD"),
+    ("Documents", "DOCUMENTS"),
+    ("Pictures", "PICTURES"),
+];
+
+/// The fixed places of a boot (R-6, design section 7).
+///
+/// The call reads `home`, the XDG data home, the `xdg-user-dir` rows, and the
+/// mount list. The caller passes the values, so the module reads no
+/// environment. A folder that `dirs` omits drops, and a path that `exists`
+/// rejects drops.
+pub fn boot_places(
+    home: &Location,
+    data_home: &Path,
+    dirs: &[(&str, PathBuf)],
+    mounts: &[Mount],
+    exists: impl Fn(&Location) -> bool,
+) -> Vec<Place> {
+    let [desktop, downloads, documents, pictures] = USER_FOLDERS.map(|(name, _)| name);
+    let folder = |name: &str| {
+        dirs.iter()
+            .find(|(dir, _)| *dir == name)
+            .map(|(_, path)| Location::new_local(path))
+    };
+    let folders = FixedFolders {
+        home: Some(home.clone()),
+        desktop: folder(desktop),
+        downloads: folder(downloads),
+        documents: folder(documents),
+        pictures: folder(pictures),
+        trash: Some(Location::new_local(data_home.join("Trash").join("files"))),
+    };
+    fixed_places(&folders, mounts, exists)
 }
 
 /// One row with a token icon and a fixed kind.
@@ -183,7 +224,7 @@ pub fn move_favorite(state: &mut SidebarState, from: usize, to: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     fn at(path: &str) -> Location {
         Location::new_local(Path::new(path))
@@ -206,6 +247,52 @@ mod tests {
             name: name.to_string(),
             free: None,
         }
+    }
+
+    #[test]
+    fn a_boot_folder_set_gives_the_seven_rows_in_order() {
+        let dirs = [
+            ("Desktop", PathBuf::from("/home/ada/Desktop")),
+            ("Downloads", PathBuf::from("/home/ada/Downloads")),
+            ("Documents", PathBuf::from("/home/ada/Documents")),
+            ("Pictures", PathBuf::from("/home/ada/Pictures")),
+        ];
+        let mounts = vec![mount("data", "/mnt/data")];
+        let places = boot_places(
+            &at("/home/ada"),
+            Path::new("/home/ada/.local/share"),
+            &dirs,
+            &mounts,
+            |_| true,
+        );
+        let names: Vec<&str> = places.iter().map(|place| place.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Home",
+                "Desktop",
+                "Downloads",
+                "Documents",
+                "Pictures",
+                "Trash",
+                "data"
+            ]
+        );
+        assert_eq!(places[0].at, at("/home/ada"));
+        assert_eq!(places[5].at, at("/home/ada/.local/share/Trash/files"));
+        assert_eq!(places[6].at, at("/mnt/data"));
+        assert_eq!(places[6].icon, IconId::new("mount"));
+    }
+
+    #[test]
+    fn a_boot_folder_that_the_slice_omits_or_the_path_check_drops() {
+        let dirs = [("Documents", PathBuf::from("/home/ada/Documents"))];
+        let places = boot_places(&at("/home/ada"), Path::new("/data"), &dirs, &[], |place| {
+            place != &at("/home/ada/Documents")
+        });
+        let names: Vec<&str> = places.iter().map(|place| place.name.as_str()).collect();
+        assert_eq!(names, vec!["Home", "Trash"]);
+        assert_eq!(places[1].at, at("/data/Trash/files"));
     }
 
     #[test]

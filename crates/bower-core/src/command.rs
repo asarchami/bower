@@ -96,7 +96,8 @@ impl fmt::Display for Outcome {
 /// The handles that a command reads.
 ///
 /// The two template fields join in W8-T4 (D-40). The `notify` field joins in
-/// W9-T4. W1 fixes the other fields (tasks.md section 5).
+/// W9-T4. The `opener_rules` field joins in W9-T14 (R-36). W1 fixes the other
+/// fields (tasks.md section 5).
 pub struct CmdCtx<'a> {
     pub state: &'a mut AppState,
     pub storage: &'a Arc<dyn Storage>,
@@ -108,6 +109,8 @@ pub struct CmdCtx<'a> {
     pub shell_template: &'a str,
     /// The `[terminal]` template of `config.toml` (R-37, D-16).
     pub terminal_template: &'a str,
+    /// The `[opener]` rules of `config.toml` (R-36).
+    pub opener_rules: &'a [bower_config::config::OpenerRule],
 }
 
 /// One app action (D-3, D-22).

@@ -14,6 +14,20 @@ use crate::gpui_prelude::{
     Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
 
+/// The glyph of one icon token (R-58).
+///
+/// The panel draws a glyph, so a live entry never shows the token text. An
+/// unknown token reads the file mark, because a file is the common entry.
+pub fn glyph(icon: &IconId) -> &'static str {
+    match icon.as_str() {
+        "dir" => "▸",
+        "symlink" => "↗",
+        "fifo" | "socket" | "char" | "block" => "◦",
+        "broken" => "!",
+        _ => "·",
+    }
+}
+
 /// The window view of the preview panel.
 pub struct PreviewView {
     pub state: PreviewState,
@@ -74,11 +88,16 @@ impl PreviewView {
         if self.state.collapsed {
             return column;
         }
+        let icon = self.icon();
+        let mark_colour = match self.theme.color("icon", icon.as_str()) {
+            Some(_) => token(&self.theme, "icon", icon.as_str()),
+            None => value_colour,
+        };
         column = column.child(
             div()
                 .text_size(px(12.0))
-                .text_color(value_colour)
-                .child(self.icon().to_string()),
+                .text_color(mark_colour)
+                .child(glyph(&icon)),
         );
         for (label, value) in self.rows() {
             column = column.child(
@@ -95,8 +114,10 @@ impl PreviewView {
                     )
                     .child(
                         div()
+                            .flex_1()
                             .text_size(px(12.0))
                             .text_color(value_colour)
+                            .whitespace_normal()
                             .child(value),
                     ),
             );
@@ -162,6 +183,30 @@ mod tests {
         assert!(!view.toggle());
         assert_eq!(view.width(), 0.2);
         assert_eq!(view.rows().len(), 5);
+    }
+
+    #[test]
+    fn each_icon_token_reads_one_glyph() {
+        let cases = [
+            ("dir", "▸"),
+            ("file", "·"),
+            ("symlink", "↗"),
+            ("fifo", "◦"),
+            ("socket", "◦"),
+            ("char", "◦"),
+            ("block", "◦"),
+            ("broken", "!"),
+        ];
+        for (token, mark) in cases {
+            assert_eq!(glyph(&IconId::new(token)), mark, "{token}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_icon_token_reads_the_file_glyph() {
+        assert_eq!(glyph(&IconId::new("unknown")), "·");
+        assert_eq!(glyph(&IconId::new("")), "·");
+        assert_eq!(glyph(&IconId::new("Dir")), "·");
     }
 
     #[test]
