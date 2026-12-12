@@ -156,8 +156,9 @@ impl SidebarView {
                 })
                 .child(
                     div()
+                        .w(px(16.0))
                         .text_color(icon_colour)
-                        .child(Self::place_glyph(&row.icon)),
+                        .child(crate::icons::place_icon(&row.icon)),
                 )
                 .child(row.name);
             if current {

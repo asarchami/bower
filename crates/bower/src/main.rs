@@ -238,26 +238,28 @@ fn main() -> ExitCode {
         });
     let mut state = AppState::new(Tab::new(TabId(1), pane));
     state.sidebar.places = places;
-    application().run(move |cx| {
-        init(cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds {
-                origin: point(px(200.0), px(200.0)),
-                size: size(px(1000.0), px(700.0)),
-            })),
-            titlebar: Some(TitlebarOptions {
-                title: Some("bower".into()),
+    application()
+        .with_assets(bower_ui::gpui_prelude::assets::Assets)
+        .run(move |cx| {
+            init(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(200.0), px(200.0)),
+                    size: size(px(1000.0), px(700.0)),
+                })),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("bower".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        };
-        open_window(options, cx, move |_window, cx| {
-            // The root builds the pane list on the first render (R-4).
-            let root = Root::new(state, theme, handles);
-            cx.new(|_| root)
-        })
-        .expect("the window opens");
-    });
+            };
+            open_window(options, cx, move |_window, cx| {
+                // The root builds the pane list on the first render (R-4).
+                let root = Root::new(state, theme, handles);
+                cx.new(|_| root)
+            })
+            .expect("the window opens");
+        });
     ExitCode::SUCCESS
 }
 

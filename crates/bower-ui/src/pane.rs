@@ -109,6 +109,8 @@ pub struct PaneDelegate {
     pub source: RowSource,
     pub selected: Option<usize>,
     pub theme: Theme,
+    /// True when the pane holds the app focus (D-55).
+    pub focused: bool,
 }
 
 impl ListDelegate for PaneDelegate {
@@ -142,7 +144,7 @@ impl ListDelegate for PaneDelegate {
             .text_size(px(theme.text.size))
             .text_color(text)
             .border_l(px(2.0))
-            .border_color(if current {
+            .border_color(if current && self.focused {
                 accent.into()
             } else {
                 transparent_black()
@@ -155,21 +157,34 @@ impl ListDelegate for PaneDelegate {
                     .text_color(text)
                     .child(
                         div()
-                            .w(px(10.0))
+                            .w(px(14.0))
                             .text_color(token(
                                 theme,
                                 "icon",
                                 &bower_preview::kind_icon(entry).to_string(),
                             ))
-                            .child(crate::preview::glyph(&bower_preview::kind_icon(entry))),
+                            .child(crate::icons::entry_icon(entry)),
                     )
-                    .child(entry.name_lossy().into_owned()),
+                    .child(if entry.hidden {
+                        div()
+                            .text_color(token(theme, "row", "hidden"))
+                            .child(entry.name_lossy().into_owned())
+                    } else {
+                        div().child(entry.name_lossy().into_owned())
+                    }),
             );
         if marked {
             row = row.bg(token(theme, "row", "marked_bg"));
         }
         if current {
-            row = row.bg(token(theme, "row", "cursor_bg"));
+            // A pane without the focus keeps a quieter cursor, so the region
+            // of the focus is easy to see (R-13, D-55).
+            let cursor_bg = if self.focused {
+                token(theme, "row", "cursor_bg")
+            } else {
+                token(theme, "row", "marked_bg")
+            };
+            row = row.bg(cursor_bg);
         }
         if let Some(columns) = self.source.columns(index) {
             row = row.child(div().text_color(meta).child(columns));
@@ -194,13 +209,21 @@ impl ListDelegate for PaneDelegate {
 pub struct PaneView {
     pub rows: RowSource,
     pub theme: Theme,
+    pub focused: bool,
 }
 
 impl PaneView {
-    pub fn new(pane: &Pane, linemode: LineMode, marked: Vec<bool>, theme: Theme) -> Self {
+    pub fn new(
+        pane: &Pane,
+        linemode: LineMode,
+        marked: Vec<bool>,
+        theme: Theme,
+        focused: bool,
+    ) -> Self {
         Self {
             rows: RowSource::new(pane, linemode, marked),
             theme,
+            focused,
         }
     }
 
@@ -215,6 +238,7 @@ impl PaneView {
             source: self.rows,
             selected,
             theme: self.theme,
+            focused: self.focused,
         };
         // A press on a row sets the kit selection, and the root mirrors that
         // selection into the app cursor (R-72, D-47).
@@ -286,7 +310,7 @@ mod tests {
         };
         let pane = Pane::new(PaneId(1), listing);
         let theme = Theme::default();
-        let view = PaneView::new(&pane, LineMode::Name, Vec::new(), theme.clone());
+        let view = PaneView::new(&pane, LineMode::Name, Vec::new(), theme.clone(), true);
         assert_eq!(view.theme, theme);
         assert_eq!(view.rows.count(), 1);
     }

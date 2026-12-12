@@ -97,7 +97,7 @@ impl PreviewView {
             div()
                 .text_size(px(12.0))
                 .text_color(mark_colour)
-                .child(glyph(&icon)),
+                .child(crate::icons::token_icon(&icon)),
         );
         for (label, value) in self.rows() {
             column = column.child(

@@ -457,7 +457,9 @@ impl Root {
             return;
         };
         let marked = vec![false; pane.listing.entries.len()];
-        let list = PaneView::new(pane, linemode, marked, self.theme.clone()).state(window, cx);
+        let focused = matches!(self.state.focus, FocusId::Pane(_));
+        let list =
+            PaneView::new(pane, linemode, marked, self.theme.clone(), focused).state(window, cx);
         list.update(cx, |state, cx| {
             state.set_selected_index(Some(IndexPath::new(cursor)), window, cx);
             state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Nearest, window, cx);
