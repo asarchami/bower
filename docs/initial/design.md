@@ -308,6 +308,7 @@ rules = [
 "C-j"      = "focus:down"
 "C-k"      = "focus:up"
 "C-l"      = "focus:right"
+"."        = "view:toggle-hidden"
 "C-w t"    = "app:terminal"
 "gg"       = "cursor:top"
 "t"        = "tab:new"
@@ -722,7 +723,7 @@ requirement cites an id from this list. The default chord lives here and in
 | `view:sort-ext` | Sort by extension | View | mgr | `,e` | R-32 |
 | `view:sort-reverse` | Reverse the order | View | mgr | `,r` | R-32 |
 | `view:filter` | Filter | View | mgr | `f` | R-33 |
-| `view:toggle-hidden` | Hidden files | View | mgr | `, h` | R-35 |
+| `view:toggle-hidden` | Hidden files | View | mgr | `.`, `, h` | R-35 |
 | `view:cycle-linemode` | Row columns | View | mgr | `,c` | R-35 |
 | `sidebar:toggle` | Toggle sidebar | View | mgr | `Ctrl+b` | R-9 |
 | `preview:toggle` | Toggle preview | View | mgr | `Ctrl+p` | R-9 |

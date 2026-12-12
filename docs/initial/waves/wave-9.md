@@ -85,3 +85,4 @@ to see a window, for example `open = "foot nvim {path}"`.
 - [x] W9-T18 Cross the regions with `Ctrl+h` and `Ctrl+l` (R-13, D-46) | test: `focus:left` sets the sidebar | commit: `feat(core): move the focus across`
 - [x] W9-T19 Answer a mouse press with the focus and the cursor (R-8, R-72, D-47) | test: a sidebar click sets both | commit: `fix(ui): answer the mouse`
 - [x] W9-T20 Follow the focus region in the keymap and add the sidebar cursor commands (R-6, R-13, D-48) | test: `cargo test -p bower-core a_sidebar_cursor` moves the sidebar and leaves the pane | commit: `fix(core): read the keymap section of the focus`
+- [x] W9-T21 Add `.` to `view:toggle-hidden` and record the chord (R-35, D-49) | test: `cargo test -p bower-core the_five_focus` reads the `.` chord | commit: `feat(core): bind the dot key to hidden files`

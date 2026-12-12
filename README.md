@@ -109,10 +109,10 @@ The `<leader>` value is `\` by default.
 | --- | --- |
 | `pane:close` | `Ctrl+w c` |
 | `focus:next` | `Ctrl+w f` |
-| `focus:left` | `Ctrl+w h` |
-| `focus:down` | `Ctrl+w j` |
-| `focus:up` | `Ctrl+w k` |
-| `focus:right` | `Ctrl+w l` |
+| `focus:left` | `Ctrl+w h`, `Ctrl+h` |
+| `focus:down` | `Ctrl+w j`, `Ctrl+j` |
+| `focus:up` | `Ctrl+w k`, `Ctrl+k` |
+| `focus:right` | `Ctrl+w l`, `Ctrl+l` |
 | `view:split-v` | `Ctrl+w v` |
 | `view:split-h` | `Ctrl+w s` |
 | `view:sort-name` | `,n` |
@@ -121,7 +121,7 @@ The `<leader>` value is `\` by default.
 | `view:sort-ext` | `,e` |
 | `view:sort-reverse` | `,r` |
 | `view:filter` | `f` |
-| `view:toggle-hidden` | `Ctrl+h` |
+| `view:toggle-hidden` | `.`, `, h` |
 | `view:cycle-linemode` | `,c` |
 | `sidebar:toggle` | `Ctrl+b` |
 | `preview:toggle` | `Ctrl+p` |
