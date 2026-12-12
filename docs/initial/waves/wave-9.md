@@ -61,3 +61,23 @@ permissive licence for the archive tree.
 A `grim` capture of the window after W9-T15 shows the sidebar with six place
 glyphs, the pane rows with a kind glyph, a cursor row with a soft tint and an
 accent bar, and five preview rows for the entry under the cursor.
+- [x] W9-T16 Rebuild the views in the key listener and detach the opener child (R-4, R-36, D-44) | test: `cargo test -p bower-ui` runs `l` then `h` and reads the outer rows | commit: `fix(ui): rebuild on the key and detach the opener`
+
+## Third run of the app
+
+Two reports from the second run: `l` on a directory froze the window, and
+`Enter` on a file opened nothing.
+
+- The freeze came from an entity build inside `render`. gpui starts a second
+  render for the new entity, and the rebuild flag stayed true. The rebuild now
+  runs in the key listener, which holds the window handle.
+- The opener child inherited the app terminal, so `xdg-open` started the
+  `text/plain` handler (Neovim) in the terminal of the app and blocked. The
+  child now holds no pipe and its own process group (D-44).
+- The selected row kept its place on a file, because the scroll strategy is
+  `Nearest` and no longer `Top`.
+
+A note for the reader: on this machine the `text/plain` handler is a terminal
+editor. A terminal editor cannot show a window from a GUI call, so `Enter` on
+a text file starts a hidden child. Add an `[opener]` rule with a GUI program
+to see a window, for example `open = "foot nvim {path}"`.

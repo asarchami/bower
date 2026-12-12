@@ -33,10 +33,21 @@ pub fn spec_of(template: &str, dir: &Location) -> ProcessSpec {
 /// The call takes no handle, so the caller waits for nothing. The child holds
 /// no pipe to the app.
 pub fn spawn(spec: &ProcessSpec) -> std::io::Result<()> {
-    std::process::Command::new(&spec.program)
+    // The child keeps no pipe to the app and no terminal of the app, so an
+    // opener that waits for a terminal cannot block the window (R-37).
+    let mut command = std::process::Command::new(&spec.program);
+    command
         .args(&spec.args)
         .current_dir(&spec.cwd)
-        .spawn()?;
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command.spawn()?;
     Ok(())
 }
 

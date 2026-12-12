@@ -294,7 +294,7 @@ impl Root {
         let cursor = pane.cursor;
         let list = PaneView::new(pane, linemode, marked, self.theme.clone()).state(window, cx);
         list.update(cx, |state, cx| {
-            state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Top, window, cx);
+            state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Nearest, window, cx);
         });
         self.list = Some(list);
     }
@@ -448,7 +448,11 @@ fn region(share: f32, background: Rgba, border: Rgba, body: Div) -> Div {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.built || self.needs_rebuild() {
+        // The first frame builds the list one time. A later rebuild runs in
+        // the key listener, because an entity build inside `render` starts a
+        // second render and the loop never ends (design section 5).
+        if !self.built {
+            self.built = true;
             self.rebuild_views(window, cx);
         }
         let surface = self.colour("region", "pane_bg");
@@ -461,7 +465,7 @@ impl Render for Root {
         let main = self.main_column(text_colour);
         // gpui binds a key listener to an element, so the root element holds
         // the handler. A prefix waits and a command run redraws the frame.
-        let keys = cx.listener(|root, event: &KeyDownEvent, _window, cx| {
+        let keys = cx.listener(|root, event: &KeyDownEvent, window, cx| {
             let keystroke = &event.keystroke;
             let (key, shift) = key_name(&keystroke.key, keystroke.modifiers.shift);
             let handled = root.on_key(
@@ -470,6 +474,11 @@ impl Render for Root {
                 shift,
                 keystroke.modifiers.alt,
             );
+            // The list holds a copy of the rows, so a command that changed the
+            // pane rebuilds it here, where the window handle lives.
+            if handled && root.needs_rebuild() {
+                root.rebuild_views(window, cx);
+            }
             cx.notify();
             if handled {
                 cx.stop_propagation();
@@ -603,6 +612,35 @@ mod tests {
         assert_eq!(boot_rows(&root.state), ["inner.txt"]);
         assert_ne!(revision_of(&root.state), before);
         assert!(root.needs_rebuild());
+    }
+
+    #[test]
+    fn a_parent_run_after_an_enter_returns_to_the_outer_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = Root::new(entered_state(&dir), Theme::default(), handles());
+        let index = root
+            .state
+            .active_tab()
+            .and_then(Tab::focused)
+            .and_then(|pane| {
+                pane.listing
+                    .entries
+                    .iter()
+                    .position(|entry| entry.name_lossy() == "sub")
+            })
+            .expect("the listing holds the subdirectory");
+        root.state
+            .active_tab_mut()
+            .and_then(Tab::focused_mut)
+            .expect("the tab holds a pane")
+            .cursor = index;
+        assert!(root.on_key("l", false, false, false));
+        assert_eq!(boot_rows(&root.state), ["inner.txt"]);
+        assert!(root.on_key("h", false, false, false));
+        assert!(
+            boot_rows(&root.state).iter().any(|row| row == "sub"),
+            "the parent rows come back"
+        );
     }
 
     /// One state over the rows of one directory, in name order.

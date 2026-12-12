@@ -180,6 +180,8 @@ note that names the defect or the missing condition.
 | D-5 | A command changed the pane and the list kept the rows of the boot read (R-4). | Fixed by W9-T12. |
 | D-6 | The preview held one fixed message and the icon read `broken` (R-17, R-58). | Fixed by W9-T13. |
 | D-7 | The sidebar held no place, and a file on `pane:enter` did nothing (R-6, R-36). | Fixed by W9-T14. |
+| D-8 | The view rebuild ran inside `render`, and an entity build there starts a second render, so `l` on a directory froze the window. | Fixed by W9-T16: the rebuild runs in the key listener, and the scroll uses `Nearest`. |
+| D-9 | The opener child inherited the app terminal, so `xdg-open` blocked on the `text/plain` handler and the window waited. | Fixed by W9-T16: the child holds no pipe and its own process group. |
 
 | ID | Defect | Where the fix goes |
 | --- | --- | --- |
