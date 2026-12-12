@@ -24,9 +24,9 @@ use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    App, ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, Rgba, ScrollStrategy, StatefulInteractiveElement, Styled, Window, div,
-    px, relative,
+    App, ClickEvent, Context, Div, Entity, Focusable as _, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, Rgba, ScrollStrategy, StatefulInteractiveElement, Styled,
+    Window, div, px, relative,
 };
 use crate::pane::{PaneDelegate, PaneView, RowSource};
 use crate::preview::PreviewView;
@@ -363,6 +363,22 @@ impl Root {
         changed
     }
 
+    /// Give the keyboard focus to the region under the app focus.
+    ///
+    /// The pane list holds the gpui focus. A sidebar region blurs it, so
+    /// `Enter` reaches the root listener. A pane region gives the focus back.
+    fn sync_keyboard_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.state.focus {
+            FocusId::Sidebar | FocusId::Preview => window.blur(cx),
+            FocusId::Pane(_) => {
+                if let Some(list) = &self.list {
+                    let handle = list.focus_handle(cx);
+                    window.focus(&handle, cx);
+                }
+            }
+        }
+    }
+
     /// The pending chords as the text of the bottom bar.
     fn pending_text(&self) -> String {
         self.dispatcher
@@ -636,6 +652,10 @@ impl Render for Root {
             if handled && root.needs_rebuild() {
                 root.rebuild_views(window, cx);
             }
+            // The gpui focus follows the region. A focused list eats `Enter`
+            // before the root listener sees it, so the sidebar blurs it and a
+            // pane gives it back (R-8, R-72).
+            root.sync_keyboard_focus(window, cx);
             cx.notify();
             if handled {
                 cx.stop_propagation();

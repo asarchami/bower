@@ -160,6 +160,30 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_section_answers_l_and_enter() {
+        let mut dispatcher = dispatcher();
+        dispatcher.section = Section::Sidebar;
+        assert_eq!(
+            dispatcher.press(chord("l")),
+            Step::Run(CommandId("sidebar:goto"))
+        );
+        assert_eq!(
+            dispatcher.press(chord("Enter")),
+            Step::Run(CommandId("sidebar:goto"))
+        );
+    }
+
+    #[test]
+    fn the_sidebar_section_moves_its_own_cursor() {
+        let mut dispatcher = dispatcher();
+        dispatcher.section = Section::Sidebar;
+        assert_eq!(
+            dispatcher.press(chord("j")),
+            Step::Run(CommandId("sidebar:cursor-down"))
+        );
+    }
+
+    #[test]
     fn the_hints_of_a_prefix_name_the_children() {
         let mut dispatcher = dispatcher();
         dispatcher.press(chord("g"));
