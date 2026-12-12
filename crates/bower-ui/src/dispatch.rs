@@ -45,11 +45,23 @@ impl Dispatcher {
     pub fn press(&mut self, chord: Chord) -> Step {
         self.pending.push(chord);
         let sequence = Sequence(self.pending.clone().into_boxed_slice());
-        if let Some(id) = self.bindings.lookup(self.section, &sequence) {
-            self.pending.clear();
-            return Step::Run(id);
+        // The region section wins, and `mgr` answers a key that the region
+        // does not bind, so `Ctrl+h` still leaves the sidebar (D-32, D-46).
+        let sections = if self.section == Section::Mgr {
+            vec![Section::Mgr]
+        } else {
+            vec![self.section, Section::Mgr]
+        };
+        for section in &sections {
+            if let Some(id) = self.bindings.lookup(*section, &sequence) {
+                self.pending.clear();
+                return Step::Run(id);
+            }
         }
-        if self.bindings.is_prefix(self.section, &sequence) {
+        if sections
+            .iter()
+            .any(|section| self.bindings.is_prefix(*section, &sequence))
+        {
             return Step::Prefix;
         }
         self.pending.clear();

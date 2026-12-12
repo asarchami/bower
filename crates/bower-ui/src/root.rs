@@ -179,6 +179,13 @@ impl Root {
             },
             key,
         };
+        // The focus region picks the keymap section, so `j` on the sidebar
+        // moves the sidebar rows (design section 9, D-32).
+        self.dispatcher.section = if self.state.focus == FocusId::Sidebar {
+            bower_core::Section::Sidebar
+        } else {
+            bower_core::Section::Mgr
+        };
         match self.dispatcher.press(chord) {
             Step::Prefix => {
                 self.prompt = Some(self.pending_text());

@@ -1170,6 +1170,113 @@ pub fn tab_commands() -> Vec<Box<dyn Command>> {
 /// The sidebar commands that wave 5 ships (design section 9.1).
 ///
 /// The full registry table of design section 9.1 joins here in W6.
+/// Move the sidebar cursor one row down (R-6).
+///
+/// The command acts only when the sidebar holds the focus, so the pane `j`
+/// and the sidebar `j` stay apart (D-32).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SidebarCursorDown;
+
+impl Command for SidebarCursorDown {
+    fn id(&self) -> CommandId {
+        CommandId("sidebar:cursor-down")
+    }
+
+    fn title(&self) -> &'static str {
+        "Next place"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["j"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_sidebar(cx, 1)
+    }
+}
+
+/// Move the sidebar cursor one row up (R-6).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SidebarCursorUp;
+
+impl Command for SidebarCursorUp {
+    fn id(&self) -> CommandId {
+        CommandId("sidebar:cursor-up")
+    }
+
+    fn title(&self) -> &'static str {
+        "Previous place"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["k"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        step_sidebar(cx, -1)
+    }
+}
+
+fn step_sidebar(cx: &mut CmdCtx, step: i32) -> Outcome {
+    if cx.state.focus != FocusId::Sidebar {
+        return Outcome::rejected("the sidebar holds no focus");
+    }
+    let last = cx.state.sidebar.places.len().saturating_sub(1);
+    let cursor = cx.state.sidebar.cursor as i32 + step;
+    cx.state.sidebar.cursor = cursor.clamp(0, last as i32) as usize;
+    Outcome::Handled
+}
+
+/// Open the place under the sidebar cursor in the focused pane (R-8).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SidebarGoto;
+
+impl Command for SidebarGoto {
+    fn id(&self) -> CommandId {
+        CommandId("sidebar:goto")
+    }
+
+    fn title(&self) -> &'static str {
+        "Open the place"
+    }
+
+    fn group(&self) -> Group {
+        Group::Navigate
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["l", "Enter"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some(place) = cx.state.sidebar.current() else {
+            return Outcome::rejected("the sidebar holds no row");
+        };
+        let at = place.at.clone();
+        let listing = match cx.storage.read_dir(&at) {
+            Ok(listing) => listing,
+            Err(error) => return Outcome::rejected(error.message),
+        };
+        let Some(tab) = cx.state.active_tab_mut() else {
+            return Outcome::rejected("the tab is gone");
+        };
+        let Some(pane) = tab.panes.get_mut(&tab.focus) else {
+            return Outcome::rejected("the pane is gone");
+        };
+        pane.move_to(at, listing);
+        cx.state.focus = FocusId::Pane(tab.focus);
+        Outcome::Handled
+    }
+}
+
 pub fn sidebar_commands() -> Vec<Box<dyn Command>> {
     vec![
         Box::new(FavoriteAdd),
@@ -1177,6 +1284,9 @@ pub fn sidebar_commands() -> Vec<Box<dyn Command>> {
         Box::new(FavoriteRename),
         Box::new(FavoriteMoveUp),
         Box::new(FavoriteMoveDown),
+        Box::new(SidebarCursorDown),
+        Box::new(SidebarCursorUp),
+        Box::new(SidebarGoto),
     ]
 }
 
@@ -1199,7 +1309,12 @@ pub fn view_commands() -> Vec<Box<dyn Command>> {
 
 /// The focused pane of the active tab (design section 3.4).
 fn focused_pane(state: &mut AppState) -> Option<&mut Pane> {
-    state.active_tab_mut()?.focused_mut()
+    // A pane command acts only when a pane holds the focus, so `j` on the
+    // sidebar moves the sidebar and not a hidden pane (R-13, D-32).
+    let FocusId::Pane(id) = state.focus else {
+        return None;
+    };
+    state.active_tab_mut()?.panes.get_mut(&id)
 }
 
 /// Sort the focused pane on one key and build its rows (R-32).
@@ -3179,20 +3294,72 @@ mod tests {
     }
 
     #[test]
+    fn a_sidebar_cursor_step_leaves_the_pane_rows_alone() {
+        let storage: Arc<dyn Storage> = Arc::new(Local);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let notify = Notifier::new();
+        let mut state = state();
+        state.focus = FocusId::Sidebar;
+        state.sidebar.places = vec![
+            Place {
+                name: "Home".to_string(),
+                icon: bower_shared::IconId::new("home"),
+                at: Location::new_local("/tmp"),
+                kind: PlaceKind::Fixed,
+            },
+            Place {
+                name: "Work".to_string(),
+                icon: bower_shared::IconId::new("dir"),
+                at: Location::new_local("/var"),
+                kind: PlaceKind::Favorite,
+            },
+        ];
+        let before = state
+            .active_tab()
+            .and_then(|tab| tab.panes.get(&tab.focus))
+            .map(|pane| pane.cursor);
+        {
+            let mut cx = CmdCtx {
+                state: &mut state,
+                storage: &storage,
+                tasks: &tasks,
+                notify: &notify,
+                target: FocusId::Sidebar,
+                shell_template: "",
+                terminal_template: "",
+                opener_rules: &[],
+            };
+            assert_eq!(SidebarCursorDown.run(&mut cx), Outcome::Handled);
+            // A pane command refuses the sidebar focus, so `j` cannot move a
+            // hidden pane (R-13, D-32).
+            assert!(matches!(CursorDown.run(&mut cx), Outcome::Rejected(_)));
+        }
+        assert_eq!(state.sidebar.cursor, 1);
+        let after = state
+            .active_tab()
+            .and_then(|tab| tab.panes.get(&tab.focus))
+            .map(|pane| pane.cursor);
+        assert_eq!(before, after);
+    }
+
+    #[test]
     fn the_favorite_commands_hold_their_ids_and_groups() {
         let commands = sidebar_commands();
         let rows = [
-            ("sidebar:favorite-add", "Add a favorite"),
-            ("sidebar:favorite-remove", "Remove a favorite"),
-            ("sidebar:favorite-rename", "Rename a favorite"),
-            ("sidebar:favorite-move-up", "Move up"),
-            ("sidebar:favorite-move-down", "Move down"),
+            ("sidebar:favorite-add", "Add a favorite", Group::File),
+            ("sidebar:favorite-remove", "Remove a favorite", Group::File),
+            ("sidebar:favorite-rename", "Rename a favorite", Group::File),
+            ("sidebar:favorite-move-up", "Move up", Group::File),
+            ("sidebar:favorite-move-down", "Move down", Group::File),
+            ("sidebar:cursor-down", "Next place", Group::Navigate),
+            ("sidebar:cursor-up", "Previous place", Group::Navigate),
+            ("sidebar:goto", "Open the place", Group::Navigate),
         ];
         assert_eq!(commands.len(), rows.len());
-        for (command, (id, title)) in commands.iter().zip(rows) {
+        for (command, (id, title, group)) in commands.iter().zip(rows) {
             assert_eq!(command.id().as_str(), id);
             assert_eq!(command.title(), title);
-            assert_eq!(command.group(), Group::File);
+            assert_eq!(command.group(), group);
             assert!(!command.default_keys().is_empty());
         }
     }
