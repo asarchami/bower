@@ -1410,7 +1410,7 @@ impl Command for ToggleHidden {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &[]
+        &[", h"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -1942,7 +1942,32 @@ fn step_focus(cx: &mut CmdCtx, crossing: Crossing) -> Outcome {
     Outcome::Handled
 }
 
-/// Move the focus to the pane on the left (R-13).
+/// Move the focus across the split and then across the regions (R-13, D-46).
+///
+/// A pane crosses its split first. When the split answers false, the walk of
+/// `AppState::focus_order` moves one region, and the walk wraps at each end.
+fn step_region(cx: &mut CmdCtx, crossing: Crossing, forward: bool) -> Outcome {
+    let focus = cx.state.focus;
+    if let Some(tab) = cx.state.active_tab_mut()
+        && let FocusId::Pane(id) = focus
+        && tab.panes.contains_key(&id)
+    {
+        tab.focus = id;
+        if tab.focus_step(crossing) {
+            let focus = tab.focus;
+            cx.state.focus = FocusId::Pane(focus);
+            return Outcome::Handled;
+        }
+    }
+    if forward {
+        cx.state.focus_next();
+    } else {
+        cx.state.focus_prev();
+    }
+    Outcome::Handled
+}
+
+/// Move the focus to the left region (R-13, D-46).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FocusLeft;
 
@@ -1960,15 +1985,15 @@ impl Command for FocusLeft {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w h"]
+        &["Ctrl+w h", "Ctrl+h"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        step_focus(cx, Crossing::LeftRight)
+        step_region(cx, Crossing::LeftRight, false)
     }
 }
 
-/// Move the focus to the pane on the right (R-13).
+/// Move the focus to the right region (R-13, D-46).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FocusRight;
 
@@ -1986,11 +2011,11 @@ impl Command for FocusRight {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w l"]
+        &["Ctrl+w l", "Ctrl+l"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        step_focus(cx, Crossing::LeftRight)
+        step_region(cx, Crossing::LeftRight, true)
     }
 }
 
@@ -2012,7 +2037,7 @@ impl Command for FocusUp {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w k"]
+        &["Ctrl+w k", "Ctrl+k"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -2038,7 +2063,7 @@ impl Command for FocusDown {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w j"]
+        &["Ctrl+w j", "Ctrl+j"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -3395,7 +3420,32 @@ mod tests {
             assert_eq!(command.id().as_str(), id);
             assert_eq!(command.title(), title);
             assert_eq!(command.group(), Group::View);
-            assert!(command.default_keys().is_empty());
+            let chords: &[&str] = if id == "view:toggle-hidden" {
+                &[", h"]
+            } else {
+                &[]
+            };
+            assert_eq!(command.default_keys(), chords, "{id}");
+        }
+    }
+
+    #[test]
+    fn the_five_focus_and_hidden_rows_hold_the_shipped_chords() {
+        let cases: [(&str, &dyn Command, &[&str]); 5] = [
+            ("focus:left", &FocusLeft, &["Ctrl+w h", "Ctrl+h"]),
+            ("focus:right", &FocusRight, &["Ctrl+w l", "Ctrl+l"]),
+            ("focus:up", &FocusUp, &["Ctrl+w k", "Ctrl+k"]),
+            ("focus:down", &FocusDown, &["Ctrl+w j", "Ctrl+j"]),
+            ("view:toggle-hidden", &ToggleHidden, &[", h"]),
+        ];
+        let rows = crate::rows();
+        for (id, command, chords) in cases {
+            assert_eq!(command.default_keys(), chords, "{id}");
+            let row = rows
+                .iter()
+                .find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("the table holds no row for {id}"));
+            assert_eq!(row.chords, chords, "{id}");
         }
     }
 
@@ -3798,6 +3848,89 @@ mod tests {
         assert_eq!(state.focus, FocusId::Preview);
     }
 
+    /// One state of two panes across one split on `axis`, and the focus on
+    /// pane one.
+    fn split_state(dir: &Path, storage: &Arc<dyn Storage>, axis: Axis) -> AppState {
+        let mut state = local_state(dir, storage);
+        let tab = state.active_tab_mut().expect("the active tab");
+        tab.split(axis, 0.5).expect("the first split");
+        state
+    }
+
+    #[test]
+    fn a_focus_step_walks_the_regions() {
+        let (dir, storage) = local_tree();
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
+
+        assert_eq!(
+            run_command(&FocusLeft, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.focus, FocusId::Sidebar);
+        assert_eq!(
+            run_command(&FocusRight, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
+    }
+
+    #[test]
+    fn a_focus_step_wraps_at_the_ends_of_the_walk() {
+        let (dir, storage) = local_tree();
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+
+        state.focus = FocusId::Sidebar;
+        assert_eq!(
+            run_command(&FocusLeft, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.focus, FocusId::Preview);
+        assert_eq!(
+            run_command(&FocusRight, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.focus, FocusId::Sidebar);
+        assert_eq!(
+            run_command(&FocusRight, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
+    }
+
+    #[test]
+    fn a_split_pane_crosses_before_the_regions() {
+        let (dir, storage) = local_tree();
+        let mut state = split_state(dir.path(), &storage, Axis::Horizontal);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+
+        assert_eq!(
+            run_command(&FocusRight, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
+        assert_eq!(
+            run_command(&FocusLeft, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
+    }
+
+    #[test]
+    fn a_vertical_split_does_not_answer_the_sideways_focus() {
+        let (dir, storage) = local_tree();
+        let mut state = split_state(dir.path(), &storage, Axis::Vertical);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+
+        assert_eq!(
+            run_command(&FocusLeft, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.focus, FocusId::Sidebar);
+    }
+
     #[test]
     fn a_close_gives_the_space_back_and_moves_the_app_focus() {
         let (dir, storage) = local_tree();
@@ -3966,6 +4099,10 @@ mod tests {
             ("j", "cursor:down"),
             ("k", "cursor:up"),
             ("Ctrl+w h", "focus:left"),
+            ("Ctrl+h", "focus:left"),
+            ("Ctrl+l", "focus:right"),
+            ("Ctrl+k", "focus:up"),
+            ("Ctrl+j", "focus:down"),
             ("H", "pane:history-back"),
         ];
         for (text, id) in cases {
@@ -3976,5 +4113,23 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn the_shipped_keymap_holds_one_ctrl_h_row() {
+        let keymap = bower_config::Keymap::from_text(
+            Path::new("keymap.toml"),
+            bower_config::defaults::KEYMAP_TEXT,
+        )
+        .expect("the shipped keymap parses");
+        let wanted = crate::parse_sequence("C-h").expect("the chord parses");
+        let rows: Vec<(&str, &str)> = keymap
+            .entries()
+            .filter(|(_, chord, _)| {
+                crate::parse_sequence(chord).is_ok_and(|sequence| sequence == wanted)
+            })
+            .map(|(section, _, command)| (section, command))
+            .collect();
+        assert_eq!(rows, vec![("mgr", "focus:left")]);
     }
 }

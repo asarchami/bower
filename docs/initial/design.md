@@ -215,8 +215,9 @@ rejects a second split with a notification. The marks belong to the app, not
 to a tab, so a mark survives a tab change (R-25).
 
 `focus` names one of the three regions. `focus:next` walks sidebar, pane one,
-pane two, preview, and back (D-32). A press in a region sets the focus to that
-region (R-72, R-8).
+pane two, preview, and back (D-32). `focus:left` and `focus:right` cross the
+split first and then step one region in the same order (D-46). A press in a
+region sets the focus to that region (R-72, R-8).
 
 ### 3.5 Task engine
 
@@ -303,6 +304,10 @@ rules = [
 "C-w s"    = "view:split-h"
 "C-w c"    = "pane:close"
 "C-w f"    = "focus:next"
+"C-h"      = "focus:left"
+"C-j"      = "focus:down"
+"C-k"      = "focus:up"
+"C-l"      = "focus:right"
 "C-w t"    = "app:terminal"
 "gg"       = "cursor:top"
 "t"        = "tab:new"
@@ -705,10 +710,10 @@ requirement cites an id from this list. The default chord lives here and in
 | `cursor:page-down` | Page down | Navigate | mgr | `Ctrl+d`, `PageDown` | R-3 |
 | `cursor:page-up` | Page up | Navigate | mgr | `Ctrl+u`, `PageUp` | R-3 |
 | `focus:next` | Next region | View | mgr | `Ctrl+w f` | R-13, D-32 |
-| `focus:left` | Focus left | View | mgr | `Ctrl+w h` | R-13 |
-| `focus:down` | Focus down | View | mgr | `Ctrl+w j` | R-13 |
-| `focus:up` | Focus up | View | mgr | `Ctrl+w k` | R-13 |
-| `focus:right` | Focus right | View | mgr | `Ctrl+w l` | R-13 |
+| `focus:left` | Focus left | View | mgr | `Ctrl+w h`, `Ctrl+h` | R-13 |
+| `focus:down` | Focus down | View | mgr | `Ctrl+w j`, `Ctrl+j` | R-13 |
+| `focus:up` | Focus up | View | mgr | `Ctrl+w k`, `Ctrl+k` | R-13 |
+| `focus:right` | Focus right | View | mgr | `Ctrl+w l`, `Ctrl+l` | R-13 |
 | `view:split-v` | Split vertical | View | mgr | `Ctrl+w v` | R-11 |
 | `view:split-h` | Split horizontal | View | mgr | `Ctrl+w s` | R-11 |
 | `view:sort-name` | Sort by name | View | mgr | `,n` | R-32 |
@@ -717,7 +722,7 @@ requirement cites an id from this list. The default chord lives here and in
 | `view:sort-ext` | Sort by extension | View | mgr | `,e` | R-32 |
 | `view:sort-reverse` | Reverse the order | View | mgr | `,r` | R-32 |
 | `view:filter` | Filter | View | mgr | `f` | R-33 |
-| `view:toggle-hidden` | Hidden files | View | mgr | `Ctrl+h` | R-35 |
+| `view:toggle-hidden` | Hidden files | View | mgr | `, h` | R-35 |
 | `view:cycle-linemode` | Row columns | View | mgr | `,c` | R-35 |
 | `sidebar:toggle` | Toggle sidebar | View | mgr | `Ctrl+b` | R-9 |
 | `preview:toggle` | Toggle preview | View | mgr | `Ctrl+p` | R-9 |
@@ -772,8 +777,9 @@ requirement cites an id from this list. The default chord lives here and in
 A row with a dash in the last column is an app rule rather than a numbered
 requirement. `tab:select` takes one argument, the index. `find:current` and
 `find:recursive` take an optional pattern. A section column names the section
-that holds the default chord. The `[tab]` section holds the single key chords,
-and the `[mgr]` section holds the `Ctrl+w` forms that work from a pane.
+that holds the default chord. The `[tab]` section holds the single key chords.
+The `[mgr]` section holds the `Ctrl+w` forms, the `Ctrl+h`, `Ctrl+j`, `Ctrl+k`,
+and `Ctrl+l` focus forms, and the other chords that work from a pane.
 
 ## 10. Config load and hot reload
 

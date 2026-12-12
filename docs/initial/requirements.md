@@ -283,6 +283,8 @@ D-18 to D-25 also come from an answer. The user confirmed D-18 in the text.
 | D-43 | A command that starts a child stores a `ProcessSpec` in `AppState::open_request`, and the root starts it and clears the field. | A test cannot read a child, and a terminal handler must not block the window (D-40, R-36). |
 | D-44 | The opener child holds no pipe and its own process group. | A `text/plain` handler that is a terminal editor waits for a terminal. The detach keeps the window answering (R-36, R-37). |
 | D-45 | The pane list entity lives for the window lifetime. A state change updates the delegate in place and the selection through `set_selected_index`. | A new entity on each key press runs a layout pass and the window stops answering (N-4). The in-place update keeps 1000 keys over 100 000 rows under 100 ms. |
+| D-46 | `focus:left` and `focus:right` cross the split first and then walk the regions. `focus:left` from a pane reaches the sidebar, and a second `focus:left` wraps to the preview. `Ctrl+h`, `Ctrl+j`, `Ctrl+k`, and `Ctrl+l` join the `Ctrl+w` forms, and `view:toggle-hidden` moves to `, h`. | A Vim user expects `Ctrl+h` and `Ctrl+l` for the window command. `Ctrl+h` then belongs to the focus, so the hidden toggle takes `, h` (R-13, R-35). |
+| D-47 | One rule serves the mouse and the keyboard. A press names a region, and a pane press sets the row under the pointer as the app cursor. The list is `selectable`, and the root mirrors the kit selection into the app state. | A user needs the same result from a click and from a chord (R-8, R-72). One path keeps one rule, and the list entity stays alive (D-45). |
 
 ## 10. Answered questions (OQ)
 

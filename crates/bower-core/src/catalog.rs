@@ -138,7 +138,7 @@ const ROWS: &[CommandRow] = &[
         "Focus left",
         Group::View,
         "mgr",
-        &["Ctrl+w h"],
+        &["Ctrl+w h", "Ctrl+h"],
         "R-13",
     ),
     row(
@@ -146,7 +146,7 @@ const ROWS: &[CommandRow] = &[
         "Focus down",
         Group::View,
         "mgr",
-        &["Ctrl+w j"],
+        &["Ctrl+w j", "Ctrl+j"],
         "R-13",
     ),
     row(
@@ -154,7 +154,7 @@ const ROWS: &[CommandRow] = &[
         "Focus up",
         Group::View,
         "mgr",
-        &["Ctrl+w k"],
+        &["Ctrl+w k", "Ctrl+k"],
         "R-13",
     ),
     row(
@@ -162,7 +162,7 @@ const ROWS: &[CommandRow] = &[
         "Focus right",
         Group::View,
         "mgr",
-        &["Ctrl+w l"],
+        &["Ctrl+w l", "Ctrl+l"],
         "R-13",
     ),
     row(
@@ -227,7 +227,7 @@ const ROWS: &[CommandRow] = &[
         "Hidden files",
         Group::View,
         "mgr",
-        &["Ctrl+h"],
+        &[", h"],
         "R-35",
     ),
     row(
