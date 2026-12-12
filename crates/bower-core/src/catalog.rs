@@ -227,7 +227,7 @@ const ROWS: &[CommandRow] = &[
         "Hidden files",
         Group::View,
         "mgr",
-        &[", h"],
+        &[".", ", h"],
         "R-35",
     ),
     row(

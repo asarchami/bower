@@ -69,6 +69,7 @@ pub const KEYMAP_TEXT: &str = r##"# ~/.config/bower/keymap.toml  (R-50)
 "C-w c"    = "pane:close"
 "C-w f"    = "focus:next"
 "C-h"      = "focus:left"
+"."        = "view:toggle-hidden"
 "C-j"      = "focus:down"
 "C-k"      = "focus:up"
 "C-l"      = "focus:right"

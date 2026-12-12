@@ -1525,7 +1525,7 @@ impl Command for ToggleHidden {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &[", h"]
+        &[".", ", h"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -3588,7 +3588,7 @@ mod tests {
             assert_eq!(command.title(), title);
             assert_eq!(command.group(), Group::View);
             let chords: &[&str] = if id == "view:toggle-hidden" {
-                &[", h"]
+                &[".", ", h"]
             } else {
                 &[]
             };
@@ -3603,7 +3603,7 @@ mod tests {
             ("focus:right", &FocusRight, &["Ctrl+w l", "Ctrl+l"]),
             ("focus:up", &FocusUp, &["Ctrl+w k", "Ctrl+k"]),
             ("focus:down", &FocusDown, &["Ctrl+w j", "Ctrl+j"]),
-            ("view:toggle-hidden", &ToggleHidden, &[", h"]),
+            ("view:toggle-hidden", &ToggleHidden, &[".", ", h"]),
         ];
         let rows = crate::rows();
         for (id, command, chords) in cases {
