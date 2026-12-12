@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use bower_config::{LineMode, Theme};
 use bower_core::{
-    AppState, Chord, CmdCtx, FocusId, Mods, Notice, NoticeKind, Notifier, Outcome, Pane, Tab,
+    Answer, AppState, Chord, CmdCtx, FocusId, Mods, Notice, NoticeKind, Notifier, Outcome, Pane, Tab,
     TaskEngine,
 };
 use bower_fs::Storage;
@@ -112,6 +112,7 @@ pub enum Overlay {
     Palette,
     Tasks,
     Hints,
+    Input,
 }
 
 impl Overlay {
@@ -144,6 +145,10 @@ pub struct Root {
     pub palette: Palette,
     pub task_panel: TaskPanel,
     pub hint: HintPanel,
+    /// The open input row, its command, and the typed text (R-70).
+    input: Option<bower_core::InputSpec>,
+    input_origin: Option<bower_core::CommandId>,
+    input_text: String,
     /// The time of the prefix press, while the hint timer runs (D-60).
     hint_start: Option<Instant>,
     hint_delay: u64,
@@ -202,6 +207,9 @@ impl Root {
             palette,
             task_panel,
             hint,
+            input: None,
+            input_origin: None,
+            input_text: String::new(),
             hint_start: None,
             hint_delay,
             storage: handles.storage,
@@ -260,7 +268,7 @@ impl Root {
             Step::Run(id) => {
                 self.prompt = None;
                 self.clear_hint();
-                self.run_command(id)
+                self.run_command(id, None)
             }
             Step::Miss => {
                 self.clear_hint();
@@ -271,21 +279,8 @@ impl Root {
     }
 
     /// Run one command and answer true when it took the key (design section 9).
-    pub fn run_command(&mut self, id: bower_core::CommandId) -> bool {
-        let target = self.state.focus;
-        let outcome = {
-            let mut cx = CmdCtx {
-                state: &mut self.state,
-                storage: &self.storage,
-                tasks: &self.tasks,
-                notify: &self.notifier,
-                target,
-                shell_template: &self.shell_template,
-                terminal_template: &self.terminal_template,
-                opener_rules: &self.opener_rules,
-            };
-            dispatch::run(&self.dispatcher.registry, id, &mut cx)
-        };
+    pub fn run_command(&mut self, id: bower_core::CommandId, answer: Option<&Answer>) -> bool {
+        let outcome = self.run_outcome(id, answer);
         if std::env::var_os("BOWER_KEY_LOG").is_some() {
             eprintln!("bower outcome: {outcome:?}");
         }
@@ -331,7 +326,48 @@ impl Root {
                 true
             }
             Outcome::NeedsInput(spec) => {
-                self.prompt = Some(spec.prompt);
+                // The rows wait for the answer, and the view draws the row
+                // (R-70, design section 25).
+                self.input_text = spec.initial.clone();
+                self.input = Some(spec);
+                self.input_origin = Some(id);
+                self.overlay = self.derive_overlay();
+                true
+            }
+        }
+    }
+
+    /// Run one command and answer its outcome, with no view change (R-70).
+    fn run_outcome(
+        &mut self,
+        id: bower_core::CommandId,
+        answer: Option<&Answer>,
+    ) -> Outcome {
+        let target = self.state.focus;
+        let mut cx = CmdCtx {
+            state: &mut self.state,
+            storage: &self.storage,
+            tasks: &self.tasks,
+            notify: &self.notifier,
+            target,
+            shell_template: &self.shell_template,
+            terminal_template: &self.terminal_template,
+            opener_rules: &self.opener_rules,
+            answer,
+        };
+        dispatch::run(&self.dispatcher.registry, id, &mut cx)
+    }
+
+    /// Run one command with the text of a `:` line (R-70, R-84).
+    fn run_with_text(&mut self, id: bower_core::CommandId, text: &str) -> bool {
+        let first = self.run_outcome(id, None);
+        match first {
+            Outcome::NeedsInput(spec) => {
+                let answer = Answer::new(spec.prompt, text);
+                self.run_command(id, Some(&answer))
+            }
+            _ => {
+                self.stale = true;
                 true
             }
         }
@@ -378,6 +414,9 @@ impl Root {
 
     /// The open overlay, read from the state flags (D-59).
     fn derive_overlay(&self) -> Overlay {
+        if self.input.is_some() {
+            return Overlay::Input;
+        }
         if self.state.palette_open {
             return Overlay::Palette;
         }
@@ -423,6 +462,7 @@ impl Root {
             Overlay::Palette => self.palette_key(key),
             Overlay::Tasks => self.task_key(key),
             Overlay::Hints => self.hint_key(key),
+            Overlay::Input => self.input_key(key),
         }
     }
 
@@ -483,7 +523,7 @@ impl Root {
             }
             "x" => {
                 let id = bower_core::CommandId("task:cancel");
-                self.run_command(id);
+                self.run_command(id, None);
                 self.refresh_overlays();
                 Some(true)
             }
@@ -505,26 +545,75 @@ impl Root {
     /// Run the palette row or the `:` line (R-84).
     fn run_palette_row(&mut self) {
         let query = self.state.palette_query.clone();
-        let run = if query.trim_start().starts_with(':') {
-            palette::parse_line(&query).and_then(|(name, _)| self.command_id(&name))
+        let line = if query.trim_start().starts_with(':') {
+            palette::parse_line(&query)
         } else {
-            self.palette
+            None
+        };
+        let run = match &line {
+            Some((name, _)) => self.command_id(name),
+            None => self
+                .palette
                 .selected()
-                .map(|row| bower_core::CommandId(row.id))
+                .map(|row| bower_core::CommandId(row.id)),
         };
         // The palette closes before the command draws its own view (R-83).
         self.state.palette_open = false;
         self.overlay = self.derive_overlay();
-        match run {
-            Some(id) => {
-                self.run_command(id);
-                self.stale = true;
-            }
-            None => self.notifier.push(Notice {
+        let Some(id) = run else {
+            self.notifier.push(Notice {
                 kind: NoticeKind::Error,
                 text: "the command line names no command".to_string(),
                 action: None,
-            }),
+            });
+            return;
+        };
+        self.stale = true;
+        match line {
+            Some((_, arguments)) if !arguments.is_empty() => {
+                let text = arguments.join(" ");
+                self.run_with_text(id, &text);
+            }
+            _ => {
+                self.run_command(id, None);
+            }
+        }
+    }
+
+    /// The key path of the open input row (R-70, R-83).
+    fn input_key(&mut self, key: &str) -> Option<bool> {
+        match key {
+            "Esc" => {
+                self.input = None;
+                self.input_origin = None;
+                self.input_text.clear();
+                self.overlay = self.derive_overlay();
+                let id = bower_core::CommandId("input:cancel");
+                self.run_command(id, None);
+                Some(true)
+            }
+            "Enter" => {
+                let Some(spec) = self.input.take() else {
+                    return Some(true);
+                };
+                let Some(id) = self.input_origin.take() else {
+                    return Some(true);
+                };
+                let text = std::mem::take(&mut self.input_text);
+                self.overlay = self.derive_overlay();
+                let answer = Answer::new(spec.prompt, text);
+                self.run_command(id, Some(&answer));
+                Some(true)
+            }
+            "Backspace" => {
+                self.input_text.pop();
+                Some(true)
+            }
+            other if other.chars().count() == 1 => {
+                self.input_text.push_str(other);
+                Some(true)
+            }
+            _ => None,
         }
     }
 
@@ -544,6 +633,7 @@ impl Root {
             Overlay::Hints => Some(self.hint_element()),
             Overlay::Palette => Some(self.palette_element()),
             Overlay::Tasks => Some(self.task_element()),
+            Overlay::Input => Some(self.input_element()),
         }
     }
 
@@ -603,6 +693,25 @@ impl Root {
             .top(px(24.0))
             .w(relative(0.55))
             .child(column)
+    }
+
+    /// The input row at the bottom of the pane column (R-70).
+    fn input_element(&self) -> Div {
+        let Some(spec) = &self.input else {
+            return div();
+        };
+        let accent = self.colour("palette", "accent");
+        let text = self.colour("row", "name");
+        div()
+            .absolute()
+            .left(px(24.0))
+            .bottom(px(24.0))
+            .w(relative(0.55))
+            .child(
+                self.panel()
+                    .child(div().text_color(accent).child(spec.prompt.clone()))
+                    .child(div().text_color(text).child(self.input_text.clone())),
+            )
     }
 
     /// The task list on the right (R-30).
@@ -1577,6 +1686,63 @@ mod tests {
         }
         assert!(root.on_key("Enter", false, false, false));
         assert_eq!(root.state.tabs.len(), 2);
+    }
+
+    #[test]
+    fn a_command_that_asks_opens_the_input_row() {
+        let mut root = root();
+        let id = bower_core::CommandId("file:create-dir");
+        assert!(root.run_command(id, None));
+        assert!(root.input.is_some());
+        assert_eq!(root.overlay, Overlay::Input);
+        assert_eq!(
+            root.input_origin.map(|id| id.as_str()),
+            Some("file:create-dir")
+        );
+    }
+
+    #[test]
+    fn esc_closes_the_input_row() {
+        let mut root = root();
+        let id = bower_core::CommandId("file:create-dir");
+        assert!(root.run_command(id, None));
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(root.input.is_none());
+        assert_eq!(root.overlay, Overlay::None);
+    }
+
+    #[test]
+    fn the_answered_input_row_creates_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = Root::new(entered_state(&dir), Theme::default(), handles());
+        root.state.focus = FocusId::Pane(PaneId(1));
+        let id = bower_core::CommandId("file:create-dir");
+        assert!(root.run_command(id, None));
+        for character in "alpha".chars() {
+            assert!(root.on_key(&character.to_string(), false, false, false));
+        }
+        assert!(root.on_key("Enter", false, false, false));
+        assert!(root.input.is_none());
+        assert!(
+            dir.path().join("alpha").is_dir(),
+            "the answered row builds the directory"
+        );
+    }
+
+    #[test]
+    fn the_colon_line_passes_its_argument() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = Root::new(entered_state(&dir), Theme::default(), handles());
+        root.state.focus = FocusId::Pane(PaneId(1));
+        open_palette(&mut root);
+        for character in ":file:create-dir beta".chars() {
+            assert!(root.on_key(&character.to_string(), false, false, false));
+        }
+        assert!(root.on_key("Enter", false, false, false));
+        assert!(
+            dir.path().join("beta").is_dir(),
+            "the argument reaches the command"
+        );
     }
 
     #[test]

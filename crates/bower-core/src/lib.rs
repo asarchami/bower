@@ -23,7 +23,7 @@ pub mod task;
 
 pub use catalog::{CommandRow, full_registry, rows};
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
-pub use command::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
+pub use command::{Answer, CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 pub use commands::{
     AppShell, AppTerminal, AppPalette, CursorBottom, CursorDown, CursorPageDown, CursorPageUp, CursorTop,
     CursorUp, CycleLinemode, FavoriteAdd, FavoriteMoveDown, FavoriteMoveUp, FavoriteRemove,

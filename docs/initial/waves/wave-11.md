@@ -5,7 +5,7 @@ Delivers: a command that needs an argument asks for it in the palette, and the
 typed answer runs the command (R-70, R-27).
 Shared interfaces: design section 25 step 5 and D-61.
 
-- [ ] W11-T1 Add the answer field and the ask helper | files: crates/bower-core/src/command.rs | test: `cargo test -p bower-core` | commit: `feat(core): add the answer field and the ask helper`
+- [x] W11-T1 Add the answer field and the ask helper | files: crates/bower-core/src/command.rs | test: `cargo test -p bower-core` | commit: `feat(core): add the answer field and the ask helper`
   - Why: R-70, D-61
   - Context: `CmdCtx` at `crates/bower-core/src/command.rs:101`, and `InputSpec` at `crates/bower-core/src/command.rs:51`. Each caller of `CmdCtx` sits in `crates/bower-ui/src/root.rs` and in the test helpers of `crates/bower-core/src/commands.rs`.
   - Steps:
@@ -15,7 +15,7 @@ Shared interfaces: design section 25 step 5 and D-61.
   - Done when: `cargo test -p bower-core` passes, and a test reads an answer and a `NeedsInput` from the helper.
   - Watch: the borrow of `cx.state` and the borrow of `cx.answer` must not overlap. Read the answer first, then take the state.
 
-- [ ] W11-T2 Run a typed ask from its answer | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `feat(core): run an ask command with the answer`
+- [x] W11-T2 Run a typed ask from its answer | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `feat(core): run an ask command with the answer`
   - Why: R-28, R-37, R-70
   - Context: `ask_create` at `crates/bower-core/src/commands.rs:427`, and `create_entry` at `crates/bower-core/src/commands.rs:400`. The other asks sit at lines 689 (tab name), 884 and 950 (favorite name), 1064 (shell), and 1487 (filter).
   - Steps:
@@ -25,7 +25,7 @@ Shared interfaces: design section 25 step 5 and D-61.
   - Done when: a test runs `file:create-file` with an answer and reads the new file on the test tree. A test without an answer reads `NeedsInput`.
   - Watch: a blank answer is a rejection with a message, not a panic.
 
-- [ ] W11-T3 Run the plan after the confirm answer | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `feat(core): run the plan after the confirm answer`
+- [x] W11-T3 Run the plan after the confirm answer | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `feat(core): run the plan after the confirm answer`
   - Why: R-27, R-70
   - Context: the plan path at `crates/bower-core/src/commands.rs:175`, and the rows in `crates/bower-ui/src/input.rs:76`.
   - Steps:
@@ -34,7 +34,7 @@ Shared interfaces: design section 25 step 5 and D-61.
   - Done when: a test runs `file:delete` with the answer `yes` and reads the task submitted. A test with no answer reads `NeedsInput`.
   - Watch: the command builds the plan twice. The second build reads the confirmed policy, so no ask stays in the plan.
 
-- [ ] W11-T4 Mount the palette input row | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): mount the palette input row`
+- [x] W11-T4 Mount the palette input row | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): mount the palette input row`
   - Why: R-70, R-84
   - Context: `input::from_spec` and `to_outcome` at `crates/bower-ui/src/input.rs:105`. The `Outcome::NeedsInput` arm at `crates/bower-ui/src/root.rs:276`.
   - Steps:
@@ -45,7 +45,7 @@ Shared interfaces: design section 25 step 5 and D-61.
   - Done when: a test opens `file:create-dir`, types a name, presses `Enter`, and reads the new directory.
   - Watch: the second run must reach the same command id. Keep the id, not only the row.
 
-- [ ] W11-T5 Pass the command line arguments | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): pass a command line argument`
+- [x] W11-T5 Pass the command line arguments | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): pass a command line argument`
   - Why: R-42, R-70
   - Context: `palette::parse_line` at `crates/bower-ui/src/palette.rs:100`.
   - Steps:

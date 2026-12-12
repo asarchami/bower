@@ -1223,7 +1223,8 @@ pub enum Overlay {
     None,
     Palette,
     Tasks,
-    Hints(HintPanel),
+    Hints,
+    Input,
 }
 
 // crates/bower-core/src/state.rs
@@ -1232,6 +1233,12 @@ pub struct AppState {
     pub palette_open: bool,
     pub palette_query: String,
     pub palette_cursor: usize,
+}
+
+// crates/bower-core/src/command.rs
+pub struct Answer {
+    pub prompt: String,
+    pub text: String,
 }
 ```
 

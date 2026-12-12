@@ -220,6 +220,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            answer: None,
         };
         assert_eq!(
             run(&registry, CommandId("no:such"), &mut cx),

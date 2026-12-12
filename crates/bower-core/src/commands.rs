@@ -157,6 +157,17 @@ fn target_dir(state: &AppState, other: bool) -> Option<Location> {
         .map(|pane| pane.at.clone())
 }
 
+/// The conflict policy of one typed answer (R-27, DR-9).
+fn conflict_policy_of(answer: &str) -> Option<ConflictPolicy> {
+    match answer.trim().to_ascii_lowercase().as_str() {
+        "replace" => Some(ConflictPolicy::Replace),
+        "keep both" => Some(ConflictPolicy::KeepBoth),
+        "skip" => Some(ConflictPolicy::Skip),
+        "ask each" => Some(ConflictPolicy::Ask),
+        _ => None,
+    }
+}
+
 /// Build one plan from the item list and the target directory.
 ///
 /// The call asks once for the whole plan when the target holds a name (R-27,
@@ -173,26 +184,46 @@ fn submit_plan(cx: &mut CmdCtx, kind: PlanKind, other_target: bool, confirm: boo
     let request = PlanRequest {
         kind,
         sources,
-        target,
+        target: target.clone(),
         policy: ConflictPolicy::Ask,
         storage: &**cx.storage,
     };
-    let plan = match build_plan(&request) {
+    let mut plan = match build_plan(&request) {
         Ok(plan) => plan,
         Err(error) => return Outcome::rejected(error.to_string()),
     };
-    if plan
+    let asks = plan
         .items
         .iter()
-        .any(|item| item.policy == ConflictPolicy::Ask)
-    {
-        return Outcome::NeedsInput(InputSpec::with_initial(
-            "The target holds an entry with this name",
-            "replace",
-        ));
+        .any(|item| item.policy == ConflictPolicy::Ask);
+    if asks {
+        let value = match cx.ask("The target holds an entry with this name", "replace") {
+            Ok(value) => value,
+            Err(need) => return need,
+        };
+        let Some(policy) = conflict_policy_of(&value) else {
+            return Outcome::rejected("the answer names no conflict policy");
+        };
+        let request = PlanRequest {
+            kind,
+            sources: item_sources(cx.state),
+            target,
+            policy,
+            storage: &**cx.storage,
+        };
+        plan = match build_plan(&request) {
+            Ok(plan) => plan,
+            Err(error) => return Outcome::rejected(error.to_string()),
+        };
     }
     if confirm {
-        return Outcome::NeedsInput(InputSpec::with_initial("Delete these entries?", "yes"));
+        let answer = match cx.ask("Delete these entries?", "yes") {
+            Ok(answer) => answer,
+            Err(need) => return need,
+        };
+        if answer != "yes" {
+            return Outcome::Handled;
+        }
     }
     let dropped = match kind {
         PlanKind::Trash | PlanKind::Delete => plan
@@ -423,15 +454,32 @@ pub fn apply_create(
     Ok(at)
 }
 
-/// Ask for the name of one new entry (R-28, design section 21).
+/// Ask for the name of one new entry, then create it (R-28, design section 21).
 ///
 /// The call reads the directory of the focused pane and rejects a state
-/// without one.
-fn ask_create(state: &AppState, prompt: &str) -> Outcome {
-    if target_dir(state, false).is_none() {
+/// without one. A link takes the entry under the cursor as its source.
+fn ask_create(cx: &mut CmdCtx, kind: CreateKind, prompt: &str) -> Outcome {
+    let Some(dir) = target_dir(cx.state, false) else {
         return Outcome::rejected("the tab holds no focused pane");
+    };
+    let name = match cx.ask(prompt, "") {
+        Ok(name) => name.trim().to_string(),
+        Err(need) => return need,
+    };
+    if name.is_empty() {
+        return Outcome::rejected("the name is empty");
     }
-    Outcome::NeedsInput(InputSpec::with_initial(prompt, ""))
+    let link_from = match kind {
+        CreateKind::Symlink | CreateKind::HardLink => focused_pane(cx.state).and_then(|pane| {
+            let entry = pane.listing.get(pane.cursor)?;
+            Some(pane.at.join(&entry.name))
+        }),
+        CreateKind::Dir | CreateKind::File => None,
+    };
+    match apply_create(cx.storage.as_ref(), kind, &dir, &name, link_from.as_ref()) {
+        Ok(_) => Outcome::Handled,
+        Err(error) => Outcome::rejected(error.to_string()),
+    }
 }
 
 /// Ask for the name of a new directory (R-28).
@@ -456,7 +504,7 @@ impl Command for FileCreateDir {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        ask_create(cx.state, "New directory name")
+        ask_create(cx, CreateKind::Dir, "New directory name")
     }
 }
 
@@ -482,7 +530,7 @@ impl Command for FileCreateFile {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        ask_create(cx.state, "New file name")
+        ask_create(cx, CreateKind::File, "New file name")
     }
 }
 
@@ -508,7 +556,7 @@ impl Command for FileCreateSymlink {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        ask_create(cx.state, "New symlink name")
+        ask_create(cx, CreateKind::Symlink, "New symlink name")
     }
 }
 
@@ -534,7 +582,7 @@ impl Command for FileCreateHardlink {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        ask_create(cx.state, "New hard link name")
+        ask_create(cx, CreateKind::HardLink, "New hard link name")
     }
 }
 
@@ -686,7 +734,16 @@ impl Command for TabRename {
             .active_tab()
             .map(|tab| tab.title.clone())
             .unwrap_or_default();
-        Outcome::NeedsInput(InputSpec::with_initial("Tab name", title))
+        let name = match cx.ask("Tab name", &title) {
+            Ok(name) => name,
+            Err(need) => return need,
+        };
+        let index = cx.state.active;
+        if tabs::rename(cx.state, index, &name) {
+            Outcome::Handled
+        } else {
+            Outcome::rejected("the tab is gone")
+        }
     }
 }
 
@@ -881,7 +938,18 @@ impl Command for FavoriteAdd {
         let Some(name) = focused_dir_name(cx.state) else {
             return Outcome::rejected("the tab holds no focused pane");
         };
-        Outcome::NeedsInput(InputSpec::with_initial("Favorite name", name))
+        let name = match cx.ask("Favorite name", &name) {
+            Ok(name) => name,
+            Err(need) => return need,
+        };
+        let Some(at) = target_dir(cx.state, false) else {
+            return Outcome::rejected("the tab holds no focused pane");
+        };
+        if sidebar::add_favorite(&mut cx.state.sidebar, &name, &at) {
+            Outcome::Handled
+        } else {
+            Outcome::rejected("the place is already a favorite")
+        }
     }
 }
 
@@ -947,7 +1015,18 @@ impl Command for FavoriteRename {
         let Some((_, name)) = favorite_at_cursor(cx.state) else {
             return Outcome::rejected("the sidebar row is not a favorite");
         };
-        Outcome::NeedsInput(InputSpec::with_initial("Favorite name", name))
+        let name = match cx.ask("Favorite name", &name) {
+            Ok(name) => name,
+            Err(need) => return need,
+        };
+        let Some((index, _)) = favorite_at_cursor(cx.state) else {
+            return Outcome::rejected("the sidebar row is not a favorite");
+        };
+        if sidebar::rename_favorite(&mut cx.state.sidebar, index, &name) {
+            Outcome::Handled
+        } else {
+            Outcome::rejected("the sidebar row is not a favorite")
+        }
     }
 }
 
@@ -1099,7 +1178,18 @@ impl Command for AppShell {
         if cx.shell_template.is_empty() {
             return Outcome::rejected("the config holds no command");
         }
-        Outcome::NeedsInput(InputSpec::with_initial("Shell command", ""))
+        let command = match cx.ask("Shell command", cx.shell_template) {
+            Ok(command) => command,
+            Err(need) => return need,
+        };
+        if command.trim().is_empty() {
+            return Outcome::rejected("the command is empty");
+        }
+        let Some(dir) = target_dir(cx.state, false) else {
+            return Outcome::rejected("the tab holds no focused pane");
+        };
+        cx.state.open_request = Some(process::spec_of(&command, &dir));
+        Outcome::Handled
     }
 }
 
@@ -1521,8 +1611,15 @@ impl Command for ViewFilter {
         &[]
     }
 
-    fn run(&self, _cx: &mut CmdCtx) -> Outcome {
-        Outcome::NeedsInput(InputSpec::with_initial("Filter pattern", ""))
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let pattern = match cx.ask("Filter pattern", "") {
+            Ok(pattern) => pattern,
+            Err(need) => return need,
+        };
+        match apply_filter(cx.state, &pattern) {
+            Ok(()) => Outcome::Handled,
+            Err(error) => Outcome::rejected(error.to_string()),
+        }
     }
 }
 
@@ -2441,6 +2538,8 @@ mod tests {
     use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
     use bower_shared::{Entry, IconId, Listing, Location, PaneId, Result, Scheme, TabId};
 
+    use crate::Answer;
+
     use super::*;
     use crate::FocusId;
     use crate::layout::{Axis, Node, Pane, Tab};
@@ -2632,6 +2731,7 @@ mod tests {
                 shell_template: "",
                 terminal_template: "",
                 opener_rules: &[],
+                answer: None,
             };
             assert_eq!(TogglePreview.run(&mut cx), Outcome::Handled);
         }
@@ -2648,6 +2748,7 @@ mod tests {
                 shell_template: "",
                 terminal_template: "",
                 opener_rules: &[],
+                answer: None,
             };
             assert_eq!(TogglePreview.run(&mut cx), Outcome::Handled);
         }
@@ -2679,6 +2780,7 @@ mod tests {
                 shell_template: "",
                 terminal_template: "",
                 opener_rules: &[],
+                answer: None,
             };
             assert_eq!(TaskList.run(&mut cx), Outcome::Handled);
             assert_eq!(state.tasks_open, open);
@@ -2700,6 +2802,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            answer: None,
         };
         assert_eq!(
             TaskCancel.run(&mut cx),
@@ -2743,6 +2846,7 @@ mod tests {
                 shell_template: "",
                 terminal_template: "",
                 opener_rules: &[],
+                answer: None,
             };
             assert_eq!(TaskCancel.run(&mut cx), Outcome::Handled);
         }
@@ -2808,6 +2912,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            answer: None,
         };
         command.run(&mut cx)
     }
@@ -2831,6 +2936,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: rules,
+            answer: None,
         };
         command.run(&mut cx)
     }
@@ -3271,6 +3377,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            answer: None,
         };
         assert_eq!(
             TabRename.run(&mut cx),
@@ -3294,6 +3401,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            answer: None,
         };
         assert_eq!(TabNew.run(&mut cx), Outcome::Handled);
         assert_eq!(state.tabs.len(), 2);
@@ -3366,6 +3474,7 @@ mod tests {
                 shell_template: "",
                 terminal_template: "",
                 opener_rules: &[],
+                answer: None,
             };
             assert_eq!(SidebarCursorDown.run(&mut cx), Outcome::Handled);
             // A pane command refuses the sidebar focus, so `j` cannot move a
@@ -3519,6 +3628,7 @@ mod tests {
             shell_template,
             terminal_template,
             opener_rules: &[],
+            answer: None,
         };
         command.run(&mut cx)
     }
@@ -3564,8 +3674,66 @@ mod tests {
         let mut state = state();
         assert_eq!(
             run_app_command(&AppShell, &mut state, "$SHELL -l", ""),
-            Outcome::NeedsInput(InputSpec::with_initial("Shell command", ""))
+            Outcome::NeedsInput(InputSpec::with_initial("Shell command", "$SHELL -l"))
         );
+    }
+
+    #[test]
+    fn a_shell_command_runs_the_answered_text() {
+        let mut state = state();
+        assert_eq!(
+            run_answered(&AppShell, &mut state, "Shell command", "ls -l | head"),
+            Outcome::Handled
+        );
+        let spec = state.open_request.take().expect("the frame starts the child");
+        assert_eq!(spec.program, "sh");
+        assert_eq!(spec.args, vec!["-c".to_string(), "ls -l | head".to_string()]);
+    }
+
+    #[test]
+    fn a_tab_rename_runs_with_the_answered_name() {
+        let mut state = state();
+        let title = state.tabs[0].title.clone();
+        assert_eq!(
+            run_answered(&TabRename, &mut state, "Tab name", "work"),
+            Outcome::Handled
+        );
+        assert_eq!(state.tabs[0].title, "work");
+        assert_ne!(state.tabs[0].title, title);
+    }
+
+    #[test]
+    fn a_filter_runs_with_the_answered_pattern() {
+        let mut state = state();
+        assert_eq!(
+            run_answered(&ViewFilter, &mut state, "Filter pattern", "*.txt"),
+            Outcome::Handled
+        );
+        let pane = state.focused_pane().expect("the test focuses a pane");
+        let tab = state.active_tab().expect("the tab is there");
+        assert!(tab.panes.get(&pane).is_some_and(|pane| pane.filter.is_some()));
+    }
+
+    /// Run one command on a focused pane with one answered row.
+    fn run_answered(command: &dyn Command, state: &mut AppState, prompt: &str, text: &str) -> Outcome {
+        state.focus = FocusId::Pane(PaneId(1));
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let target = state.focus;
+        let notify = Notifier::new();
+        let answer = Answer::new(prompt, text);
+        let mut cx = CmdCtx {
+            state,
+            storage: &storage,
+            notify: &notify,
+            tasks: &tasks,
+            target,
+            shell_template: "$SHELL -l",
+            terminal_template: "",
+            opener_rules: &[],
+            answer: Some(&answer),
+        };
+        command.run(&mut cx)
     }
 
     #[test]

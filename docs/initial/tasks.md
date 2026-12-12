@@ -23,8 +23,8 @@ task. Read no other doc first.
 | --- | --- |
 | Waves | 11 |
 | Tasks | 98 |
-| Done | 93 |
-| Next | W11-T1 |
+| Done | 98 |
+| Next | none: the wave list is done |
 
 ## 3. Wave index
 
@@ -38,7 +38,7 @@ task. Read no other doc first.
 - [x] W8 8/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
 - [x] W9 30/30 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 - [x] W10 7/7 tasks — overlay mounts [wave-10.md](waves/wave-10.md)
-- [ ] W11 0/5 tasks — input row plumbing [wave-11.md](waves/wave-11.md)
+- [x] W11 5/5 tasks — input row plumbing [wave-11.md](waves/wave-11.md)
 
 ## 4. Wave rules
 
@@ -200,8 +200,8 @@ note that names the defect or the missing condition.
 | D-22 | The pane kept the accent bar after a region move, because the in-place update swapped the rows and not the focus flag. | Fixed by W9-T28: the update swaps the flag, and `is_window_active` feeds it. |
 | D-23 | The pane hover read near white, and the sidebar row gave no hover mark. | Fixed by W9-T29: the sidebar tracks the pointer and `row.hover_bg` is a soft tint. W9-T30 then moves the pane tint to one element. |
 | D-24 | A row showed two colours and a border, because a wrapper painted the middle and the kit painted the edges. | Fixed by W9-T30: one element per row, and the kit tokens carry the app tints. |
-| D-25 | A command that asks for an argument returns `NeedsInput`, and no path carries the typed answer back. `file:create-*` and the confirm rows run nothing (R-70, R-27). | Open. Wave 11. |
+| D-25 | A command that asks for an argument returns `NeedsInput`, and no path carries the typed answer back. `file:create-*` and the confirm rows run nothing (R-70, R-27). | Fixed by W11-T1 to W11-T4: the `Answer` value and the input row. |
 
 ## 13. Next task
 
-W11-T1: the answer field and the ask helper.
+None. Every wave task carries `[x]`. The manual checklist in section 12 holds the open items.

@@ -118,6 +118,7 @@ fn a_wired_command_runs_in_place_of_its_stub() {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            answer: None,
         };
         let outcome = command.run(&mut cx);
         assert!(

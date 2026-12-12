@@ -5,7 +5,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 
 | Feature | Status | Requirements | Design | Tasks |
 | --- | --- | --- | --- | --- |
-| initial | planned | [requirements.md](initial/requirements.md) | [design.md](initial/design.md) | [tasks.md](initial/tasks.md) |
+| initial | done | [requirements.md](initial/requirements.md) | [design.md](initial/design.md) | [tasks.md](initial/tasks.md) |
 
 Status copies the status line in `requirements.md`.
 
@@ -25,4 +25,4 @@ Status copies the status line in `requirements.md`.
 | W10 | Overlay mounts: hint panel, palette, task list | 7 | [wave-10.md](initial/waves/wave-10.md) |
 | W11 | Input row plumbing | 5 | [wave-11.md](initial/waves/wave-11.md) |
 
-98 tasks in total. W1 to W10 carry `[x]`. W11 is open. The defect table in `docs/initial/tasks.md` section 12 holds the other open work.
+98 tasks in total. W1 to W11 carry `[x]`. The manual checklist in `docs/initial/tasks.md` section 12 holds the open items.

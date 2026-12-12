@@ -302,7 +302,7 @@ D-18 to D-25 also come from an answer. The user confirmed D-18 in the text.
 | D-58 | `scripts/dev-link.sh` builds the release binary and links `~/.local/bin/bower` to `target/release/bower`. `bower --version` prints the version and the build time. | A symlink keeps the command equal to the newest build, and a copy drifts (C-9). The build line lets a reader confirm the binary that answers (D-53). The app writes nothing there, so C-5 holds. |
 | D-59 | `Root` derives one overlay from the state flags, in the order palette, task list, hint panel. A command writes a flag and never touches a view. | Three independent overlay fields need a priority rule for keys and for drawing, and a wrong rule fails quietly (R-82, R-83). One derived value keeps the command seam at `AppState`. |
 | D-60 | The hint timer reads `Window::on_next_frame` between the prefix press and the open frame, and the panel stores a start instant. | The delay is 300 ms, and the app holds no async runtime for it. A frame tick stops when the prefix clears (N-11). A spawn with a sleep needs a cancel path for each new prefix. |
-| D-61 | `CmdCtx` gains one `answer: Option<&str>` field, and one `ask` helper returns `NeedsInput` when the field is empty. | Ten call sites ask for text, and one field serves the typed row and the confirm row (R-70, R-27). One field per command grows the context with each new ask. |
+| D-61 | `CmdCtx` gains one `answer: Option<&Answer>` field, and one `ask` helper returns `NeedsInput` when no answer holds the prompt. | Ten call sites ask for text, and one field serves the typed row and the confirm row (R-70, R-27). The prompt in `Answer` tells the two apart. One field per command grows the context with each new ask. |
 
 ## 10. Answered questions (OQ)
 

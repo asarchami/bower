@@ -46,6 +46,25 @@ pub enum Group {
     App,
 }
 
+/// One answered input row (R-70, D-61).
+///
+/// The prompt names the question that the answer replies to, so a command that
+/// asks twice reads one answer at a time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub prompt: String,
+    pub text: String,
+}
+
+impl Answer {
+    pub fn new(prompt: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            prompt: prompt.into(),
+            text: text.into(),
+        }
+    }
+}
+
 /// What a command asks the view to draw when it needs an argument (R-70).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputSpec {
@@ -111,6 +130,25 @@ pub struct CmdCtx<'a> {
     pub terminal_template: &'a str,
     /// The `[opener]` rules of `config.toml` (R-36).
     pub opener_rules: &'a [bower_config::config::OpenerRule],
+    /// The answer to the last input row (R-70, D-61).
+    pub answer: Option<&'a Answer>,
+}
+
+impl CmdCtx<'_> {
+    /// The answer to the question `prompt`, or the request for the row.
+    ///
+    /// A typed row and a confirm row use the same field, and the prompt tells
+    /// the two apart (R-70, R-27).
+    pub fn ask(&self, prompt: &str, initial: &str) -> Result<String, Outcome> {
+        if let Some(answer) = self.answer
+            && answer.prompt == prompt
+        {
+            return Ok(answer.text.clone());
+        }
+        Err(Outcome::NeedsInput(InputSpec::with_initial(
+            prompt, initial,
+        )))
+    }
 }
 
 /// One app action (D-3, D-22).
