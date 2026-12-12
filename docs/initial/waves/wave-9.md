@@ -103,3 +103,4 @@ to see a window, for example `open = "foot nvim {path}"`.
 - [x] W9-T22 Hold the root focus and filter every directory read (R-35, D-50) | test: `cargo test --workspace` and a live boot with no dot row | commit: `fix(ui): hold the root focus and filter each read`
 - [x] W9-T23 Map the keysym names of the punctuation keys (R-35, D-51) | test: `cargo test -p bower-ui a_keysym` reads the six names | commit: `fix(ui): read the keysym name of a punctuation key`
 - [x] W9-T24 Read the typed key and draw the kit icons (R-35, R-58, D-52) | test: `cargo test --workspace` reads 463 tests | commit: `feat(ui): read the typed key and draw the kit icons`
+- [x] W9-T25 Print the build stamp on start (D-53) | test: `timeout 5 ./target/debug/bower`, first line holds the stamp | commit: `feat(app): name the build of the running binary`
