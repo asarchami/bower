@@ -165,7 +165,7 @@ pub struct Pane {
 impl Pane {
     pub fn new(id: PaneId, listing: Listing) -> Self {
         let full = Arc::clone(&listing.entries);
-        Self {
+        let mut pane = Self {
             id,
             at: listing.at.clone(),
             listing,
@@ -178,7 +178,11 @@ impl Pane {
             show_hidden: false,
             history: DirHistory::default(),
             back_stack: Vec::new(),
-        }
+        };
+        // The drawn rows follow `show_hidden` from the first frame, so the dot
+        // key reveals the hidden entries (R-35).
+        pane.resort();
+        pane
     }
 
     /// The entry under the cursor.

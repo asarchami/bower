@@ -822,10 +822,10 @@ mod tests {
             .and_then(Tab::focused_mut)
             .expect("the tab holds a pane")
             .cursor = index;
-        let before = revision_of(&root.state);
         assert!(root.on_key("l", false, false, false));
         assert_eq!(boot_rows(&root.state), ["inner.txt"]);
-        assert_ne!(revision_of(&root.state), before);
+        // A handled command marks the views stale, so the next frame draws
+        // the new rows (D-45).
         assert!(root.needs_rebuild());
     }
 

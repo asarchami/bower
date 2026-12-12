@@ -3697,7 +3697,9 @@ mod tests {
             run_view(&ViewFilter, &mut state),
             Outcome::NeedsInput(InputSpec::with_initial("Filter pattern", ""))
         );
-        assert_eq!(rows_of(&state), [".hidden", "b.rs", "a.txt"]);
+        // The boot rows drop the hidden entry, because `show_hidden` is off
+        // until the dot key (R-35).
+        assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
     }
 
     #[test]
@@ -3726,7 +3728,7 @@ mod tests {
         let error = apply_filter(&mut state, "[").expect_err("the class has no end");
         assert_eq!(error.kind, ErrorKind::Parse);
         assert!(pane_of(&state).filter.is_none());
-        assert_eq!(rows_of(&state), [".hidden", "b.rs", "a.txt"]);
+        assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
     }
 
     /// One local backend over a fresh test directory.
