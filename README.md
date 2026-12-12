@@ -41,12 +41,28 @@ CI builds both feature sets (DR-6).
 `$XDG_DATA_HOME/applications/` after one prompt. `./install.sh --check`
 validates the entry with `desktop-file-validate` and copies no file.
 
-The script copies no binary. Move `target/release/bower` to a directory on
-`PATH` by hand:
+The script copies no binary. Link the release build into `~/.local/bin`, so a
+later rebuild updates the command and no copy drifts (D-58):
+
+```sh
+./scripts/dev-link.sh
+```
+
+The script builds `target/release/bower`, links `~/.local/bin/bower` to it, and
+prints the version and the build time. Run it again after a pull. A copy works
+too, but a copy holds an old binary until you repeat the copy:
 
 ```sh
 install -m 755 target/release/bower <your-path>/bower
 ```
+
+`BOWER_BIN_DIR` names another link directory. `bower --version` prints the
+version and the build time of the binary that answers, so you can check the
+link.
+
+A running window keeps the old code in memory. Close every bower window before
+the next start. The first process holds the socket `@bower-<uid>`, and a later
+call sends its path to that window and exits.
 
 The app writes in four places only (C-5, D-26): `~/.config/bower/`, the trash
 directory, `$XDG_DATA_HOME/applications/`, and `$XDG_STATE_HOME/bower/`. The

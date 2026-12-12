@@ -97,7 +97,10 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.version {
+        // Two lines let a reader check the linked binary against the commit
+        // time (D-53).
         println!("bower {}", env!("CARGO_PKG_VERSION"));
+        println!("build {}", build_stamp());
         return ExitCode::SUCCESS;
     }
     let Ok(cwd) = std::env::current_dir() else {

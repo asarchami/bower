@@ -869,6 +869,9 @@ commands with the current chord (R-47).
 - `gpui-kit` forwards only `x11`, so `bower-ui` lists `gpui-pre-platform`
   directly with the `wayland` feature (W1-T7, `spike-scaling.md`). The pin
   stays at `gpui-kit` 0.12.0 (C-7).
+- The repository carries `scripts/dev-link.sh`, which builds the release
+  binary and links `~/.local/bin/bower` to `target/release/bower` (D-58). The
+  script is an install aid. The app writes nothing outside C-5.
 - The app writes in four places only (C-5, D-26): `~/.config/bower/`, the
   trash directory, `$XDG_DATA_HOME/applications/bower.desktop`, and
   `$XDG_STATE_HOME/bower/`. A view holds no other write path.
