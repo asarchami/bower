@@ -128,6 +128,9 @@ fn main() -> ExitCode {
             .map_or_else(|| cwd.clone(), |path| cwd.join(path));
         let name = instance::socket_name();
         if instance::Instance::send(&name, &target.to_string_lossy()).is_ok() {
+            // A stale window keeps the socket, so the caller must know that
+            // this process reached it and started no window (D-51).
+            println!("the path went to the running window");
             return ExitCode::SUCCESS;
         }
         println!("the socket {name} is not free ({error}), so a second window starts");

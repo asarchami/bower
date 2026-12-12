@@ -560,6 +560,19 @@ impl Root {
 /// and an upper-case letter (design section 3.7).
 pub fn key_name(key: &str, shift: bool) -> (String, bool) {
     let named = match key {
+        // A Linux keysym name arrives for punctuation, and the app keymap
+        // holds the character (design section 3.7, D-51).
+        "period" => ".",
+        "comma" => ",",
+        "slash" => "/",
+        "minus" => "-",
+        "equal" => "=",
+        "bracketleft" => "[",
+        "bracketright" => "]",
+        "backslash" => "\\",
+        "semicolon" => ";",
+        "apostrophe" => "'",
+        "grave" => "`",
         "escape" => "Esc",
         "space" => "Space",
         "enter" => "Enter",
@@ -1004,5 +1017,15 @@ mod tests {
         assert_eq!(key_name("j", false), ("j".to_string(), false));
         assert_eq!(key_name("escape", false), ("Esc".to_string(), false));
         assert_eq!(key_name("space", true), ("Space".to_string(), true));
+    }
+
+    #[test]
+    fn a_keysym_name_gives_the_character_of_the_key() {
+        assert_eq!(key_name("period", false), (".".to_string(), false));
+        assert_eq!(key_name("comma", false), (",".to_string(), false));
+        assert_eq!(key_name("bracketleft", false), ("[".to_string(), false));
+        assert_eq!(key_name(".", false), (".".to_string(), false));
+        assert_eq!(key_name(",", false), (",".to_string(), false));
+        assert_eq!(key_name("slash", true), ("/".to_string(), true));
     }
 }
