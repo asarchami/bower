@@ -129,6 +129,8 @@ pub struct Root {
     root_focus: Option<FocusHandle>,
     /// True while the window holds the compositor focus (D-56).
     window_active: bool,
+    /// True once the kit hover token takes the app colour (D-57).
+    hover_token_set: bool,
     /// True after the first render builds the drawn views.
     built: bool,
 }
@@ -164,6 +166,7 @@ impl Root {
             stale: false,
             root_focus: None,
             window_active: true,
+            hover_token_set: false,
             built: false,
         }
     }
@@ -452,7 +455,10 @@ impl Root {
                 // The focus tint belongs to the delegate, so a region move
                 // must swap it too (D-55).
                 state.delegate_mut().focused = focused;
-                state.set_selected_index(Some(IndexPath::new(cursor)), window, cx);
+                // The kit paints `list_active` through its selected index, so an
+                // unfocused pane holds no selection and shows the quiet tint (D-57).
+                let selection = focused.then(|| IndexPath::new(cursor));
+                state.set_selected_index(selection, window, cx);
                 state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Nearest, window, cx);
                 // A delegate swap changes the row count, so the list itself
                 // must repaint. Without this call the old rows stay (D-54).
@@ -467,7 +473,10 @@ impl Root {
         let list =
             PaneView::new(pane, linemode, marked, self.theme.clone(), focused).state(window, cx);
         list.update(cx, |state, cx| {
-            state.set_selected_index(Some(IndexPath::new(cursor)), window, cx);
+            // The kit paints `list_active` through its selected index, so an
+            // unfocused pane holds no selection and shows the quiet tint (D-57).
+            let selection = focused.then(|| IndexPath::new(cursor));
+            state.set_selected_index(selection, window, cx);
             state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Nearest, window, cx);
         });
         self.list = Some(list);
@@ -646,6 +655,28 @@ impl Render for Root {
         if !self.built {
             self.built = true;
             self.rebuild_views(window, cx);
+        }
+        // The kit paints its own row hover from a near-white accent. One write
+        // sets both copies of the token to the soft tint (D-57).
+        if !self.hover_token_set {
+            let colour = self
+                .theme
+                .color("row", "hover_bg")
+                .map_or_else(|| crate::colour::hex("#1b1e24"), crate::colour::hex);
+            let hsla: crate::gpui_prelude::Hsla = colour.into();
+            let cursor = self
+                .theme
+                .color("row", "cursor_bg")
+                .map_or_else(|| crate::colour::hex("#382f24"), crate::colour::hex);
+            let cursor: crate::gpui_prelude::Hsla = cursor.into();
+            let theme = crate::gpui_prelude::component::Theme::global_mut(cx);
+            theme.colors.list_hover = hsla;
+            theme.tokens.list_hover = hsla.into();
+            theme.colors.list_active = cursor;
+            theme.tokens.list_active = cursor.into();
+            theme.colors.list_active_border = cursor;
+            theme.tokens.list_active_border = cursor.into();
+            self.hover_token_set = true;
         }
         // A window without the compositor focus keeps the quiet cursor, so the
         // app says which window answers (D-56).

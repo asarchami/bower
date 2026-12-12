@@ -14,8 +14,7 @@ use crate::colour::token;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListState};
 use crate::gpui_prelude::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, px, transparent_black,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Window, div, px,
 };
 
 /// The height of one row at the default text size, in logical pixels.
@@ -126,80 +125,72 @@ impl ListDelegate for PaneDelegate {
         &mut self,
         ix: IndexPath,
         _window: &mut Window,
-        cx: &mut Context<ListState<Self>>,
+        _cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let index = ix.row;
         let entry = self.source.entry(index)?;
         let marked = self.source.is_marked(index);
-        let current = Some(index) == self.selected;
+        // The app cursor names the current row. The kit selection is separate,
+        // because an unfocused pane holds no kit selection (D-57).
+        let current = index == self.source.cursor;
         let label = accessibility::row_label(&self.source.label(index), marked, current);
         let theme = &self.theme;
         let text = token(theme, "row", "name");
         let meta = token(theme, "row", "meta");
         let accent = token(theme, "palette", "accent");
-        // The row paints every background itself, so the kit hover cannot show
-        // through. The cursor row takes the warm tint, a hovered row the light
-        // tint, and any other row the pane surface (D-55, D-57).
-        let background = if current {
-            if self.focused {
-                token(theme, "row", "cursor_bg")
-            } else {
-                token(theme, "row", "marked_bg")
-            }
-        } else if self.hover == Some(index) {
-            token(theme, "row", "hover_bg")
+        // One element holds the row, so the kit hover, the cursor tint, and the
+        // surface meet at the same edge (D-57).
+        // The kit paints the selected row from `list_active`, and the root
+        // sets that token to the cursor tint. The row paints the other states
+        // itself, so two layers never stack (D-57).
+        let background = if (current && !self.focused) || marked {
+            token(theme, "row", "marked_bg")
         } else {
             token(theme, "region", "pane_bg")
         };
-        let mut inner = div()
-            .flex()
-            .flex_row()
-            .gap(px(6.0))
-            .size_full()
-            .bg(background)
-            .text_color(text)
-            .child(
-                div()
-                    .w(px(14.0))
-                    .text_color(token(
-                        theme,
-                        "icon",
-                        &bower_preview::kind_icon(entry).to_string(),
-                    ))
-                    .child(crate::icons::entry_icon(entry)),
-            )
-            .child(if entry.hidden {
-                div()
-                    .text_color(token(theme, "row", "hidden"))
-                    .child(entry.name_lossy().into_owned())
-            } else {
-                div().child(entry.name_lossy().into_owned())
-            });
-        if marked {
-            inner = inner.child(div().text_color(meta).child(accessibility::ROW_MARKED));
-        }
-        if let Some(columns) = self.source.columns(index) {
-            inner = inner.child(div().text_color(meta).child(columns));
-        }
-        let row = ListItem::new(("row", index))
+        let mut row = ListItem::new(("row", index))
             .accessibility_label(label)
             .h(px(row_height(theme)))
             .text_size(px(theme.text.size))
             .text_color(text)
+            .bg(background)
+            .selected(current && self.focused)
             .border_l(px(2.0))
             .border_color(if current && self.focused {
-                accent.into()
+                accent
             } else {
-                transparent_black()
+                background
             })
-            .child(inner)
-            .on_hover(cx.listener(move |state, hovered: &bool, _window, cx| {
-                let next = hovered.then_some(index);
-                if state.delegate().hover != next {
-                    state.delegate_mut().hover = next;
-                    cx.notify();
-                }
-            }));
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .text_color(text)
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .text_color(token(
+                                theme,
+                                "icon",
+                                &bower_preview::kind_icon(entry).to_string(),
+                            ))
+                            .child(crate::icons::entry_icon(entry)),
+                    )
+                    .child(if entry.hidden {
+                        div()
+                            .text_color(token(theme, "row", "hidden"))
+                            .child(entry.name_lossy().into_owned())
+                    } else {
+                        div().child(entry.name_lossy().into_owned())
+                    }),
+            );
+        if marked {
+            row = row.child(div().text_color(meta).child(accessibility::ROW_MARKED));
+        }
+        if let Some(columns) = self.source.columns(index) {
+            row = row.child(div().text_color(meta).child(columns));
+        }
         Some(row)
     }
 
