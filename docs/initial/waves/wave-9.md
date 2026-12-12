@@ -84,3 +84,4 @@ to see a window, for example `open = "foot nvim {path}"`.
 - [x] W9-T17 Update the list delegate in place and hold the key path under 0.1 ms on 100 000 rows (N-4, D-45) | test: `cargo test -p bower-ui a_thousand` reads 1000 keys under 100 ms | commit: `fix(ui): update the list in place`
 - [x] W9-T18 Cross the regions with `Ctrl+h` and `Ctrl+l` (R-13, D-46) | test: `focus:left` sets the sidebar | commit: `feat(core): move the focus across`
 - [x] W9-T19 Answer a mouse press with the focus and the cursor (R-8, R-72, D-47) | test: a sidebar click sets both | commit: `fix(ui): answer the mouse`
+- [x] W9-T20 Follow the focus region in the keymap and add the sidebar cursor commands (R-6, R-13, D-48) | test: `cargo test -p bower-core a_sidebar_cursor` moves the sidebar and leaves the pane | commit: `fix(core): read the keymap section of the focus`

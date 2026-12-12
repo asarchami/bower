@@ -22,8 +22,8 @@ task. Read no other doc first.
 | Item | Value |
 | --- | --- |
 | Waves | 9 |
-| Tasks | 74 |
-| Done | 74 |
+| Tasks | 75 |
+| Done | 75 |
 | Next | W9-T13 |
 
 ## 3. Wave index
@@ -36,7 +36,7 @@ task. Read no other doc first.
 - [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [x] W7 7/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [x] W8 8/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
-- [x] W9 18/18 tasks — hardening and release [wave-9.md](waves/wave-9.md)
+- [x] W9 19/19 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 
 ## 4. Wave rules
 
@@ -185,6 +185,7 @@ note that names the defect or the missing condition.
 | D-10 | Every key press created a new list entity, so the window stopped for a moment on each move. | Fixed by W9-T17: the delegate updates in place, and 1000 keys on 100 000 rows take under 100 ms. |
 | D-11 | A `Ctrl+h` move gave no visible sign on the sidebar, because the view drew no focus mark. | Fixed by W9-T19: an accent bar marks the focused cursor row. |
 | D-12 | The mouse did nothing on the sidebar, and a pane click left the app cursor in place. | Fixed by W9-T19: one press path serves the mouse and the keyboard (D-47). |
+| D-13 | `j` and `k` moved the pane cursor while the focus sat on the sidebar, because the dispatcher always read the `mgr` section. | Fixed by W9-T20: the section follows the focus, and a pane command refuses a sidebar focus (D-48). |
 | D-11 | The mouse did nothing on the sidebar, and a `Ctrl+h` move drew no sign on the row (R-8, R-13, R-72). | Fixed by W9-T19: a row press takes the focus and the row cursor, and the cursor row draws an accent bar. |
 | D-12 | A press on a pane row moved no app cursor and no focus (R-72). | Fixed by W9-T19: the root reads the kit selection and moves the cursor and the focus. |
 
