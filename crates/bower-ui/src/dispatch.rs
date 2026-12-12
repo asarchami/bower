@@ -160,6 +160,15 @@ mod tests {
     }
 
     #[test]
+    fn the_dot_key_runs_the_hidden_toggle() {
+        let mut dispatcher = dispatcher();
+        assert_eq!(
+            dispatcher.press(chord(".")),
+            Step::Run(CommandId("view:toggle-hidden"))
+        );
+    }
+
+    #[test]
     fn the_sidebar_section_answers_l_and_enter() {
         let mut dispatcher = dispatcher();
         dispatcher.section = Section::Sidebar;

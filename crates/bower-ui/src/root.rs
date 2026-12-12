@@ -655,7 +655,30 @@ impl Render for Root {
         // the handler. A prefix waits and a command run redraws the frame.
         let keys = cx.listener(|root, event: &KeyDownEvent, window, cx| {
             let keystroke = &event.keystroke;
-            let (key, shift) = key_name(&keystroke.key, keystroke.modifiers.shift);
+            // A printable key names itself through `key_char`, so `.` and `,`
+            // reach the keymap whatever name the platform reports (D-51).
+            let typed = keystroke
+                .key_char
+                .clone()
+                .filter(|text| text.chars().count() == 1);
+            let (key, shift) = match typed {
+                Some(text) if text == " " => ("Space".to_string(), false),
+                Some(text) if !keystroke.modifiers.control && !keystroke.modifiers.alt => {
+                    (text, false)
+                }
+                _ => key_name(&keystroke.key, keystroke.modifiers.shift),
+            };
+            if std::env::var_os("BOWER_KEY_LOG").is_some() {
+                eprintln!(
+                    "bower key: report={} char={:?} key={} shift={} ctrl={} alt={}",
+                    keystroke.key,
+                    keystroke.key_char,
+                    key,
+                    shift,
+                    keystroke.modifiers.control,
+                    keystroke.modifiers.alt
+                );
+            }
             // A press on a row comes before the key, so the key moves from the
             // row that the user pressed (R-72, D-47).
             root.sync_list_selection(cx);

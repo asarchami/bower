@@ -7,6 +7,7 @@ pub mod dispatch;
 pub mod dropzone;
 pub mod gpui_prelude;
 pub mod hints;
+pub mod icons;
 pub mod input;
 pub mod keymap_editor;
 pub mod menu;

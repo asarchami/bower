@@ -1,0 +1,101 @@
+//! The icon of a row, as a glyph from the kit set.
+//!
+//! The theme holds a token name for a place and for a kind. This module turns
+//! that token into a kit icon, so a row reads at a glance (R-58, design 7).
+
+use bower_shared::{Entry, IconId, Kind};
+
+use crate::gpui_prelude::assets::IconName;
+
+/// The icon of one place token (design section 7).
+pub fn place_icon(icon: &IconId) -> IconName {
+    match icon.as_str() {
+        "home" => IconName::House,
+        "desktop" => IconName::Monitor,
+        "downloads" => IconName::Download,
+        "documents" => IconName::FileText,
+        "pictures" => IconName::Image,
+        "trash" => IconName::Trash,
+        "mount" => IconName::HardDrive,
+        "dir" => IconName::Folder,
+        _ => IconName::Folder,
+    }
+}
+
+/// The icon of one kind, with the suffix of a file (R-58).
+pub fn entry_icon(entry: &Entry) -> IconName {
+    match entry.kind {
+        Kind::Dir => IconName::Folder,
+        Kind::Symlink => IconName::Link,
+        Kind::Fifo | Kind::Socket | Kind::Char | Kind::Block => IconName::Cpu,
+        Kind::File => match suffix_of(entry).as_str() {
+            "rs" | "go" | "py" | "js" | "ts" | "tsx" | "jsx" | "c" | "h" | "cpp" | "hpp" | "sh"
+            | "lua" | "toml" | "yaml" | "yml" | "json" | "xml" | "html" | "css" | "md" => {
+                IconName::FileCode
+            }
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" => IconName::FileImage,
+            "mp3" | "flac" | "ogg" | "wav" | "m4a" => IconName::FileMusic,
+            "mp4" | "mkv" | "webm" | "avi" | "mov" => IconName::Clapperboard,
+            "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" => IconName::FileArchive,
+            "txt" | "log" | "conf" | "ini" => IconName::FileText,
+            _ => IconName::File,
+        },
+    }
+}
+
+/// The icon of one preview body icon token (R-58).
+pub fn token_icon(icon: &IconId) -> IconName {
+    match icon.as_str() {
+        "dir" => IconName::Folder,
+        "symlink" => IconName::Link,
+        "broken" => IconName::FileX,
+        "file" => IconName::File,
+        other => place_icon(&IconId::new(other)),
+    }
+}
+
+/// The lower-case suffix of one entry name.
+fn suffix_of(entry: &Entry) -> String {
+    let name = entry.name_lossy();
+    match name.rsplit_once('.') {
+        Some((stem, suffix)) if !stem.is_empty() => suffix.to_string(),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str) -> Entry {
+        Entry::file(name)
+    }
+
+    #[test]
+    fn a_directory_and_a_file_take_their_icons() {
+        let mut dir = entry("src");
+        dir.kind = Kind::Dir;
+        assert_eq!(entry_icon(&dir), IconName::Folder);
+        assert_eq!(entry_icon(&entry("Cargo.toml")), IconName::FileCode);
+        assert_eq!(entry_icon(&entry("shot.png")), IconName::FileImage);
+        assert_eq!(entry_icon(&entry("song.flac")), IconName::FileMusic);
+        assert_eq!(entry_icon(&entry("arc.tar")), IconName::FileArchive);
+        assert_eq!(entry_icon(&entry("notes.txt")), IconName::FileText);
+        assert_eq!(entry_icon(&entry("thing")), IconName::File);
+    }
+
+    #[test]
+    fn a_place_token_takes_its_icon() {
+        assert_eq!(place_icon(&IconId::new("home")), IconName::House);
+        assert_eq!(place_icon(&IconId::new("trash")), IconName::Trash);
+        assert_eq!(place_icon(&IconId::new("mount")), IconName::HardDrive);
+        assert_eq!(place_icon(&IconId::new("unknown")), IconName::Folder);
+    }
+
+    #[test]
+    fn a_preview_token_takes_its_icon() {
+        assert_eq!(token_icon(&IconId::new("dir")), IconName::Folder);
+        assert_eq!(token_icon(&IconId::new("broken")), IconName::FileX);
+        assert_eq!(token_icon(&IconId::new("file")), IconName::File);
+    }
+}
