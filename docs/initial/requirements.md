@@ -289,6 +289,7 @@ D-18 to D-25 also come from an answer. The user confirmed D-18 in the text.
 | D-49 | `view:toggle-hidden` holds `.` and `, h`. | A Yazi user presses `.` for hidden files (R-35). The comma form stays for a user who binds the leader prefix. |
 | D-50 | The root element of the window tracks one focus handle, and the pane list keeps no gpui focus. Every chord reaches the root listener. | The list consumed `Enter` and a typed character such as `.`, so a toggle never ran (R-35, R-8). One focus owner makes one key path. |
 | D-51 | `root::key_name` maps the Linux keysym names of the punctuation keys to their characters, for example `period` to `.`. | The platform reports a keysym name and the keymap holds a character, so a dot or a comma reached no command (R-35, R-42). |
+| D-52 | A printable key reads `keystroke.key_char`, and the punctuation fallback in `key_name` stays. A row icon comes from the kit asset set by kind, suffix, and place token. | The platform key name differed from the keymap text, so the dot key ran nothing (R-35). The kit holds the icon set, so a view needs no font glyph and no asset of its own (R-58). |
 
 ## 10. Answered questions (OQ)
 
