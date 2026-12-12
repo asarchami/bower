@@ -216,7 +216,9 @@ impl PaneView {
             selected,
             theme: self.theme,
         };
-        cx.new(|cx| ListState::new(delegate, window, cx))
+        // A press on a row sets the kit selection, and the root mirrors that
+        // selection into the app cursor (R-72, D-47).
+        cx.new(|cx| ListState::new(delegate, window, cx).selectable(true))
     }
 
     /// The list element for one pane.

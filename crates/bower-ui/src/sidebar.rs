@@ -11,7 +11,8 @@ use bower_shared::{IconId, Location, Scheme};
 use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px,
+    AnyElement, Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px,
+    transparent_black,
 };
 
 /// One drawn row of the sidebar.
@@ -116,36 +117,56 @@ impl SidebarView {
         }
     }
 
-    /// The column of rows.
+    /// The column of rows, with no mouse binding.
     ///
-    /// The row at the cursor reads `row/cursor_bg` when the sidebar holds the
-    /// focus. The row under a drag reads `row/marked_bg` (R-64).
+    /// The row at the cursor reads `row/cursor_bg` and an accent bar when the
+    /// sidebar holds the focus (R-13). The row under a drag reads
+    /// `row/marked_bg` (R-64).
     pub fn element(&self) -> Div {
+        self.element_with(|_, row| row.into_any_element())
+    }
+
+    /// The column of rows, with one hook on each row (R-8, R-72, D-47).
+    ///
+    /// `on_row` takes the row index and the drawn row, and it answers the
+    /// element that the column draws. The root attaches the click listener
+    /// there, so this module names no view of the window.
+    pub fn element_with(&self, mut on_row: impl FnMut(usize, Div) -> AnyElement) -> Div {
         let text_colour = token(&self.theme, "row", "name");
         let cursor_colour = token(&self.theme, "row", "cursor_bg");
         let mark_colour = token(&self.theme, "row", "marked_bg");
+        let accent = token(&self.theme, "palette", "accent");
         let mut column = div().flex().flex_col().gap(px(2.0)).px(px(8.0)).py(px(6.0));
         for row in self.rows() {
             let icon_colour = token(&self.theme, "icon", &row.icon.to_string());
+            // The bar marks the row that a key press moves (R-13). Every row
+            // holds the bar width, so the text never shifts.
+            let current = self.focused && row.index == self.state.cursor;
             let mut line = div()
                 .flex()
                 .flex_row()
                 .gap(px(6.0))
                 .text_size(px(12.0))
                 .text_color(text_colour)
+                .border_l(px(2.0))
+                .border_color(if current {
+                    accent.into()
+                } else {
+                    transparent_black()
+                })
                 .child(
                     div()
                         .text_color(icon_colour)
                         .child(Self::place_glyph(&row.icon)),
                 )
                 .child(row.name);
-            if self.focused && row.index == self.state.cursor {
+            if current {
                 line = line.bg(cursor_colour);
             }
             if self.highlight == Some(row.index) {
                 line = line.bg(mark_colour);
             }
-            column = column.child(line);
+            column = column.child(on_row(row.index, line));
         }
         column
     }

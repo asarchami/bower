@@ -24,8 +24,9 @@ use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    Rgba, ScrollStrategy, Styled, Window, div, px, relative,
+    App, ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, Rgba, ScrollStrategy, StatefulInteractiveElement, Styled, Window, div,
+    px, relative,
 };
 use crate::pane::{PaneDelegate, PaneView, RowSource};
 use crate::preview::PreviewView;
@@ -253,6 +254,106 @@ impl Root {
                 false
             }
         }
+    }
+
+    /// The press on one sidebar row (R-8, R-72, D-47).
+    ///
+    /// The press names the sidebar as the region and the row as the cursor. A
+    /// press on the row that already holds the cursor opens the place in the
+    /// focused pane (R-8).
+    pub fn click_sidebar(&mut self, index: usize) {
+        if index >= self.state.sidebar.places.len() {
+            return;
+        }
+        let opens = self.state.focus == FocusId::Sidebar && self.state.sidebar.cursor == index;
+        self.state.focus = FocusId::Sidebar;
+        self.state.sidebar.cursor = index;
+        self.sidebar.focused = true;
+        self.stale = true;
+        if opens {
+            self.open_place(index);
+        }
+    }
+
+    /// The press on one row of the pane list (R-72, D-47).
+    ///
+    /// The press names the pane as the region and the row as the app cursor.
+    /// True means the state changed.
+    pub fn click_row(&mut self, index: usize) -> bool {
+        let Some(id) = focus_pane(&self.state).map(|pane| pane.id) else {
+            return false;
+        };
+        let focus_moved = self.state.focus != FocusId::Pane(id);
+        let Some(pane) = focus_pane_mut(&mut self.state) else {
+            return false;
+        };
+        if pane.listing.entries.is_empty() {
+            return false;
+        }
+        let cursor = index.min(pane.listing.entries.len() - 1);
+        let row_moved = pane.cursor != cursor;
+        pane.cursor = cursor;
+        self.state.focus = FocusId::Pane(id);
+        self.sidebar.focused = false;
+        self.stale = true;
+        row_moved || focus_moved
+    }
+
+    /// Open the place of one sidebar row in the focused pane (R-8).
+    ///
+    /// The call reads the place through the storage seam, so a missing
+    /// directory gives one notice and no move.
+    fn open_place(&mut self, index: usize) {
+        let Some(place) = self.state.sidebar.places.get(index) else {
+            return;
+        };
+        let to = place.at.clone();
+        let listing = match self.storage.read_dir(&to) {
+            Ok(listing) => listing,
+            Err(error) => {
+                self.notifier.push(Notice {
+                    kind: NoticeKind::Error,
+                    text: error.to_string(),
+                    action: None,
+                });
+                return;
+            }
+        };
+        let Some(pane) = focus_pane_mut(&mut self.state) else {
+            return;
+        };
+        let id = pane.id;
+        pane.move_to(to, listing);
+        self.state.focus = FocusId::Pane(id);
+        self.sidebar.focused = false;
+    }
+
+    /// Read the row selection of the kit and apply it to the state (R-72,
+    /// D-47).
+    ///
+    /// The kit sets its own selection on a press and on an arrow key. The
+    /// root moves the app cursor and the focus when that selection differs
+    /// from the app cursor. True means the state changed.
+    fn sync_list_selection(&mut self, cx: &App) -> bool {
+        let Some(list) = &self.list else {
+            return false;
+        };
+        let Some(index) = list.read(cx).selected_index().map(|path| path.row) else {
+            return false;
+        };
+        let unread = match focus_pane(&self.state) {
+            Some(pane) => pane.cursor != index,
+            None => return false,
+        };
+        if !unread {
+            return false;
+        }
+        let changed = self.click_row(index);
+        if changed {
+            // The panel reads the entry under the new cursor (R-17, R-58).
+            self.refresh_preview();
+        }
+        changed
     }
 
     /// The pending chords as the text of the bottom bar.
@@ -487,12 +588,26 @@ impl Render for Root {
             self.built = true;
             self.rebuild_views(window, cx);
         }
+        // The kit owns the row selection of the list. The root reads it, so a
+        // press on a row moves the app cursor and the focus (R-72, D-47).
+        self.sync_list_selection(cx);
         let surface = self.colour("region", "pane_bg");
         let sidebar_bg = self.colour("region", "sidebar_bg");
         let preview_bg = self.colour("region", "preview_bg");
         let border = self.colour("region", "border");
         let text_colour = self.colour("row", "name");
-        let sidebar = self.sidebar.element();
+        // One press on a row names the sidebar and the row cursor (R-8, D-47).
+        let sidebar = self.sidebar.element_with(|index, row| {
+            row.id(("sidebar-row", index))
+                .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                    root.click_sidebar(index);
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
         let preview = self.preview.element();
         let main = self.main_column(text_colour);
         // gpui binds a key listener to an element, so the root element holds
@@ -500,6 +615,9 @@ impl Render for Root {
         let keys = cx.listener(|root, event: &KeyDownEvent, window, cx| {
             let keystroke = &event.keystroke;
             let (key, shift) = key_name(&keystroke.key, keystroke.modifiers.shift);
+            // A press on a row comes before the key, so the key moves from the
+            // row that the user pressed (R-72, D-47).
+            root.sync_list_selection(cx);
             let handled = root.on_key(
                 &key,
                 keystroke.modifiers.control,
@@ -605,6 +723,64 @@ mod tests {
     fn a_state_without_a_tab_gives_no_rows() {
         let empty = AppState::default();
         assert!(boot_rows(&empty).is_empty());
+    }
+
+    /// One tab over `dir` with one subdirectory, and a sidebar of two places.
+    fn two_places_state(dir: &tempfile::TempDir) -> AppState {
+        let storage = bower_fs::Local::new();
+        let at = Location::new_local(dir.path());
+        let sub = at.join("sub");
+        storage.create_dir(&sub).unwrap();
+        storage.write(&sub.join("inner.txt"), b"").unwrap();
+        let listing = storage.read_dir(&at).unwrap();
+        let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        state.sidebar.places = vec![
+            bower_core::Place {
+                name: "Home".to_string(),
+                icon: IconId::new("home"),
+                at,
+                kind: bower_core::PlaceKind::Fixed,
+            },
+            bower_core::Place {
+                name: "Work".to_string(),
+                icon: IconId::new("dir"),
+                at: sub,
+                kind: bower_core::PlaceKind::Favorite,
+            },
+        ];
+        state
+    }
+
+    #[test]
+    fn a_sidebar_click_sets_the_focus_and_the_cursor_and_a_second_click_opens_the_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = Root::new(two_places_state(&dir), Theme::default(), handles());
+        root.click_sidebar(1);
+        assert_eq!(root.state.focus, FocusId::Sidebar);
+        assert_eq!(root.state.sidebar.cursor, 1);
+        assert!(root.sidebar.focused);
+        // The second press on the same row opens the place (R-8).
+        root.click_sidebar(1);
+        let pane = focus_pane(&root.state).expect("the tab holds a pane");
+        assert_eq!(pane.at, Location::new_local(dir.path().join("sub")));
+        assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+        assert!(!root.sidebar.focused);
+        assert_eq!(boot_rows(&root.state), ["inner.txt"]);
+    }
+
+    #[test]
+    fn a_pane_click_sets_the_app_cursor_and_the_focus() {
+        let mut root = root();
+        root.state.focus = FocusId::Sidebar;
+        assert!(root.click_row(2));
+        assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+        assert_eq!(
+            focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor,
+            2
+        );
+        assert!(!root.sidebar.focused);
     }
 
     /// One directory with one file and one subdirectory that holds one file.
