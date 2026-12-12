@@ -22,8 +22,8 @@ task. Read no other doc first.
 | Item | Value |
 | --- | --- |
 | Waves | 9 |
-| Tasks | 77 |
-| Done | 77 |
+| Tasks | 78 |
+| Done | 78 |
 | Next | W9-T13 |
 
 ## 3. Wave index
@@ -36,7 +36,7 @@ task. Read no other doc first.
 - [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [x] W7 7/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [x] W8 8/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
-- [x] W9 21/21 tasks — hardening and release [wave-9.md](waves/wave-9.md)
+- [x] W9 22/22 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 
 ## 4. Wave rules
 
@@ -188,6 +188,7 @@ note that names the defect or the missing condition.
 | D-13 | `j` and `k` moved the pane cursor while the focus sat on the sidebar, because the dispatcher always read the `mgr` section. | Fixed by W9-T20: the section follows the focus, and a pane command refuses a sidebar focus (D-48). |
 | D-14 | The boot rows held the dot files while `show_hidden` was off, so the dot key hid them first. | Fixed by W9-T21: `Pane::new` sorts and filters on the boot read, and the dot key reveals the hidden rows. |
 | D-15 | The dot key ran no toggle, and the hidden rows came back after a directory change. | Fixed by W9-T22: the root holds the gpui focus, and `Pane::move_to` sorts and filters each new read. |
+| D-16 | A punctuation key reached no command, because the platform names the key `period` and the keymap holds `.`. | Fixed by W9-T23: one table maps the keysym names to their characters. |
 | D-11 | The mouse did nothing on the sidebar, and a `Ctrl+h` move drew no sign on the row (R-8, R-13, R-72). | Fixed by W9-T19: a row press takes the focus and the row cursor, and the cursor row draws an accent bar. |
 | D-12 | A press on a pane row moved no app cursor and no focus (R-72). | Fixed by W9-T19: the root reads the kit selection and moves the cursor and the focus. |
 
