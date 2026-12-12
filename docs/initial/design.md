@@ -1173,3 +1173,99 @@ expected values, and the wave that adds the crate corrects its row.
 
 A crate under GPL, AGPL, or SSPL fails `cargo deny` and does not enter the
 tree.
+
+## 25. Overlay mounts
+
+The mount of the three overlays closes D-3. The data layer of each panel
+exists and no view draws it (R-82, R-83, R-84).
+
+### Current state
+
+- `crates/bower-ui/src/hints.rs` holds `rows`, `HintPanel`, and `MAX_ROWS`. No
+  code builds a panel.
+- `crates/bower-ui/src/palette.rs` holds `Palette`, `rows`, and `parse_line`.
+  No view calls them after a start.
+- `crates/bower-ui/src/tasks.rs` holds `TaskPanel` and `TaskRow`. No view
+  draws a panel.
+- `crates/bower-ui/src/input.rs` holds `InputRow`, `from_spec`, and
+  `to_outcome`. No view draws a row.
+- `Root::render` (`crates/bower-ui/src/root.rs:646`) draws the three regions
+  and the prompt line. It appends no overlay.
+- `AppState.tasks_open` exists (`crates/bower-core/src/state.rs:168`) and no
+  view reads it. `app:palette` runs the catalog stub.
+
+### Approach
+
+1. `AppState` gains `palette_open`, `palette_query`, and `palette_cursor`, next
+   to `tasks_open` (`crates/bower-core/src/state.rs`). A `:` line sets the
+   query through the same fields, so a test reads the palette with no window.
+2. `AppPalette` toggles `state.palette_open` and joins `app_commands()`
+   (`crates/bower-core/src/commands.rs`). `TaskList` already toggles
+   `state.tasks_open`.
+3. `Root` gains `overlay: Overlay`, `hint: HintPanel`, `palette: Palette`,
+   `task_panel: TaskPanel`, and `hint_start: Option<Instant>`
+   (`crates/bower-ui/src/root.rs`).
+4. `Root::rebuild_views` builds the three models from the state and from
+   `tasks.snapshot()`. It refreshes the hint rows through `HintPanel::refresh`.
+5. `Root::on_key` gives the key to the open overlay first. The overlay answers
+   `true` for a key that it took, so the keymap never sees it (R-83).
+6. `Root::render` wraps the three regions in a relative element and appends
+   one absolute overlay element. The hint panel sits at the bottom of the pane
+   column, the palette at the top centre, and the task list on the right.
+7. The hint timer starts on `Step::Prefix` and reads `Window::on_next_frame`.
+   Each frame adds the elapsed time to `HintPanel` (D-60, N-11).
+
+### Data and interfaces
+
+```rust
+// crates/bower-ui/src/root.rs
+pub enum Overlay {
+    None,
+    Palette,
+    Tasks,
+    Hints(HintPanel),
+}
+
+// crates/bower-core/src/state.rs
+pub struct AppState {
+    // ...
+    pub palette_open: bool,
+    pub palette_query: String,
+    pub palette_cursor: usize,
+}
+```
+
+### Edge cases and errors
+
+- A prefix with one child opens no panel, because `is_open` needs two rows.
+- `Esc` gives the overlay the key first. `Esc` with no overlay runs the
+  keymap path and reaches `input:cancel` (R-69).
+- A palette query with no match draws no row. `Enter` then runs no command.
+- A task list with no task draws one line, and the panel keeps the focus.
+- The overlay takes no focus, so the root element keeps its handle and every
+  chord reaches one listener.
+
+### Decisions
+
+| ID | Decision | Reason |
+| --- | --- | --- |
+| D-62 | One absolute element per overlay, built from the plain data of its module. The app uses no kit modal or overlay widget. | The three models already hold plain data, and a kit modal brings its own focus and dismiss rules (R-82). One helper draws each panel. |
+| D-63 | The palette and the task list read the state on each rebuild, and the hint panel reads the keymap on each open. | A command writes a flag, and `rebuild_views` paints it (D-59). The hint panel reads the live keymap at draw time (R-68). |
+
+### Testing
+
+| Requirement | How it is proven | Command or check |
+| --- | --- | --- |
+| R-82 | A unit test derives the overlay from each flag pair, and a view test checks one overlay element per open panel. | `cargo test -p bower-ui` |
+| R-83 | A unit test gives `Esc` to an open palette and to a closed one. | `cargo test -p bower-ui` |
+| R-84 | A unit test runs `Enter` on a palette row and on a `:` line. | `cargo test -p bower-ui` |
+| N-11 | A unit test ticks the hint panel past `hint_delay` and reads `is_open`. | `cargo test -p bower-ui` |
+
+### Risks
+
+- An overlay that swallows every key blocks the app. The key path answers
+  `false` for a key that it does not use, so the keymap still sees the chord.
+- An overlay drawn inside the layout pushes the three regions. The overlay
+  element sits in a relative parent with no size, so the regions keep their
+  shares (R-82).
+

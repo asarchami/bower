@@ -1024,12 +1024,50 @@ impl Command for FavoriteMoveDown {
     }
 }
 
+/// Open or close the command palette (R-42, R-70).
+///
+/// The palette reads its query and its cursor from the state, so a test walks
+/// it with no window. Opening the palette clears the query and the cursor.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AppPalette;
+
+impl Command for AppPalette {
+    fn id(&self) -> CommandId {
+        CommandId("app:palette")
+    }
+
+    fn title(&self) -> &'static str {
+        "Command palette"
+    }
+
+    fn group(&self) -> Group {
+        Group::App
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+Shift+P"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        cx.state.palette_open = !cx.state.palette_open;
+        if cx.state.palette_open {
+            cx.state.palette_query.clear();
+            cx.state.palette_cursor = 0;
+        }
+        Outcome::Handled
+    }
+}
+
 /// The app commands that wave 8 ships (design section 9.1).
 ///
 /// The list stays apart from the other lists, so each earlier list keeps its
 /// size. The catalog keeps the chords of these two ids (D-29).
 pub fn app_commands() -> Vec<Box<dyn Command>> {
-    vec![Box::new(AppShell), Box::new(AppTerminal)]
+    vec![
+        Box::new(AppShell),
+        Box::new(AppTerminal),
+        Box::new(AppPalette),
+    ]
 }
 
 /// Ask for a shell command and run it in the pane directory (R-37).
@@ -3488,14 +3526,37 @@ mod tests {
     #[test]
     fn the_app_commands_hold_their_ids_and_groups() {
         let commands = app_commands();
-        let rows = [("app:shell", "Shell command"), ("app:terminal", "Terminal")];
+        let rows = [
+            ("app:shell", "Shell command", &[][..]),
+            ("app:terminal", "Terminal", &[][..]),
+            ("app:palette", "Command palette", &["Ctrl+Shift+P"][..]),
+        ];
         assert_eq!(commands.len(), rows.len());
-        for (command, (id, title)) in commands.iter().zip(rows) {
+        for (command, (id, title, keys)) in commands.iter().zip(rows) {
             assert_eq!(command.id().as_str(), id);
             assert_eq!(command.title(), title);
             assert_eq!(command.group(), Group::App);
-            assert!(command.default_keys().is_empty());
+            assert_eq!(command.default_keys(), keys);
         }
+    }
+
+    #[test]
+    fn the_palette_command_toggles_the_flag_and_clears_the_query() {
+        let mut state = state();
+        state.palette_query = "tab".to_string();
+        state.palette_cursor = 3;
+        assert_eq!(
+            run_app_command(&AppPalette, &mut state, "", ""),
+            Outcome::Handled
+        );
+        assert!(state.palette_open);
+        assert!(state.palette_query.is_empty());
+        assert_eq!(state.palette_cursor, 0);
+        assert_eq!(
+            run_app_command(&AppPalette, &mut state, "", ""),
+            Outcome::Handled
+        );
+        assert!(!state.palette_open);
     }
 
     #[test]

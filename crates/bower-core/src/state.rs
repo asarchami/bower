@@ -167,6 +167,12 @@ pub struct AppState {
     pub preview: PreviewState,
     pub tasks_open: bool,
     pub task_cursor: usize,
+    /// True while the command palette draws (R-42).
+    pub palette_open: bool,
+    /// The typed query of the palette, and the `:` line (R-70).
+    pub palette_query: String,
+    /// The row under the palette cursor.
+    pub palette_cursor: usize,
     /// The columns of every pane row (R-35).
     pub linemode: bower_config::LineMode,
     /// The visible row count of one page step (R-3).
@@ -192,6 +198,9 @@ impl Default for AppState {
             preview: PreviewState::default(),
             tasks_open: false,
             task_cursor: 0,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_cursor: 0,
             linemode: bower_config::LineMode::default(),
             page_rows: PAGE_ROWS,
             visual_start: None,

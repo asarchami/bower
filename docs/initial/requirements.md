@@ -1,6 +1,6 @@
 # initial — requirements
 
-**Status:** done
+**Status:** planned
 **Feature:** initial
 **Name:** bower
 **Source of behaviour:** Yazi 26.9.1 (<https://github.com/sxyazi/yazi>)
@@ -128,6 +128,9 @@ An external preview application plugs into the same seam (R-78, D-25).
 | R-68 | The hint panel reads the live keymap. A user chord (R-50) appears in the panel, and a `<leader>` entry appears expanded (D-23). | MUST |
 | R-69 | The hint panel closes on a complete chord, on the `input:cancel` command, and on an unmatched key. | MUST |
 | R-70 | A command that needs an argument asks for it in a palette input row. The command line runs the same command. | MUST |
+| R-82 | The hint panel, the command palette, and the task list draw over the three regions as overlays. An overlay takes no layout space and no focus. The pointer falls through to the row below. | MUST |
+| R-83 | `Esc` closes the open overlay first. `Esc` with no overlay runs `input:cancel` (R-69). | MUST |
+| R-84 | `Enter` in the palette runs the command under the cursor. A `:` line runs the same command with its arguments (R-42, R-70). | MUST |
 
 The default keymap follows Neovim key names where both tools hold the same
 command (D-19). The user remaps every chord in `keymap.toml` (R-50). A
@@ -185,6 +188,7 @@ drop) and R-51 (a desktop entry).
 | N-8 | The app reads its text from translation files. English ships first. | SHOULD |
 | N-9 | The app builds and runs on Linux. A macOS build arrives in a later release (D-15). The app does not target Windows. | MUST |
 | N-10 | A remote backend reaches the same feature set later. No path type or file call bypasses the storage layer. | MUST |
+| N-11 | The hint panel draws on the first frame after `hint_delay` elapses. An overlay draws on the frame that opens it, with no second layout pass of the three regions. | MUST |
 
 ## 6. Non-goals (NG)
 
@@ -296,6 +300,9 @@ D-18 to D-25 also come from an answer. The user confirmed D-18 in the text.
 | D-56 | The window registers `gpui_kit_assets::AllAssets`, and the focus flag follows both the region and `Window::is_window_active`. | The default asset set holds 106 icons and misses file-code, house, trash, and image (R-58). A window without the compositor focus keeps the quiet cursor (R-13). |
 | D-57 | A pane row is one element with one background. The kit paints the selected row from `list_active`, and the root sets `list_active` to the cursor tint and `list_hover` to the soft tint. The app cursor names the current row, and an unfocused pane holds no kit selection. | A wrapper painted the middle and left the edges to the kit, so a row showed two colours and a stray border (R-45, R-13). One element gives one edge. Four measured states: cursor `#382f24`, unfocused cursor `#2a2f37`, hover `#1b1e24`, surface `#14161a`. |
 | D-58 | `scripts/dev-link.sh` builds the release binary and links `~/.local/bin/bower` to `target/release/bower`. `bower --version` prints the version and the build time. | A symlink keeps the command equal to the newest build, and a copy drifts (C-9). The build line lets a reader confirm the binary that answers (D-53). The app writes nothing there, so C-5 holds. |
+| D-59 | `Root` derives one overlay from the state flags, in the order palette, task list, hint panel. A command writes a flag and never touches a view. | Three independent overlay fields need a priority rule for keys and for drawing, and a wrong rule fails quietly (R-82, R-83). One derived value keeps the command seam at `AppState`. |
+| D-60 | The hint timer reads `Window::on_next_frame` between the prefix press and the open frame, and the panel stores a start instant. | The delay is 300 ms, and the app holds no async runtime for it. A frame tick stops when the prefix clears (N-11). A spawn with a sleep needs a cancel path for each new prefix. |
+| D-61 | `CmdCtx` gains one `answer: Option<&str>` field, and one `ask` helper returns `NeedsInput` when the field is empty. | Ten call sites ask for text, and one field serves the typed row and the confirm row (R-70, R-27). One field per command grows the context with each new ask. |
 
 ## 10. Answered questions (OQ)
 

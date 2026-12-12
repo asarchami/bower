@@ -230,6 +230,7 @@ fn main() -> ExitCode {
         shell_template: config.shell.command.clone(),
         terminal_template: config.terminal.command.clone(),
         opener_rules: config.opener.rules.clone(),
+        hint_delay: config.general.hint_delay,
     };
     let pane = Pane::new(PaneId(1), listing);
     // The sidebar holds the fixed places and the mounts at boot (R-6).

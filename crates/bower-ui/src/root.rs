@@ -8,6 +8,7 @@
 //! (design section 3.3, R-42).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use bower_config::{LineMode, Theme};
 use bower_core::{
@@ -20,6 +21,9 @@ use bower_shared::PlatformKey;
 
 use crate::colour::token;
 use crate::dispatch::{self, Dispatcher, Step};
+use crate::hints::HintPanel;
+use crate::palette::{self, Palette};
+use crate::tasks::TaskPanel;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
@@ -94,6 +98,27 @@ pub struct WindowHandles {
     pub terminal_template: String,
     /// The `[opener]` rules of `config.toml` (R-36).
     pub opener_rules: Vec<bower_config::config::OpenerRule>,
+    /// The delay before the hint panel opens, in ms (R-67, design section 25).
+    pub hint_delay: u64,
+}
+
+/// The one overlay above the three regions (design section 25, D-59).
+///
+/// `Root` derives the value from the state flags on each rebuild, so a command
+/// writes a flag and no view field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlay {
+    None,
+    Palette,
+    Tasks,
+    Hints,
+}
+
+impl Overlay {
+    /// True for a drawn panel.
+    pub fn is_open(self) -> bool {
+        self != Overlay::None
+    }
 }
 
 /// The view tree of one window (design section 1).
@@ -114,6 +139,14 @@ pub struct Root {
     /// The prompt of the bottom bar. A waiting prefix and a command that needs
     /// input set it (design section 18, R-70).
     pub prompt: Option<String>,
+    /// The open overlay and its three models (design section 25).
+    pub overlay: Overlay,
+    pub palette: Palette,
+    pub task_panel: TaskPanel,
+    pub hint: HintPanel,
+    /// The time of the prefix press, while the hint timer runs (D-60).
+    hint_start: Option<Instant>,
+    hint_delay: u64,
     storage: Arc<dyn Storage>,
     shell_template: String,
     terminal_template: String,
@@ -138,6 +171,14 @@ pub struct Root {
 impl Root {
     /// Build the three regions of one app state.
     pub fn new(state: AppState, theme: Theme, handles: WindowHandles) -> Self {
+        let hint_delay = handles.hint_delay;
+        let palette = Palette::new(&handles.dispatcher.registry);
+        let task_panel = TaskPanel::new(
+            handles.tasks.snapshot(),
+            state.task_cursor,
+            theme.clone(),
+        );
+        let hint = HintPanel::new(bower_core::Section::Mgr, Vec::new(), hint_delay);
         let focused = state.focus == FocusId::Sidebar;
         let sidebar = SidebarView::new(state.sidebar.clone(), focused, theme.clone());
         let tabbar = TabBar::new(chips(&state.tabs, state.active, &[]), theme.clone());
@@ -157,6 +198,12 @@ impl Root {
             tasks: handles.tasks,
             notifier: handles.notifier,
             prompt: None,
+            overlay: Overlay::None,
+            palette,
+            task_panel,
+            hint,
+            hint_start: None,
+            hint_delay,
             storage: handles.storage,
             shell_template: handles.shell_template,
             terminal_template: handles.terminal_template,
@@ -176,6 +223,11 @@ impl Root {
     /// The answer is true when the key reached a command or a waiting prefix.
     /// The caller redraws the frame either way (design section 9, R-42).
     pub fn on_key(&mut self, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+        // The open overlay takes the key first, and an unused key still reaches
+        // the keymap (R-83, design section 25).
+        if let Some(taken) = self.overlay_key(key, ctrl, alt) {
+            return taken;
+        }
         let Ok(key) = PlatformKey::parse(key) else {
             return false;
         };
@@ -202,81 +254,365 @@ impl Root {
         match step {
             Step::Prefix => {
                 self.prompt = Some(self.pending_text());
+                self.start_hint(Instant::now());
                 true
             }
             Step::Run(id) => {
                 self.prompt = None;
-                let target = self.state.focus;
-                let outcome = {
-                    let mut cx = CmdCtx {
-                        state: &mut self.state,
-                        storage: &self.storage,
-                        tasks: &self.tasks,
-                        notify: &self.notifier,
-                        target,
-                        shell_template: &self.shell_template,
-                        terminal_template: &self.terminal_template,
-                        opener_rules: &self.opener_rules,
-                    };
-                    dispatch::run(&self.dispatcher.registry, id, &mut cx)
-                };
-                if std::env::var_os("BOWER_KEY_LOG").is_some() {
-                    eprintln!("bower outcome: {outcome:?}");
-                }
-                match outcome {
-                    Outcome::Handled => {
-                        // The key handler holds no window, so the next render
-                        // rebuilds the list and the other views from the state
-                        // (R-4).
-                        self.stale = true;
-                        // D-43: a command never starts a child. The frame
-                        // starts the request and clears the field.
-                        if let Some(spec) = self.state.open_request.take() {
-                            // A started child reports one line, so the user
-                            // sees that the opener took the entry. A terminal
-                            // handler shows no window of its own (R-36, D-44).
-                            match bower_core::process::spawn(&spec) {
-                                Ok(()) => self.notifier.push(Notice {
-                                    kind: NoticeKind::Info,
-                                    text: format!(
-                                        "the opener starts: {}",
-                                        spec.args.last().map_or_else(
-                                            || spec.cwd.display().to_string(),
-                                            |arg| arg.clone()
-                                        )
-                                    ),
-                                    action: None,
-                                }),
-                                Err(error) => self.notifier.push(Notice {
-                                    kind: NoticeKind::Error,
-                                    text: error.to_string(),
-                                    action: None,
-                                }),
-                            }
-                        }
-                        true
-                    }
-                    Outcome::Rejected(reason) => {
-                        self.notifier.push(Notice {
-                            kind: NoticeKind::Error,
-                            text: reason,
-                            action: None,
-                        });
-                        // The command took the key, and the notice holds the
-                        // reason.
-                        true
-                    }
-                    Outcome::NeedsInput(spec) => {
-                        self.prompt = Some(spec.prompt);
-                        true
-                    }
-                }
+                self.clear_hint();
+                self.run_command(id)
             }
             Step::Miss => {
+                self.clear_hint();
                 self.prompt = None;
                 false
             }
         }
+    }
+
+    /// Run one command and answer true when it took the key (design section 9).
+    pub fn run_command(&mut self, id: bower_core::CommandId) -> bool {
+        let target = self.state.focus;
+        let outcome = {
+            let mut cx = CmdCtx {
+                state: &mut self.state,
+                storage: &self.storage,
+                tasks: &self.tasks,
+                notify: &self.notifier,
+                target,
+                shell_template: &self.shell_template,
+                terminal_template: &self.terminal_template,
+                opener_rules: &self.opener_rules,
+            };
+            dispatch::run(&self.dispatcher.registry, id, &mut cx)
+        };
+        if std::env::var_os("BOWER_KEY_LOG").is_some() {
+            eprintln!("bower outcome: {outcome:?}");
+        }
+        match outcome {
+            Outcome::Handled => {
+                // The key handler holds no window, so the next render rebuilds
+                // the list and the other views from the state (R-4).
+                self.stale = true;
+                // D-43: a command never starts a child. The frame starts the
+                // request and clears the field.
+                if let Some(spec) = self.state.open_request.take() {
+                    // A started child reports one line, so the user sees that
+                    // the opener took the entry. A terminal handler shows no
+                    // window of its own (R-36, D-44).
+                    match bower_core::process::spawn(&spec) {
+                        Ok(()) => self.notifier.push(Notice {
+                            kind: NoticeKind::Info,
+                            text: format!(
+                                "the opener starts: {}",
+                                spec.args.last().map_or_else(
+                                    || spec.cwd.display().to_string(),
+                                    |arg| arg.clone()
+                                )
+                            ),
+                            action: None,
+                        }),
+                        Err(error) => self.notifier.push(Notice {
+                            kind: NoticeKind::Error,
+                            text: error.to_string(),
+                            action: None,
+                        }),
+                    }
+                }
+                true
+            }
+            Outcome::Rejected(reason) => {
+                self.notifier.push(Notice {
+                    kind: NoticeKind::Error,
+                    text: reason,
+                    action: None,
+                });
+                // The command took the key, and the notice holds the reason.
+                true
+            }
+            Outcome::NeedsInput(spec) => {
+                self.prompt = Some(spec.prompt);
+                true
+            }
+        }
+    }
+
+    /// Start the hint timer for the pending prefix (R-67, D-60).
+    fn start_hint(&mut self, now: Instant) {
+        if self.dispatcher.pending.is_empty() {
+            return;
+        }
+        self.hint = HintPanel::new(
+            self.dispatcher.section,
+            self.dispatcher.pending.clone(),
+            self.hint_delay,
+        );
+        self.hint
+            .refresh(&self.dispatcher.bindings, &self.dispatcher.registry);
+        self.hint_start = Some(now);
+        self.overlay = self.derive_overlay();
+    }
+
+    /// Drop the hint timer and the panel (R-69).
+    fn clear_hint(&mut self) {
+        self.hint_start = None;
+        self.hint = HintPanel::new(self.dispatcher.section, Vec::new(), self.hint_delay);
+        self.overlay = self.derive_overlay();
+    }
+
+    /// Add the time since the prefix press to the hint panel (N-11).
+    pub fn tick_hint(&mut self, now: Instant) {
+        let Some(start) = self.hint_start else {
+            return;
+        };
+        self.hint.elapsed_ms = now.saturating_duration_since(start).as_millis() as u64;
+        self.overlay = self.derive_overlay();
+    }
+
+    /// True while the frame walk must run again (D-60).
+    pub fn hint_walking(&self) -> bool {
+        self.hint_start.is_some()
+            && !self.hint.is_open()
+            && self.hint.elapsed_ms < self.hint_delay.saturating_add(250)
+    }
+
+    /// The open overlay, read from the state flags (D-59).
+    fn derive_overlay(&self) -> Overlay {
+        if self.state.palette_open {
+            return Overlay::Palette;
+        }
+        if self.state.tasks_open {
+            return Overlay::Tasks;
+        }
+        if !self.dispatcher.pending.is_empty() && self.hint.is_open() {
+            return Overlay::Hints;
+        }
+        Overlay::None
+    }
+
+    /// Rebuild the three overlay models from the state (design section 25).
+    pub fn refresh_overlays(&mut self) {
+        self.palette
+            .set_query(&self.state.palette_query, &self.dispatcher.registry);
+        self.palette.cursor = self
+            .state
+            .palette_cursor
+            .min(self.palette.rows.len().saturating_sub(1));
+        self.state.palette_cursor = self.palette.cursor;
+        self.task_panel = TaskPanel::new(
+            self.tasks.snapshot(),
+            self.state.task_cursor,
+            self.theme.clone(),
+        );
+        if !self.dispatcher.pending.is_empty() {
+            self.hint
+                .refresh(&self.dispatcher.bindings, &self.dispatcher.registry);
+        }
+        self.overlay = self.derive_overlay();
+    }
+
+    /// Give one key to the open overlay. `None` means the keymap takes it.
+    fn overlay_key(&mut self, key: &str, ctrl: bool, alt: bool) -> Option<bool> {
+        if ctrl || alt {
+            // A chord with a modifier stays with the keymap, so the chord that
+            // opened an overlay closes it again (R-83).
+            return None;
+        }
+        match self.overlay {
+            Overlay::None => None,
+            Overlay::Palette => self.palette_key(key),
+            Overlay::Tasks => self.task_key(key),
+            Overlay::Hints => self.hint_key(key),
+        }
+    }
+
+    /// The key path of the open palette (R-42, R-83, R-84).
+    fn palette_key(&mut self, key: &str) -> Option<bool> {
+        match key {
+            "Esc" => {
+                self.state.palette_open = false;
+                self.overlay = self.derive_overlay();
+                Some(true)
+            }
+            "Down" => {
+                self.palette.down();
+                self.state.palette_cursor = self.palette.cursor;
+                Some(true)
+            }
+            "Up" => {
+                self.palette.up();
+                self.state.palette_cursor = self.palette.cursor;
+                Some(true)
+            }
+            "Backspace" => {
+                self.state.palette_query.pop();
+                self.refresh_overlays();
+                Some(true)
+            }
+            "Enter" => {
+                self.run_palette_row();
+                Some(true)
+            }
+            other if other.chars().count() == 1 => {
+                self.state.palette_query.push_str(other);
+                self.refresh_overlays();
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// The key path of the open task list (R-30, R-83).
+    fn task_key(&mut self, key: &str) -> Option<bool> {
+        let last = self.task_panel.rows().len().saturating_sub(1);
+        match key {
+            "Esc" => {
+                self.state.tasks_open = false;
+                self.overlay = self.derive_overlay();
+                Some(true)
+            }
+            "j" | "Down" => {
+                self.state.task_cursor = (self.state.task_cursor + 1).min(last);
+                self.refresh_overlays();
+                Some(true)
+            }
+            "k" | "Up" => {
+                self.state.task_cursor = self.state.task_cursor.saturating_sub(1);
+                self.refresh_overlays();
+                Some(true)
+            }
+            "x" => {
+                let id = bower_core::CommandId("task:cancel");
+                self.run_command(id);
+                self.refresh_overlays();
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// The key path of the open hint panel (R-69, R-83).
+    fn hint_key(&mut self, key: &str) -> Option<bool> {
+        if key != "Esc" {
+            return None;
+        }
+        self.clear_hint();
+        self.dispatcher.reset();
+        self.prompt = None;
+        Some(true)
+    }
+
+    /// Run the palette row or the `:` line (R-84).
+    fn run_palette_row(&mut self) {
+        let query = self.state.palette_query.clone();
+        let run = if query.trim_start().starts_with(':') {
+            palette::parse_line(&query).and_then(|(name, _)| self.command_id(&name))
+        } else {
+            self.palette
+                .selected()
+                .map(|row| bower_core::CommandId(row.id))
+        };
+        // The palette closes before the command draws its own view (R-83).
+        self.state.palette_open = false;
+        self.overlay = self.derive_overlay();
+        match run {
+            Some(id) => {
+                self.run_command(id);
+                self.stale = true;
+            }
+            None => self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: "the command line names no command".to_string(),
+                action: None,
+            }),
+        }
+    }
+
+    /// The registry id of one command name (R-84).
+    fn command_id(&self, name: &str) -> Option<bower_core::CommandId> {
+        self.dispatcher
+            .registry
+            .iter()
+            .map(|command| command.id())
+            .find(|id| id.as_str() == name)
+    }
+
+    /// The open overlay as one absolute element (R-82, D-62).
+    pub fn overlay_element(&self) -> Option<Div> {
+        match self.overlay {
+            Overlay::None => None,
+            Overlay::Hints => Some(self.hint_element()),
+            Overlay::Palette => Some(self.palette_element()),
+            Overlay::Tasks => Some(self.task_element()),
+        }
+    }
+
+    /// The panel surface: the pane colour and the border (D-62).
+    fn panel(&self) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .bg(self.colour("region", "pane_bg"))
+            .border_1()
+            .border_color(self.colour("region", "border"))
+            .text_size(px(12.0))
+            .text_color(self.colour("row", "name"))
+    }
+
+    /// The hint panel near the bottom of the pane column (R-67).
+    fn hint_element(&self) -> Div {
+        let accent = self.colour("palette", "accent");
+        let mut column = self.panel();
+        for row in &self.hint.rows {
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(10.0))
+                    .child(div().w(px(60.0)).text_color(accent).child(row.key.clone()))
+                    .child(row.title.clone()),
+            );
+        }
+        div()
+            .absolute()
+            .left(px(0.0))
+            .bottom(px(24.0))
+            .w(relative(0.62))
+            .child(column)
+    }
+
+    /// The palette at the top of the pane column (R-42).
+    fn palette_element(&self) -> Div {
+        let accent = self.colour("palette", "accent");
+        let cursor = self.colour("row", "cursor_bg");
+        let mut column = self.panel();
+        column = column.child(div().text_color(accent).child(self.state.palette_query.clone()));
+        for (index, row) in self.palette.rows.iter().enumerate() {
+            let mut line = div().px(px(6.0)).child(row.title.clone());
+            if index == self.palette.cursor {
+                line = line.bg(cursor);
+            }
+            column = column.child(line);
+        }
+        div()
+            .absolute()
+            .left(px(24.0))
+            .top(px(24.0))
+            .w(relative(0.55))
+            .child(column)
+    }
+
+    /// The task list on the right (R-30).
+    fn task_element(&self) -> Div {
+        div()
+            .absolute()
+            .right(px(8.0))
+            .top(px(24.0))
+            .w(relative(0.30))
+            .child(self.panel().child(self.task_panel.element()))
     }
 
     /// The press on one sidebar row (R-8, R-72, D-47).
@@ -446,8 +782,8 @@ impl Root {
         let focused = matches!(self.state.focus, FocusId::Pane(_)) && self.window_active;
         let source = RowSource::new(pane, linemode, marked);
         // The entity lives for the window lifetime. A key press swaps the row
-        // source in place, because a new entity on each press costs a layout
-        // pass and the window stops answering (design section 5).
+        // source in place. A new entity on each press costs a layout pass, and
+        // the window stops answering (design section 5).
         if let Some(list) = &self.list {
             let list = list.clone();
             list.update(cx, |state, cx| {
@@ -485,6 +821,7 @@ impl Root {
     /// Rebuild the sidebar, the tab bar, the preview, and the pane list from
     /// the state (design sections 5, 6, 7, and 8).
     pub fn rebuild_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_overlays();
         let focused = self.state.focus == FocusId::Sidebar && self.window_active;
         self.sidebar = SidebarView::new(self.state.sidebar.clone(), focused, self.theme.clone());
         self.tabbar = TabBar::new(
@@ -577,6 +914,18 @@ impl Root {
             );
         }
         column
+    }
+}
+
+/// Add one frame step to the hint timer, and ask for the next frame while the
+/// panel stays closed (D-60, N-11).
+fn walk_hint(entity: Entity<Root>, window: &mut Window, cx: &mut App) {
+    entity.update(cx, |root, cx| {
+        root.tick_hint(Instant::now());
+        cx.notify();
+    });
+    if entity.read(cx).hint_walking() {
+        window.on_next_frame(move |window, cx| walk_hint(entity, window, cx));
     }
 }
 
@@ -764,19 +1113,35 @@ impl Render for Root {
             // before the root listener sees it, so the sidebar blurs it and a
             // pane gives it back (R-8, R-72).
             root.sync_keyboard_focus(window, cx);
+            // The hint timer adds one step per frame until the delay passes
+            // (R-67, D-60, N-11).
+            if root.hint_walking() {
+                let entity = cx.entity();
+                window.on_next_frame(move |window, cx| walk_hint(entity, window, cx));
+            }
             cx.notify();
             if handled {
                 cx.stop_propagation();
             }
         });
-        let mut root = div().flex().flex_row().size_full().bg(surface);
+        let regions = div()
+            .flex()
+            .flex_row()
+            .size_full()
+            .bg(surface)
+            .child(region(SIDEBAR_SHARE, sidebar_bg, border, sidebar))
+            .child(main)
+            .child(region(PREVIEW_SHARE, preview_bg, border, preview));
+        let mut root = div().relative().size_full();
         if let Some(handle) = &self.root_focus {
             root = root.track_focus(handle);
         }
+        root = root.child(regions);
+        // The overlay sits above the regions and holds no layout space (R-82).
+        if let Some(overlay) = self.overlay_element() {
+            root = root.child(overlay);
+        }
         root.on_key_down(keys)
-            .child(region(SIDEBAR_SHARE, sidebar_bg, border, sidebar))
-            .child(main)
-            .child(region(PREVIEW_SHARE, preview_bg, border, preview))
     }
 }
 
@@ -830,6 +1195,7 @@ mod tests {
             shell_template: String::new(),
             terminal_template: String::new(),
             opener_rules: Vec::new(),
+            hint_delay: 300,
         }
     }
 
@@ -1117,5 +1483,109 @@ mod tests {
         assert_eq!(key_name(".", false), (".".to_string(), false));
         assert_eq!(key_name(",", false), (",".to_string(), false));
         assert_eq!(key_name("slash", true), ("/".to_string(), true));
+    }
+
+    /// Open the palette through the state, so a test holds no window.
+    fn open_palette(root: &mut Root) {
+        root.state.palette_open = true;
+        root.refresh_overlays();
+    }
+
+    #[test]
+    fn each_state_flag_derives_its_overlay() {
+        let mut root = root();
+        assert_eq!(root.overlay, Overlay::None);
+        open_palette(&mut root);
+        assert_eq!(root.overlay, Overlay::Palette);
+        root.state.palette_open = false;
+        root.state.tasks_open = true;
+        root.refresh_overlays();
+        assert_eq!(root.overlay, Overlay::Tasks);
+        root.state.tasks_open = false;
+        root.refresh_overlays();
+        assert_eq!(root.overlay, Overlay::None);
+    }
+
+    #[test]
+    fn the_overlay_element_exists_only_while_a_panel_is_open() {
+        let mut root = root();
+        assert!(root.overlay_element().is_none());
+        open_palette(&mut root);
+        assert!(root.overlay_element().is_some());
+    }
+
+    #[test]
+    fn a_prefix_with_two_children_opens_the_hint_panel_after_the_delay() {
+        let mut root = root();
+        assert!(root.on_key("w", true, false, false));
+        assert_eq!(root.overlay, Overlay::None);
+        let start = root.hint_start.expect("the timer starts");
+        root.tick_hint(start + std::time::Duration::from_millis(400));
+        assert_eq!(root.overlay, Overlay::Hints);
+        assert!(root.hint.rows.len() >= 2);
+    }
+
+    #[test]
+    fn esc_closes_the_hint_panel_and_the_pending_chord() {
+        let mut root = root();
+        assert!(root.on_key("w", true, false, false));
+        let start = root.hint_start.expect("the timer starts");
+        root.tick_hint(start + std::time::Duration::from_millis(400));
+        assert_eq!(root.overlay, Overlay::Hints);
+        assert!(root.on_key("Esc", false, false, false));
+        assert_eq!(root.overlay, Overlay::None);
+        assert!(root.dispatcher.pending.is_empty());
+    }
+
+    #[test]
+    fn esc_closes_the_open_palette() {
+        let mut root = root();
+        open_palette(&mut root);
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(!root.state.palette_open);
+        assert_eq!(root.overlay, Overlay::None);
+    }
+
+    #[test]
+    fn a_letter_in_the_palette_goes_to_the_query_and_not_to_the_pane() {
+        let mut root = root();
+        let before = focus_pane(&root.state).map(|pane| pane.cursor);
+        open_palette(&mut root);
+        assert!(root.on_key("j", false, false, false));
+        assert_eq!(root.state.palette_query, "j");
+        assert_eq!(focus_pane(&root.state).map(|pane| pane.cursor), before);
+    }
+
+    #[test]
+    fn enter_runs_the_palette_row_under_the_cursor() {
+        let mut root = root();
+        open_palette(&mut root);
+        root.state.palette_query = "Task list".to_string();
+        root.refresh_overlays();
+        assert_eq!(root.palette.selected().map(|row| row.id), Some("task:list"));
+        assert!(root.on_key("Enter", false, false, false));
+        assert!(root.state.tasks_open);
+        assert!(!root.state.palette_open);
+    }
+
+    #[test]
+    fn the_colon_line_runs_a_named_command() {
+        let mut root = root();
+        open_palette(&mut root);
+        for character in ":tab:new".chars() {
+            assert!(root.on_key(&character.to_string(), false, false, false));
+        }
+        assert!(root.on_key("Enter", false, false, false));
+        assert_eq!(root.state.tabs.len(), 2);
+    }
+
+    #[test]
+    fn the_task_panel_takes_esc() {
+        let mut root = root();
+        root.state.tasks_open = true;
+        root.refresh_overlays();
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(!root.state.tasks_open);
+        assert_eq!(root.overlay, Overlay::None);
     }
 }

@@ -1,6 +1,6 @@
 # initial — tasks
 
-**Status:** done
+**Status:** planned
 **Feature:** initial
 **Name:** bower
 **Requirements:** [requirements.md](requirements.md)
@@ -21,10 +21,10 @@ task. Read no other doc first.
 
 | Item | Value |
 | --- | --- |
-| Waves | 9 |
-| Tasks | 86 |
-| Done | 86 |
-| Next | W9-T13 |
+| Waves | 11 |
+| Tasks | 98 |
+| Done | 93 |
+| Next | W11-T1 |
 
 ## 3. Wave index
 
@@ -37,6 +37,8 @@ task. Read no other doc first.
 - [x] W7 7/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [x] W8 8/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
 - [x] W9 30/30 tasks — hardening and release [wave-9.md](waves/wave-9.md)
+- [x] W10 7/7 tasks — overlay mounts [wave-10.md](waves/wave-10.md)
+- [ ] W11 0/5 tasks — input row plumbing [wave-11.md](waves/wave-11.md)
 
 ## 4. Wave rules
 
@@ -166,8 +168,9 @@ note that names the defect or the missing condition.
     the four focus stops hold a test.
 - [ ] The keymap editor records a chord, and the hint panel shows the new
     chord with no restart.
-  - Partial. The editor model and the hint rows hold tests. Defect D-3
-    below: the window mounts no hint panel and no palette.
+  - Partial. The editor model and the hint rows hold tests. W10-T1 to W10-T6
+    mount the hint panel, the palette, and the task list. No live check held a
+    recorded chord.
 
 ### Defects found by the checklist
 
@@ -175,7 +178,7 @@ note that names the defect or the missing condition.
 | --- | --- | --- |
 | D-1 | `Instance::accept_one` exists, and no window loop calls it, so a second `bower <path>` exits 0 and opens no tab (R-52). | Open. A poll in the window loop. |
 | D-2 | A start with no display waits forever and prints no error, so a headless start looks like a start (design 13). | Open. A backend check before `open_window`. |
-| D-3 | The window mounts the shell, the tab bar, the pane list, the preview, the sidebar, and the prompt bar. It mounts no hint panel, no palette, and no task panel (R-39, R-66, R-67). | Open. One mount per view. |
+| D-3 | The window mounts the shell, the tab bar, the pane list, the preview, the sidebar, and the prompt bar. It mounts no hint panel, no palette, and no task panel (R-39, R-66, R-67). | Fixed by W10-T1 to W10-T6: one overlay above the three regions. |
 | D-4 | The pane rows, the chips, and the preview set no text colour, so dark text sat on the dark surface (R-45). | Fixed by W9-T11, with a contrast test. |
 | D-5 | A command changed the pane and the list kept the rows of the boot read (R-4). | Fixed by W9-T12. |
 | D-6 | The preview held one fixed message and the icon read `broken` (R-17, R-58). | Fixed by W9-T13. |
@@ -197,7 +200,8 @@ note that names the defect or the missing condition.
 | D-22 | The pane kept the accent bar after a region move, because the in-place update swapped the rows and not the focus flag. | Fixed by W9-T28: the update swaps the flag, and `is_window_active` feeds it. |
 | D-23 | The pane hover read near white, and the sidebar row gave no hover mark. | Fixed by W9-T29: the sidebar tracks the pointer and `row.hover_bg` is a soft tint. W9-T30 then moves the pane tint to one element. |
 | D-24 | A row showed two colours and a border, because a wrapper painted the middle and the kit painted the edges. | Fixed by W9-T30: one element per row, and the kit tokens carry the app tints. |
+| D-25 | A command that asks for an argument returns `NeedsInput`, and no path carries the typed answer back. `file:create-*` and the confirm rows run nothing (R-70, R-27). | Open. Wave 11. |
 
 ## 13. Next task
 
-W9-T4: the notification area.
+W11-T1: the answer field and the ask helper.
