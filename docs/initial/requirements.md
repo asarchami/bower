@@ -294,6 +294,7 @@ D-18 to D-25 also come from an answer. The user confirmed D-18 in the text.
 | D-54 | `full_registry` chains every `*_commands()` list, and a test runs a wired id and fails on the stub text. | Three lists were not chained, so the dot key, the sort keys, the filter, the create commands, and the two app commands ran the catalog stub (R-35, R-42). |
 | D-55 | The window registers the kit asset source. The sidebar takes `palette.sidebar`, a hidden row takes `row.hidden`, and a pane without the focus takes the quiet cursor tint with no accent bar. | An SVG icon needs an asset source, and a view that names no source draws nothing (R-58). The three surfaces and the two cursor tints show the region of the focus (R-13, R-35). |
 | D-56 | The window registers `gpui_kit_assets::AllAssets`, and the focus flag follows both the region and `Window::is_window_active`. | The default asset set holds 106 icons and misses file-code, house, trash, and image (R-58). A window without the compositor focus keeps the quiet cursor (R-13). |
+| D-57 | The pane row paints every background itself, so the kit hover cannot show through, and the sidebar tracks the row under the pointer. `row.hover_bg` holds a light tint that is softer than the cursor. | The kit hover uses the near-white accent, and a hovered line read brighter than the cursor (R-13, R-45). One tint keeps both regions equal, and the wrapper covers the kit layer. |
 
 ## 10. Answered questions (OQ)
 

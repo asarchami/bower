@@ -22,8 +22,8 @@ task. Read no other doc first.
 | Item | Value |
 | --- | --- |
 | Waves | 9 |
-| Tasks | 83 |
-| Done | 83 |
+| Tasks | 84 |
+| Done | 84 |
 | Next | W9-T13 |
 
 ## 3. Wave index
@@ -36,7 +36,7 @@ task. Read no other doc first.
 - [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [x] W7 7/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [x] W8 8/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
-- [x] W9 27/27 tasks — hardening and release [wave-9.md](waves/wave-9.md)
+- [x] W9 28/28 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 
 ## 4. Wave rules
 
@@ -195,6 +195,7 @@ note that names the defect or the missing condition.
 | D-20 | The row icons drew nothing, because the window registered no asset source and an SVG path resolved to nothing. | Fixed by W9-T27: the window registers `gpui_kit_assets::Assets`. |
 | D-21 | A file row drew no icon, because the default asset set holds no file-code, file-image, or file-music asset. | Fixed by W9-T28: the window registers `AllAssets`. |
 | D-22 | The pane kept the accent bar after a region move, because the in-place update swapped the rows and not the focus flag. | Fixed by W9-T28: the update swaps the flag, and `is_window_active` feeds it. |
+| D-23 | The pane hover read near white, and the sidebar row gave no hover mark. | Fixed by W9-T29: the row wrapper covers the kit hover, the sidebar tracks the pointer, and `row.hover_bg` is a soft tint. |
 | D-11 | The mouse did nothing on the sidebar, and a `Ctrl+h` move drew no sign on the row (R-8, R-13, R-72). | Fixed by W9-T19: a row press takes the focus and the row cursor, and the cursor row draws an accent bar. |
 | D-12 | A press on a pane row moved no app cursor and no focus (R-72). | Fixed by W9-T19: the root reads the kit selection and moves the cursor and the focus. |
 
