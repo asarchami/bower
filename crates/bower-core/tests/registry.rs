@@ -5,7 +5,11 @@
 use std::path::PathBuf;
 
 use bower_core::catalog::{full_registry, rows};
-use bower_core::{Command, commands};
+use bower_core::{
+    AppState, CmdCtx, Command, CommandId, Notifier, Outcome, Pane, Tab, TaskEngine, commands,
+};
+use bower_shared::{Listing, Location, PaneId, TabId};
+use std::sync::Arc;
 
 /// The text of the design file.
 fn design() -> String {
@@ -80,5 +84,45 @@ fn a_real_command_answers_the_chords_of_its_row() {
             .find(|row| row.id == id)
             .unwrap_or_else(|| panic!("the table holds no row for {id}"));
         assert_eq!(row.chords, command.default_keys(), "{id}");
+    }
+}
+
+/// A state with one empty pane, for a command run.
+fn state() -> AppState {
+    let at = Location::new_local("/tmp");
+    AppState::new(Tab::new(
+        TabId(1),
+        Pane::new(PaneId(1), Listing::empty(at, 0)),
+    ))
+}
+
+#[test]
+fn a_wired_command_runs_in_place_of_its_stub() {
+    // The catalog fills a row with a stub, and the chain order must let a real
+    // command win (W9-T26). A view command proves the chain.
+    let storage: Arc<dyn bower_fs::Storage> = Arc::new(bower_fs::Local::new());
+    let tasks = TaskEngine::new(1, Arc::clone(&storage));
+    let notify = Notifier::new();
+    let registry = full_registry();
+    let mut app = state();
+    for id in ["view:toggle-hidden", "view:sort-size", "app:shell"] {
+        let command = registry
+            .get(CommandId(id))
+            .unwrap_or_else(|| panic!("the registry holds {id}"));
+        let mut cx = CmdCtx {
+            state: &mut app,
+            storage: &storage,
+            tasks: &tasks,
+            notify: &notify,
+            target: bower_core::FocusId::Pane(PaneId(1)),
+            shell_template: "",
+            terminal_template: "",
+            opener_rules: &[],
+        };
+        let outcome = command.run(&mut cx);
+        assert!(
+            !matches!(&outcome, Outcome::Rejected(reason) if reason.contains("lands in a later wave")),
+            "{id} still runs the stub: {outcome:?}"
+        );
     }
 }
