@@ -207,14 +207,28 @@ impl Root {
                         self.stale = true;
                         // D-43: a command never starts a child. The frame
                         // starts the request and clears the field.
-                        if let Some(spec) = self.state.open_request.take()
-                            && let Err(error) = bower_core::process::spawn(&spec)
-                        {
-                            self.notifier.push(Notice {
-                                kind: NoticeKind::Error,
-                                text: error.to_string(),
-                                action: None,
-                            });
+                        if let Some(spec) = self.state.open_request.take() {
+                            // A started child reports one line, so the user
+                            // sees that the opener took the entry. A terminal
+                            // handler shows no window of its own (R-36, D-44).
+                            match bower_core::process::spawn(&spec) {
+                                Ok(()) => self.notifier.push(Notice {
+                                    kind: NoticeKind::Info,
+                                    text: format!(
+                                        "the opener starts: {}",
+                                        spec.args.last().map_or_else(
+                                            || spec.cwd.display().to_string(),
+                                            |arg| arg.clone()
+                                        )
+                                    ),
+                                    action: None,
+                                }),
+                                Err(error) => self.notifier.push(Notice {
+                                    kind: NoticeKind::Error,
+                                    text: error.to_string(),
+                                    action: None,
+                                }),
+                            }
                         }
                         true
                     }
