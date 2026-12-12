@@ -100,3 +100,4 @@ to see a window, for example `open = "foot nvim {path}"`.
 | `, n`, `, s`, `, m`, `, e`, `, r` | the sort keys and the reverse |
 | `j`, `k` on the sidebar | the sidebar rows, then `l` opens the place |
 | a mouse press | the focus and the cursor of that row |
+- [x] W9-T22 Hold the root focus and filter every directory read (R-35, D-50) | test: `cargo test --workspace` and a live boot with no dot row | commit: `fix(ui): hold the root focus and filter each read`

@@ -287,6 +287,7 @@ D-18 to D-25 also come from an answer. The user confirmed D-18 in the text.
 | D-47 | One rule serves the mouse and the keyboard. A press names a region, and a pane press sets the row under the pointer as the app cursor. The list is `selectable`, and the root mirrors the kit selection into the app state. | A user needs the same result from a click and from a chord (R-8, R-72). One path keeps one rule, and the list entity stays alive (D-45). |
 | D-48 | The keymap section follows the focus region: the sidebar reads the `sidebar` section and a pane reads `mgr`. A key that the region section does not bind falls back to `mgr`. | `j` on the sidebar must not move a hidden pane (R-13, D-32). The fallback keeps `Ctrl+h` and the app keys live in every region. |
 | D-49 | `view:toggle-hidden` holds `.` and `, h`. | A Yazi user presses `.` for hidden files (R-35). The comma form stays for a user who binds the leader prefix. |
+| D-50 | The root element of the window tracks one focus handle, and the pane list keeps no gpui focus. Every chord reaches the root listener. | The list consumed `Enter` and a typed character such as `.`, so a toggle never ran (R-35, R-8). One focus owner makes one key path. |
 
 ## 10. Answered questions (OQ)
 
