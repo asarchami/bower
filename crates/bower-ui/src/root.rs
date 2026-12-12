@@ -306,8 +306,26 @@ impl Root {
         };
         let marked = vec![false; pane.listing.entries.len()];
         let cursor = pane.cursor;
+        let source = RowSource::new(pane, linemode, marked);
+        // The entity lives for the window lifetime. A key press swaps the row
+        // source in place, because a new entity on each press costs a layout
+        // pass and the window stops answering (design section 5).
+        if let Some(list) = &self.list {
+            let list = list.clone();
+            list.update(cx, |state, cx| {
+                state.delegate_mut().source = source;
+                state.set_selected_index(Some(IndexPath::new(cursor)), window, cx);
+                state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Nearest, window, cx);
+            });
+            return;
+        }
+        let Some(pane) = focus_pane(&self.state) else {
+            return;
+        };
+        let marked = vec![false; pane.listing.entries.len()];
         let list = PaneView::new(pane, linemode, marked, self.theme.clone()).state(window, cx);
         list.update(cx, |state, cx| {
+            state.set_selected_index(Some(IndexPath::new(cursor)), window, cx);
             state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Nearest, window, cx);
         });
         self.list = Some(list);
@@ -626,6 +644,34 @@ mod tests {
         assert_eq!(boot_rows(&root.state), ["inner.txt"]);
         assert_ne!(revision_of(&root.state), before);
         assert!(root.needs_rebuild());
+    }
+
+    #[test]
+    fn a_thousand_cursor_keys_stay_under_a_tenth_of_a_millisecond_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let entries: Vec<Entry> = (0..100_000)
+            .map(|index| Entry::file(format!("file{index:06}.txt")))
+            .collect();
+        let at = Location::new_local(dir.path());
+        let listing = Listing {
+            at: at.clone(),
+            entries: std::sync::Arc::from(entries),
+            generation: 1,
+            readable: true,
+            truncated: false,
+        };
+        let pane = Pane::new(PaneId(1), listing);
+        let state = AppState::new(Tab::new(TabId(1), pane));
+        let mut root = Root::new(state, Theme::default(), handles());
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            assert!(root.on_key("j", false, false, false));
+        }
+        let each = start.elapsed() / 1000;
+        assert!(
+            each < std::time::Duration::from_micros(100),
+            "one key took {each:?}, and the list holds 100000 rows"
+        );
     }
 
     #[test]

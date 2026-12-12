@@ -22,8 +22,8 @@ task. Read no other doc first.
 | Item | Value |
 | --- | --- |
 | Waves | 9 |
-| Tasks | 71 |
-| Done | 71 |
+| Tasks | 72 |
+| Done | 72 |
 | Next | W9-T13 |
 
 ## 3. Wave index
@@ -36,7 +36,7 @@ task. Read no other doc first.
 - [x] W6 6/6 tasks — keymap, palette, hints [wave-6.md](waves/wave-6.md)
 - [x] W7 7/7 tasks — drag and drop, desktop [wave-7.md](waves/wave-7.md)
 - [x] W8 8/8 tasks — archives, rename form, search [wave-8.md](waves/wave-8.md)
-- [x] W9 15/15 tasks — hardening and release [wave-9.md](waves/wave-9.md)
+- [x] W9 16/16 tasks — hardening and release [wave-9.md](waves/wave-9.md)
 
 ## 4. Wave rules
 
@@ -182,6 +182,7 @@ note that names the defect or the missing condition.
 | D-7 | The sidebar held no place, and a file on `pane:enter` did nothing (R-6, R-36). | Fixed by W9-T14. |
 | D-8 | The view rebuild ran inside `render`, and an entity build there starts a second render, so `l` on a directory froze the window. | Fixed by W9-T16: the rebuild runs in the key listener, and the scroll uses `Nearest`. |
 | D-9 | The opener child inherited the app terminal, so `xdg-open` blocked on the `text/plain` handler and the window waited. | Fixed by W9-T16: the child holds no pipe and its own process group. |
+| D-10 | Every key press created a new list entity, so the window stopped for a moment on each move. | Fixed by W9-T17: the delegate updates in place, and 1000 keys on 100 000 rows take under 100 ms. |
 
 | ID | Defect | Where the fix goes |
 | --- | --- | --- |

@@ -81,3 +81,4 @@ A note for the reader: on this machine the `text/plain` handler is a terminal
 editor. A terminal editor cannot show a window from a GUI call, so `Enter` on
 a text file starts a hidden child. Add an `[opener]` rule with a GUI program
 to see a window, for example `open = "foot nvim {path}"`.
+- [x] W9-T17 Update the list delegate in place and hold the key path under 0.1 ms on 100 000 rows (N-4, D-45) | test: `cargo test -p bower-ui a_thousand` reads 1000 keys under 100 ms | commit: `fix(ui): update the list in place`
