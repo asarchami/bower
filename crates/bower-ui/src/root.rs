@@ -12,12 +12,12 @@ use std::time::Instant;
 
 use bower_config::{LineMode, Theme};
 use bower_core::{
-    Answer, AppState, Chord, CmdCtx, FocusId, Mods, Notice, NoticeKind, Notifier, Outcome, Pane,
-    Tab, TaskEngine,
+    Answer, AppState, Axis, Chord, CmdCtx, FocusId, Mods, Node, Notice, NoticeKind, Notifier,
+    Outcome, Pane, Tab, TaskEngine,
 };
 use bower_fs::Storage;
 use bower_preview::{CancelToken, PreviewBody, PreviewKey, PreviewRegistry, PreviewRequest};
-use bower_shared::PlatformKey;
+use bower_shared::{PaneId, PlatformKey};
 
 use crate::colour::token;
 use crate::dispatch::{self, Dispatcher, Step};
@@ -67,6 +67,23 @@ fn focus_pane(state: &AppState) -> Option<&Pane> {
 /// The focused pane of the active tab, for a write.
 fn focus_pane_mut(state: &mut AppState) -> Option<&mut Pane> {
     state.active_tab_mut().and_then(Tab::focused_mut)
+}
+
+/// The leaf of the active tab that the focus does not hold (R-11).
+///
+/// A tab with one pane answers `None`.
+fn other_leaf(tab: &Tab, focus: PaneId) -> Option<PaneId> {
+    tab.root.leaves().into_iter().find(|id| *id != focus)
+}
+
+/// The axis and the ratio of the open split (R-11).
+///
+/// A tab with one pane answers `None`, and the main column draws one list.
+fn split_plan(state: &AppState) -> Option<(Axis, f32)> {
+    match &state.active_tab()?.root {
+        Node::Split { axis, ratio, .. } => Some((*axis, *ratio)),
+        Node::Leaf(_) => None,
+    }
 }
 
 /// The facts that the drawn list depends on: the active tab index, the
@@ -129,6 +146,11 @@ pub struct Root {
     /// The pane list of the active tab. `None` before the first render builds
     /// it.
     pub list: Option<Entity<ListState<PaneDelegate>>>,
+    /// The second pane of a split tab, and its id (R-11).
+    ///
+    /// The focused pane keeps `list`, so a tab with one pane draws the same
+    /// element as before.
+    pub second: Option<(PaneId, Entity<ListState<PaneDelegate>>)>,
     pub sidebar: SidebarView,
     pub tabbar: TabBar,
     pub preview: PreviewView,
@@ -191,6 +213,7 @@ impl Root {
             state,
             theme,
             list: None,
+            second: None,
             sidebar,
             tabbar,
             preview,
@@ -859,7 +882,13 @@ impl Root {
         {
             return true;
         }
-        self.list.is_none() && focus_pane(&self.state).is_some()
+        let panes = self
+            .state
+            .active_tab()
+            .map(|tab| tab.root.leaves().len())
+            .unwrap_or(0);
+        let built = (panes > 1) == self.second.is_some();
+        !built || (self.list.is_none() && focus_pane(&self.state).is_some())
     }
 
     /// Build the pane list of the focused pane of the active tab (R-4).
@@ -875,19 +904,60 @@ impl Root {
         self.rows = row_count(&self.state);
         self.stale = false;
         let linemode = self.state.linemode;
-        let Some(pane) = focus_pane(&self.state) else {
+        let theme = self.theme.clone();
+        let Some(focus) = focus_pane(&self.state).cloned() else {
             self.list = None;
+            self.second = None;
             return;
         };
+        let focused = matches!(self.state.focus, FocusId::Pane(_)) && self.window_active;
+        let list = Self::pane_list(
+            self.list.clone(),
+            &focus,
+            linemode,
+            focused,
+            &theme,
+            window,
+            cx,
+        );
+        self.list = Some(list);
+        // The second pane of a split draws beside the focused pane (R-11).
+        let other = self.state.active_tab().and_then(|tab| {
+            let id = other_leaf(tab, focus.id)?;
+            tab.panes.get(&id).cloned()
+        });
+        match other {
+            Some(pane) => {
+                let existing = self
+                    .second
+                    .as_ref()
+                    .filter(|(id, _)| *id == pane.id)
+                    .map(|(_, list)| list.clone());
+                let list = Self::pane_list(existing, &pane, linemode, false, &theme, window, cx);
+                self.second = Some((pane.id, list));
+            }
+            None => self.second = None,
+        }
+    }
+
+    /// Build or update the list of one pane (design section 5).
+    ///
+    /// The entity lives for the window lifetime. A key press swaps the row
+    /// source in place. A new entity on each press costs a layout pass, and the
+    /// window stops answering.
+    fn pane_list(
+        existing: Option<Entity<ListState<PaneDelegate>>>,
+        pane: &Pane,
+        linemode: LineMode,
+        focused: bool,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ListState<PaneDelegate>> {
         let marked = vec![false; pane.listing.entries.len()];
         let cursor = pane.cursor;
-        let focused = matches!(self.state.focus, FocusId::Pane(_)) && self.window_active;
-        let source = RowSource::new(pane, linemode, marked);
-        // The entity lives for the window lifetime. A key press swaps the row
-        // source in place. A new entity on each press costs a layout pass, and
-        // the window stops answering (design section 5).
-        if let Some(list) = &self.list {
-            let list = list.clone();
+        let source = RowSource::new(pane, linemode, marked.clone());
+        if let Some(list) = existing {
             list.update(cx, |state, cx| {
                 state.delegate_mut().source = source;
                 // The focus tint belongs to the delegate, so a region move
@@ -902,14 +972,9 @@ impl Root {
                 // must repaint. Without this call the old rows stay (D-54).
                 cx.notify();
             });
-            return;
+            return list;
         }
-        let Some(pane) = focus_pane(&self.state) else {
-            return;
-        };
-        let marked = vec![false; pane.listing.entries.len()];
-        let list =
-            PaneView::new(pane, linemode, marked, self.theme.clone(), focused).state(window, cx);
+        let list = PaneView::new(pane, linemode, marked, theme.clone(), focused).state(window, cx);
         list.update(cx, |state, cx| {
             // The kit paints `list_active` through its selected index, so an
             // unfocused pane holds no selection and shows the quiet tint (D-57).
@@ -917,7 +982,7 @@ impl Root {
             state.set_selected_index(selection, window, cx);
             state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Nearest, window, cx);
         });
-        self.list = Some(list);
+        list
     }
 
     /// Rebuild the sidebar, the tab bar, the preview, and the pane list from
@@ -977,13 +1042,34 @@ impl Root {
 
     /// The middle column: the tab bar over the pane list.
     fn main_column(&self, text_colour: Rgba) -> Div {
-        let body = match &self.list {
-            Some(list) => div()
+        let body = match (&self.list, &self.second) {
+            // Two panes draw side by side or stacked, at the split ratio (R-11).
+            (Some(list), Some((_, second))) => {
+                let (axis, ratio) = split_plan(&self.state).unwrap_or((Axis::Horizontal, 0.5));
+                let near = relative(ratio);
+                let far = relative(1.0 - ratio);
+                let mut split = div().flex().flex_1();
+                let (first, other) = if axis == Axis::Horizontal {
+                    split = split.flex_row();
+                    (
+                        div().w(near).h_full().child(PaneView::element(list)),
+                        div().w(far).h_full().child(PaneView::element(second)),
+                    )
+                } else {
+                    split = split.flex_col();
+                    (
+                        div().h(near).w_full().child(PaneView::element(list)),
+                        div().h(far).w_full().child(PaneView::element(second)),
+                    )
+                };
+                split.child(first).child(other)
+            }
+            (Some(list), None) => div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .child(PaneView::element(list)),
-            None => {
+            (None, _) => {
                 let at = focus_pane(&self.state)
                     .map(|pane| pane.at.to_string())
                     .unwrap_or_default();
@@ -1309,6 +1395,34 @@ mod tests {
 
     fn root() -> Root {
         Root::new(state(), Theme::default(), handles())
+    }
+
+    #[test]
+    fn the_split_chord_gives_a_second_pane() {
+        let mut root = root();
+        assert!(root.on_key("w", true, false, false));
+        assert!(root.on_key("v", false, false, false));
+        assert_eq!(root.state.active_tab().map(|tab| tab.panes.len()), Some(2));
+        assert_eq!(
+            split_plan(&root.state).map(|(axis, _)| axis),
+            Some(Axis::Horizontal)
+        );
+    }
+
+    #[test]
+    fn a_split_plan_reads_the_axis_and_the_ratio() {
+        let mut state = state();
+        assert_eq!(split_plan(&state), None);
+        let focus = state.active_tab().expect("the tab is there").focus;
+        let new = state
+            .active_tab_mut()
+            .expect("the tab is there")
+            .split(Axis::Horizontal, 0.5)
+            .expect("the first split");
+        assert_eq!(split_plan(&state), Some((Axis::Horizontal, 0.5)));
+        let tab = state.active_tab().expect("the tab is there");
+        assert_eq!(other_leaf(tab, focus), Some(new));
+        assert_eq!(other_leaf(tab, new), Some(focus));
     }
 
     #[test]
