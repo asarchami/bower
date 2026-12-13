@@ -18,8 +18,8 @@ navigation, a durable undo journal, and a password path for privileged work.
 | ID | Requirement |
 | --- | --- |
 | R-96 | The window holds two regions: the sidebar and the main pane. The preview panel and the `preview:toggle` command are removed. |
-| R-97 | `l` or `Right` on a file starts an oxeye preview of that file. On a directory the same keys enter the directory. |
-| R-98 | `Enter` opens a file in its default program, enters a directory, or enters an archive file. A preview never changes the default program. |
+| R-97 | `l` or `Right` on a file starts an oxeye preview of that file. On a directory it enters the directory. On an archive file it enters the archive. |
+| R-98 | `Enter` opens a file in its default program, enters a directory, or extracts an archive file. A preview never changes the default program. |
 | R-99 | One preview runs at a time. A second request while a preview runs is rejected. The next request works after the process exits. |
 | R-100 | The preview starts `oxeye --preview <path>`. `preview.program` in `config.toml` names another program. |
 | R-101 | A missing program shows a message and starts no process. On X11 the preview starts the program with the path only, in a normal window. |
@@ -45,7 +45,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | R-121 | `archive:browse` enters the cursor archive at its root. The pane lists the directories and files inside. |
 | R-122 | An archive location is read only. Copy out, preview, checksum, properties, select, and the current-listing search work inside. Paste, create, rename, delete, trash, chmod, chown, touch, compress, extract, recursive search, and execute are rejected. |
 | R-123 | At the archive root, `pane:parent` returns to the archive file in its folder. A damaged archive gives a message and no crash. |
-| R-124 | An archive preview extracts the entry to a temporary file under `$XDG_RUNTIME_DIR/bower/`, starts oxeye, and removes the file when the preview exits. |
+| R-124 | An open or a preview of an archive entry extracts the entry to a temporary file under `$XDG_RUNTIME_DIR/bower/`, starts the program, and removes the file when the program exits. |
 | R-125 | The tab and the pane header show the archive name and the path inside the archive. |
 | R-126 | `file:folder-size` computes the total size of each marked directory on a task. The size column and a notification show the result. |
 | R-127 | `file:execute` runs an executable file in the pane directory after a confirm. A file without the execute bit is rejected. |
@@ -123,7 +123,7 @@ Override any row by telling me the ID and what you want instead.
 | A-11 | polkit policy | The default `org.freedesktop.policykit.exec` action | No policy file to install. The desktop agent prompts. |
 | A-12 | Retry shape | One confirm row per task | One password for many files. A row per file is noise. |
 | A-13 | System clipboard | `wl-copy` and `wl-paste` when present | No new clipboard protocol code. The internal register always works. |
-| A-14 | Archive entry | `Enter` and `archive:browse` enter the archive | `l` stays the preview key and shows the file through oxeye. |
+| A-14 | Archive keys | `l` and `Right` enter the archive. `Enter` extracts it | The user's rule separates browsing from extraction. |
 | A-15 | Undo scope | Persistent journal, redo, and a history overlay | A restart must not lose the last operation. |
 | A-16 | Metadata edits | One input row per value | The typed row and the confirm row already exist (R-85). |
 | A-17 | Device control | UDisks2 over D-Bus, helper second | UDisks2 is the desktop standard and holds the mount policy. |

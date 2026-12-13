@@ -52,11 +52,14 @@ overlay model, so they ship as one feature with ordered waves.
 `bower_shared::icon`. Keep the old `[preview]` keys as accepted, ignored fields
 (C-18).
 
-**Launch oxeye.** Add `preview:open` and put `pane:enter` on `Enter` only.
-`preview:open` reads the cursor entry. A directory calls `pane:enter`. A file
-builds a `ProcessSpec` with `SpawnMode::Wait` and stores it in `open_request`.
-The UI starts the child, keeps the handle in `PreviewChild`, and clears it on
-exit (R-97 to R-101).
+**Route the open and preview keys.** Add `preview:open` and put `pane:enter` on
+`Enter` only. `preview:open` reads the cursor entry. A directory enters the
+directory, and an archive file enters the archive.
+
+Any other file builds a `ProcessSpec` with `SpawnMode::Wait` and stores it in
+`open_request`. The UI starts the child, keeps the handle in `PreviewChild`,
+and clears it on exit (R-97 to R-101). `pane:enter` on an archive file builds
+an `Extract` plan and submits it to the task engine (R-98).
 
 **Register and paste.** `AppState` gains `Register { items, cut }`.
 `file:yank` and `file:cut` fill it. `file:paste` builds a plan into the focused
@@ -105,7 +108,7 @@ authentication leaves the flag false (R-103, R-104, R-108).
 | `crates/bower-ui/src/root.rs` | Drop preview, add preview child, properties and checksum overlays | changed | R-96, R-99, R-114, R-117 |
 | `crates/bower-ui/src/preview.rs` | Deleted | removed | R-96 |
 | `crates/bower-preview/` | Deleted. `kind_icon` moves to `bower-shared` | removed | R-96 |
-| `crates/bower-core/src/preview.rs` | `preview:open` and the launch rule | new | R-97, R-100, R-101 |
+| `crates/bower-core/src/preview.rs` | `preview:open` and the route for a file, a directory, and an archive | new | R-97, R-100, R-101, R-121 |
 | `crates/bower-core/src/register.rs` | Register and paste plan | new | R-109 to R-112 |
 | `crates/bower-core/src/undo.rs` | Journal record, undo, redo, and the path check | new | R-128, R-129 |
 | `crates/bower-ui/src/undo.rs` | The undo history overlay | new | R-129 |
@@ -286,6 +289,9 @@ and the default chord stands.
 | Case | Behaviour | Serves |
 | --- | --- | --- |
 | `l` on a directory | Enter the directory, start no preview | R-97 |
+| `l` on an archive file | Enter the archive root, start no preview | R-97, R-121 |
+| `Enter` on an archive file | Build an `Extract` plan from the `[archive]` rule | R-98 |
+| An open or a preview inside an archive | Extract one entry to the runtime temp, then start the program | R-124 |
 | Oxeye is missing or not executable | Message in the notification area, no child | R-101 |
 | Preview is open and a request arrives | Reject with a message, keep the open preview | R-99 |
 | X11 session | Start `program` with the path only, no `--preview` | R-101 |
@@ -302,7 +308,6 @@ and the default chord stands.
 | Trash restore on another device | Reject with the crate's limit message | R-115 |
 | UDisks2 is absent | `device:*` returns a message, and the helper path stays closed | R-116 |
 | No `wl-copy` | The internal register works, and no system clipboard write runs | R-111 |
-| `Enter` on an archive file | Enter the archive root, start no program | R-98, R-121 |
 | `pane:parent` at the archive root | Go to the container file in its local folder | R-123 |
 | Paste or a write inside an archive | Reject with `not supported`, and change nothing | R-122 |
 | A damaged or encrypted archive | Message, empty listing, no crash | R-123 |
@@ -351,7 +356,7 @@ and the default chord stands.
 | D-100 | The journal appends and fsyncs one line per completed plan | A crash loses at most the last line | A rewrite of the whole file per step | R-128 |
 | D-101 | The window process appends an elevated journal record after the helper reports done | The helper never writes the user journal, so root owns no user file | The helper writes the journal | R-128 |
 | D-102 | An archive entry path is checked against the archive root | A `..` or an absolute name must not escape the archive | Trust the archive header | AG-16 |
-| D-103 | `Enter` on an archive file enters the archive | A manager enters an archive on open, and `l` stays the preview | A separate `archive:enter` only | R-98, R-121 |
+| D-103 | `l` and `Right` enter an archive, and `Enter` extracts it | Browsing and extraction are separate actions, as the user asked | One key for both | R-97, R-98, R-121 |
 | D-104 | `file:redo` clears on a new operation | A new action after undo gives a new timeline | A redo that survives a new operation | R-128 |
 | D-105 | The palette reads the registry, and only Navigate stays hidden | One command table serves the keymap, the palette, and the context menu | A hand-written palette list | R-131 |
 | D-106 | A command that an archive cannot run still draws a palette row | The row reports `not supported` on the run, and no dead code hides it | A context-aware `is_ready`, which the registry cannot read today | R-122, R-131 |
@@ -361,7 +366,7 @@ and the default chord stands.
 | Requirement | How it is proven | Command or check |
 | --- | --- | --- |
 | R-96 | Shell tests draw two regions, and a state test has no `FocusId::Preview` | `cargo test -p bower-ui -p bower-core` |
-| R-97, R-98 | A command test checks a file request and a directory enter, with no child | `cargo test -p bower-core preview` |
+| R-97, R-98 | A command test checks a file request, a directory enter, an archive enter, and an archive extract | `cargo test -p bower-core preview enter` |
 | R-99 to R-101 | A stub program writes a file and exits. A test checks one child, the X11 args, and a missing program | `cargo test -p bower-ui preview_child` |
 | R-102 to R-107 | A fake `pkexec` on `PATH` logs its argv and returns a fixed reply. A test checks the frames, the refusal, and the retry | `cargo test -p bower-fs elevated` |
 | R-108 | A session write and read leaves `Pane.root` false | `cargo test -p bower session` |
