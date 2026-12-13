@@ -614,6 +614,11 @@ impl Command for CatalogCommand {
         self.row.chords
     }
 
+    /// The row lands in a later wave, so the palette hides it (R-90).
+    fn is_ready(&self) -> bool {
+        false
+    }
+
     fn run(&self, _cx: &mut CmdCtx) -> Outcome {
         Outcome::rejected(format!("{} lands in a later wave", self.row.id))
     }

@@ -63,11 +63,13 @@ pub struct PaletteRow {
 ///
 /// A command takes the score of its title. A command with no title match takes
 /// the score of its id, so a user reaches a command by its id too. A command
-/// with no match on either text gives no row. Two rows with the same score
-/// stand in title order.
+/// with no match on either text gives no row. A command that cannot run today
+/// gives no row either, so the palette draws no dead row (R-90, D-69). Two
+/// rows with the same score stand in title order.
 pub fn rows(commands: &Registry, query: &str) -> Vec<PaletteRow> {
     let mut rows: Vec<PaletteRow> = commands
         .iter()
+        .filter(|command| command.is_ready())
         .filter_map(|command| {
             let id = command.id().as_str();
             let score = score(query, command.title()).or_else(|| score(query, id))?;
@@ -480,5 +482,36 @@ mod tests {
 
         let other = three_commands();
         assert!(rows(&other, &id).iter().all(|row| row.id != id));
+    }
+
+    #[test]
+    fn the_palette_hides_a_command_that_is_not_ready() {
+        let registry = bower_core::catalog::full_registry();
+        let palette = Palette::new(&registry);
+        let not_ready = [
+            "app:keymap-editor",
+            "app:open-config",
+            "app:quit",
+            "drag:cancel",
+            "file:compress",
+            "file:extract",
+            "file:keymap-reset",
+            "file:keymap-reset-all",
+            "file:rename",
+            "find:current",
+            "find:recursive",
+            "input:context-menu",
+            "sidebar:toggle",
+        ];
+        let ids: Vec<&str> = palette.rows.iter().map(|row| row.id).collect();
+        for id in not_ready {
+            assert!(!ids.contains(&id), "{id} holds a row");
+        }
+        assert!(ids.contains(&"tab:new"), "tab:new holds no row");
+        assert!(
+            ids.contains(&"file:create-dir"),
+            "file:create-dir holds no row"
+        );
+        assert_eq!(palette.rows.len(), 63);
     }
 }
