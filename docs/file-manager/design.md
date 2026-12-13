@@ -10,7 +10,8 @@ overlay model, so they ship as one feature with ordered waves.
 ## Current state
 
 - `crates/bower-ui/src/shell.rs` builds three regions from `ShellLayout`. The
-  third region draws `PreviewView`. `crates/bower-ui/src/root.rs` holds
+  third region draws `PreviewView`. The layout has no status bar.
+  `crates/bower-ui/src/root.rs` holds
   `Root.preview`, `preview_registry`, `refresh_preview`, `FocusId::Preview`,
   and `SELECT_ENTRY`. `crates/bower-config/src/config.rs` holds
   `General.ratio: [f32; 3]` and the `Preview` table.
@@ -55,9 +56,11 @@ and remove the `x11` feature. Delete the `build-x11` job and every
 `libx11-dev` line in `.github/workflows/ci.yml`. Remove the X11 package and the
 X11 build line from `README.md` (R-134, C-17).
 
-**Remove the panel from the window.** Drop `RegionId::Preview` and
+**Replace the panel with a status bar.** Drop `RegionId::Preview` and
 `FocusId::Preview`. Make `General.ratio` two parts. Delete `PreviewState`,
-`PreviewView`, and `refresh_preview`. `preview:toggle` leaves the registry.
+`PreviewView`, and `refresh_preview`. Add `RegionId::Status` as a fixed-height
+bottom row and a `StatusView` in `crates/bower-ui/src/status.rs`.
+`preview:toggle` leaves the registry (R-96, R-135).
 
 **Delete the preview crate.** Delete `bower-preview` and move `kind_icon` to
 `bower_shared::icon`. Keep the old `[preview]` keys as accepted, ignored fields
@@ -120,7 +123,8 @@ authentication leaves the flag false (R-103, R-104, R-108).
 
 | Component | Responsibility | New / changed | Serves |
 | --- | --- | --- | --- |
-| `crates/bower-ui/src/shell.rs` | Two regions only | changed | R-96 |
+| `crates/bower-ui/src/shell.rs` | Sidebar, main pane, and status bar | changed | R-96, R-135 |
+| `crates/bower-ui/src/status.rs` | The one-line status bar | new | R-135 |
 | `crates/bower-ui/src/root.rs` | Drop preview, add preview child, properties and checksum overlays | changed | R-96, R-99, R-114, R-117 |
 | `crates/bower-ui/src/preview.rs` | Deleted | removed | R-96 |
 | `crates/bower-preview/` | Deleted. `kind_icon` moves to `bower-shared` | removed | R-96 |
@@ -207,6 +211,21 @@ pub struct JournalItem {
 
 // bower-core/src/command.rs
 pub struct PaletteContext { pub in_archive: bool, pub has_marks: bool }
+
+// bower-core/src/state.rs — the status bar reads this, so it needs no file call
+pub struct StatusInfo {
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+    pub mode: Option<String>,
+    pub changed: Option<SystemTime>,
+    pub marks: usize,
+    pub items: usize,
+    pub path: Location,
+}
+impl AppState {
+    pub fn status(&self) -> Option<StatusInfo>;
+}
 pub trait Command {
     // ... existing methods
     fn available(&self, ctx: &PaletteContext) -> bool {
@@ -364,6 +383,10 @@ and the default chord stands.
 | Old `keymap.toml` with `file:copy` | Warn once, use the default for that chord | C-18 |
 | Old `config.toml` with three ratios | Drop the third part, no error | C-18 |
 | Root mode on restart | Off, because the session file has no field | R-108 |
+| An empty pane | The bar shows the pane path, `0 items`, and `0 marked` | R-135 |
+| A long entry name | The name column shortens with `…`, and the other fields stay | R-135 |
+| A cursor on an archive entry | The bar names the archive file in the path field | R-125, R-135 |
+| A root-mode pane | The bar shows the same fields, and the pane header holds the marker | R-103 |
 
 ## Decisions
 
@@ -400,6 +423,7 @@ and the default chord stands.
 | D-107 | `Command::available(&PaletteContext)` holds the rule | One method per command, and the default covers most | A match on command id in the palette | R-132 |
 | D-108 | `Space` toggles and moves down | A run of files takes one key per file | Toggle only | R-133 |
 | D-109 | Every entry command reads `item_list` | One rule for the keymap, the palette, and the context menu | A second mark-aware path per command | R-133, A-30 |
+| D-110 | A status bar replaces the right panel | The list keeps its width, and oxeye is the preview | A panel plus a bar, or the panel alone | R-96, R-135, A-31 |
 
 ## Testing
 
@@ -419,6 +443,7 @@ and the default chord stands.
 | R-130 | `file:delete` leaves a trash record and undo restores the file | `cargo test -p bower-core delete` |
 | R-131 | A registry test checks one palette row per new file operation, and a Select row draws | `cargo test -p bower-ui palette` |
 | R-134 | The default build uses Wayland, and the `x11` feature is absent | `cargo build -p bower-ui` and `grep -c 'x11' .github/workflows/ci.yml` |
+| R-135, N-24 | A status test reads name, size, marks, and path, and updates after a cursor move | `cargo test -p bower-ui status` |
 | R-132 | A palette test hides a write row in an archive and shows it in a local pane | `cargo test -p bower-ui palette_context` |
 | R-133 | A test marks two rows, runs a command, and reads two plan items | `cargo test -p bower-core marks` |
 | R-118, R-119 | Mark-set tests and a stub `wl-copy` on `PATH` | `cargo test -p bower-core select` |
@@ -467,8 +492,8 @@ journal types, the wire types, and the config. It also holds the registry rows,
 the palette filter, and the Wayland-only build. No later wave edits the same
 foundation files.
 
-W2 removes the panel. It touches the shell, the root, the state, and the
-session.
+W2 removes the panel and adds the status bar. It touches the shell, the root,
+the state, and the session.
 
 W3 adds the preview child. It needs the panel gone.
 

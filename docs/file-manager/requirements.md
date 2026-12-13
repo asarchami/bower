@@ -17,7 +17,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 
 | ID | Requirement |
 | --- | --- |
-| R-96 | The window holds two regions: the sidebar and the main pane. The preview panel and the `preview:toggle` command are removed. |
+| R-96 | The window holds a sidebar, a main pane, and a one-line status bar at the bottom. The preview panel and the `preview:toggle` command are removed. |
 | R-97 | `l` or `Right` on a file starts an oxeye preview of that file. On a directory it enters the directory. On an archive file it enters the archive. |
 | R-98 | `Enter` opens a file in its default program, enters a directory, or extracts an archive file. A preview never changes the default program. |
 | R-99 | One preview runs at a time. A second request while a preview runs is rejected. The next request works after the process exits. |
@@ -56,6 +56,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | R-132 | The palette lists a command only when that command can run at the focused pane. Inside an archive it hides every command that writes. |
 | R-133 | `Space` toggles the mark of the cursor entry and moves the cursor down one row. A file command that acts on entries applies to the mark set when it is not empty, and to the cursor entry otherwise. |
 | R-134 | The app builds and runs on Wayland only. The `x11` feature and the X11 build are removed. |
+| R-135 | The status bar shows the name, kind, size, mode, change time, mark count, item count, and focused pane path of the cursor entry. |
 
 ## Quality attributes
 
@@ -71,6 +72,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | N-21 | The undo journal holds at least 100 entries, and one undo step takes under 500 ms for 1 000 paths. |
 | N-22 | An archive entry preview above 256 MB is refused with a message and no extraction. |
 | N-23 | A palette row reflects the focused pane on the same frame as a focus or directory change. |
+| N-24 | The status bar updates on the same frame as a cursor move or a mark change. |
 
 ## Out of scope
 
@@ -114,6 +116,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | Q-10 | Which operations are in scope? | The full list: clipboard, metadata, trash, devices, checksums, selection, archive navigation, undo, folder size, and execute. |
 | Q-11 | Should a permanent delete be undoable? | `file:delete` goes to the trash. The sidebar Trash holds it, and undo restores from there. Emptying the trash is final. |
 | Q-12 | Which platforms does the app target? | Wayland only. Remove X11. |
+| Q-13 | Where does the file information live? | A status bar at the bottom. The right panel is removed. |
 
 ## Decisions made for you
 
@@ -145,3 +148,4 @@ Override any row by telling me the ID and what you want instead.
 | A-28 | Palette context | The palette reads the focused pane | An impossible row is noise. D-106 said keep it, and this row reverses that choice. |
 | A-29 | `Space` after a toggle | Move the cursor down one row | A run of files takes one key per file, as Yazi does. |
 | A-30 | Multi-item views | `file:properties`, `file:checksum`, and the copy-text commands read the mark set | The mark set is the item list for every file operation. |
+| A-31 | File information | A one-line status bar, and no right panel | The list keeps its width, and oxeye is the preview. |
