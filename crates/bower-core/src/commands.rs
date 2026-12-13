@@ -52,6 +52,10 @@ impl Command for TogglePreview {
 
 /// Show or hide the task list panel (R-30).
 ///
+/// Opening the list closes the palette, because one overlay holds the keyboard
+/// at a time (R-88). Closing the list leaves the palette alone, so `Esc` closes
+/// only the list.
+///
 /// The default chord `?` lives in `keymap.toml` and in design section 9.1.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TaskList;
@@ -75,6 +79,11 @@ impl Command for TaskList {
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.tasks_open = !cx.state.tasks_open;
+        if cx.state.tasks_open {
+            cx.state.palette_open = false;
+            cx.state.palette_query.clear();
+            cx.state.palette_cursor = 0;
+        }
         Outcome::Handled
     }
 }
@@ -1106,7 +1115,9 @@ impl Command for FavoriteMoveDown {
 /// Open or close the command palette (R-42, R-70).
 ///
 /// The palette reads its query and its cursor from the state, so a test walks
-/// it with no window. Opening the palette clears the query and the cursor.
+/// it with no window. Opening the palette clears the query and the cursor, and
+/// closes the task list, because one overlay holds the keyboard at a time
+/// (R-88).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AppPalette;
 
@@ -1132,6 +1143,7 @@ impl Command for AppPalette {
         if cx.state.palette_open {
             cx.state.palette_query.clear();
             cx.state.palette_cursor = 0;
+            cx.state.tasks_open = false;
         }
         Outcome::Handled
     }
@@ -3758,6 +3770,46 @@ mod tests {
         assert_eq!(state.palette_query, ":");
         assert_eq!(state.palette_cursor, 0);
         assert!(!state.tasks_open);
+    }
+
+    #[test]
+    fn the_palette_command_closes_the_task_list() {
+        let mut state = state();
+        state.tasks_open = true;
+        assert_eq!(
+            run_app_command(&AppPalette, &mut state, "", ""),
+            Outcome::Handled
+        );
+        assert!(state.palette_open);
+        assert!(!state.tasks_open);
+        assert_eq!(
+            run_app_command(&AppPalette, &mut state, "", ""),
+            Outcome::Handled
+        );
+        assert!(!state.palette_open);
+        assert!(!state.tasks_open);
+    }
+
+    #[test]
+    fn the_task_list_command_closes_the_palette() {
+        let mut state = state();
+        state.palette_open = true;
+        state.palette_query = "tab".to_string();
+        state.palette_cursor = 2;
+        assert_eq!(
+            run_app_command(&TaskList, &mut state, "", ""),
+            Outcome::Handled
+        );
+        assert!(state.tasks_open);
+        assert!(!state.palette_open);
+        assert!(state.palette_query.is_empty());
+        assert_eq!(state.palette_cursor, 0);
+        assert_eq!(
+            run_app_command(&TaskList, &mut state, "", ""),
+            Outcome::Handled
+        );
+        assert!(!state.tasks_open);
+        assert!(!state.palette_open);
     }
 
     #[test]

@@ -18,7 +18,7 @@ type.
   - Done when: a test fills 75 rows, presses `Down` 11 times, and reads `first == 2` and `window().len() == 10`. The test also reads `selected()` on the cursor row. A test with the cursor on the last row and `Down` reads `first == 0` and `cursor == 0`.
   - Watch: `refresh_overlays` clamps `palette_cursor` after `set_query`. Run `follow` after that clamp, or the window keeps the old `first`.
 
-- [ ] W13-T2 Clear the other panel flag on open | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `feat(core): clear the other panel flag on open`
+- [x] W13-T2 Clear the other panel flag on open | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `feat(core): clear the other panel flag on open`
   - Why: R-88, D-66
   - Context: `TaskList::run` at `crates/bower-core/src/commands.rs:76`, and `AppPalette::run` at `:1129`. `AppCommandLine::run` comes from wave 12.
   - Steps:
