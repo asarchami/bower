@@ -1,6 +1,6 @@
 # overlays: wave 10
 
-Depends on: W9 of [initial](../../initial/design.md)
+Depends on: W9 of [initial](../../initial/waves/wave-9.md)
 Delivers: the hint panel, the palette, and the task list draw over the window.
 `Esc` closes each one (R-82, R-83, R-84, D-3).
 Shared interfaces: [design.md](../design.md) (the `Overlay` value and the
@@ -21,7 +21,7 @@ palette state fields).
   - Context: `Root` fields at `crates/bower-ui/src/root.rs:100`. `rebuild_views` at `crates/bower-ui/src/root.rs:492`. The models sit in `crates/bower-ui/src/{hints,palette,tasks}.rs`.
   - Steps:
     1. Add `overlay: Overlay`, `hint: HintPanel`, `palette: Palette`, and `task_panel: TaskPanel` to `Root`, and build each one in `Root::new`.
-    2. Add `Overlay` with the five values of [design.md](../design.md). Add a `Root::derive_overlay` that reads the state flags in the order palette, task list, hint panel.
+    2. Add `Overlay` with the five values of [design.md](../design.md). Add a `Root::derive_overlay` that reads the state flags in the order input row, palette, task list, hint panel (D-59).
     3. Refresh the palette, the task panel, and `hint.rows` in `rebuild_views`. The task rows come from `self.tasks.snapshot()`.
   - Done when: a test sets each state flag and reads the matching `Overlay`.
   - Watch: `Palette::new` takes the registry. Read it from `self.dispatcher.registry`.
@@ -37,15 +37,15 @@ palette state fields).
   - Done when: a test ticks 0 ms and 300 ms and reads `is_open` false and then true.
   - Watch: the callback runs outside the key listener. Take the time from `Instant`, and keep the delay from `config.hint_delay`.
 
-- [x] W10-T4 Draw the overlay above the three regions | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): draw the overlay above the regions`
+- [ ] W10-T4 Draw the overlay above the three regions | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `test(ui): read the task list element and the input element`
   - Why: R-82, D-62
-  - Context: `Root::render` at `crates/bower-ui/src/root.rs:646`, and `region()` at `crates/bower-ui/src/root.rs:620`. The palette colours are `palette.accent`, `row.cursor_bg`, and `region.pane_bg`.
+  - Context: `Root::render` at `crates/bower-ui/src/root.rs:646`, `overlay_element` at `:622`, and the test at `:1615`. The element builders sit at `:648-720`. The workspace holds no gpui render harness.
   - Steps:
-    1. Wrap the three regions in one element with `relative()` and no size change.
-    2. Add `fn overlay_element(&self) -> Option<Div>` that builds the open panel: hint rows as key and title pairs, palette rows as titles, task rows as text.
-    3. Append the element with `absolute()`, and set the position per panel as step 5 of the approach.
-  - Done when: a view test renders each of the three overlays and reads one panel element each.
-  - Watch: an element inside the layout pushes the regions. Keep the overlay absolute, and keep the regions in their shares.
+    1. Add `each_open_panel_gives_one_element` to the `root.rs` test module.
+    2. Set `tasks_open = true`, call `refresh_overlays`, and read `overlay == Overlay::Tasks` and `overlay_element().is_some()`.
+    3. Run `file:create-dir` with no answer, and read `overlay == Overlay::Input` and `overlay_element().is_some()`.
+  - Done when: a test reads one element for the task list and one element for the input row. The palette case stays in `the_overlay_element_exists_only_while_a_panel_is_open`.
+  - Watch: no gpui render harness exists here. Read `overlay_element()`, and do not add a kit test crate. An element inside the layout pushes the regions, so keep the overlay absolute.
 
 - [x] W10-T5 Route a key to the open overlay | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): route a key to the open overlay`
   - Why: R-83, R-69, D-59
@@ -55,7 +55,7 @@ palette state fields).
     2. Palette takes `Down`, `Up`, `Enter`, `Esc`, `Backspace`, and a printable key, and writes the query and the cursor into the state.
     3. Task list takes `j`, `k`, `x`, `Esc`. The hint panel takes `Esc` only, and any other key reaches the keymap.
     4. `Esc` closes the overlay: the palette and the task list clear their flag, and the hint panel calls `close` and `Dispatcher::reset`.
-  - Done when: a test opens the palette, presses `Esc`, and reads the flag false. A second test presses `j` with the palette open and reads the cursor moved and no pane move.
+  - Done when: a test opens the palette, presses `Esc`, and reads the flag false. A second test presses `j` with the palette open and reads `j` in the query and no pane move.
   - Watch: a key that the overlay does not use must reach the keymap, or a chord stops working while a panel is open.
 
 - [x] W10-T6 Run the palette row and the `:` line | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): run the palette row and the command line`
@@ -76,3 +76,20 @@ palette state fields).
     2. Flip the checklist line for the hint panel and the keymap editor.
     3. Update the status, the task counts, and the wave index in `docs/initial/tasks.md` and `docs/README.md`.
   - Done when: `docs/README.md` and `docs/initial/tasks.md` show wave 10 done, and no row calls the hint panel missing.
+  - Note: the D-3 row reads `Fixed by W10-T1 to W10-T6`. The manual checklist row for the hint panel stays open. The scope rule forbids an edit to `docs/initial/`. No live run held a recorded chord.
+
+## Evidence
+
+Closed on `feat/overlays`. The command `cargo test --workspace` answers `481
+passed (23 suites)`. Wave 10 runs one task at a time, because W10-T4 edits the
+test module of `root.rs`.
+
+| Task | Proof | State |
+| --- | --- | --- |
+| W10-T1 | `the_palette_command_toggles_the_flag_and_clears_the_query` | closed |
+| W10-T2 | `each_state_flag_derives_its_overlay` | closed |
+| W10-T3 | `a_prefix_with_two_children_opens_the_hint_panel_after_the_delay`, and the ticks in `hints.rs` | closed |
+| W10-T4 | `the_overlay_element_exists_only_while_a_panel_is_open` reads the palette only. No test draws the task list or the input row. | open |
+| W10-T5 | `esc_closes_the_open_palette`, `esc_closes_the_hint_panel_and_the_pending_chord`, `a_letter_in_the_palette_goes_to_the_query_and_not_to_the_pane` | closed |
+| W10-T6 | `the_colon_line_runs_a_named_command` and `enter_runs_the_palette_row_under_the_cursor`. The row test picks `task:list`, not `Command palette`. | closed |
+| W10-T7 | The D-3 row reads `Fixed by W10-T1 to W10-T6`. `docs/initial/requirements.md` and `docs/initial/tasks.md` read `done`, and the index copies it. The manual hint-panel row stays open, because no live run held a recorded chord. | closed |

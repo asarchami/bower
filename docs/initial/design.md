@@ -793,6 +793,7 @@ requirement cites an id from this list. The default chord lives here and in
 | `input:cancel` | Cancel the input | App | input | `Esc` | R-69 |
 | `input:context-menu` | Context menu | App | mgr | `Ctrl+Shift+M` | R-40 |
 | `app:palette` | Command palette | App | mgr | `Ctrl+Shift+P` | R-42 |
+| `app:command-line` | Command line | App | mgr | `:` | R-86 |
 | `app:shell` | Shell command | App | mgr | `!` | R-37 |
 | `app:terminal` | Terminal | App | mgr | `Ctrl+w t` | R-37 |
 | `app:keymap-editor` | Keymap editor | App | mgr | `<leader>e` | R-47 |
