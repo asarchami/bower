@@ -315,7 +315,7 @@ impl Tab {
         Ok(new_id)
     }
 
-    /// Swap the two panes of the tab (R-93).
+    /// Swap the two panes of the tab (R-11).
     ///
     /// Each pane keeps its listing, its cursor, and its history. The tree
     /// swaps the two leaves, and the focus stays on its pane.

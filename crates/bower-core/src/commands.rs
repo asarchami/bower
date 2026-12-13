@@ -2433,7 +2433,7 @@ impl Command for SplitH {
     }
 }
 
-/// Swap the two panes of the tab (R-93).
+/// Swap the two panes of the tab (R-11).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PaneSwap;
 

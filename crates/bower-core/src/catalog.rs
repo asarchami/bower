@@ -179,7 +179,7 @@ const ROWS: &[CommandRow] = &[
         Group::View,
         "mgr",
         &["Ctrl+w z"],
-        "R-93",
+        "R-11",
     ),
     row(
         "view:split-h",
