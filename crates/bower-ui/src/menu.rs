@@ -28,16 +28,27 @@ pub struct MenuContext {
     pub is_favorite: bool,
 }
 
+/// Whether one tab command can run with `tabs` tabs open (R-40, R-95).
+///
+/// The context menu and the which-key layer share the rule, so a disabled row
+/// reads the same in both.
+pub fn tab_ready(id: &str, tabs: usize) -> bool {
+    !matches!(
+        id,
+        "tab:close" | "tab:close-others" | "tab:next" | "tab:prev" | "tab:select" | "tab:swap"
+    ) || tabs >= 2
+}
+
 /// Whether one command can run in the context (R-40).
 ///
 /// A paste command needs a second pane. A tab command needs two tabs. A
 /// favorite row command needs a favorite under the cursor. A selection command
 /// needs a selection. Each other command always runs.
-fn can_run(id: &str, context: &MenuContext) -> bool {
+pub fn can_run(id: &str, context: &MenuContext) -> bool {
     match id {
         "paste:copy" | "paste:move" => context.has_second_pane,
         "tab:close" | "tab:close-others" | "tab:next" | "tab:prev" | "tab:select" | "tab:swap" => {
-            context.tabs >= 2
+            tab_ready(id, context.tabs)
         }
         "sidebar:favorite-remove"
         | "sidebar:favorite-rename"

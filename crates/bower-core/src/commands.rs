@@ -642,14 +642,6 @@ pub fn opener_action(
     Some(OpenAction::of(&open, &path))
 }
 
-/// The home location for a new tab (design section 6).
-///
-/// The call reads `HOME` and falls back to the root directory.
-fn home_of(_cx: &CmdCtx) -> Location {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
-    Location::new_local(home)
-}
-
 /// Open a tab at the directory of the active pane (R-43).
 ///
 /// The default chord `t` lives in `keymap.toml` and in design section 9.1.
@@ -675,7 +667,13 @@ impl Command for TabNew {
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let id = tabs::next_id(cx.state);
-        tabs::duplicate(cx.state, id);
+        let Some(index) = tabs::duplicate(cx.state, id) else {
+            return Outcome::rejected("the tab list holds no tab");
+        };
+        // The new tab reads the directory of the tab that it copies, so it
+        // draws real rows (R-95).
+        let pane = cx.state.tabs[index].focus;
+        read_pane(cx, pane);
         Outcome::Handled
     }
 }
@@ -704,12 +702,11 @@ impl Command for TabClose {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let home = home_of(cx);
         let active = cx.state.active;
-        if tabs::close(cx.state, active, &home) {
+        if tabs::close(cx.state, active) {
             Outcome::Handled
         } else {
-            Outcome::rejected("the tab list holds no tab")
+            Outcome::rejected("the last tab stays open")
         }
     }
 }
@@ -2409,6 +2406,33 @@ impl Command for FocusDown {
     }
 }
 
+/// Read the directory of one pane of the active tab into its listing.
+///
+/// A new pane or a new tab starts with an empty listing, so it draws no rows
+/// until this call (R-11, R-95).
+fn read_pane(cx: &mut CmdCtx, id: bower_shared::PaneId) {
+    let Some(at) = cx
+        .state
+        .active_tab()
+        .and_then(|tab| tab.panes.get(&id))
+        .map(|pane| pane.at.clone())
+    else {
+        return;
+    };
+    let Ok(listing) = cx.storage.read_dir(&at) else {
+        return;
+    };
+    if let Some(pane) = cx
+        .state
+        .active_tab_mut()
+        .and_then(|tab| tab.panes.get_mut(&id))
+    {
+        pane.full = std::sync::Arc::clone(&listing.entries);
+        pane.listing = listing;
+        pane.resort();
+    }
+}
+
 /// Split the focused pane on one axis (R-11, R-15).
 fn split_pane(cx: &mut CmdCtx, axis: Axis) -> Outcome {
     let result = match cx.state.active_tab_mut() {
@@ -2419,24 +2443,7 @@ fn split_pane(cx: &mut CmdCtx, axis: Axis) -> Outcome {
         Ok(id) => {
             // The new pane reads the same directory, so it draws real rows and
             // not an empty list (R-11).
-            let at = cx
-                .state
-                .active_tab()
-                .and_then(|tab| tab.panes.get(&id))
-                .map(|pane| pane.at.clone());
-            if let Some(at) = at
-                && let Ok(listing) = cx.storage.read_dir(&at)
-                && let Some(pane) = cx
-                    .state
-                    .active_tab_mut()
-                    .and_then(|tab| tab.panes.get_mut(&id))
-            {
-                // The new pane keeps the sort, the hidden flag, and the filter
-                // of the pane that it copies (R-32, R-35).
-                pane.full = std::sync::Arc::clone(&listing.entries);
-                pane.listing = listing;
-                pane.resort();
-            }
+            read_pane(cx, id);
             Outcome::Handled
         }
         Err(error) => Outcome::rejected(error.to_string()),
@@ -3518,6 +3525,36 @@ mod tests {
             Some(OpenAction::SelfOpen)
         );
         assert_eq!(opener_action(&[], &file, &at, None), None);
+    }
+
+    #[test]
+    fn a_close_on_the_last_tab_is_rejected() {
+        let (dir, storage) = local_tree();
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        assert_eq!(
+            run_command(&TabClose, &mut state, &storage, &tasks),
+            Outcome::rejected("the last tab stays open")
+        );
+        assert_eq!(state.tabs.len(), 1);
+    }
+
+    #[test]
+    fn a_new_tab_reads_the_directory_of_the_active_tab() {
+        let (dir, storage) = local_tree();
+        storage
+            .write(&Location::new_local(dir.path().join("a")), b"")
+            .expect("write the test row");
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        assert_eq!(
+            run_command(&TabNew, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let tab = state.active_tab().expect("the new tab");
+        assert_eq!(tab.id, TabId(2));
+        assert_eq!(tab.focused().expect("the pane").at, Location::new_local(dir.path()));
+        assert_eq!(tab.focused().expect("the pane").listing.entries.len(), 1);
     }
 
     #[test]

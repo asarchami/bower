@@ -406,7 +406,11 @@ impl Root {
             self.hint_delay,
         );
         self.hint
-            .refresh(&self.dispatcher.bindings, &self.dispatcher.registry);
+            .refresh(
+                &self.dispatcher.bindings,
+                &self.dispatcher.registry,
+                self.state.tabs.len(),
+            );
         self.hint_start = Some(now);
         self.overlay = self.derive_overlay();
     }
@@ -468,7 +472,11 @@ impl Root {
         );
         if !self.dispatcher.pending.is_empty() {
             self.hint
-                .refresh(&self.dispatcher.bindings, &self.dispatcher.registry);
+                .refresh(
+                &self.dispatcher.bindings,
+                &self.dispatcher.registry,
+                self.state.tabs.len(),
+            );
         }
         self.overlay = self.derive_overlay();
     }
@@ -678,14 +686,25 @@ impl Root {
     /// The hint panel near the bottom of the pane column (R-67).
     fn hint_element(&self) -> Div {
         let accent = self.colour("palette", "accent");
+        let text = self.colour("row", "name");
         let mut column = self.panel();
+        let quiet = self.colour("row", "meta");
         for row in &self.hint.rows {
+            // A command that cannot run now draws dim (R-95).
+            let key_colour = if row.disabled { quiet } else { accent };
+            let title_colour = if row.disabled { quiet } else { text };
             column = column.child(
                 div()
                     .flex()
                     .flex_row()
                     .gap(px(10.0))
-                    .child(div().w(px(60.0)).text_color(accent).child(row.key.clone()))
+                    .child(
+                        div()
+                            .w(px(60.0))
+                            .text_color(key_colour)
+                            .child(row.key.clone()),
+                    )
+                    .text_color(title_colour)
                     .child(row.title.clone()),
             );
         }

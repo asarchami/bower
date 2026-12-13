@@ -539,8 +539,8 @@ Row states (D-55, D-57):
 - `t` opens a tab. `1` to `9` select a tab. `[` and `]` walk the list.
   `Ctrl+w c` closes the pane, and `Ctrl+w q` closes the tab. The chords come
   from section 9.1, so a remap changes this text not at all.
-- Closing the last tab opens the home directory in a new tab. The window does
-  not close without a command.
+- A close with one tab open is rejected, because the window holds no view
+  without a tab. The window does not close without a command (R-95).
 - Tabs stay in memory. An inactive tab keeps its listing and its cursor, and it
   blocks no memory for a preview texture (DR-4).
 - The session file lives at `$XDG_STATE_HOME/bower/session.toml` (D-26). It

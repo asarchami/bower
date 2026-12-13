@@ -4,7 +4,7 @@
 //! One tab holds one pane tree and one focus. A swap moves a tab with its
 //! whole tree, and the app keeps the active tab active by its id.
 
-use bower_shared::{Listing, Location, PaneId, TabId};
+use bower_shared::{Listing, PaneId, TabId};
 
 use crate::layout::{Pane, Tab};
 use crate::state::AppState;
@@ -39,21 +39,15 @@ pub fn duplicate(state: &mut AppState, id: TabId) -> Option<usize> {
     Some(state.active)
 }
 
-/// Remove one tab from the list (R-43).
+/// Remove one tab from the list (R-43, R-95).
 ///
-/// The active index stays inside the list. A close of the last tab opens one
-/// tab at `home`, because the window stays open (design section 6).
-pub fn close(state: &mut AppState, index: usize, home: &Location) -> bool {
-    if index >= state.tabs.len() {
+/// The active index stays inside the list. The last tab stays open, because
+/// the window holds no view without a tab.
+pub fn close(state: &mut AppState, index: usize) -> bool {
+    if index >= state.tabs.len() || state.tabs.len() < 2 {
         return false;
     }
     state.tabs.remove(index);
-    if state.tabs.is_empty() {
-        let pane = Pane::new(PaneId(1), Listing::empty(home.clone(), 0));
-        state.tabs.push(Tab::new(next_id(state), pane));
-        state.active = 0;
-        return true;
-    }
     if index < state.active {
         state.active -= 1;
     }
@@ -142,6 +136,7 @@ pub fn activate(state: &mut AppState, index: usize) -> bool {
 mod tests {
     use super::*;
     use crate::layout::Axis;
+    use bower_shared::Location;
 
     fn pane(id: u64, path: &str) -> Pane {
         Pane::new(PaneId(id), Listing::empty(Location::new_local(path), 0))
@@ -178,23 +173,19 @@ mod tests {
     }
 
     #[test]
-    fn a_close_of_the_last_tab_opens_the_home_directory() {
+    fn a_close_of_the_last_tab_is_rejected() {
         let mut state = one_tab_state();
-        let home = Location::new_local("/home/test");
-        assert!(close(&mut state, 0, &home));
+        assert!(!close(&mut state, 0));
         assert_eq!(state.tabs.len(), 1);
         assert_eq!(state.active, 0);
-        let tab = state.active_tab().expect("the new tab");
-        assert_eq!(tab.focused().expect("the pane").at, home);
-        assert!(tab.focused().expect("the pane").listing.is_empty());
-        assert!(!close(&mut state, 4, &home));
+        assert!(!close(&mut state, 4));
     }
 
     #[test]
     fn a_close_keeps_the_active_index_inside_the_list() {
         let mut state = two_tab_state();
         state.active = 1;
-        assert!(close(&mut state, 0, &Location::new_local("/home/test")));
+        assert!(close(&mut state, 0));
         assert_eq!(state.tabs.len(), 1);
         assert_eq!(state.active, 0);
         assert_eq!(state.tabs[0].id, TabId(2));

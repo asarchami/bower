@@ -23,6 +23,8 @@ pub struct HintRow {
     pub section: String,
     /// The title of the command. A child without a command holds no text.
     pub title: String,
+    /// True when the command cannot run now, so the row draws dim (R-95).
+    pub disabled: bool,
 }
 
 /// The title of a prefix child that holds no command (R-92).
@@ -52,6 +54,7 @@ pub fn rows(
     registry: &Registry,
     section: Section,
     pending: &[Chord],
+    tabs: usize,
 ) -> Vec<HintRow> {
     bindings
         .children(section, pending)
@@ -62,6 +65,7 @@ pub fn rows(
             HintRow {
                 section: section.name().to_string(),
                 title: title_of(&key, id, registry),
+                disabled: id.is_some_and(|id| !crate::menu::tab_ready(id.as_str(), tabs)),
                 key,
             }
         })
@@ -91,8 +95,8 @@ impl HintPanel {
     }
 
     /// Read the keymap again, so a hot reload shows a new chord at once (R-68).
-    pub fn refresh(&mut self, bindings: &Bindings, registry: &Registry) {
-        self.rows = rows(bindings, registry, self.section, &self.pending);
+    pub fn refresh(&mut self, bindings: &Bindings, registry: &Registry, tabs: usize) {
+        self.rows = rows(bindings, registry, self.section, &self.pending, tabs);
     }
 
     /// Add one timer step.
@@ -168,7 +172,7 @@ zl = "cursor:down"
     #[test]
     fn a_prefix_row_names_the_child_chord_and_the_command_title() {
         let bindings = bindings_of(TWO_BINDINGS);
-        let list = rows(&bindings, &full_registry(), Section::Mgr, &prefix("g"));
+        let list = rows(&bindings, &full_registry(), Section::Mgr, &prefix("g"), 3);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].key, "g");
         assert_eq!(list[0].section, "mgr");
@@ -183,6 +187,7 @@ zl = "cursor:down"
             &full_registry(),
             Section::Mgr,
             &prefix("Ctrl+w"),
+            3,
         );
         let pane = list
             .iter()
@@ -198,11 +203,38 @@ zl = "cursor:down"
     }
 
     #[test]
+    fn a_tab_row_reads_disabled_with_one_tab() {
+        let bindings = bindings_of(TWO_BINDINGS);
+        let list = rows(
+            &bindings,
+            &full_registry(),
+            Section::Mgr,
+            &prefix("Ctrl+w t"),
+            1,
+        );
+        let close = list
+            .iter()
+            .find(|row| row.key == "q")
+            .expect("the close row is there");
+        assert!(close.disabled);
+        let others = list
+            .iter()
+            .find(|row| row.key == "Q")
+            .expect("the close-others row is there");
+        assert!(others.disabled);
+        let new = list
+            .iter()
+            .find(|row| row.key == "n")
+            .expect("the new-tab row is there");
+        assert!(!new.disabled);
+    }
+
+    #[test]
     fn the_panel_opens_only_after_the_delay() {
         let bindings = bindings_of(TWO_BINDINGS);
         let registry = full_registry();
         let mut panel = HintPanel::new(Section::Mgr, prefix("Ctrl+w"), 300);
-        panel.refresh(&bindings, &registry);
+        panel.refresh(&bindings, &registry, 3);
         assert!(panel.rows.len() >= 2);
         assert!(!panel.is_open());
         panel.tick(299);
@@ -215,12 +247,12 @@ zl = "cursor:down"
     fn a_refresh_reads_a_new_chord_with_no_restart() {
         let registry = full_registry();
         let mut panel = HintPanel::new(Section::Mgr, prefix("g"), 0);
-        panel.refresh(&bindings_of(TWO_BINDINGS), &registry);
+        panel.refresh(&bindings_of(TWO_BINDINGS), &registry, 3);
         assert_eq!(panel.rows.len(), 1);
         assert_eq!(panel.rows[0].key, "g");
         assert_eq!(panel.rows[0].title, "Bottom");
 
-        panel.refresh(&bindings_of(REMAP), &registry);
+        panel.refresh(&bindings_of(REMAP), &registry, 3);
         assert!(panel.is_open());
         assert_eq!(panel.rows.len(), 2);
         assert_eq!(panel.rows[0].key, "g");
@@ -234,7 +266,7 @@ zl = "cursor:down"
         let bindings = bindings_of(TWELVE_CHORDS);
         let pending = prefix("z");
         assert_eq!(bindings.children(Section::Sidebar, &pending).len(), 12);
-        let list = rows(&bindings, &full_registry(), Section::Sidebar, &pending);
+        let list = rows(&bindings, &full_registry(), Section::Sidebar, &pending, 3);
         assert_eq!(list.len(), MAX_ROWS);
         assert_eq!(list[0].key, "a");
         assert_eq!(list[MAX_ROWS - 1].key, "j");
@@ -245,7 +277,7 @@ zl = "cursor:down"
     fn close_drops_the_rows() {
         let registry = full_registry();
         let mut panel = HintPanel::new(Section::Mgr, prefix("g"), 0);
-        panel.refresh(&bindings_of(REMAP), &registry);
+        panel.refresh(&bindings_of(REMAP), &registry, 3);
         assert!(panel.is_open());
         panel.close();
         assert!(panel.pending.is_empty());
