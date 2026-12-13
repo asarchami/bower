@@ -41,11 +41,19 @@ overlay model, so they ship as one feature with ordered waves.
   It has no `Storage` implementation, so a pane cannot enter an archive.
 - There is no undo. `file:delete` unlinks the item, and `file:trash` sends it to
   the freedesktop trash. The sidebar Trash place lists the trash directory.
+- `crates/bower-ui/Cargo.toml` defaults to the `x11` feature. `.github/workflows/ci.yml`
+  holds a `build-x11` job and a `libx11-dev` package line. `README.md` says
+  the app runs on Wayland and X11.
 - `~/.local/bin/oxeye --preview FILE` opens one Wayland layer-shell overlay.
   It has no IPC and accepts one file. The mode takes no frame slot and no
   session write.
 
 ## Approach
+
+**Remove X11.** Change `crates/bower-ui/Cargo.toml` so `default = ["wayland"]`
+and remove the `x11` feature. Delete the `build-x11` job and every
+`libx11-dev` line in `.github/workflows/ci.yml`. Remove the X11 package and the
+X11 build line from `README.md` (R-134, C-17).
 
 **Remove the panel from the window.** Drop `RegionId::Preview` and
 `FocusId::Preview`. Make `General.ratio` two parts. Delete `PreviewState`,
@@ -137,6 +145,9 @@ authentication leaves the flag false (R-103, R-104, R-108).
 | `crates/bower/src/main.rs` | `__elevated` route before the UI | changed | R-105 to R-107 |
 | `crates/bower-config/src/config.rs` | Two-part ratio, preview table, elevation and operations tables | changed | R-96, R-100, R-102 |
 | `crates/bower-shared/src/entry.rs` | `uid` and `gid` fields | changed | R-113, R-114 |
+| `crates/bower-ui/Cargo.toml` | `wayland` default and no `x11` feature | changed | R-134 |
+| `.github/workflows/ci.yml` | One build job and no X11 package | changed | R-134 |
+| `README.md` | Wayland only, and no X11 package | changed | R-134 |
 
 ## Data and interfaces
 
@@ -246,7 +257,6 @@ ratio = [0.22, 0.78]        # two parts; a three-part file drops the third
 program        = "oxeye"
 enabled        = true
 overlay_args   = ["--preview"]
-window_args    = []          # X11
 archive_max_bytes = 268435456  # 256 MB, R-124, N-22
 # old keys (collapsed, width, scroll_step, text_max_*) parse and do nothing
 
@@ -261,6 +271,13 @@ undo_max_age_days = 30       # A-23
 
 The default chords live in `crates/bower-config/src/defaults.rs` and in the
 catalog rows:
+
+```toml
+# crates/bower-ui/Cargo.toml
+[features]
+default = ["wayland"]
+wayland = ["gpui_platform/wayland"]
+```
 
 | Command | Default chord |
 | --- | --- |
@@ -314,7 +331,7 @@ and the default chord stands.
 | An open or a preview inside an archive | Extract one entry to the runtime temp, then start the program | R-124 |
 | Oxeye is missing or not executable | Message in the notification area, no child | R-101 |
 | Preview is open and a request arrives | Reject with a message, keep the open preview | R-99 |
-| X11 session | Start `program` with the path only, no `--preview` | R-101 |
+| X11 session | Unsupported. The binary has no X11 backend and reports the platform error | R-134 |
 | Bower exits with a preview open | Kill the child, then exit | AG-13 |
 | Denied item in a plan | Stop the plan, keep the failed list, show one confirm row | R-102 |
 | Retry accepted | Run the same plan through `ElevatedStorage` | R-102 |
@@ -355,7 +372,7 @@ and the default chord stands.
 | D-79 | Delete `bower-preview` and move `kind_icon` to `bower-shared` | The panel is gone, so the provider seam has no user | Keep an unused crate | R-96 |
 | D-80 | `pane:enter` takes `Enter` only, and `preview:open` takes `l` and `Right` | The two actions need separate chords | A chord that checks the entry kind | R-97 |
 | D-81 | One waiting child, kept by the UI | A layer surface covers bower, so bower cannot move the cursor during a preview | Kill on cursor move, as initial D-25 says | R-99 |
-| D-82 | X11 starts a normal oxeye window | Layer-shell is Wayland only, and an X11 session must not lose preview | Refuse preview on X11 | R-101 |
+| D-82 | The app drops X11 and builds Wayland only | The user wants Wayland only, and the preview needs layer-shell | Keep an X11 build with no preview | R-134, C-17 |
 | D-83 | The register replaces the immediate `file:copy` behaviour | A manager needs yank, cut, and paste, as Yazi and Neovim do | Keep the immediate copy | R-109 |
 | D-84 | `postcard` frames the helper protocol | It handles `Vec<u8>` paths and needs no schema file | JSON, which fails on non-UTF-8 paths | R-106 |
 | D-85 | One `pkexec` process per plan | One password for many items, and no long-lived root process | One process per item, or a root daemon | R-102, N-15 |
@@ -390,7 +407,7 @@ and the default chord stands.
 | --- | --- | --- |
 | R-96 | Shell tests draw two regions, and a state test has no `FocusId::Preview` | `cargo test -p bower-ui -p bower-core` |
 | R-97, R-98 | A command test checks a file request, a directory enter, an archive enter, and an archive extract | `cargo test -p bower-core preview enter` |
-| R-99 to R-101 | A stub program writes a file and exits. A test checks one child, the X11 args, and a missing program | `cargo test -p bower-ui preview_child` |
+| R-99 to R-101 | A stub program writes a file and exits. A test checks one child, the one argument, and a missing program | `cargo test -p bower-ui preview_child` |
 | R-102 to R-107 | A fake `pkexec` on `PATH` logs its argv and returns a fixed reply. A test checks the frames, the refusal, and the retry | `cargo test -p bower-fs elevated` |
 | R-108 | A session write and read leaves `Pane.root` false | `cargo test -p bower session` |
 | R-109 to R-112 | Register and plan tests over the in-memory storage | `cargo test -p bower-core register` |
@@ -401,6 +418,7 @@ and the default chord stands.
 | R-128, R-129 | Undo and redo each journal kind on a temp tree, then a reload | `cargo test -p bower-core undo` |
 | R-130 | `file:delete` leaves a trash record and undo restores the file | `cargo test -p bower-core delete` |
 | R-131 | A registry test checks one palette row per new file operation, and a Select row draws | `cargo test -p bower-ui palette` |
+| R-134 | The default build uses Wayland, and the `x11` feature is absent | `cargo build -p bower-ui` and `grep -c 'x11' .github/workflows/ci.yml` |
 | R-132 | A palette test hides a write row in an archive and shows it in a local pane | `cargo test -p bower-ui palette_context` |
 | R-133 | A test marks two rows, runs a command, and reads two plan items | `cargo test -p bower-core marks` |
 | R-118, R-119 | Mark-set tests and a stub `wl-copy` on `PATH` | `cargo test -p bower-core select` |
@@ -412,7 +430,7 @@ and the default chord stands.
 | N-22 | An entry over the cap gives a message and no temp file | `cargo test -p bower-core archive_preview` |
 | N-14 | The overlay first frame under 400 ms | Manual: `oxeye --preview` on `people.csv` (oxeye N-1) |
 | N-18 | A root-mode listing of 10 000 entries under 2 s | Manual: a generated 10 000 entry directory in a root pane |
-| R-97 to R-101, live | One overlay on Hyprland, one close, one X11 start | Manual: `bower ~/Projects`, press `l` |
+| R-97 to R-101, live | One overlay on Hyprland, one close, one archive extract | Manual: `bower ~/Projects`, press `l` |
 | R-102 to R-104, live | One pkexec prompt, one root-only listing, one retry | Manual: `sudo mkdir /root/bower-check`, then open it in a root pane |
 
 ## Risks
@@ -436,6 +454,7 @@ and the default chord stands.
 | A trash restore crosses a mount | The `trash` crate refuses, and the message names the limit |
 | A new command misses the palette | The registry test fails on the missing row |
 | A palette row is stale after a directory change | The context comes from the live `AppState` on each draw (N-23) |
+| An X11 user cannot start the app | The release note names Wayland only, and the platform error names the missing display |
 | A marked item leaves the directory | The mark set keeps the `Location`, so the command still reaches it |
 
 ## Wave order
@@ -443,9 +462,10 @@ and the default chord stands.
 Dependencies: W1 to W2, W1 to W4, W1 to W5, W1 to W6, W2 to W7, W3 to W8,
 and W5 to W8.
 
-W1 lands the storage calls, the archive scheme, the journal types, the wire
-types, the config, the registry rows, and the palette filter. No later wave
-edits the same foundation files.
+W1 lands the foundation. It holds the storage calls, the archive scheme, the
+journal types, the wire types, and the config. It also holds the registry rows,
+the palette filter, and the Wayland-only build. No later wave edits the same
+foundation files.
 
 W2 removes the panel. It touches the shell, the root, the state, and the
 session.

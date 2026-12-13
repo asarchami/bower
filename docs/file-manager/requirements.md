@@ -22,7 +22,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | R-98 | `Enter` opens a file in its default program, enters a directory, or extracts an archive file. A preview never changes the default program. |
 | R-99 | One preview runs at a time. A second request while a preview runs is rejected. The next request works after the process exits. |
 | R-100 | The preview starts `oxeye --preview <path>`. `preview.program` in `config.toml` names another program. |
-| R-101 | A missing program shows a message and starts no process. On X11 the preview starts the program with the path only, in a normal window. |
+| R-101 | A missing program shows a message and starts no process. |
 | R-102 | A task item that fails with a permission denial asks once to retry the whole task with elevated rights. A yes runs the same plan through the helper. |
 | R-103 | `pane:elevate` turns on root mode for the focused pane after one authentication. `pane:drop-elevation` turns it off. The pane shows a marker in root mode. |
 | R-104 | Root mode reads and lists a directory that the user cannot read. A failed authentication leaves the pane unchanged. |
@@ -55,6 +55,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | R-131 | The command palette lists every command of the File, Select, View, Tab, and App groups. It hides only the Navigate group and the `focus:` keys. |
 | R-132 | The palette lists a command only when that command can run at the focused pane. Inside an archive it hides every command that writes. |
 | R-133 | `Space` toggles the mark of the cursor entry and moves the cursor down one row. A file command that acts on entries applies to the mark set when it is not empty, and to the cursor entry otherwise. |
+| R-134 | The app builds and runs on Wayland only. The `x11` feature and the X11 build are removed. |
 
 ## Quality attributes
 
@@ -96,7 +97,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | --- | --- |
 | C-15 | `pkexec` and a running polkit agent are the only elevation path. |
 | C-16 | Oxeye is an external program with no IPC and one file per call. |
-| C-17 | The oxeye overlay needs Wayland layer-shell. X11 uses a normal window. |
+| C-17 | Wayland only. The `x11` feature is removed, and `wayland` is the default build. |
 | C-18 | An old `config.toml` loads without error. Removed keys are accepted and ignored. |
 | C-19 | The new IDs start at R-96, N-14, NG-13, AG-10, C-15, Q-7, A-7, and D-79. |
 | C-20 | The docs live in `docs/file-manager/` on `feat/file-manager`. |
@@ -112,6 +113,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | Q-9 | Where may elevated access apply? | Retry a denied task, and root mode on a pane for browsing. |
 | Q-10 | Which operations are in scope? | The full list: clipboard, metadata, trash, devices, checksums, selection, archive navigation, undo, folder size, and execute. |
 | Q-11 | Should a permanent delete be undoable? | `file:delete` goes to the trash. The sidebar Trash holds it, and undo restores from there. Emptying the trash is final. |
+| Q-12 | Which platforms does the app target? | Wayland only. Remove X11. |
 
 ## Decisions made for you
 
@@ -122,7 +124,7 @@ Override any row by telling me the ID and what you want instead.
 | A-7 | Feature name | `file-manager` | It covers the operations, the preview, the archive view, and the privilege path. |
 | A-8 | `l` and `Right` on a directory | Enter the directory | Oxeye accepts one file and shows an error for a directory. |
 | A-9 | Preview concurrency | One process, one rejection | A second overlay would cover the first with no way to close it. |
-| A-10 | X11 preview | A normal oxeye window | Layer-shell is Wayland only, and X11 support must not break. |
+| A-10 | X11 support | Removed from the app | The user wants Wayland only (Q-12). |
 | A-11 | polkit policy | The default `org.freedesktop.policykit.exec` action | No policy file to install. The desktop agent prompts. |
 | A-12 | Retry shape | One confirm row per task | One password for many files. A row per file is noise. |
 | A-13 | System clipboard | `wl-copy` and `wl-paste` when present | No new clipboard protocol code. The internal register always works. |
