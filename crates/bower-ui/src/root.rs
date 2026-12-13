@@ -1052,14 +1052,34 @@ impl Root {
                 let (first, other) = if axis == Axis::Horizontal {
                     split = split.flex_row();
                     (
-                        div().w(near).h_full().child(PaneView::element(list)),
-                        div().w(far).h_full().child(PaneView::element(second)),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(near)
+                            .h_full()
+                            .child(PaneView::element(list)),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(far)
+                            .h_full()
+                            .child(PaneView::element(second)),
                     )
                 } else {
                     split = split.flex_col();
                     (
-                        div().h(near).w_full().child(PaneView::element(list)),
-                        div().h(far).w_full().child(PaneView::element(second)),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .h(near)
+                            .w_full()
+                            .child(PaneView::element(list)),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .h(far)
+                            .w_full()
+                            .child(PaneView::element(second)),
                     )
                 };
                 split.child(first).child(other)
