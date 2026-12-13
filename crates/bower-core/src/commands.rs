@@ -10,7 +10,7 @@ use bower_fs::{Glob, SortKey, Storage};
 use bower_shared::{BowerError, Entry, ErrorKind, Kind, Location};
 
 use crate::FocusId;
-use crate::layout::{Axis, Crossing, Pane};
+use crate::layout::{Axis, Crossing, Pane, Tab};
 use crate::opener::{self, OpenAction};
 use crate::plan::{ConflictPolicy, PlanKind, PlanRequest, build_plan};
 use crate::process::{self, ProcessSpec};
@@ -2433,6 +2433,36 @@ impl Command for SplitH {
     }
 }
 
+/// Swap the two panes of the tab (R-93).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaneSwap;
+
+impl Command for PaneSwap {
+    fn id(&self) -> CommandId {
+        CommandId("pane:swap")
+    }
+
+    fn title(&self) -> &'static str {
+        "Swap panes"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w z"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        match cx.state.active_tab_mut().map(Tab::swap_panes) {
+            Some(true) => Outcome::Handled,
+            Some(false) => Outcome::rejected("the tab holds one pane"),
+            None => Outcome::rejected("the tab is gone"),
+        }
+    }
+}
+
 /// Toggle the mark of the entry under the cursor (R-25).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SelectToggle;
@@ -4199,7 +4229,7 @@ mod tests {
     fn the_navigation_list_answers_the_ids_and_chords_of_the_table() {
         let commands = crate::nav_commands();
         let rows = crate::rows();
-        assert_eq!(commands.len(), 22);
+        assert_eq!(commands.len(), 23);
         for command in commands {
             let id = command.id().as_str();
             let row = rows
@@ -4419,6 +4449,33 @@ mod tests {
         assert_eq!(
             run_command(&SplitH, &mut state, &storage, &tasks),
             Outcome::rejected("the first release holds two panes (conflict)")
+        );
+    }
+
+    #[test]
+    fn a_pane_swap_reverses_the_two_leaves() {
+        let (dir, storage) = local_tree();
+        let mut state = split_state(dir.path(), &storage, Axis::Horizontal);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let before = state.active_tab().expect("the tab").root.leaves();
+        assert_eq!(before.len(), 2);
+        assert_eq!(
+            run_command(&PaneSwap, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let after = state.active_tab().expect("the tab").root.leaves();
+        assert_eq!(after, vec![before[1], before[0]]);
+        assert_eq!(state.active_tab().expect("the tab").focus, before[0]);
+    }
+
+    #[test]
+    fn a_pane_swap_on_one_pane_is_rejected() {
+        let (dir, storage) = local_tree();
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        assert_eq!(
+            run_command(&PaneSwap, &mut state, &storage, &tasks),
+            Outcome::rejected("the tab holds one pane")
         );
     }
 

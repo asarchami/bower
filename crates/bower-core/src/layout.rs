@@ -315,6 +315,20 @@ impl Tab {
         Ok(new_id)
     }
 
+    /// Swap the two panes of the tab (R-93).
+    ///
+    /// Each pane keeps its listing, its cursor, and its history. The tree
+    /// swaps the two leaves, and the focus stays on its pane.
+    pub fn swap_panes(&mut self) -> bool {
+        match &mut self.root {
+            Node::Split { first, second, .. } => {
+                std::mem::swap(first, second);
+                true
+            }
+            Node::Leaf(_) => false,
+        }
+    }
+
     /// Close one pane and give its space to the other (R-16).
     pub fn close(&mut self, id: PaneId) -> Result<()> {
         if self.panes.len() < 2 {

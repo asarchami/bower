@@ -78,7 +78,7 @@ fn palette_element(&self) -> Div {
 | A `:` line that names a stub | One rejected notice, and no panic | A-3, AG-8 |
 | A query that matches only stubs | No row draws, and `Enter` runs no command | R-90 |
 | No ready command at all | One empty panel, and the keys stay | R-89 |
-| An empty query with 42 rows | Ten rows draw, and `first` follows the cursor | R-87, R-90 |
+| An empty query with 43 rows | Ten rows draw, and `first` follows the cursor | R-87, R-90 |
 
 ## Decisions
 

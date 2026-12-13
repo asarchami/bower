@@ -174,6 +174,14 @@ const ROWS: &[CommandRow] = &[
         "R-11",
     ),
     row(
+        "pane:swap",
+        "Swap panes",
+        Group::View,
+        "mgr",
+        &["Ctrl+w z"],
+        "R-93",
+    ),
+    row(
         "view:split-h",
         "Split horizontal",
         Group::View,

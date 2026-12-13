@@ -741,6 +741,7 @@ requirement cites an id from this list. The default chord lives here and in
 | `focus:right` | Focus right | View | mgr | `Ctrl+w l`, `Ctrl+l` | R-13 |
 | `view:split-v` | Split vertical | View | mgr | `Ctrl+w v` | R-11 |
 | `view:split-h` | Split horizontal | View | mgr | `Ctrl+w s` | R-11 |
+| `pane:swap` | Swap panes | View | mgr | `Ctrl+w z` | R-93 |
 | `view:sort-name` | Sort by name | View | mgr | `,n` | R-32 |
 | `view:sort-size` | Sort by size | View | mgr | `,s` | R-32 |
 | `view:sort-mtime` | Sort by time | View | mgr | `,m` | R-32 |

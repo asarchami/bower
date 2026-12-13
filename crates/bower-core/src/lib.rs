@@ -79,6 +79,7 @@ pub fn nav_commands() -> Vec<Box<dyn Command>> {
         Box::new(commands::FocusDown),
         Box::new(commands::SplitV),
         Box::new(commands::SplitH),
+        Box::new(commands::PaneSwap),
         Box::new(commands::SelectToggle),
         Box::new(commands::SelectVisual),
         Box::new(commands::SelectClear),
