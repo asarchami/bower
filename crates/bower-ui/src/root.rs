@@ -257,7 +257,6 @@ impl Root {
         }
         match step {
             Step::Prefix => {
-                self.prompt = Some(self.pending_text());
                 self.start_hint(Instant::now());
                 true
             }
@@ -834,21 +833,11 @@ impl Root {
         }
     }
 
-    /// The pending chords as the text of the bottom bar.
-    fn pending_text(&self) -> String {
-        self.dispatcher
-            .pending
-            .iter()
-            .map(|chord| chord.to_string())
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
-    /// The prompt of the bottom bar. A waiting prefix shows its chords.
+    /// The prompt of the bottom bar. A command that needs input sets it.
+    ///
+    /// A waiting prefix writes no text here. The hint panel lists its chords
+    /// (design section 18, R-67).
     pub fn prompt_text(&self) -> Option<String> {
-        if !self.dispatcher.pending.is_empty() {
-            return Some(self.pending_text());
-        }
         self.prompt.clone()
     }
 
@@ -1555,11 +1544,10 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_prefix_shows_its_chords() {
+    fn a_waiting_prefix_writes_no_bottom_text() {
         let mut root = root();
-        assert!(root.on_key("g", false, false, false));
-        assert_eq!(root.prompt_text(), Some("g".to_string()));
-        assert!(root.on_key("g", false, false, false));
+        assert!(root.on_key("w", true, false, false));
+        assert!(!root.dispatcher.pending.is_empty());
         assert_eq!(root.prompt_text(), None);
     }
 
