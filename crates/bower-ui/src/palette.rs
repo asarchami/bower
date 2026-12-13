@@ -1,8 +1,10 @@
 //! The command palette and the `:` line (R-42, R-70, design section 9).
 //!
-//! The palette lists every command of the registry and filters on a fuzzy
-//! match. The `:` line names one command and its arguments. The module holds
-//! plain data and pure functions, so a test reads it with no window.
+//! The palette lists the command groups that a person picks by name: File,
+//! View, Tab, and App. It hides Navigate and Select, because a key moves the
+//! cursor faster than a palette row. The `:` line still names any command.
+//! The module holds plain data and pure functions, so a test reads it with no
+//! window.
 
 use bower_core::Registry;
 
@@ -64,12 +66,14 @@ pub struct PaletteRow {
 /// A command takes the score of its title. A command with no title match takes
 /// the score of its id, so a user reaches a command by its id too. A command
 /// with no match on either text gives no row. A command that cannot run today
-/// gives no row either, so the palette draws no dead row (R-90, D-69). Two
+/// gives no row either, so the palette draws no dead row (R-90, D-69). A
+/// motion command gives no row, because a key beats a palette row (R-91). Two
 /// rows with the same score stand in title order.
 pub fn rows(commands: &Registry, query: &str) -> Vec<PaletteRow> {
     let mut rows: Vec<PaletteRow> = commands
         .iter()
         .filter(|command| command.is_ready())
+        .filter(|command| command.in_palette())
         .filter_map(|command| {
             let id = command.id().as_str();
             let score = score(query, command.title()).or_else(|| score(query, id))?;
@@ -512,6 +516,29 @@ mod tests {
             ids.contains(&"file:create-dir"),
             "file:create-dir holds no row"
         );
-        assert_eq!(palette.rows.len(), 63);
+    }
+
+    #[test]
+    fn the_palette_hides_a_motion_command() {
+        let registry = bower_core::catalog::full_registry();
+        let palette = Palette::new(&registry);
+        let hidden = [
+            "focus:next",
+            "focus:left",
+            "cursor:down",
+            "cursor:top",
+            "select:toggle",
+            "select:visual",
+            "pane:enter",
+            "sidebar:cursor-down",
+        ];
+        let ids: Vec<&str> = palette.rows.iter().map(|row| row.id).collect();
+        for id in hidden {
+            assert!(!ids.contains(&id), "{id} holds a row");
+        }
+        for id in ["view:split-v", "view:split-h", "pane:close", "tab:new"] {
+            assert!(ids.contains(&id), "{id} holds no row");
+        }
+        assert_eq!(palette.rows.len(), 42);
     }
 }

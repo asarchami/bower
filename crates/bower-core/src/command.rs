@@ -167,6 +167,15 @@ pub trait Command: Send + Sync {
     fn is_ready(&self) -> bool {
         true
     }
+    /// True when the palette lists this command (R-91).
+    ///
+    /// A key moves the cursor and the focus faster than a palette row, so the
+    /// Navigate and Select groups stay out. The `focus:` keys move the same
+    /// way, and the design files them under View.
+    fn in_palette(&self) -> bool {
+        !matches!(self.group(), Group::Navigate | Group::Select)
+            && !self.id().as_str().starts_with("focus:")
+    }
     fn run(&self, cx: &mut CmdCtx) -> Outcome;
 }
 

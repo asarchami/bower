@@ -1,6 +1,6 @@
 # palette: tasks
 
-**Progress:** 2/2
+**Progress:** 3/3
 
 The two tasks touch different files, so they run in the order below. T1 adds
 the ready flag, and T2 moves the panel. The two can run side by side.
@@ -32,3 +32,13 @@ the ready flag, and T2 moves the panel. The two can run side by side.
 | --- | --- | --- |
 | T1 | Asserted 63 ready rows, not 66, and listed 13 not-ready ids in the test. | The registry holds 12 catalog stubs, not 10. `drag:cancel` holds a real `DragCancel` that `full_registry` never registers, so it hides too (D-29 gap, see the risk row in design.md). |
 | T1 | Kept `full_registry` unfiltered. | The `:` line and the keymap still reach a stub, and the stub answers one notice (D-69). |
+| T3 | Reversed A-2: the palette now hides the motion rows. | The user asked for file, tab, and pane commands only, and named `Next region` as useless (Q-4). |
+
+- [x] T3 Hide the motion rows | files: crates/bower-core/src/command.rs, crates/bower-ui/src/palette.rs | test: `cargo test -p bower-ui` | commit: `feat(core): keep the motion rows out of the palette`
+  - Why: R-91, D-71, A-2, A-4
+  - Context: the palette filter at `crates/bower-ui/src/palette.rs`, and `pub trait Command` at `crates/bower-core/src/command.rs`. `focus:next` holds the View group in design section 9.1, so a group test alone misses it.
+  - Steps:
+    1. Add `fn in_palette(&self) -> bool` to `Command`, defaulting to the group test and the `focus:` id test.
+    2. Filter the palette rows on `command.in_palette()`.
+    3. Add `the_palette_hides_a_motion_command`: assert that `focus:next`, `focus:left`, `cursor:down`, `cursor:top`, `select:toggle`, `select:visual`, `pane:enter`, and `sidebar:cursor-down` hold no row. Assert that `view:split-v`, `view:split-h`, `pane:close`, and `tab:new` hold a row. Assert 42 rows for an empty query.
+  - Done when: the full registry gives 42 palette rows.

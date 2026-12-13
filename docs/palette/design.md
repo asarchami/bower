@@ -27,8 +27,8 @@ whose command cannot run. The palette element gains a centering wrapper.
    default.
 2. Implement `is_ready` as `false` on `CatalogCommand`
    (`crates/bower-core/src/catalog.rs`).
-3. Keep a command in `rows` only when `command.is_ready()`
-   (`crates/bower-ui/src/palette.rs`).
+3. Keep a command in `rows` only when `command.is_ready()` and
+   `command.in_palette()` (`crates/bower-ui/src/palette.rs`).
 4. Wrap the palette panel in a full-window flex container that centers its
    child (`crates/bower-ui/src/root.rs`). The panel keeps its 55% width and
    its ten-row window.
@@ -47,6 +47,11 @@ pub trait Command: Send + Sync {
     /// A catalog stub answers false, so the palette draws no dead row.
     fn is_ready(&self) -> bool {
         true
+    }
+    /// True when the palette lists this command (R-91).
+    fn in_palette(&self) -> bool {
+        !matches!(self.group(), Group::Navigate | Group::Select)
+            && !self.id().as_str().starts_with("focus:")
     }
 }
 
@@ -73,7 +78,7 @@ fn palette_element(&self) -> Div {
 | A `:` line that names a stub | One rejected notice, and no panic | A-3, AG-8 |
 | A query that matches only stubs | No row draws, and `Enter` runs no command | R-90 |
 | No ready command at all | One empty panel, and the keys stay | R-89 |
-| An empty query with 63 ready rows | Ten rows draw, and `first` follows the cursor | R-87, R-90 |
+| An empty query with 42 rows | Ten rows draw, and `first` follows the cursor | R-87, R-90 |
 
 ## Decisions
 
@@ -82,6 +87,7 @@ fn palette_element(&self) -> Div {
 | D-68 | `Command::is_ready` holds the fact, with a default of `true`. | A command that forgets the method stays visible, so a miss shows a row and hides none. | A marker on the catalog row needs a second source beside the trait. | R-90 |
 | D-69 | The filter sits in `palette::rows`, not in `full_registry`. | The `:` line and the keymap still reach a stub, and the stub answers one notice. | A filtered registry hides a typo in a script. | R-90, A-3 |
 | D-70 | A full-window flex container centers the panel, and the panel keeps 55%. | The overlay element holds a zero anchor today, so one wrapper gives the center. | A computed left offset needs the window width at draw time. | R-89 |
+| D-71 | `Command::in_palette` hides the Navigate and Select groups and the `focus:` ids. | One method holds the rule, and a new command joins a group and no list. | A group test alone keeps `focus:next`, which holds the View group. | R-91 |
 
 ## Testing
 
@@ -89,6 +95,7 @@ fn palette_element(&self) -> Div {
 | --- | --- | --- |
 | R-89 | The palette element draws, and the palette is centered in a live window | `cargo test -p bower-ui`, manual check |
 | R-90 | A unit test reads the palette rows of the full registry and finds no stub id | `cargo test -p bower-ui` |
+| R-91 | A unit test reads the palette rows and finds no motion id | `cargo test -p bower-ui` |
 | N-12 | The overlay draws in the same frame as the state change | manual check |
 
 ## Risks
