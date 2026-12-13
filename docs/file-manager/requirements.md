@@ -53,6 +53,8 @@ navigation, a durable undo journal, and a password path for privileged work.
 | R-129 | `undo:history` lists the last 20 journal entries with the operation, the path, the time, and the state. `Enter` on a row undoes every later entry in order. |
 | R-130 | `file:delete` sends the item to the freedesktop trash, like `file:trash`. `trash:empty` is the only permanent removal, and undo cannot revert it. |
 | R-131 | The command palette lists every command of the File, Select, View, Tab, and App groups. It hides only the Navigate group and the `focus:` keys. |
+| R-132 | The palette lists a command only when that command can run at the focused pane. Inside an archive it hides every command that writes. |
+| R-133 | `Space` toggles the mark of the cursor entry and moves the cursor down one row. A file command that acts on entries applies to the mark set when it is not empty, and to the cursor entry otherwise. |
 
 ## Quality attributes
 
@@ -67,6 +69,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | N-20 | An archive of 10 000 entries opens its root listing within 500 ms. |
 | N-21 | The undo journal holds at least 100 entries, and one undo step takes under 500 ms for 1 000 paths. |
 | N-22 | An archive entry preview above 256 MB is refused with a message and no extraction. |
+| N-23 | A palette row reflects the focused pane on the same frame as a focus or directory change. |
 
 ## Out of scope
 
@@ -137,3 +140,6 @@ Override any row by telling me the ID and what you want instead.
 | A-25 | Archive copy out | A cross-scheme copy through the storage router | The plan builder and the task engine stay unchanged. |
 | A-26 | Palette source | The registry, with no second list | One command table serves the palette, the keymap, and the context menu. |
 | A-27 | Palette group filter | Hide Navigate only, and show Select | A selection is a file operation, and a cursor move is not. |
+| A-28 | Palette context | The palette reads the focused pane | An impossible row is noise. D-106 said keep it, and this row reverses that choice. |
+| A-29 | `Space` after a toggle | Move the cursor down one row | A run of files takes one key per file, as Yazi does. |
+| A-30 | Multi-item views | `file:properties`, `file:checksum`, and the copy-text commands read the mark set | The mark set is the item list for every file operation. |
