@@ -1,6 +1,6 @@
 # overlays: tasks
 
-**Progress:** 15/15 tasks across 4 waves
+**Progress:** 21/21 tasks across 6 waves
 
 The wave numbers continue the list of `initial`, so the task IDs match the
 commits. A task carries `[x]` only when a test reads its Done-when.
@@ -9,3 +9,5 @@ commits. A task carries `[x]` only when a test reads its Done-when.
 - [x] W11 5/5 [wave-11.md](waves/wave-11.md) an asked command runs with the typed answer
 - [x] W12 1/1 [wave-12.md](waves/wave-12.md) the `:` key opens the command line
 - [x] W13 2/2 [wave-13.md](waves/wave-13.md) the palette keeps the cursor in view, and one panel flag is open
+- [x] W14 3/3 [wave-14.md](waves/wave-14.md) the palette centers, and it lists only commands that run
+- [x] W15 3/3 [wave-15.md](waves/wave-15.md) a split draws two panes, the swap runs, and `p` opens the pane layer

@@ -7,7 +7,6 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | --- | --- | --- | --- | --- |
 | initial | done | [requirements.md](initial/requirements.md) | [design.md](initial/design.md) | [tasks.md](initial/tasks.md) |
 | overlays | done | [requirements.md](overlays/requirements.md) | [design.md](overlays/design.md) | [tasks.md](overlays/tasks.md) |
-| palette | done | [requirements.md](palette/requirements.md) | [design.md](palette/design.md) | [tasks.md](palette/tasks.md) |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
@@ -30,8 +29,9 @@ The defect table in that file holds D-1 and D-2 as open.
 | W11 | Input row plumbing | 5 | [wave-11.md](overlays/waves/wave-11.md) |
 | W12 | The `:` key opens the command line | 1 | [wave-12.md](overlays/waves/wave-12.md) |
 | W13 | Palette window, one panel flag | 2 | [wave-13.md](overlays/waves/wave-13.md) |
+| W14 | Centered palette, ready rows, useful rows | 3 | [wave-14.md](overlays/waves/wave-14.md) |
+| W15 | Two-pane draw, swap, the `p` layer | 3 | [wave-15.md](overlays/waves/wave-15.md) |
 
-86 tasks in `initial` and 15 in `overlays`. Every task of `initial` carries
-`[x]`. Every task of `overlays` carries `[x]`: W10-T1 to W10-T7, W11-T1 to
-W11-T5, W12-T1, and W13-T1 to W13-T2. The manual checklist in
-`docs/initial/tasks.md` section 12 holds the open items.
+86 tasks in `initial` and 21 in `overlays`. Every task carries `[x]`. The
+manual checks in `docs/overlays/design.md` and the manual checklist in
+`docs/initial/tasks.md` section 12 hold the items that need a live window.

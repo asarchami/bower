@@ -24,6 +24,18 @@ flag, and the root paints it. The IDs and the section number continue
   the registry hold 76 after that wave.
 - `crates/bower-ui/src/root.rs`: `Root` holds the four models, the time of the
   prefix press, the open input spec, the typed text, and the command id.
+- `crates/bower-core/src/catalog.rs`: `CatalogCommand` answers `<id> lands in
+  a later wave`, and 12 rows are stubs. `drag:cancel` holds a real command
+  that `full_registry` never registers.
+- `crates/bower-config/src/defaults.rs`: `KEYMAP_TEXT` holds the shipped
+  chords. `[mgr]` holds `C-w v`, `C-w s`, `C-w c`, and `C-w f`. The plain `p`
+  key is free.
+- `crates/bower-core/src/layout.rs`: `Tab::split` and `Tab::close` exist. No
+  swap exists, and `Tab::root` holds at most one split (D-9).
+- `crates/bower-ui/src/sidebar.rs`: one flat list of places, with no heading.
+- `crates/bower-ui/src/root.rs`: `region()` puts a left border on all three
+  regions. `palette_element` anchors the palette at left 24 and top 24. The
+  main column draws one list.
 
 ## Approach
 
@@ -51,6 +63,24 @@ flag, and the root paints it. The IDs and the section number continue
    stays inside the window (`crates/bower-ui/src/palette.rs`, `root.rs`).
 10. `AppPalette::run`, `AppCommandLine::run`, and `TaskList::run` clear the
     other panel flags, so the state holds one open panel (R-88).
+11. `Command::is_ready` defaults to `true`, and `CatalogCommand` answers
+    `false`. `palette::rows` drops a command that is not ready
+    (`crates/bower-core/src/command.rs`, `catalog.rs`,
+    `crates/bower-ui/src/palette.rs`).
+12. `Command::in_palette` hides the Navigate and Select groups and the
+    `focus:` ids. `palette::rows` drops those rows too (R-91).
+13. `palette_element` wraps the panel in a full-window absolute container that
+    centers it. The panel keeps its 55% width and its ten-row window (R-89).
+14. `Tab::swap_panes` swaps the two child boxes of the split, and `PaneSwap`
+    runs it. The command holds the id `pane:swap` and the chord `Ctrl+w z`
+    (`crates/bower-core/src/layout.rs`, `commands.rs`, `lib.rs`).
+15. `KEYMAP_TEXT` gains `p q`, `p s`, `p v`, and `p x`, so `p` holds four
+    children and the hint timer opens the layer (R-92, D-72).
+16. `Root::rebuild_list` builds a second list for the other pane, and
+    `main_column` draws both lists at the split axis and ratio (R-11).
+17. `region()` takes a left-edge flag. The sidebar draws none, and the preview
+    keeps one. The sidebar draws a `Favorites` heading before its favorite
+    rows (`crates/bower-ui/src/root.rs`, `sidebar.rs`, R-7).
 
 ## Data and interfaces
 
@@ -98,6 +128,27 @@ impl Palette {
 
 // crates/bower-core/src/catalog.rs (D-29)
 row("app:command-line", "Command line", Group::App, "mgr", &[":"], "R-86");
+
+// crates/bower-core/src/command.rs (R-90, R-91)
+impl Command for ... {
+    fn is_ready(&self) -> bool { true }
+    fn in_palette(&self) -> bool {
+        !matches!(self.group(), Group::Navigate | Group::Select)
+            && !self.id().as_str().starts_with("focus:")
+    }
+}
+
+// crates/bower-core/src/layout.rs (R-93)
+impl Tab {
+    pub fn swap_panes(&mut self) -> bool;
+}
+
+// crates/bower-config/src/defaults.rs, [mgr] (R-92, C-12)
+"C-w z" = "pane:swap"
+"p q"   = "pane:close"
+"p s"   = "view:split-h"
+"p v"   = "view:split-v"
+"p x"   = "pane:swap"
 ```
 
 ## Edge cases and errors
@@ -121,6 +172,11 @@ row("app:command-line", "Command line", Group::App, "mgr", &[":"], "R-86");
 | The input row open and `app:palette` | The input row stays drawn, because it holds the top place (D-59) | R-82, R-88 |
 | A confirm row with the initial `yes` | The text field holds `yes`, and `Enter` sends `yes` | R-85 |
 | `:` pressed with a pane focus | The command line opens, and the pending chord clears | R-86 |
+| A `:` line that names a stub | One rejected notice, and no panic | A-3, AG-8 |
+| A query that matches only stubs | No row draws, and `Enter` runs no command | R-90 |
+| An empty query with 43 rows | Ten rows draw, and `first` follows the cursor (R-87) | R-89, R-91 |
+| A tab with one pane and `p x` | `the tab holds one pane`, and the tree stays | R-93 |
+| `p` with a sidebar focus | The sidebar section holds no `p` chord, so the key is a miss | R-92 |
 
 ## Decisions
 
@@ -135,6 +191,12 @@ row("app:command-line", "Command line", Group::App, "mgr", &[":"], "R-86");
 | D-65 | `Palette` holds `first`, and the element draws a window of ten rows from `first`. | The registry holds 75 commands, so the full list is taller than a window. A drawn row that no one sees can run on `Enter` (R-87, R-84). The rejected option, a kit scroll area, adds a second builder to the view (D-62). |
 | D-66 | A panel command clears the other panel flags. | Two flags stay true today, and `Esc` reveals the hidden panel. One place holds the rule (R-88). The rejected option, one enum field, needs a rewrite of the two commands and the tests that read the flags. |
 | D-67 | `Root` stores `InputSpec` and `input_text`, and not `InputRow`. | The text field holds the initial answer, so `Enter` sends an answer with no click row. `InputRow`, `from_spec`, and `to_outcome` keep their unit tests and wait for a click row (R-85). |
+| D-68 | `Command::is_ready` holds the fact, with a default of `true`. | A command that forgets the method stays visible, so a miss shows a row and hides none (R-90). |
+| D-69 | The ready filter sits in `palette::rows`, not in `full_registry`. | The `:` line and the keymap still reach a stub, and the stub answers one notice (R-90, A-3). |
+| D-70 | A full-window flex container centers the panel, and the panel keeps 55%. | The overlay element holds a zero anchor today, so one wrapper gives the center. |
+| D-71 | `Command::in_palette` hides Navigate, Select, and the `focus:` ids. | `focus:next` holds the View group in the table, so a group test alone keeps it (R-91). |
+| D-72 | The `p` chords live in `KEYMAP_TEXT`, not in `default_keys`. | The command table keeps its rows, and the shipped keymap holds the layer (R-92, C-12). |
+| D-73 | `Tab::swap_panes` swaps the two child boxes. | Each pane keeps its own state, and the focus stays on its pane (R-93). |
 
 ## Testing
 
@@ -148,6 +210,12 @@ row("app:command-line", "Command line", Group::App, "mgr", &[":"], "R-86");
 | R-87 | A test fills the palette with 75 rows, moves the cursor past row 10, and reads `first` and `window`. | `cargo test -p bower-ui` |
 | R-88 | A test opens the task list, runs `app:palette`, and reads both flags. | `cargo test -p bower-core` |
 | N-11 | A unit test ticks the hint panel past `hint_delay` and reads `is_open`. | `cargo test -p bower-ui` |
+| R-89 | The palette element draws, and a live window draws it in the center | `cargo test -p bower-ui`, M-1 |
+| R-90 | A unit test reads the palette rows of the full registry and finds no stub id | `cargo test -p bower-ui` |
+| R-91 | A unit test reads the palette rows and finds no motion id | `cargo test -p bower-ui` |
+| R-92 | A unit test reads the shipped keymap and finds the four `p` rows | `cargo test -p bower-config` |
+| R-93 | A unit test swaps a split and reads the leaves in reverse order | `cargo test -p bower-core` |
+| R-11 | A unit test presses the split chord and reads two panes and the axis | `cargo test -p bower-ui` |
 
 The N-11 clause on the layout pass holds no test. Four Done-when rows of
 waves 10 and 11 hold no test today. They are W10-T4, W11-T1, W11-T2, and
@@ -164,3 +232,17 @@ W11-T3. The wave files name each missing test.
 - The hint panel keeps its cap of ten rows and holds no scroll. Row 11 and
   later stay hidden, and `docs/initial/design.md` section 18 names a scroll and
   a section column. A later wave closes both.
+- A split pane with no flex parent draws an empty column. Each pane holds a
+  flex column at the split share (R-11).
+- The palette centering has no automated test. The workspace holds no gpui
+  render harness, so M-1 stays a live check.
+- `drag:cancel` holds a real command and no registry row, so the palette hides
+  it. A later fix registers `DragCancel` in `full_registry` (D-29).
+
+## Manual checks
+
+| ID | Check | State |
+| --- | --- | --- |
+| M-1 | `Ctrl+Shift+P` draws the palette in the center of the window, and the three regions keep their shares | open |
+| M-2 | `p` opens the layer, and `p v` draws two panes side by side | open |
+| M-3 | `p x` swaps the two panes, and each keeps its rows | open |
