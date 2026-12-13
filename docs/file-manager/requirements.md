@@ -35,7 +35,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | R-111 | The system clipboard carries the `text/uri-list` of the register when `wl-copy` is present. A system paste reads `wl-paste` when it is present. |
 | R-112 | `file:duplicate` copies each item beside its source with the keep-both name. |
 | R-113 | `file:chmod`, `file:chown`, and `file:touch` change the mode, the owner and group, and the times of the item list. Each asks for its value in an input row. |
-| R-114 | `file:properties` shows the path, kind, size, mode, owner, group, and three times of the cursor entry in one overlay. |
+| R-114 | `file:properties` shows the path, kind, size, mode, owner, group, and three times of the cursor entry, or of each marked entry, in one overlay. |
 | R-115 | `trash:browse` opens the sidebar Trash place in a pane. `trash:restore` restores the marks, and `trash:empty` removes every item after a confirm. |
 | R-116 | `device:mount`, `device:unmount`, and `device:eject` act on a mount row or a mount point. They use UDisks2 first and the helper second. |
 | R-117 | `file:checksum` computes SHA-256 of each item on a task and shows the sums in a copyable overlay. |
