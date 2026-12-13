@@ -118,11 +118,18 @@ pub fn parse_line(text: &str) -> Option<(String, Vec<String>)> {
     Some((name, tokens.collect()))
 }
 
+/// The number of rows the palette shows at once.
+pub const PALETTE_ROWS: usize = 10;
+
 /// The palette of the window: the query, the cursor, and the listed rows.
+///
+/// `first` is the index of the top row of the window, so the cursor stays in
+/// view as it moves down the rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub query: String,
     pub cursor: usize,
+    pub first: usize,
     pub rows: Vec<PaletteRow>,
 }
 
@@ -132,6 +139,7 @@ impl Palette {
         Self {
             query: String::new(),
             cursor: 0,
+            first: 0,
             rows: rows(commands, ""),
         }
     }
@@ -141,6 +149,25 @@ impl Palette {
         self.query = query.to_string();
         self.rows = rows(commands, query);
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+        self.follow();
+    }
+
+    /// Move the window so the cursor stays inside it.
+    pub fn follow(&mut self) {
+        if self.cursor < self.first {
+            self.first = self.cursor;
+            return;
+        }
+        if self.cursor >= self.first.saturating_add(PALETTE_ROWS) {
+            self.first = (self.cursor + 1).saturating_sub(PALETTE_ROWS);
+        }
+    }
+
+    /// The rows the palette shows at once, from `first`.
+    pub fn window(&self) -> &[PaletteRow] {
+        let start = self.first.min(self.rows.len());
+        let end = start.saturating_add(PALETTE_ROWS).min(self.rows.len());
+        &self.rows[start..end]
     }
 
     /// The row under the cursor.
@@ -154,6 +181,7 @@ impl Palette {
             return;
         }
         self.cursor = (self.cursor + 1) % self.rows.len();
+        self.follow();
     }
 
     /// Move the cursor to the row before, and wrap at the first row.
@@ -162,6 +190,7 @@ impl Palette {
             return;
         }
         self.cursor = (self.cursor + self.rows.len() - 1) % self.rows.len();
+        self.follow();
     }
 
     /// The command name and the arguments of the query as a `:` line.
@@ -224,6 +253,23 @@ mod tests {
 
     fn selected_title(palette: &Palette) -> Option<&str> {
         palette.selected().map(|row| row.title.as_str())
+    }
+
+    /// A palette of `count` rows with the cursor at the top row.
+    fn palette_of(count: usize) -> Palette {
+        let rows = (0..count)
+            .map(|index| PaletteRow {
+                id: Box::leak(format!("cmd:{index}").into_boxed_str()),
+                title: format!("Command {index}"),
+                score: 0,
+            })
+            .collect();
+        Palette {
+            query: String::new(),
+            cursor: 0,
+            first: 0,
+            rows,
+        }
     }
 
     #[test]
@@ -361,6 +407,53 @@ mod tests {
         palette.down();
         palette.up();
         assert_eq!(palette.cursor, 0);
+    }
+
+    #[test]
+    fn the_window_follows_the_cursor_down() {
+        let mut palette = palette_of(75);
+        for _ in 0..11 {
+            palette.down();
+        }
+        assert_eq!(palette.cursor, 11);
+        assert_eq!(palette.first, 2);
+        assert_eq!(palette.window().len(), PALETTE_ROWS);
+        assert_eq!(
+            palette.window().last().map(|row| row.id),
+            Some("cmd:11"),
+            "the cursor row is the last row of the window"
+        );
+        assert_eq!(palette.selected().map(|row| row.id), Some("cmd:11"));
+    }
+
+    #[test]
+    fn the_window_returns_to_the_first_row_on_a_wrap() {
+        let mut palette = palette_of(75);
+        for _ in 0..74 {
+            palette.down();
+        }
+        assert_eq!(palette.cursor, 74);
+        assert_eq!(palette.first, 65);
+        palette.down();
+        assert_eq!(palette.cursor, 0);
+        assert_eq!(palette.first, 0);
+        assert_eq!(palette.window()[0].id, "cmd:0");
+    }
+
+    #[test]
+    fn the_window_never_holds_more_than_the_visible_rows() {
+        let mut palette = palette_of(75);
+        for _ in 0..75 {
+            assert!(palette.window().len() <= PALETTE_ROWS);
+            palette.down();
+        }
+        assert!(palette.window().len() <= PALETTE_ROWS);
+        for _ in 0..75 {
+            assert!(palette.window().len() <= PALETTE_ROWS);
+            palette.up();
+        }
+        assert!(palette.window().len() <= PALETTE_ROWS);
+        assert_eq!(palette_of(3).window().len(), 3);
     }
 
     #[test]

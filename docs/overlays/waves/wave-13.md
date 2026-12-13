@@ -6,7 +6,7 @@ It also keeps one panel flag open at a time (R-88).
 Shared interfaces: [design.md](../design.md) D-65 and D-66, and the `Palette`
 type.
 
-- [ ] W13-T1 Keep the palette cursor in view | files: crates/bower-ui/src/palette.rs, crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): keep the palette cursor in view`
+- [x] W13-T1 Keep the palette cursor in view | files: crates/bower-ui/src/palette.rs, crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): keep the palette cursor in view`
   - Why: R-87, R-84, D-65
   - Context: `Palette` at `crates/bower-ui/src/palette.rs:122`, and its `new`, `set_query`, `down`, and `up`. The element is `palette_element` at `crates/bower-ui/src/root.rs:672`. The cursor copy is in `refresh_overlays` at `:425`.
   - Steps:

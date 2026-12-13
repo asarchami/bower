@@ -429,6 +429,7 @@ impl Root {
             .state
             .palette_cursor
             .min(self.palette.rows.len().saturating_sub(1));
+        self.palette.follow();
         self.state.palette_cursor = self.palette.cursor;
         self.task_panel = TaskPanel::new(
             self.tasks.snapshot(),
@@ -676,9 +677,9 @@ impl Root {
                 .text_color(accent)
                 .child(self.state.palette_query.clone()),
         );
-        for (index, row) in self.palette.rows.iter().enumerate() {
+        for (index, row) in self.palette.window().iter().enumerate() {
             let mut line = div().px(px(6.0)).child(row.title.clone());
-            if index == self.palette.cursor {
+            if self.palette.first + index == self.palette.cursor {
                 line = line.bg(cursor);
             }
             column = column.child(line);
