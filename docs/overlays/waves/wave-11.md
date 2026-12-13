@@ -25,7 +25,7 @@ Shared interfaces: [design.md](../design.md) step 6 of the approach, and D-61.
   - Done when: a test runs `file:create-file` with an answer and reads the new file on the test tree.
   - Watch: `run_answered` builds its own `Local::new()` storage. The pane location must be the tempdir, or the file lands elsewhere.
 
-- [ ] W11-T3 Run the plan after the confirm answer | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `test(core): run a delete with the confirm answer`
+- [x] W11-T3 Run the plan after the confirm answer | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `test(core): run a delete with the confirm answer`
   - Why: R-27, R-70
   - Context: the plan path at `crates/bower-core/src/commands.rs:176`, `FileDelete::run` at `:348`, and `run_answered` at `:3728`. `a_delete_asks_for_a_confirm_and_submits_no_task` at `:3171` reads the `NeedsInput` half.
   - Steps:
@@ -64,7 +64,7 @@ edit the test module of `commands.rs`.
 | --- | --- | --- |
 | W11-T1 | `the_ask_helper_answers_its_prompt_and_asks_without_one` reads `Ok("work")` from `ask` and `Err(Outcome::NeedsInput(..))` from a second prompt. | closed |
 | W11-T2 | `a_create_file_runs_with_the_answered_name` runs `file:create-file` through `run_answered` and reads `new.txt` on the temp tree. | closed |
-| W11-T3 | `a_delete_asks_for_a_confirm_and_submits_no_task` reads `NeedsInput`. No test runs the delete with the answer `yes`. | open |
+| W11-T3 | `a_delete_runs_with_the_confirm_answer` runs `file:delete` with `yes` and reads one submitted task. | closed |
 | W11-T4 | `the_answered_input_row_creates_the_directory` | closed |
 | W11-T5 | `the_colon_line_passes_its_argument` | closed |
 
@@ -80,3 +80,4 @@ W11-T4 stores `InputSpec` and `input_text`, and it does not call `from_spec`
 | Task | Decision | Why |
 | --- | --- | --- |
 | W11-T1 | Kept the `docs/initial/design.md` catalog row for `app:command-line` ahead of the code. `cargo test -p bower-core` answers one failure, `the_rows_match_the_design_table`, until W12-T1 adds the catalog row. | The failure is at the start commit `e72f5a5`, before this wave. W12-T1 owns the row, and a copy of it in wave 11 runs the same edit twice. |
+| W11-T3 | Changed `run_answered` for four callers, not the three named in the task block, and each caller builds its own `TaskEngine`. | W11-T2 added the fourth caller, `a_create_file_runs_with_the_answered_name`. The caller that owns the engine reads the snapshot (R-27). |

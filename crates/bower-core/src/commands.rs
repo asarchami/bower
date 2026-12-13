@@ -3181,6 +3181,26 @@ mod tests {
     }
 
     #[test]
+    fn a_delete_runs_with_the_confirm_answer() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(dir.path(), &["a.txt", "b.txt"]);
+        assert!(tasks.snapshot().is_empty());
+        assert_eq!(
+            run_answered(
+                &FileDelete,
+                &mut state,
+                &tasks,
+                "Delete these entries?",
+                "yes"
+            ),
+            Outcome::Handled
+        );
+        assert_eq!(tasks.snapshot().len(), 1);
+    }
+
+    #[test]
     fn a_name_that_the_target_holds_asks_for_the_whole_plan() {
         let dir = tempfile::tempdir().expect("the pane directory");
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
@@ -3277,9 +3297,17 @@ mod tests {
     #[test]
     fn a_create_file_runs_with_the_answered_name() {
         let dir = tempfile::tempdir().expect("the pane directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let mut state = pane_state(dir.path(), &[]);
         assert_eq!(
-            run_answered(&FileCreateFile, &mut state, "New file name", "new.txt"),
+            run_answered(
+                &FileCreateFile,
+                &mut state,
+                &tasks,
+                "New file name",
+                "new.txt"
+            ),
             Outcome::Handled
         );
         assert!(dir.path().join("new.txt").is_file());
@@ -3691,9 +3719,17 @@ mod tests {
 
     #[test]
     fn a_shell_command_runs_the_answered_text() {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let mut state = state();
         assert_eq!(
-            run_answered(&AppShell, &mut state, "Shell command", "ls -l | head"),
+            run_answered(
+                &AppShell,
+                &mut state,
+                &tasks,
+                "Shell command",
+                "ls -l | head"
+            ),
             Outcome::Handled
         );
         let spec = state
@@ -3709,10 +3745,12 @@ mod tests {
 
     #[test]
     fn a_tab_rename_runs_with_the_answered_name() {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let mut state = state();
         let title = state.tabs[0].title.clone();
         assert_eq!(
-            run_answered(&TabRename, &mut state, "Tab name", "work"),
+            run_answered(&TabRename, &mut state, &tasks, "Tab name", "work"),
             Outcome::Handled
         );
         assert_eq!(state.tabs[0].title, "work");
@@ -3721,9 +3759,11 @@ mod tests {
 
     #[test]
     fn a_filter_runs_with_the_answered_pattern() {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let mut state = state();
         assert_eq!(
-            run_answered(&ViewFilter, &mut state, "Filter pattern", "*.txt"),
+            run_answered(&ViewFilter, &mut state, &tasks, "Filter pattern", "*.txt"),
             Outcome::Handled
         );
         let pane = state.focused_pane().expect("the test focuses a pane");
@@ -3736,15 +3776,18 @@ mod tests {
     }
 
     /// Run one command on a focused pane with one answered row.
+    ///
+    /// The caller owns the engine, so the test reads the tasks of the run
+    /// through `tasks.snapshot()` (R-27, R-70).
     fn run_answered(
         command: &dyn Command,
         state: &mut AppState,
+        tasks: &TaskEngine,
         prompt: &str,
         text: &str,
     ) -> Outcome {
         state.focus = FocusId::Pane(PaneId(1));
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let target = state.focus;
         let notify = Notifier::new();
         let answer = Answer::new(prompt, text);
@@ -3752,7 +3795,7 @@ mod tests {
             state,
             storage: &storage,
             notify: &notify,
-            tasks: &tasks,
+            tasks,
             target,
             shell_template: "$SHELL -l",
             terminal_template: "",
