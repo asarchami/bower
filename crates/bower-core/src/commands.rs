@@ -3752,6 +3752,34 @@ mod tests {
     }
 
     #[test]
+    fn the_ask_helper_answers_its_prompt_and_asks_without_one() {
+        let mut state = state();
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let notify = Notifier::new();
+        let answer = Answer::new("Tab name", "work");
+        let cx = CmdCtx {
+            state: &mut state,
+            storage: &storage,
+            notify: &notify,
+            tasks: &tasks,
+            target: FocusId::Pane(PaneId(1)),
+            shell_template: "$SHELL -l",
+            terminal_template: "",
+            opener_rules: &[],
+            answer: Some(&answer),
+        };
+        assert_eq!(cx.ask("Tab name", "").as_deref(), Ok("work"));
+        assert_eq!(
+            cx.ask("Filter pattern", ""),
+            Err(Outcome::NeedsInput(InputSpec::with_initial(
+                "Filter pattern",
+                ""
+            )))
+        );
+    }
+
+    #[test]
     fn an_empty_template_is_rejected() {
         let mut state = state();
         assert_eq!(

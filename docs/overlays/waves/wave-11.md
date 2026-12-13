@@ -5,7 +5,7 @@ Delivers: a command that needs an argument asks for it in the palette, and the
 typed answer runs the command (R-70, R-27).
 Shared interfaces: [design.md](../design.md) step 6 of the approach, and D-61.
 
-- [ ] W11-T1 Add the answer field and the ask helper | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `test(core): read the ask helper answer and its request`
+- [x] W11-T1 Add the answer field and the ask helper | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `test(core): read the ask helper answer and its request`
   - Why: R-70, D-61
   - Context: `CmdCtx` and `ask` at `crates/bower-core/src/command.rs:101-150`. The helper `run_answered` at `crates/bower-core/src/commands.rs:3728` builds one `CmdCtx`.
   - Steps:
@@ -62,7 +62,7 @@ edit the test module of `commands.rs`.
 
 | Task | Proof | State |
 | --- | --- | --- |
-| W11-T1 | `a_tab_rename_runs_with_the_answered_name` and `a_filter_runs_with_the_answered_pattern` run through `ask`. No test reads the answer and `NeedsInput` from `ask` itself. | open |
+| W11-T1 | `the_ask_helper_answers_its_prompt_and_asks_without_one` reads `Ok("work")` from `ask` and `Err(Outcome::NeedsInput(..))` from a second prompt. | closed |
 | W11-T2 | `each_create_command_asks_for_a_name` and `apply_create_makes_a_directory_a_file_a_symlink_and_a_hard_link` read the parts. No test runs `file:create-file` with an answer on a test tree. | open |
 | W11-T3 | `a_delete_asks_for_a_confirm_and_submits_no_task` reads `NeedsInput`. No test runs the delete with the answer `yes`. | open |
 | W11-T4 | `the_answered_input_row_creates_the_directory` | closed |
@@ -74,3 +74,9 @@ The code holds `Answer`, `CmdCtx::ask`, and the `answer` field at
 
 W11-T4 stores `InputSpec` and `input_text`, and it does not call `from_spec`
 (D-67). `InputRow`, `from_spec`, and `to_outcome` keep only their unit tests.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W11-T1 | Kept the `docs/initial/design.md` catalog row for `app:command-line` ahead of the code. `cargo test -p bower-core` answers one failure, `the_rows_match_the_design_table`, until W12-T1 adds the catalog row. | The failure is at the start commit `e72f5a5`, before this wave. W12-T1 owns the row, and a copy of it in wave 11 runs the same edit twice. |
