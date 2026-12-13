@@ -1137,6 +1137,40 @@ impl Command for AppPalette {
     }
 }
 
+/// Open the command line with the `:` prefix (R-86, D-64).
+///
+/// The command line is the palette with the `:` prefix already typed, so the
+/// run writes that query and opens the palette. The task list closes, because
+/// one overlay holds the keyboard at a time (R-88).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AppCommandLine;
+
+impl Command for AppCommandLine {
+    fn id(&self) -> CommandId {
+        CommandId("app:command-line")
+    }
+
+    fn title(&self) -> &'static str {
+        "Command line"
+    }
+
+    fn group(&self) -> Group {
+        Group::App
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[":"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        cx.state.palette_open = true;
+        cx.state.palette_query = ":".to_string();
+        cx.state.palette_cursor = 0;
+        cx.state.tasks_open = false;
+        Outcome::Handled
+    }
+}
+
 /// The app commands that wave 8 ships (design section 9.1).
 ///
 /// The list stays apart from the other lists, so each earlier list keeps its
@@ -1146,6 +1180,7 @@ pub fn app_commands() -> Vec<Box<dyn Command>> {
         Box::new(AppShell),
         Box::new(AppTerminal),
         Box::new(AppPalette),
+        Box::new(AppCommandLine),
     ]
 }
 
@@ -3679,6 +3714,7 @@ mod tests {
             ("app:shell", "Shell command", &[][..]),
             ("app:terminal", "Terminal", &[][..]),
             ("app:palette", "Command palette", &["Ctrl+Shift+P"][..]),
+            ("app:command-line", "Command line", &[":"][..]),
         ];
         assert_eq!(commands.len(), rows.len());
         for (command, (id, title, keys)) in commands.iter().zip(rows) {
@@ -3706,6 +3742,22 @@ mod tests {
             Outcome::Handled
         );
         assert!(!state.palette_open);
+    }
+
+    #[test]
+    fn a_command_line_command_opens_the_palette_and_closes_the_task_list() {
+        let mut state = state();
+        state.tasks_open = true;
+        state.palette_query = "tab".to_string();
+        state.palette_cursor = 3;
+        assert_eq!(
+            run_app_command(&AppCommandLine, &mut state, "", ""),
+            Outcome::Handled
+        );
+        assert!(state.palette_open);
+        assert_eq!(state.palette_query, ":");
+        assert_eq!(state.palette_cursor, 0);
+        assert!(!state.tasks_open);
     }
 
     #[test]

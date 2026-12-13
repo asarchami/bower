@@ -4,7 +4,7 @@ Depends on: W11
 Delivers: the `:` key opens the command line with the `:` prefix (R-86).
 Shared interfaces: [design.md](../design.md) D-64, and the `AppState` flags.
 
-- [ ] W12-T1 Add `app:command-line` and the `:` chord | files: crates/bower-core/src/commands.rs, crates/bower-core/src/catalog.rs | test: `cargo test -p bower-core` | commit: `feat(core): add the command line command and the colon chord`
+- [x] W12-T1 Add `app:command-line` and the `:` chord | files: crates/bower-core/src/commands.rs, crates/bower-core/src/catalog.rs | test: `cargo test -p bower-core` | commit: `feat(core): add the command line command and the colon chord`
   - Why: R-86, R-88, D-64, D-29
   - Context: `AppPalette` at `crates/bower-core/src/commands.rs:1111`, `app_commands()` at `:1146`, and the command table test at `:3630`. The `row(..)` helper sits at `crates/bower-core/src/catalog.rs:540`, and `full_registry` at `:618`.
   - Steps:

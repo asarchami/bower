@@ -549,6 +549,14 @@ const ROWS: &[CommandRow] = &[
         "R-42",
     ),
     row(
+        "app:command-line",
+        "Command line",
+        Group::App,
+        "mgr",
+        &[":"],
+        "R-86",
+    ),
+    row(
         "app:shell",
         "Shell command",
         Group::App,
@@ -658,6 +666,15 @@ mod tests {
         for row in rows() {
             assert!(row.id.contains(':'), "{} holds no colon", row.id);
         }
+    }
+
+    #[test]
+    fn the_command_line_row_holds_the_colon_chord() {
+        let row = rows()
+            .iter()
+            .find(|row| row.id == "app:command-line")
+            .expect("the table holds the command line row");
+        assert_eq!(row.chords, &[":"]);
     }
 
     #[test]

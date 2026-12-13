@@ -79,5 +79,5 @@ W11-T4 stores `InputSpec` and `input_text`, and it does not call `from_spec`
 
 | Task | Decision | Why |
 | --- | --- | --- |
-| W11-T1 | Kept the `docs/initial/design.md` catalog row for `app:command-line` ahead of the code. `cargo test -p bower-core` answers one failure, `the_rows_match_the_design_table`, until W12-T1 adds the catalog row. | The failure is at the start commit `e72f5a5`, before this wave. W12-T1 owns the row, and a copy of it in wave 11 runs the same edit twice. |
+| W11-T1 | Kept the `docs/initial/design.md` catalog row for `app:command-line` ahead of the code. `cargo test -p bower-core` answered one failure, `the_rows_match_the_design_table`, from the start commit `e72f5a5` until W12-T1 added the catalog row. | W12-T1 owns the row, and a copy of it in wave 11 runs the same edit twice. |
 | W11-T3 | Changed `run_answered` for four callers, not the three named in the task block, and each caller builds its own `TaskEngine`. | W11-T2 added the fourth caller, `a_create_file_runs_with_the_answered_name`. The caller that owns the engine reads the snapshot (R-27). |
