@@ -1620,6 +1620,19 @@ mod tests {
     }
 
     #[test]
+    fn each_open_panel_gives_one_element() {
+        let mut root = root();
+        root.state.tasks_open = true;
+        root.refresh_overlays();
+        assert_eq!(root.overlay, Overlay::Tasks);
+        assert!(root.overlay_element().is_some());
+        let id = bower_core::CommandId("file:create-dir");
+        assert!(root.run_command(id, None));
+        assert_eq!(root.overlay, Overlay::Input);
+        assert!(root.overlay_element().is_some());
+    }
+
+    #[test]
     fn a_prefix_with_two_children_opens_the_hint_panel_after_the_delay() {
         let mut root = root();
         assert!(root.on_key("w", true, false, false));

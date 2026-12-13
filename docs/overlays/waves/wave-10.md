@@ -37,7 +37,7 @@ palette state fields).
   - Done when: a test ticks 0 ms and 300 ms and reads `is_open` false and then true.
   - Watch: the callback runs outside the key listener. Take the time from `Instant`, and keep the delay from `config.hint_delay`.
 
-- [ ] W10-T4 Draw the overlay above the three regions | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `test(ui): read the task list element and the input element`
+- [x] W10-T4 Draw the overlay above the three regions | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `test(ui): read the task list element and the input element`
   - Why: R-82, D-62
   - Context: `Root::render` at `crates/bower-ui/src/root.rs:646`, `overlay_element` at `:622`, and the test at `:1615`. The element builders sit at `:648-720`. The workspace holds no gpui render harness.
   - Steps:
@@ -89,7 +89,7 @@ test module of `root.rs`.
 | W10-T1 | `the_palette_command_toggles_the_flag_and_clears_the_query` | closed |
 | W10-T2 | `each_state_flag_derives_its_overlay` | closed |
 | W10-T3 | `a_prefix_with_two_children_opens_the_hint_panel_after_the_delay`, and the ticks in `hints.rs` | closed |
-| W10-T4 | `the_overlay_element_exists_only_while_a_panel_is_open` reads the palette only. No test draws the task list or the input row. | open |
+| W10-T4 | `each_open_panel_gives_one_element` reads one element for the task list and one for the input row. `the_overlay_element_exists_only_while_a_panel_is_open` keeps the palette case. | closed |
 | W10-T5 | `esc_closes_the_open_palette`, `esc_closes_the_hint_panel_and_the_pending_chord`, `a_letter_in_the_palette_goes_to_the_query_and_not_to_the_pane` | closed |
 | W10-T6 | `the_colon_line_runs_a_named_command` and `enter_runs_the_palette_row_under_the_cursor`. The row test picks `task:list`, not `Command palette`. | closed |
 | W10-T7 | The D-3 row reads `Fixed by W10-T1 to W10-T6`. `docs/initial/requirements.md` and `docs/initial/tasks.md` read `done`, and the index copies it. The manual hint-panel row stays open, because no live run held a recorded chord. | closed |

@@ -31,7 +31,6 @@ The defect table in that file holds D-1 and D-2 as open.
 | W13 | Palette window, one panel flag | 2 | [wave-13.md](overlays/waves/wave-13.md) |
 
 86 tasks in `initial` and 15 in `overlays`. Every task of `initial` carries
-`[x]`. In `overlays`, 8 tasks carry `[x]`: W10-T1 to W10-T3, W10-T5 to
-W10-T7, W11-T4, and W11-T5. The 7 open tasks are W10-T4, W11-T1 to W11-T3,
-W12-T1, and W13-T1 to W13-T2. The manual checklist in `docs/initial/tasks.md`
-section 12 holds the open items.
+`[x]`. In `overlays`, 9 tasks carry `[x]`: W10-T1 to W10-T7, W11-T4, and
+W11-T5. The 6 open tasks are W11-T1 to W11-T3, W12-T1, and W13-T1 to W13-T2.
+The manual checklist in `docs/initial/tasks.md` section 12 holds the open items.
