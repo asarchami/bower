@@ -31,7 +31,8 @@ The defect table in that file holds D-1 and D-2 as open.
 | W13 | Palette window, one panel flag | 2 | [wave-13.md](overlays/waves/wave-13.md) |
 | W14 | Centered palette, ready rows, useful rows | 3 | [wave-14.md](overlays/waves/wave-14.md) |
 | W15 | Two-pane draw, swap, the `p` layer | 3 | [wave-15.md](overlays/waves/wave-15.md) |
+| W16 | The tabs group, close other tabs | 2 | [wave-16.md](overlays/waves/wave-16.md) |
 
-86 tasks in `initial` and 21 in `overlays`. Every task carries `[x]`. The
+86 tasks in `initial` and 23 in `overlays`. Every task carries `[x]`. The
 manual checks in `docs/overlays/design.md` and the manual checklist in
 `docs/initial/tasks.md` section 12 hold the items that need a live window.

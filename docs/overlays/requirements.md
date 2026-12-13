@@ -24,6 +24,7 @@ command that asked.
 | R-91 | The palette lists a command that a person picks by name: File, View, Tab, and App. It hides the Navigate and Select groups and the `focus:` keys. |
 | R-92 | The `Ctrl+w` key opens the main which-key layer, and `Ctrl+w p` opens the pane layer. The pane layer lists `q` close, `s` split horizontal, `v` split vertical, and `x` swap panes. The `p` row reads `Pane`. |
 | R-93 | The `pane:swap` command swaps the two panes of the tab. Each pane keeps its listing, its cursor, and its history. The focus stays on its pane. |
+| R-94 | The `Ctrl+w t` chord opens the tabs group. It lists `n` new tab, `q` close tab, and `Q` close other tabs. The `t` row reads `Tabs`. |
 
 ## Quality attributes
 
