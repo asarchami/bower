@@ -53,7 +53,7 @@ exit (R-97 to R-101).
 **Register and paste.** `AppState` gains `Register { items, cut }`.
 `file:yank` and `file:cut` fill it. `file:paste` builds a plan into the focused
 directory and clears a cut register on success. A small adapter calls `wl-copy`
-and `wl-paste` when present (R-109 to R-111).
+and `wl-paste` when present (R-109, R-110, R-111).
 
 **Add the operations.** Add the `Storage` calls for mode, owner, and times. Add
 a `device` module over UDisks2. Add plans and commands for duplicate, chmod,
@@ -283,6 +283,8 @@ and the default chord stands.
 | R-120, R-121 | A link fixture and an archive fixture | `cargo test -p bower-fs -p bower-core link archive` |
 | R-122 | Undo each journal entry on a temp tree | `cargo test -p bower-core undo` |
 | R-124 | A script with and without `+x`, with a stub spawn | `cargo test -p bower-core execute` |
+| N-14 | The overlay first frame under 400 ms | Manual: `oxeye --preview` on `people.csv` (oxeye N-1) |
+| N-18 | A root-mode listing of 10 000 entries under 2 s | Manual: a generated 10 000 entry directory in a root pane |
 | R-97 to R-101, live | One overlay on Hyprland, one close, one X11 start | Manual: `bower ~/Projects`, press `l` |
 | R-102 to R-104, live | One pkexec prompt, one root-only listing, one retry | Manual: `sudo mkdir /root/bower-check`, then open it in a root pane |
 
