@@ -106,7 +106,7 @@ rejected    = "#e06c75"
 [region]
 sidebar_bg  = "palette.sidebar"
 pane_bg     = "palette.bg"
-preview_bg  = "palette.bg"
+preview_bg  = "palette.sidebar"
 border      = "palette.muted"
 
 [row]
