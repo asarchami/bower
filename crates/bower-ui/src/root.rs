@@ -684,12 +684,19 @@ impl Root {
             }
             column = column.child(line);
         }
+        // A full-window container centers the panel, and the panel keeps the
+        // 55% width (R-89, D-70). The container stays absolute, so the overlay
+        // holds no layout space (R-82).
         div()
             .absolute()
-            .left(px(24.0))
-            .top(px(24.0))
-            .w(relative(0.55))
-            .child(column)
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(column.w(relative(0.55)))
     }
 
     /// The input row at the bottom of the pane column (R-70).

@@ -1,6 +1,6 @@
 # palette: requirements
 
-**Status:** planned
+**Status:** done
 **Feature:** palette
 **Builds on:** [overlays](../overlays/requirements.md)
 

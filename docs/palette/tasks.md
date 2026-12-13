@@ -1,6 +1,6 @@
 # palette: tasks
 
-**Progress:** 1/2
+**Progress:** 2/2
 
 The two tasks touch different files, so they run in the order below. T1 adds
 the ready flag, and T2 moves the panel. The two can run side by side.
@@ -16,7 +16,7 @@ the ready flag, and T2 moves the panel. The two can run side by side.
   - Done when: the test reads 63 rows from the full registry for an empty query, and no not-ready id appears. `drag:cancel` holds a real command that `full_registry` never registers, so it hides here too (see the risk row in design.md).
   - Watch: do not filter `full_registry`. The `:` line and the keymap still reach a stub (D-69). The palette test module builds a `Fake` command, and its `is_ready` takes the default.
 
-- [ ] T2 Center the command palette | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): center the command palette`
+- [x] T2 Center the command palette | files: crates/bower-ui/src/root.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): center the command palette`
   - Why: R-89, N-12, D-70
   - Context: `palette_element` at `crates/bower-ui/src/root.rs:670`, and `overlay_element` at `:622`. The window root is `div().relative().size_full()`, and the overlay is its last child.
   - Steps:
