@@ -74,10 +74,12 @@ flag, and the root paints it. The IDs and the section number continue
 14. `Tab::swap_panes` swaps the two child boxes of the split, and `PaneSwap`
     runs it. The command holds the id `pane:swap` and the chord `Ctrl+w z`
     (`crates/bower-core/src/layout.rs`, `commands.rs`, `lib.rs`).
-15. The four pane commands hold `p q`, `p s`, `p v`, and `p x` as their
-    `default_keys`, so the table and the registry carry the layer. The four
-    `C-w` pane rows leave `KEYMAP_TEXT`, and `p` holds four children, so the
-    hint timer opens the layer (R-92, D-72).
+15. The four pane commands hold `Ctrl+w p q`, `Ctrl+w p s`, `Ctrl+w p v`,
+    and `Ctrl+w p x` as their `default_keys`. `Ctrl+w` holds the child `p`, and
+    `p` holds four children, so the hint timer opens each layer in turn. A
+    row for a child with no command reads its group name, so `p` reads `Pane`
+    (`crates/bower-config/src/defaults.rs`, `crates/bower-ui/src/hints.rs`,
+    R-92, D-72).
 16. `Root::rebuild_list` builds a second list for the other pane, and
     `main_column` draws both lists at the split axis and ratio. `split_pane`
     reads the new pane directory, so the new pane holds the same rows and the
@@ -199,7 +201,7 @@ impl Tab {
 | D-69 | The ready filter sits in `palette::rows`, not in `full_registry`. | The `:` line and the keymap still reach a stub, and the stub answers one notice (R-90, A-3). |
 | D-70 | A full-window flex container centers the panel, and the panel keeps 55%. | The overlay element holds a zero anchor today, so one wrapper gives the center. |
 | D-71 | `Command::in_palette` hides Navigate, Select, and the `focus:` ids. | `focus:next` holds the View group in the table, so a group test alone keeps it (R-91). |
-| D-72 | The `p` chords live in `KEYMAP_TEXT`, not in `default_keys`. | The command table keeps its rows, and the shipped keymap holds the layer (R-92, C-12). |
+| D-72 | The chords are the command defaults under `Ctrl+w p`, and the panel names a group row from `GROUP_TITLES`. | A nested which-key layer needs one row for the group and one for each leaf. The command table stays the source of the chords (R-92, C-12). |
 | D-73 | `Tab::swap_panes` swaps the two child boxes. | Each pane keeps its own state, and the focus stays on its pane (R-93). |
 | D-74 | The hint panel centers in the window, and it is no longer anchored at the bottom left. | The user asked for the menu in the middle, and the bottom-left anchor left wasted space (R-67). |
 | D-75 | `split_pane` reads the new pane directory and applies the sort and the hidden flag of the copied pane. | An empty second pane looks like a failed split, and it ignores R-32 and R-35 (R-11). |
@@ -219,7 +221,7 @@ impl Tab {
 | R-89 | The palette element draws, and a live window draws it in the center | `cargo test -p bower-ui`, M-1 |
 | R-90 | A unit test reads the palette rows of the full registry and finds no stub id | `cargo test -p bower-ui` |
 | R-91 | A unit test reads the palette rows and finds no motion id | `cargo test -p bower-ui` |
-| R-92 | A unit test reads the shipped keymap and finds the four `p` rows | `cargo test -p bower-config` |
+| R-92 | A unit test reads the four children of `Ctrl+w p`. A live run draws `p Pane` and then the four rows | `cargo test -p bower-core`, M-2 |
 | R-93 | A unit test swaps a split and reads the leaves in reverse order | `cargo test -p bower-core` |
 | R-11 | A unit test presses the split chord and reads two panes and the axis. A live run reads rows in both panes | `cargo test -p bower-ui`, `cargo test -p bower-core`, M-2 |
 | R-92 | A live run draws four rows for `p` | M-2 |
@@ -251,5 +253,5 @@ W11-T3. The wave files name each missing test.
 | ID | Check | State |
 | --- | --- | --- |
 | M-1 | `Ctrl+Shift+P` draws the palette in the center of the window, and the three regions keep their shares | open |
-| M-2 | `p` opens the layer with four rows, and `p v` draws two panes with the same rows | closed. A live run on 2026-12-13 shows both. |
+| M-2 | `Ctrl+w` lists `p Pane`, `Ctrl+w p` lists four rows, and `Ctrl+w p v` draws two panes with the same rows | closed. A live run on 2026-12-13 shows all three. |
 | M-3 | `p x` swaps the two panes, and each keeps its rows | open |

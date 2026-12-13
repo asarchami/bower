@@ -5,7 +5,7 @@
 //! the section, and the title of the command. The module holds plain data and
 //! pure functions, so a test reads it with no window.
 
-use bower_core::{Bindings, Chord, Registry, Section};
+use bower_core::{Bindings, Chord, CommandId, Registry, Section};
 
 /// The most rows that the panel lists (R-67).
 ///
@@ -25,6 +25,24 @@ pub struct HintRow {
     pub title: String,
 }
 
+/// The title of a prefix child that holds no command (R-92).
+///
+/// A which-key menu names its group, so the pane layer reads `Pane`. A prefix
+/// with no row here draws no title.
+const GROUP_TITLES: &[(&str, &str)] = &[("p", "Pane")];
+
+/// The title of one child: its command, or the name of its group.
+fn title_of(key: &str, id: Option<CommandId>, registry: &Registry) -> String {
+    if let Some(command) = id.and_then(|id| registry.get(id)) {
+        return command.title().to_string();
+    }
+    GROUP_TITLES
+        .iter()
+        .find(|(chord, _)| *chord == key)
+        .map(|(_, name)| (*name).to_string())
+        .unwrap_or_default()
+}
+
 /// The rows below one pending prefix, capped at `MAX_ROWS` (R-67, R-68).
 ///
 /// The function reads the current bindings. A caller shows a new chord after a
@@ -39,13 +57,13 @@ pub fn rows(
         .children(section, pending)
         .into_iter()
         .take(MAX_ROWS)
-        .map(|(chord, id)| HintRow {
-            key: chord.to_string(),
-            section: section.name().to_string(),
-            title: id
-                .and_then(|id| registry.get(id))
-                .map(|command| command.title().to_string())
-                .unwrap_or_default(),
+        .map(|(chord, id)| {
+            let key = chord.to_string();
+            HintRow {
+                section: section.name().to_string(),
+                title: title_of(&key, id, registry),
+                key,
+            }
         })
         .collect()
 }
@@ -155,6 +173,23 @@ zl = "cursor:down"
         assert_eq!(list[0].key, "g");
         assert_eq!(list[0].section, "mgr");
         assert_eq!(list[0].title, "Bottom");
+    }
+
+    #[test]
+    fn a_prefix_child_names_its_group() {
+        let bindings = bindings_of(TWO_BINDINGS);
+        let list = rows(
+            &bindings,
+            &full_registry(),
+            Section::Mgr,
+            &prefix("Ctrl+w"),
+        );
+        let pane = list
+            .iter()
+            .find(|row| row.key == "p")
+            .expect("the pane group holds a row");
+        assert_eq!(pane.title, "Pane");
+        assert!(list.iter().all(|row| row.title != "+"));
     }
 
     #[test]

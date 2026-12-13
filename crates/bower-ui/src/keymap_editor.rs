@@ -295,8 +295,8 @@ mod tests {
         let editor = editor();
         let row = &editor.rows[index_of(&editor, "view:split-v")];
         assert_eq!(row.section, "mgr");
-        assert_eq!(row.chord, "p v");
-        assert_eq!(row.default_chord, "p v");
+        assert_eq!(row.chord, "Ctrl+w p v");
+        assert_eq!(row.default_chord, "Ctrl+w p v");
         assert_eq!(row.conflict, None);
     }
 
@@ -360,7 +360,7 @@ mod tests {
         editor.cursor = index_of(&editor, "view:split-v");
         editor.record("Ctrl+w y", &bindings());
         editor.reset();
-        assert_eq!(editor.rows[editor.cursor].chord, "p v");
+        assert_eq!(editor.rows[editor.cursor].chord, "Ctrl+w p v");
     }
 
     #[test]

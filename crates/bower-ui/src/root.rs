@@ -1426,6 +1426,7 @@ mod tests {
     #[test]
     fn the_split_chord_gives_a_second_pane() {
         let mut root = root();
+        assert!(root.on_key("w", true, false, false));
         assert!(root.on_key("p", false, false, false));
         assert!(root.on_key("v", false, false, false));
         assert_eq!(root.state.active_tab().map(|tab| tab.panes.len()), Some(2));

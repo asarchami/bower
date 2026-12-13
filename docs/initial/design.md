@@ -725,7 +725,7 @@ requirement cites an id from this list. The default chord lives here and in
 | --- | --- | --- | --- | --- | --- |
 | `pane:enter` | Enter | Navigate | mgr | `l`, `Enter` | R-4 |
 | `pane:parent` | Parent | Navigate | mgr | `h` | R-4 |
-| `pane:close` | Close pane | View | mgr | `p q` | R-16 |
+| `pane:close` | Close pane | View | mgr | `Ctrl+w p q` | R-16 |
 | `pane:history-back` | Back | Navigate | mgr | `H` | R-10 |
 | `pane:history-forward` | Forward | Navigate | mgr | `L` | R-10 |
 | `cursor:down` | Down | Navigate | mgr | `j`, `Down` | R-3 |
@@ -739,9 +739,9 @@ requirement cites an id from this list. The default chord lives here and in
 | `focus:down` | Focus down | View | mgr | `Ctrl+w j`, `Ctrl+j` | R-13 |
 | `focus:up` | Focus up | View | mgr | `Ctrl+w k`, `Ctrl+k` | R-13 |
 | `focus:right` | Focus right | View | mgr | `Ctrl+w l`, `Ctrl+l` | R-13 |
-| `view:split-v` | Split vertical | View | mgr | `p v` | R-11 |
-| `view:split-h` | Split horizontal | View | mgr | `p s` | R-11 |
-| `pane:swap` | Swap panes | View | mgr | `p x` | R-11 |
+| `view:split-v` | Split vertical | View | mgr | `Ctrl+w p v` | R-11 |
+| `view:split-h` | Split horizontal | View | mgr | `Ctrl+w p s` | R-11 |
+| `pane:swap` | Swap panes | View | mgr | `Ctrl+w p x` | R-11 |
 | `view:sort-name` | Sort by name | View | mgr | `,n` | R-32 |
 | `view:sort-size` | Sort by size | View | mgr | `,s` | R-32 |
 | `view:sort-mtime` | Sort by time | View | mgr | `,m` | R-32 |

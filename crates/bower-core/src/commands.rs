@@ -2112,7 +2112,7 @@ impl Command for PaneClose {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["p q"]
+        &["Ctrl+w p q"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -2420,7 +2420,7 @@ impl Command for SplitV {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["p v"]
+        &["Ctrl+w p v"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -2447,7 +2447,7 @@ impl Command for SplitH {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["p s"]
+        &["Ctrl+w p s"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -2474,7 +2474,7 @@ impl Command for PaneSwap {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["p x"]
+        &["Ctrl+w p x"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -4783,7 +4783,7 @@ mod tests {
         .expect("the shipped keymap parses");
         let bindings = crate::build_keymap(&keymap, &crate::full_registry(), "\\")
             .expect("the shipped keymap builds");
-        let prefix = crate::parse_sequence("p").expect("the chord parses");
+        let prefix = crate::parse_sequence("Ctrl+w p").expect("the chord parses");
         let children = bindings.children(crate::Section::Mgr, prefix.chords());
         let ids: Vec<&str> = children
             .iter()
