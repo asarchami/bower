@@ -36,7 +36,9 @@ pub struct MenuContext {
 fn can_run(id: &str, context: &MenuContext) -> bool {
     match id {
         "paste:copy" | "paste:move" => context.has_second_pane,
-        "tab:close" | "tab:next" | "tab:prev" | "tab:select" | "tab:swap" => context.tabs >= 2,
+        "tab:close" | "tab:close-others" | "tab:next" | "tab:prev" | "tab:select" | "tab:swap" => {
+            context.tabs >= 2
+        }
         "sidebar:favorite-remove"
         | "sidebar:favorite-rename"
         | "sidebar:favorite-move-up"
@@ -134,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_menu_with_one_tab_drops_five_rows_and_keeps_new_and_rename() {
+    fn a_tab_menu_with_one_tab_drops_six_rows_and_keeps_new_and_rename() {
         let registry = registry(tab_commands());
         let one_tab = MenuContext {
             tabs: 1,
@@ -144,7 +146,7 @@ mod tests {
             ids(&rows(&registry, &one_tab)),
             vec!["tab:new", "tab:rename"]
         );
-        assert_eq!(rows(&registry, &context(Group::Tab)).len(), 7);
+        assert_eq!(rows(&registry, &context(Group::Tab)).len(), 8);
     }
 
     #[test]

@@ -670,7 +670,7 @@ impl Command for TabNew {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["t"]
+        &["t", "Ctrl+w t n"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -700,7 +700,7 @@ impl Command for TabClose {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["q", "Ctrl+w q"]
+        &["q", "Ctrl+w t q"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -711,6 +711,33 @@ impl Command for TabClose {
         } else {
             Outcome::rejected("the tab list holds no tab")
         }
+    }
+}
+
+/// Close every tab except the active one (R-94).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TabCloseOthers;
+
+impl Command for TabCloseOthers {
+    fn id(&self) -> CommandId {
+        CommandId("tab:close-others")
+    }
+
+    fn title(&self) -> &'static str {
+        "Close other tabs"
+    }
+
+    fn group(&self) -> Group {
+        Group::Tab
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w t Q"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        tabs::close_others(cx.state);
+        Outcome::Handled
     }
 }
 
@@ -1334,6 +1361,7 @@ pub fn tab_commands() -> Vec<Box<dyn Command>> {
     vec![
         Box::new(TabNew),
         Box::new(TabClose),
+        Box::new(TabCloseOthers),
         Box::new(TabRename),
         Box::new(TabSwap),
         Box::new(TabNext),
@@ -3498,6 +3526,7 @@ mod tests {
         let rows = [
             ("tab:new", "New tab"),
             ("tab:close", "Close tab"),
+            ("tab:close-others", "Close other tabs"),
             ("tab:rename", "Rename tab"),
             ("tab:swap", "Swap tabs"),
             ("tab:next", "Next tab"),
@@ -4821,6 +4850,27 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), 4, "{children:?}");
         for id in ["pane:close", "view:split-h", "view:split-v", "pane:swap"] {
+            assert!(ids.contains(&id), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_shipped_keymap_binds_the_tab_group() {
+        let keymap = bower_config::Keymap::from_text(
+            Path::new("keymap.toml"),
+            bower_config::defaults::KEYMAP_TEXT,
+        )
+        .expect("the shipped keymap parses");
+        let bindings = crate::build_keymap(&keymap, &crate::full_registry(), "\\")
+            .expect("the shipped keymap builds");
+        let prefix = crate::parse_sequence("Ctrl+w t").expect("the chord parses");
+        let children = bindings.children(crate::Section::Mgr, prefix.chords());
+        let ids: Vec<&str> = children
+            .iter()
+            .filter_map(|(_, id)| id.map(crate::CommandId::as_str))
+            .collect();
+        assert_eq!(ids.len(), 3, "{children:?}");
+        for id in ["tab:new", "tab:close", "tab:close-others"] {
             assert!(ids.contains(&id), "{id}");
         }
     }

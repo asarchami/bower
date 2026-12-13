@@ -783,8 +783,9 @@ requirement cites an id from this list. The default chord lives here and in
 | `find:recursive` | Find below | Navigate | mgr | `<leader>/` | R-34 |
 | `task:list` | Task list | App | mgr | `?` | R-30 |
 | `task:cancel` | Cancel a task | App | task | `d` | R-30 |
-| `tab:new` | New tab | Tab | mgr | `t` | R-43 |
-| `tab:close` | Close tab | Tab | tab | `q`, `Ctrl+w q` | R-43 |
+| `tab:new` | New tab | Tab | mgr | `t`, `Ctrl+w t n` | R-43 |
+| `tab:close` | Close tab | Tab | tab | `q`, `Ctrl+w t q` | R-43 |
+| `tab:close-others` | Close other tabs | Tab | mgr | `Ctrl+w t Q` | R-94 |
 | `tab:rename` | Rename tab | Tab | tab | `r`, `Ctrl+w r` | R-43 |
 | `tab:swap` | Swap tabs | Tab | tab | `x`, `Ctrl+w x` | R-43 |
 | `tab:next` | Next tab | Tab | tab | `]` | R-43 |
@@ -796,7 +797,7 @@ requirement cites an id from this list. The default chord lives here and in
 | `app:palette` | Command palette | App | mgr | `Ctrl+Shift+P` | R-42 |
 | `app:command-line` | Command line | App | mgr | `:` | R-86 |
 | `app:shell` | Shell command | App | mgr | `!` | R-37 |
-| `app:terminal` | Terminal | App | mgr | `Ctrl+w t` | R-37 |
+| `app:terminal` | Terminal | App | mgr | `<leader>t` | R-37 |
 | `app:keymap-editor` | Keymap editor | App | mgr | `<leader>e` | R-47 |
 | `app:open-config` | Open the config file | App | keymap | `o` | R-48 |
 | `app:quit` | Quit | App | mgr | `q` | — |

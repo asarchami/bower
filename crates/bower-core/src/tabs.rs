@@ -61,6 +61,23 @@ pub fn close(state: &mut AppState, index: usize, home: &Location) -> bool {
     true
 }
 
+/// Close every tab except the active one (R-94).
+///
+/// The active tab keeps its panes, its listing, and its cursor. A list with
+/// one tab closes nothing, and the call answers 0.
+pub fn close_others(state: &mut AppState) -> usize {
+    if state.tabs.len() < 2 {
+        return 0;
+    }
+    let Some(active) = state.tabs.get(state.active).cloned() else {
+        return 0;
+    };
+    let closed = state.tabs.len() - 1;
+    state.tabs = vec![active];
+    state.active = 0;
+    closed
+}
+
 /// Set the title of one tab (R-43, R-56).
 ///
 /// An empty title or an index outside the list gives `false`.
@@ -181,6 +198,20 @@ mod tests {
         assert_eq!(state.tabs.len(), 1);
         assert_eq!(state.active, 0);
         assert_eq!(state.tabs[0].id, TabId(2));
+    }
+
+    #[test]
+    fn a_close_others_keeps_the_active_tab() {
+        let mut state = one_tab_state();
+        state.tabs.push(state.tabs[0].clone());
+        state.tabs.push(state.tabs[0].clone());
+        state.active = 1;
+        let kept = state.tabs[1].id;
+        assert_eq!(close_others(&mut state), 2);
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.tabs[0].id, kept);
+        assert_eq!(state.active, 0);
+        assert_eq!(close_others(&mut state), 0);
     }
 
     #[test]

@@ -539,6 +539,6 @@ mod tests {
         for id in ["view:split-v", "view:split-h", "pane:close", "tab:new"] {
             assert!(ids.contains(&id), "{id} holds no row");
         }
-        assert_eq!(palette.rows.len(), 43);
+        assert_eq!(palette.rows.len(), 44);
     }
 }

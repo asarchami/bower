@@ -29,7 +29,7 @@ pub struct HintRow {
 ///
 /// A which-key menu names its group, so the pane layer reads `Pane`. A prefix
 /// with no row here draws no title.
-const GROUP_TITLES: &[(&str, &str)] = &[("p", "Pane")];
+const GROUP_TITLES: &[(&str, &str)] = &[("p", "Pane"), ("t", "Tabs")];
 
 /// The title of one child: its command, or the name of its group.
 fn title_of(key: &str, id: Option<CommandId>, registry: &Registry) -> String {
@@ -189,6 +189,11 @@ zl = "cursor:down"
             .find(|row| row.key == "p")
             .expect("the pane group holds a row");
         assert_eq!(pane.title, "Pane");
+        let tabs = list
+            .iter()
+            .find(|row| row.key == "t")
+            .expect("the tab group holds a row");
+        assert_eq!(tabs.title, "Tabs");
         assert!(list.iter().all(|row| row.title != "+"));
     }
 
