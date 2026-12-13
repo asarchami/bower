@@ -39,7 +39,7 @@ command that asked.
 | --- | --- |
 | C-10 | The four panel modules keep their plain-data shape. `Root` holds the only view code. |
 | C-11 | Requirement, quality, and design IDs continue the numbering of `initial`, so a code comment cites one ID in one place. |
-| C-12 | The `p` chords live in the shipped `keymap.toml` (`KEYMAP_TEXT`). The `Ctrl+w` chords stay as aliases. |
+| C-12 | The `p` chords are the command defaults (`default_keys`), so the command table and the registry hold them (D-29). |
 | C-13 | The `Group` values stay as they are. This feature adds no group. |
 | C-14 | `docs/initial/design.md` section 9.1 holds one row for each command (D-29), so `pane:swap` adds one row there. |
 
@@ -75,5 +75,5 @@ Override any row by telling me the ID and what you want instead.
 | A-2 | How many palette rows draw? | Ten, the same limit as the hint panel (`hints.rs::MAX_ROWS`). | One limit serves both panels, and ten rows fit a small window. |
 | A-3 | Does the palette follow the cursor? | Yes, the first drawn row moves to keep the cursor in view. | The keys are the only path to a row (R-82). A cursor outside the window runs an unseen command (R-84). |
 | A-4 | Which commands stay in the palette? | The File, View, Tab, and App commands, without the `focus:` keys. | A key moves the cursor and the focus faster than a palette row (R-91, Q-4). |
-| A-5 | Does a `Ctrl+w` chord stay? | Yes. The `p` chords join the shipped keymap, and the old chords stay. | The tests, the docs, and the muscle memory hold the old chords. A removal is a second step. |
+| A-5 | Does a `Ctrl+w` chord stay? | No. The four pane commands moved to `p`, and the focus and terminal commands keep their `Ctrl+w` chords. | The user asked for the pane commands under `p`, and the old `Ctrl+w` layer listed them with no use (Q-6, R-92). |
 | A-6 | Which default chord does `pane:swap` take? | `Ctrl+w z`. | `Ctrl+w x` already belongs to `tab:swap`, and the keymap rejects a duplicate chord. |

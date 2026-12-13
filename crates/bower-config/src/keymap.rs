@@ -62,20 +62,6 @@ impl Keymap {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_default_text_holds_the_pane_layer() {
-        let keymap = Keymap::from_text(Path::new("/tmp/keymap.toml"), defaults::KEYMAP_TEXT)
-            .expect("the shipped keymap");
-        let mgr = keymap.section("mgr").expect("the mgr section");
-        for (chord, id) in [
-            ("p s", "view:split-h"),
-            ("p v", "view:split-v"),
-            ("p q", "pane:close"),
-            ("p x", "pane:swap"),
-        ] {
-            assert_eq!(mgr.get(chord).map(String::as_str), Some(id), "{chord}");
-        }
-    }
 
     #[test]
     fn the_default_text_round_trips() {

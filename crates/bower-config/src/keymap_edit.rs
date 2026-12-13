@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn a_read_answers_the_rows_of_the_default_text() {
         let rows = rows(defaults::KEYMAP_TEXT);
-        assert!(rows.contains(&row("mgr", "C-w v", "view:split-v")));
+        assert!(rows.contains(&row("mgr", "j", "cursor:down")));
         assert!(rows.contains(&row("tab", "1", "tab:select 1")));
     }
 

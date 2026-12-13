@@ -681,12 +681,18 @@ impl Root {
                     .child(row.title.clone()),
             );
         }
+        // The layer draws in the middle of the window, over the three regions
+        // (design section 18; the user asked for the middle).
         div()
             .absolute()
+            .top(px(0.0))
             .left(px(0.0))
-            .bottom(px(24.0))
-            .w(relative(0.62))
-            .child(column)
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(column.w(relative(0.5)))
     }
 
     /// The palette at the top of the pane column (R-42).
@@ -1420,7 +1426,7 @@ mod tests {
     #[test]
     fn the_split_chord_gives_a_second_pane() {
         let mut root = root();
-        assert!(root.on_key("w", true, false, false));
+        assert!(root.on_key("p", false, false, false));
         assert!(root.on_key("v", false, false, false));
         assert_eq!(root.state.active_tab().map(|tab| tab.panes.len()), Some(2));
         assert_eq!(

@@ -2112,7 +2112,7 @@ impl Command for PaneClose {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w c"]
+        &["p q"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -2370,11 +2370,34 @@ impl Command for FocusDown {
 
 /// Split the focused pane on one axis (R-11, R-15).
 fn split_pane(cx: &mut CmdCtx, axis: Axis) -> Outcome {
-    let Some(tab) = cx.state.active_tab_mut() else {
-        return Outcome::rejected("the tab is gone");
+    let result = match cx.state.active_tab_mut() {
+        Some(tab) => tab.split(axis, 0.5),
+        None => return Outcome::rejected("the tab is gone"),
     };
-    match tab.split(axis, 0.5) {
-        Ok(_) => Outcome::Handled,
+    match result {
+        Ok(id) => {
+            // The new pane reads the same directory, so it draws real rows and
+            // not an empty list (R-11).
+            let at = cx
+                .state
+                .active_tab()
+                .and_then(|tab| tab.panes.get(&id))
+                .map(|pane| pane.at.clone());
+            if let Some(at) = at
+                && let Ok(listing) = cx.storage.read_dir(&at)
+                && let Some(pane) = cx
+                    .state
+                    .active_tab_mut()
+                    .and_then(|tab| tab.panes.get_mut(&id))
+            {
+                // The new pane keeps the sort, the hidden flag, and the filter
+                // of the pane that it copies (R-32, R-35).
+                pane.full = std::sync::Arc::clone(&listing.entries);
+                pane.listing = listing;
+                pane.resort();
+            }
+            Outcome::Handled
+        }
         Err(error) => Outcome::rejected(error.to_string()),
     }
 }
@@ -2397,7 +2420,7 @@ impl Command for SplitV {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w v"]
+        &["p v"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -2424,7 +2447,7 @@ impl Command for SplitH {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w s"]
+        &["p s"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -2451,7 +2474,7 @@ impl Command for PaneSwap {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w z"]
+        &["p x"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -4431,6 +4454,9 @@ mod tests {
     #[test]
     fn a_split_makes_two_panes_and_a_second_split_is_rejected() {
         let (dir, storage) = local_tree();
+        storage
+            .write(&Location::new_local(dir.path().join("a")), b"")
+            .expect("write the test row");
         let mut state = local_state(dir.path(), &storage);
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         assert_eq!(
@@ -4446,6 +4472,12 @@ mod tests {
                 ..
             }
         ));
+        let new = *tab.root.leaves().last().expect("the new leaf");
+        assert_eq!(
+            tab.panes[&new].listing.entries.len(),
+            1,
+            "the new pane reads the directory"
+        );
         assert_eq!(
             run_command(&SplitH, &mut state, &storage, &tasks),
             Outcome::rejected("the first release holds two panes (conflict)")
@@ -4740,6 +4772,27 @@ mod tests {
             Outcome::Handled
         );
         assert!(state.marks.is_empty());
+    }
+
+    #[test]
+    fn the_shipped_keymap_binds_the_four_pane_keys() {
+        let keymap = bower_config::Keymap::from_text(
+            Path::new("keymap.toml"),
+            bower_config::defaults::KEYMAP_TEXT,
+        )
+        .expect("the shipped keymap parses");
+        let bindings = crate::build_keymap(&keymap, &crate::full_registry(), "\\")
+            .expect("the shipped keymap builds");
+        let prefix = crate::parse_sequence("p").expect("the chord parses");
+        let children = bindings.children(crate::Section::Mgr, prefix.chords());
+        let ids: Vec<&str> = children
+            .iter()
+            .filter_map(|(_, id)| id.map(crate::CommandId::as_str))
+            .collect();
+        assert_eq!(ids.len(), 4, "{children:?}");
+        for id in ["pane:close", "view:split-h", "view:split-v", "pane:swap"] {
+            assert!(ids.contains(&id), "{id}");
+        }
     }
 
     #[test]

@@ -32,15 +32,16 @@ and `KEYMAP_TEXT`.
   - Why: R-92, D-72, C-12
   - Context: `KEYMAP_TEXT` at `crates/bower-config/src/defaults.rs:60`.
   - Steps:
-    1. Add the four `p` rows and `C-w z`.
-    2. Add `the_default_text_holds_the_pane_layer`.
-  - Done when: the keymap builds with no duplicate chord, and the four rows resolve.
+    1. Set `default_keys` on `pane:close`, `view:split-h`, `view:split-v`, and `pane:swap` to `p q`, `p s`, `p v`, and `p x`.
+    2. Remove the four `C-w` pane rows from `KEYMAP_TEXT`.
+    3. Add `the_shipped_keymap_binds_the_four_pane_keys`.
+  - Done when: the keymap builds with no duplicate chord, and the `p` node holds four ids.
   - Watch: `p` needs four children, or the hint panel never opens.
 
 ## Evidence
 
 | Task | Proof | State |
 | --- | --- | --- |
-| W15-T1 | `the_split_chord_gives_a_second_pane`, `a_split_plan_reads_the_axis_and_the_ratio`. The draw is M-2, and it stays open. | open |
+| W15-T1 | `the_split_chord_gives_a_second_pane`, `a_split_plan_reads_the_axis_and_the_ratio`. M-2 closed on a live run: `p v` draws two panes, and each holds the same rows. | closed |
 | W15-T2 | `a_pane_swap_reverses_the_two_leaves`, `a_pane_swap_on_one_pane_is_rejected` | closed |
-| W15-T3 | `the_default_text_holds_the_pane_layer` | closed |
+| W15-T3 | `the_shipped_keymap_binds_the_four_pane_keys`. A live run draws the four rows for `p`. | closed |

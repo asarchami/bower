@@ -65,7 +65,7 @@ const ROWS: &[CommandRow] = &[
         "Close pane",
         Group::View,
         "mgr",
-        &["Ctrl+w c"],
+        &["p q"],
         "R-16",
     ),
     row(
@@ -170,7 +170,7 @@ const ROWS: &[CommandRow] = &[
         "Split vertical",
         Group::View,
         "mgr",
-        &["Ctrl+w v"],
+        &["p v"],
         "R-11",
     ),
     row(
@@ -178,7 +178,7 @@ const ROWS: &[CommandRow] = &[
         "Swap panes",
         Group::View,
         "mgr",
-        &["Ctrl+w z"],
+        &["p x"],
         "R-11",
     ),
     row(
@@ -186,7 +186,7 @@ const ROWS: &[CommandRow] = &[
         "Split horizontal",
         Group::View,
         "mgr",
-        &["Ctrl+w s"],
+        &["p s"],
         "R-11",
     ),
     row(
