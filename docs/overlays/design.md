@@ -254,4 +254,4 @@ W11-T3. The wave files name each missing test.
 | --- | --- | --- |
 | M-1 | `Ctrl+Shift+P` draws the palette in the center of the window, and the three regions keep their shares | open |
 | M-2 | `Ctrl+w` lists `p Pane`, `Ctrl+w p` lists four rows, and `Ctrl+w p v` draws two panes with the same rows | closed. A live run on 2026-12-13 shows all three. |
-| M-3 | `p x` swaps the two panes, and each keeps its rows | open |
+| M-3 | `Ctrl+w p x` swaps the two panes, and each keeps its rows | closed. A live run on 2026-12-13 shows the cursor pane move from the left to the right. |

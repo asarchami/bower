@@ -76,6 +76,14 @@ fn other_leaf(tab: &Tab, focus: PaneId) -> Option<PaneId> {
     tab.root.leaves().into_iter().find(|id| *id != focus)
 }
 
+/// The draw order of the two panes, from the tab tree (R-93).
+fn draw_order(state: &AppState) -> Option<(PaneId, PaneId)> {
+    match state.active_tab()?.root.leaves().as_slice() {
+        [first, second] => Some((*first, *second)),
+        _ => None,
+    }
+}
+
 /// The axis and the ratio of the open split (R-11).
 ///
 /// A tab with one pane answers `None`, and the main column draws one list.
@@ -1050,8 +1058,18 @@ impl Root {
     fn main_column(&self, text_colour: Rgba) -> Div {
         let body = match (&self.list, &self.second) {
             // Two panes draw side by side or stacked, at the split ratio (R-11).
-            (Some(list), Some((_, second))) => {
+            (Some(list), Some((id, second))) => {
                 let (axis, ratio) = split_plan(&self.state).unwrap_or((Axis::Horizontal, 0.5));
+                // The tree names the order, so a swap moves the panes (R-93).
+                let first = self
+                    .state
+                    .active_tab()
+                    .and_then(|tab| tab.root.leaves().first().copied());
+                let (near_list, far_list) = if first == Some(*id) {
+                    (second, list)
+                } else {
+                    (list, second)
+                };
                 let near = relative(ratio);
                 let far = relative(1.0 - ratio);
                 let mut split = div().flex().flex_1();
@@ -1063,13 +1081,13 @@ impl Root {
                             .flex_col()
                             .w(near)
                             .h_full()
-                            .child(PaneView::element(list)),
+                            .child(PaneView::element(near_list)),
                         div()
                             .flex()
                             .flex_col()
                             .w(far)
                             .h_full()
-                            .child(PaneView::element(second)),
+                            .child(PaneView::element(far_list)),
                     )
                 } else {
                     split = split.flex_col();
@@ -1079,13 +1097,13 @@ impl Root {
                             .flex_col()
                             .h(near)
                             .w_full()
-                            .child(PaneView::element(list)),
+                            .child(PaneView::element(near_list)),
                         div()
                             .flex()
                             .flex_col()
                             .h(far)
                             .w_full()
-                            .child(PaneView::element(second)),
+                            .child(PaneView::element(far_list)),
                     )
                 };
                 split.child(first).child(other)
@@ -1434,6 +1452,23 @@ mod tests {
             split_plan(&root.state).map(|(axis, _)| axis),
             Some(Axis::Horizontal)
         );
+    }
+
+    #[test]
+    fn a_swap_reverses_the_draw_order() {
+        let mut state = state();
+        let focus = state.active_tab().expect("the tab").focus;
+        let new = state
+            .active_tab_mut()
+            .expect("the tab")
+            .split(Axis::Horizontal, 0.5)
+            .expect("the first split");
+        assert_eq!(draw_order(&state), Some((focus, new)));
+        state
+            .active_tab_mut()
+            .expect("the tab")
+            .swap_panes();
+        assert_eq!(draw_order(&state), Some((new, focus)));
     }
 
     #[test]

@@ -43,5 +43,5 @@ and `KEYMAP_TEXT`.
 | Task | Proof | State |
 | --- | --- | --- |
 | W15-T1 | `the_split_chord_gives_a_second_pane`, `a_split_plan_reads_the_axis_and_the_ratio`. M-2 closed on a live run: `p v` draws two panes, and each holds the same rows. | closed |
-| W15-T2 | `a_pane_swap_reverses_the_two_leaves`, `a_pane_swap_on_one_pane_is_rejected` | closed |
+| W15-T2 | `a_pane_swap_reverses_the_two_leaves`, `a_pane_swap_on_one_pane_is_rejected`, `a_swap_reverses_the_draw_order`. M-3 closed on a live run. | closed |
 | W15-T3 | `the_shipped_keymap_binds_the_four_pane_keys`, `a_prefix_child_names_its_group`. A live run draws `p Pane` and then the four rows. | closed |
