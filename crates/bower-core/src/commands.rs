@@ -3275,6 +3275,17 @@ mod tests {
     }
 
     #[test]
+    fn a_create_file_runs_with_the_answered_name() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let mut state = pane_state(dir.path(), &[]);
+        assert_eq!(
+            run_answered(&FileCreateFile, &mut state, "New file name", "new.txt"),
+            Outcome::Handled
+        );
+        assert!(dir.path().join("new.txt").is_file());
+    }
+
+    #[test]
     fn apply_create_makes_a_directory_a_file_a_symlink_and_a_hard_link() {
         let dir = tempfile::tempdir().expect("the pane directory");
         let storage = Local::new();

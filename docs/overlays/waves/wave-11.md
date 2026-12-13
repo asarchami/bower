@@ -15,7 +15,7 @@ Shared interfaces: [design.md](../design.md) step 6 of the approach, and D-61.
   - Done when: a test reads an answer and a `NeedsInput` from the helper.
   - Watch: `ask` compares the whole prompt string (D-61), so a short prompt reads `NeedsInput`.
 
-- [ ] W11-T2 Run a typed ask from its answer | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `test(core): run a create file with the answered name`
+- [x] W11-T2 Run a typed ask from its answer | files: crates/bower-core/src/commands.rs | test: `cargo test -p bower-core` | commit: `test(core): run a create file with the answered name`
   - Why: R-28, R-70
   - Context: `ask_create` at `crates/bower-core/src/commands.rs:461`, and `run_answered` at `:3728`. `each_create_command_asks_for_a_name` at `:3247` reads the `NeedsInput` half.
   - Steps:
@@ -63,7 +63,7 @@ edit the test module of `commands.rs`.
 | Task | Proof | State |
 | --- | --- | --- |
 | W11-T1 | `the_ask_helper_answers_its_prompt_and_asks_without_one` reads `Ok("work")` from `ask` and `Err(Outcome::NeedsInput(..))` from a second prompt. | closed |
-| W11-T2 | `each_create_command_asks_for_a_name` and `apply_create_makes_a_directory_a_file_a_symlink_and_a_hard_link` read the parts. No test runs `file:create-file` with an answer on a test tree. | open |
+| W11-T2 | `a_create_file_runs_with_the_answered_name` runs `file:create-file` through `run_answered` and reads `new.txt` on the temp tree. | closed |
 | W11-T3 | `a_delete_asks_for_a_confirm_and_submits_no_task` reads `NeedsInput`. No test runs the delete with the answer `yes`. | open |
 | W11-T4 | `the_answered_input_row_creates_the_directory` | closed |
 | W11-T5 | `the_colon_line_passes_its_argument` | closed |

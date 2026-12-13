@@ -1,6 +1,6 @@
 # overlays: tasks
 
-**Progress:** 10/15 tasks across 4 waves
+**Progress:** 11/15 tasks across 4 waves
 
 The wave numbers continue the list of `initial`, so the task IDs match the
 commits. A task carries `[x]` only when a test reads its Done-when.
