@@ -22,6 +22,9 @@ overlay model, so they ship as one feature with ordered waves.
   `pane:enter` owns `l` and `Enter`. `crates/bower-core/src/commands.rs` holds
   the command types. `CmdCtx` carries `open_request: Option<ProcessSpec>`.
   `crates/bower-ui/src/root.rs` takes that request and starts the child.
+- `crates/bower-ui/src/palette.rs::rows` builds the palette from the registry.
+  `Command::in_palette` in `crates/bower-core/src/command.rs` hides the
+  Navigate and Select groups.
 - `file:copy` and `file:move` copy or move the item list into the focused pane
   directory at once. `paste:copy` and `paste:move` use the other pane. There
   is no register.
@@ -78,6 +81,11 @@ one record with a fingerprint per path. `file:undo` and `file:redo` walk the
 journal. `undo:history` draws the last 20 records. `file:delete` now calls the
 trash, so its record is a trash record (R-128 to R-130).
 
+**Cover the palette.** Every new command is a registry row with `Group::File`
+or `Group::View`. Change `Command::in_palette` to hide `Group::Navigate` only.
+`palette::rows` keeps its shape and draws the new rows. A test reads the
+registry and asserts a palette row for each new file operation (R-131).
+
 **Add elevation.** Add a hidden `bower __elevated` mode before the UI starts.
 It reads one length-framed request, runs it through `Local`, and writes frames
 to stdout. `ElevatedStorage` implements `Storage` by starting
@@ -102,7 +110,8 @@ authentication leaves the flag false (R-103, R-104, R-108).
 | `crates/bower-core/src/undo.rs` | Journal record, undo, redo, and the path check | new | R-128, R-129 |
 | `crates/bower-ui/src/undo.rs` | The undo history overlay | new | R-129 |
 | `crates/bower-core/src/commands.rs` | New commands and the changed `pane:enter` | changed | R-97 to R-130 |
-| `crates/bower-core/src/catalog.rs` | New rows and default chords | changed | N-19 |
+| `crates/bower-core/src/catalog.rs` | New rows and default chords | changed | N-19, R-131 |
+| `crates/bower-core/src/command.rs` | `in_palette` hides Navigate only | changed | R-131 |
 | `crates/bower-fs/src/storage.rs` | Mode, owner, time, trash, and listing calls | changed | R-113, R-115 |
 | `crates/bower-fs/src/device.rs` | UDisks2 mount, unmount, eject | new | R-116 |
 | `crates/bower-fs/src/elevated.rs` | Request, reply, frames, `ElevatedStorage` | new | R-102 to R-108 |
@@ -301,6 +310,7 @@ and the default chord stands.
 | An archive entry preview over 256 MB | Message, no extraction, no child | N-22 |
 | A nested archive inside an archive | Show the file, and reject `archive:browse` on it | NG-15 |
 | `find:recursive` inside an archive | Reject, because `fd` and `rg` read the local file system | R-122 |
+| A write command in an archive pane | The palette lists the row, and the run rejects with a message | R-122, R-131 |
 | Archive copy out to a local folder | Stream the entry bytes through the router | R-122, A-25 |
 | Undo of a path that changed after the operation | Refuse the step, keep the journal, show a message | AG-15 |
 | Undo after a restart | The journal loads, and the last `Done` record undoes | R-128 |
@@ -343,6 +353,8 @@ and the default chord stands.
 | D-102 | An archive entry path is checked against the archive root | A `..` or an absolute name must not escape the archive | Trust the archive header | AG-16 |
 | D-103 | `Enter` on an archive file enters the archive | A manager enters an archive on open, and `l` stays the preview | A separate `archive:enter` only | R-98, R-121 |
 | D-104 | `file:redo` clears on a new operation | A new action after undo gives a new timeline | A redo that survives a new operation | R-128 |
+| D-105 | The palette reads the registry, and only Navigate stays hidden | One command table serves the keymap, the palette, and the context menu | A hand-written palette list | R-131 |
+| D-106 | A command that an archive cannot run still draws a palette row | The row reports `not supported` on the run, and no dead code hides it | A context-aware `is_ready`, which the registry cannot read today | R-122, R-131 |
 
 ## Testing
 
@@ -360,6 +372,7 @@ and the default chord stands.
 | R-121 to R-125 | A `zip`, a `tar`, and a `tar.gz` fixture open, list, copy out, and preview | `cargo test -p bower-fs archive` |
 | R-128, R-129 | Undo and redo each journal kind on a temp tree, then a reload | `cargo test -p bower-core undo` |
 | R-130 | `file:delete` leaves a trash record and undo restores the file | `cargo test -p bower-core delete` |
+| R-131 | A registry test checks one palette row per new file operation, and a Select row draws | `cargo test -p bower-ui palette` |
 | R-118, R-119 | Mark-set tests and a stub `wl-copy` on `PATH` | `cargo test -p bower-core select` |
 | R-120 | A link fixture | `cargo test -p bower-fs link` |
 | R-122 | A write call on an archive location returns `not supported` | `cargo test -p bower-fs archive_write` |
@@ -391,6 +404,7 @@ and the default chord stands.
 | A journal line is half written after a crash | The line fails to parse, and the loader skips it with one warning |
 | An elevated operation has no journal record after a crash | The record appends immediately after the helper reports done (D-101) |
 | A trash restore crosses a mount | The `trash` crate refuses, and the message names the limit |
+| A new command misses the palette | The registry test fails on the missing row |
 
 ## Wave order
 
@@ -398,8 +412,8 @@ Dependencies: W1 to W2, W1 to W4, W1 to W5, W1 to W6, W2 to W7, W3 to W8,
 and W5 to W8.
 
 W1 lands the storage calls, the archive scheme, the journal types, the wire
-types, the config, and the registry rows. No later wave edits the same
-foundation files.
+types, the config, the registry rows, and the palette filter. No later wave
+edits the same foundation files.
 
 W2 removes the panel. It touches the shell, the root, the state, and the
 session.

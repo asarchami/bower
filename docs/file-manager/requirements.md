@@ -52,6 +52,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | R-128 | An undo journal survives a restart. `file:undo` reverts the last completed operation, and `file:redo` applies it again. |
 | R-129 | `undo:history` lists the last 20 journal entries with the operation, the path, the time, and the state. `Enter` on a row undoes every later entry in order. |
 | R-130 | `file:delete` sends the item to the freedesktop trash, like `file:trash`. `trash:empty` is the only permanent removal, and undo cannot revert it. |
+| R-131 | The command palette lists every command of the File, Select, View, Tab, and App groups. It hides only the Navigate group and the `focus:` keys. |
 
 ## Quality attributes
 
@@ -134,3 +135,5 @@ Override any row by telling me the ID and what you want instead.
 | A-23 | Undo journal size | 100 entries or 30 days, whichever comes first | A bounded journal keeps the state directory small. |
 | A-24 | History overlay | Last 20 entries, `Enter` undoes to that row | One gesture covers several steps. |
 | A-25 | Archive copy out | A cross-scheme copy through the storage router | The plan builder and the task engine stay unchanged. |
+| A-26 | Palette source | The registry, with no second list | One command table serves the palette, the keymap, and the context menu. |
+| A-27 | Palette group filter | Hide Navigate only, and show Select | A selection is a file operation, and a cursor move is not. |
