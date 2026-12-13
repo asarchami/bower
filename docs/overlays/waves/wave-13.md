@@ -27,3 +27,19 @@ type.
     3. Keep the `AppCommandLine::run` clear from wave 12.
   - Done when: a test sets `tasks_open` true, runs `app:palette`, and reads `tasks_open` false and `palette_open` true. A second test sets `palette_open` true with the query `tab`, runs `task:list`, and reads `palette_open` false, an empty query, and cursor 0.
   - Watch: the branch that closes a panel must leave the other flag alone, or `Esc` also closes the other panel (R-83).
+
+## Evidence
+
+Closed on `feat/overlays`. The command `cargo test --workspace` answers `492
+passed (23 suites)`.
+
+| Task | Proof | State |
+| --- | --- | --- |
+| W13-T1 | `the_window_follows_the_cursor_down`, `the_window_returns_to_the_first_row_on_a_wrap`, `the_window_never_holds_more_than_the_visible_rows` | closed |
+| W13-T2 | `the_palette_command_closes_the_task_list`, `the_task_list_command_closes_the_palette` | closed |
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W13-T1 | Made `Palette::follow` public, so `Root::refresh_overlays` runs it after the cursor clamp. | The clamp runs after `set_query`, so a private call inside `set_query` leaves the old `first` in place (R-87). |

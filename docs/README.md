@@ -6,7 +6,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | Feature | Status | Requirements | Design | Tasks |
 | --- | --- | --- | --- | --- |
 | initial | done | [requirements.md](initial/requirements.md) | [design.md](initial/design.md) | [tasks.md](initial/tasks.md) |
-| overlays | planned | [requirements.md](overlays/requirements.md) | [design.md](overlays/design.md) | [tasks.md](overlays/tasks.md) |
+| overlays | done | [requirements.md](overlays/requirements.md) | [design.md](overlays/design.md) | [tasks.md](overlays/tasks.md) |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
@@ -31,6 +31,6 @@ The defect table in that file holds D-1 and D-2 as open.
 | W13 | Palette window, one panel flag | 2 | [wave-13.md](overlays/waves/wave-13.md) |
 
 86 tasks in `initial` and 15 in `overlays`. Every task of `initial` carries
-`[x]`. In `overlays`, 9 tasks carry `[x]`: W10-T1 to W10-T7, W11-T4, and
-W11-T5. The 6 open tasks are W11-T1 to W11-T3, W12-T1, and W13-T1 to W13-T2.
-The manual checklist in `docs/initial/tasks.md` section 12 holds the open items.
+`[x]`. Every task of `overlays` carries `[x]`: W10-T1 to W10-T7, W11-T1 to
+W11-T5, W12-T1, and W13-T1 to W13-T2. The manual checklist in
+`docs/initial/tasks.md` section 12 holds the open items.
