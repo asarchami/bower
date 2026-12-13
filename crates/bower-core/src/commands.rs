@@ -2227,11 +2227,11 @@ impl Command for FocusNext {
 }
 
 /// Move the focus across the split that holds it (R-13).
-fn step_focus(cx: &mut CmdCtx, crossing: Crossing) -> Outcome {
+fn step_focus(cx: &mut CmdCtx, crossing: Crossing, forward: bool) -> Outcome {
     let Some(tab) = cx.state.active_tab_mut() else {
         return Outcome::rejected("the tab is gone");
     };
-    if !tab.focus_step(crossing) {
+    if !tab.focus_step(crossing, forward) {
         return Outcome::rejected("the focus holds no second pane in that direction");
     }
     let focus = tab.focus;
@@ -2250,17 +2250,30 @@ fn step_region(cx: &mut CmdCtx, crossing: Crossing, forward: bool) -> Outcome {
         && tab.panes.contains_key(&id)
     {
         tab.focus = id;
-        if tab.focus_step(crossing) {
+        if tab.focus_step(crossing, forward) {
             let focus = tab.focus;
             cx.state.focus = FocusId::Pane(focus);
             return Outcome::Handled;
         }
     }
-    if forward {
-        cx.state.focus_next();
+    // A direction stops at the edge of the window. Only `focus:next` wraps
+    // (R-13).
+    let order = cx.state.focus_order();
+    let Some(index) = cx.state.focus_index() else {
+        return Outcome::rejected("the focus holds no region");
+    };
+    let next = if forward {
+        index + 1
     } else {
-        cx.state.focus_prev();
-    }
+        match index.checked_sub(1) {
+            Some(at) => at,
+            None => return Outcome::rejected("the focus holds no region in that direction"),
+        }
+    };
+    let Some(region) = order.get(next) else {
+        return Outcome::rejected("the focus holds no region in that direction");
+    };
+    cx.state.focus = *region;
     Outcome::Handled
 }
 
@@ -2338,7 +2351,7 @@ impl Command for FocusUp {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        step_focus(cx, Crossing::UpDown)
+        step_focus(cx, Crossing::UpDown, false)
     }
 }
 
@@ -2364,7 +2377,7 @@ impl Command for FocusDown {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        step_focus(cx, Crossing::UpDown)
+        step_focus(cx, Crossing::UpDown, true)
     }
 }
 
@@ -4565,7 +4578,7 @@ mod tests {
     }
 
     #[test]
-    fn a_focus_step_wraps_at_the_ends_of_the_walk() {
+    fn a_focus_step_stops_at_the_ends_of_the_walk() {
         let (dir, storage) = local_tree();
         let mut state = local_state(dir.path(), &storage);
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
@@ -4573,19 +4586,36 @@ mod tests {
         state.focus = FocusId::Sidebar;
         assert_eq!(
             run_command(&FocusLeft, &mut state, &storage, &tasks),
-            Outcome::Handled
+            Outcome::rejected("the focus holds no region in that direction")
         );
-        assert_eq!(state.focus, FocusId::Preview);
+        assert_eq!(state.focus, FocusId::Sidebar);
+
+        state.focus = FocusId::Preview;
         assert_eq!(
             run_command(&FocusRight, &mut state, &storage, &tasks),
+            Outcome::rejected("the focus holds no region in that direction")
+        );
+        assert_eq!(state.focus, FocusId::Preview);
+    }
+
+    #[test]
+    fn a_side_by_side_split_leaves_the_left_pane_to_the_sidebar() {
+        let (dir, storage) = local_tree();
+        let mut state = split_state(dir.path(), &storage, Axis::Horizontal);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+
+        assert_eq!(
+            run_command(&FocusLeft, &mut state, &storage, &tasks),
             Outcome::Handled
         );
         assert_eq!(state.focus, FocusId::Sidebar);
+
+        state.focus = FocusId::Pane(PaneId(2));
         assert_eq!(
             run_command(&FocusRight, &mut state, &storage, &tasks),
             Outcome::Handled
         );
-        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
+        assert_eq!(state.focus, FocusId::Preview);
     }
 
     #[test]

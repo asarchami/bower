@@ -353,7 +353,7 @@ impl Tab {
     }
 
     /// Move the focus across the split that holds it (R-13).
-    pub fn focus_step(&mut self, crossing: Crossing) -> bool {
+    pub fn focus_step(&mut self, crossing: Crossing, forward: bool) -> bool {
         let Some(axis) = self.root.axis_of(self.focus) else {
             return false;
         };
@@ -364,8 +364,17 @@ impl Tab {
         let Some(index) = leaves.iter().position(|id| *id == self.focus) else {
             return false;
         };
-        let other = leaves[(index + 1) % leaves.len()];
-        self.focus = other;
+        // The split answers only a step that has a pane on that side, so the
+        // region walk takes the edge (R-13).
+        let other = if forward {
+            leaves.get(index + 1)
+        } else {
+            index.checked_sub(1).and_then(|at| leaves.get(at))
+        };
+        let Some(other) = other else {
+            return false;
+        };
+        self.focus = *other;
         true
     }
 
@@ -462,11 +471,14 @@ mod tests {
     fn the_focus_crosses_its_own_axis_only() {
         let mut tab = tab();
         let new_id = tab.split(Axis::Horizontal, 0.5).unwrap();
-        assert!(!tab.focus_step(Crossing::UpDown));
-        assert!(tab.focus_step(Crossing::LeftRight));
+        assert!(!tab.focus_step(Crossing::UpDown, true));
+        assert!(tab.focus_step(Crossing::LeftRight, true));
         assert_eq!(tab.focus, new_id);
-        assert!(tab.focus_step(Crossing::LeftRight));
+        assert!(!tab.focus_step(Crossing::LeftRight, true));
+        assert_eq!(tab.focus, new_id);
+        assert!(tab.focus_step(Crossing::LeftRight, false));
         assert_eq!(tab.focus, PaneId(1));
+        assert!(!tab.focus_step(Crossing::LeftRight, false));
     }
 
     #[test]
