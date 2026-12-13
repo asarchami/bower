@@ -120,6 +120,18 @@ impl SidebarView {
         }
     }
 
+    /// The heading row before the favorite block (R-7).
+    ///
+    /// The favorite rows follow the fixed rows (design section 7), so one
+    /// heading marks the block. A sidebar with no favorite holds no heading.
+    pub fn headings(&self) -> Vec<(usize, &'static str)> {
+        self.rows()
+            .iter()
+            .find(|row| row.favorite)
+            .map(|row| vec![(row.index, "★ Favorites")])
+            .unwrap_or_default()
+    }
+
     /// The column of rows, with no mouse binding.
     ///
     /// The row at the cursor reads `row/cursor_bg` and an accent bar when the
@@ -138,9 +150,24 @@ impl SidebarView {
         let text_colour = token(&self.theme, "row", "name");
         let cursor_colour = token(&self.theme, "row", "cursor_bg");
         let mark_colour = token(&self.theme, "row", "marked_bg");
+        let border_colour = token(&self.theme, "region", "border");
+        let meta_colour = token(&self.theme, "row", "meta");
+        let headings = self.headings();
         let accent = token(&self.theme, "palette", "accent");
         let mut column = div().flex().flex_col().gap(px(2.0)).px(px(8.0)).py(px(6.0));
         for row in self.rows() {
+            if let Some((_, label)) = headings.iter().find(|(at, _)| *at == row.index) {
+                column = column.child(
+                    div()
+                        .mt(px(4.0))
+                        .pt(px(6.0))
+                        .border_t_1()
+                        .border_color(border_colour)
+                        .text_size(px(11.0))
+                        .text_color(meta_colour)
+                        .child(*label),
+                );
+            }
             let icon_colour = token(&self.theme, "icon", &row.icon.to_string());
             // The bar marks the row that a key press moves (R-13). Every row
             // holds the bar width, so the text never shifts.
@@ -230,6 +257,12 @@ mod tests {
         assert!(rows[1].favorite);
         assert_eq!(rows[2].index, 2);
         assert_eq!(rows[2].at, Location::new_local("/home/ada/notes"));
+    }
+
+    #[test]
+    fn the_favorite_rows_take_one_heading() {
+        let headings = view().headings();
+        assert_eq!(headings, vec![(1, "★ Favorites")]);
     }
 
     #[test]

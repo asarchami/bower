@@ -1085,16 +1085,22 @@ pub fn key_name(key: &str, shift: bool) -> (String, bool) {
 }
 
 /// One region of the row: a width share, a background, and a left border.
-fn region(share: f32, background: Rgba, border: Rgba, body: Div) -> Div {
-    div()
+/// One region of the window (R-1).
+///
+/// `left_edge` marks the region with a left border. The sidebar draws none, so
+/// the window edge stays clean. The preview draws one, so it reads as its own
+/// panel against the main pane.
+fn region(share: f32, background: Rgba, border: Rgba, left_edge: bool, body: Div) -> Div {
+    let mut region = div()
         .flex()
         .flex_col()
         .h_full()
         .w(relative(share))
-        .bg(background)
-        .border_l_1()
-        .border_color(border)
-        .child(body)
+        .bg(background);
+    if left_edge {
+        region = region.border_l_1().border_color(border);
+    }
+    region.child(body)
 }
 
 impl Render for Root {
@@ -1235,9 +1241,9 @@ impl Render for Root {
             .flex_row()
             .size_full()
             .bg(surface)
-            .child(region(SIDEBAR_SHARE, sidebar_bg, border, sidebar))
+            .child(region(SIDEBAR_SHARE, sidebar_bg, border, false, sidebar))
             .child(main)
-            .child(region(PREVIEW_SHARE, preview_bg, border, preview));
+            .child(region(PREVIEW_SHARE, preview_bg, border, true, preview));
         let mut root = div().relative().size_full();
         if let Some(handle) = &self.root_focus {
             root = root.track_focus(handle);

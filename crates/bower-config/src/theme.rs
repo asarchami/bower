@@ -133,6 +133,12 @@ mod tests {
         let theme = Theme::from_text(path, defaults::THEME_TEXT).unwrap();
         assert_eq!(theme.color("row", "cursor_bg"), Some("#382f24"));
         assert_eq!(theme.color("icon", "broken"), Some("#e06c75"));
+        // The preview looks like the sidebar, and the left border marks it
+        // (R-1).
+        assert_eq!(
+            theme.color("region", "preview_bg"),
+            theme.color("region", "sidebar_bg")
+        );
     }
 
     #[test]
