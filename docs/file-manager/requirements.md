@@ -1,0 +1,113 @@
+# file-manager: requirements
+
+**Status:** draft
+**Feature:** file-manager
+**Builds on:** [initial](../initial/requirements.md), [overlays](../overlays/requirements.md)
+
+Bower shows files and moves them. It cannot yet act as a full file manager. It
+has no clipboard register, no metadata editor, no trash browser, no device
+control, and no privileged path. It also draws a preview panel that shows only
+metadata. Oxeye already holds a preview overlay (`oxeye --preview FILE`). This
+feature makes bower the manager, makes oxeye the preview, and adds a password
+path for privileged work.
+
+## Behaviours
+
+| ID | Requirement |
+| --- | --- |
+| R-96 | The window holds two regions: the sidebar and the main pane. The preview panel and the `preview:toggle` command are removed. |
+| R-97 | `l` or `Right` on a file starts an oxeye preview of that file. On a directory the same keys enter the directory. |
+| R-98 | `Enter` opens a file in its default program and enters a directory. A preview never changes the default program. |
+| R-99 | One preview runs at a time. A second request while a preview runs is rejected. The next request works after the process exits. |
+| R-100 | The preview starts `oxeye --preview <path>`. `preview.program` in `config.toml` names another program. |
+| R-101 | A missing program shows a message and starts no process. On X11 the preview starts the program with the path only, in a normal window. |
+| R-102 | A task item that fails with a permission denial asks once to retry the whole task with elevated rights. A yes runs the same plan through the helper. |
+| R-103 | `pane:elevate` turns on root mode for the focused pane after one authentication. `pane:drop-elevation` turns it off. The pane shows a marker in root mode. |
+| R-104 | Root mode reads and lists a directory that the user cannot read. A failed authentication leaves the pane unchanged. |
+| R-105 | Every elevated call runs in a separate process started by `pkexec`. The window process holds no password and runs no elevated code. |
+| R-106 | The helper accepts one request, runs the file operations, reports progress and the result, and exits. It opens no window and reads no config. |
+| R-107 | The helper refuses `file:execute` and any operation outside the request. It runs no shell and no arbitrary program. |
+| R-108 | Root mode is not written to the session file. A restart starts every pane without root mode. |
+| R-109 | The register holds the marked entries or the cursor entry, plus a copy or cut flag. `file:yank`, `file:cut`, and `clipboard:clear` change it. |
+| R-110 | `file:paste` copies the register into the focused pane directory. A cut register moves it, and a completed move clears the register. |
+| R-111 | The system clipboard carries the `text/uri-list` of the register when `wl-copy` is present. A system paste reads `wl-paste` when it is present. |
+| R-112 | `file:duplicate` copies each item beside its source with the keep-both name. |
+| R-113 | `file:chmod`, `file:chown`, and `file:touch` change the mode, the owner and group, and the times of the item list. Each asks for its value in an input row. |
+| R-114 | `file:properties` shows the path, kind, size, mode, owner, group, and three times of the cursor entry in one overlay. |
+| R-115 | `trash:browse` opens the trash place in a pane. `trash:restore` restores the marks, and `trash:empty` removes every item after a confirm. |
+| R-116 | `device:mount`, `device:unmount`, and `device:eject` act on a mount row or a mount point. They use UDisks2 first and the helper second. |
+| R-117 | `file:checksum` computes SHA-256 of each item on a task and shows the sums in a copyable overlay. |
+| R-118 | `select:all`, `select:none`, `select:invert`, `select:glob`, and `select:same-ext` change the mark set. `select:glob` asks for a pattern. |
+| R-119 | `file:copy-path`, `file:copy-name`, and `file:copy-uri` put one text on the system clipboard. |
+| R-120 | `pane:follow-link` moves the pane to the target of a symlink. A broken link is rejected with a message. |
+| R-121 | `archive:browse` lists the entries of the cursor archive in an overlay and extracts the marked entries. |
+| R-122 | `file:undo` reverts the last completed rename, move, copy, create, or trash of this session. A permanent delete is not undoable. |
+| R-123 | `file:folder-size` computes the total size of each marked directory on a task. The size column and a notification show the result. |
+| R-124 | `file:execute` runs an executable file in the pane directory after a confirm. A file without the execute bit is rejected. |
+
+## Quality attributes
+
+| ID | Requirement |
+| --- | --- |
+| N-14 | The oxeye overlay shows its first frame within 400 ms for a local file under 10 MB. |
+| N-15 | One retry asks for one password for the whole task. It does not ask for each item. |
+| N-16 | No file system call and no `pkexec` wait runs on the UI thread. |
+| N-17 | The product stays one binary. The elevated helper is a hidden mode of the same binary. |
+| N-18 | Root mode lists a directory of 10 000 entries within 2 s after authentication. |
+| N-19 | Every new command has a palette row and a default key chord. |
+
+## Out of scope
+
+| ID | Item |
+| --- | --- |
+| NG-13 | Network backends such as SFTP and SMB. |
+| NG-14 | Navigation inside an archive. The feature lists and extracts, and does not enter. |
+| NG-15 | Undo across a restart. |
+| NG-16 | A long-lived root daemon or a setuid helper. |
+| NG-17 | A preview panel inside the window. The panel is removed (R-96). |
+| AG-10 | A password on disk, in a log, in an argument, or in the environment. |
+| AG-11 | A helper that runs a shell, a user command, or a program as root. |
+| AG-12 | A root-mode pane that survives a restart. |
+| AG-13 | A preview process that outlives bower. |
+| AG-14 | An overwrite that drops a file without the conflict row. |
+
+## Constraints
+
+| ID | Constraint |
+| --- | --- |
+| C-15 | `pkexec` and a running polkit agent are the only elevation path. |
+| C-16 | Oxeye is an external program with no IPC and one file per call. |
+| C-17 | The oxeye overlay needs Wayland layer-shell. X11 uses a normal window. |
+| C-18 | An old `config.toml` loads without error. Removed keys are accepted and ignored. |
+| C-19 | The new IDs start at R-96, N-14, NG-13, AG-10, C-15, Q-7, A-7, and D-79. |
+| C-20 | The docs live in `docs/file-manager/` on `feat/file-manager`. |
+
+## Answered by you
+
+| ID | Question | Answer |
+| --- | --- | --- |
+| Q-7 | Does the preview panel stay? | No. Remove the panel. Oxeye is the only preview, and it previews files only. |
+| Q-8 | Which privilege mechanism? | `pkexec` only. |
+| Q-9 | Where may elevated access apply? | Retry a denied task, and root mode on a pane for browsing. |
+| Q-10 | Which operations are in scope? | The full list: clipboard, metadata, trash, devices, checksums, selection, archive list, undo, folder size, and execute. |
+
+## Decisions made for you
+
+Override any row by telling me the ID and what you want instead.
+
+| ID | Question | Chose | Why |
+| --- | --- | --- | --- |
+| A-7 | Feature name | `file-manager` | It covers the operations, the preview, and the privilege path. |
+| A-8 | `l` and `Right` on a directory | Enter the directory | Oxeye accepts one file and shows an error for a directory. |
+| A-9 | Preview concurrency | One process, one rejection | A second overlay would cover the first with no way to close it. |
+| A-10 | X11 preview | A normal oxeye window | Layer-shell is Wayland only, and X11 support must not break. |
+| A-11 | polkit policy | The default `org.freedesktop.policykit.exec` action | No policy file to install. The desktop agent prompts. |
+| A-12 | Retry shape | One confirm row per task | One password for many files. A row per file is noise. |
+| A-13 | System clipboard | `wl-copy` and `wl-paste` when present | No new clipboard protocol code. The internal register always works. |
+| A-14 | Archive browse | A list overlay with extract | Full archive navigation needs a second storage backend (NG-14). |
+| A-15 | Undo depth | 50 operations, this session only | A journal on disk is a larger change (NG-15). |
+| A-16 | Metadata edits | One input row per value | The typed row and the confirm row already exist (R-85). |
+| A-17 | Device control | UDisks2 over D-Bus, helper second | UDisks2 is the desktop standard and holds the mount policy. |
+| A-18 | `config.toml` ratio | Two parts, and a three-part file drops the third | An old file must load (C-18). |
+| A-19 | Preview crate | Delete `bower-preview` | The panel is gone, so the provider seam has no user. |
+| A-20 | Feature split | One feature, three wave groups | The three areas share one registry, one storage seam, and one UI. |
