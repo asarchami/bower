@@ -7,9 +7,11 @@
 Bower shows files and moves them. It cannot yet act as a full file manager. It
 has no clipboard register, no metadata editor, no trash browser, no device
 control, and no privileged path. It also draws a preview panel that shows only
-metadata. Oxeye already holds a preview overlay (`oxeye --preview FILE`). This
-feature makes bower the manager, makes oxeye the preview, and adds a password
-path for privileged work.
+metadata.
+
+Oxeye already holds a preview overlay (`oxeye --preview FILE`). This feature
+makes bower the manager and makes oxeye the preview. It adds archive
+navigation, a durable undo journal, and a password path for privileged work.
 
 ## Behaviours
 
@@ -17,7 +19,7 @@ path for privileged work.
 | --- | --- |
 | R-96 | The window holds two regions: the sidebar and the main pane. The preview panel and the `preview:toggle` command are removed. |
 | R-97 | `l` or `Right` on a file starts an oxeye preview of that file. On a directory the same keys enter the directory. |
-| R-98 | `Enter` opens a file in its default program and enters a directory. A preview never changes the default program. |
+| R-98 | `Enter` opens a file in its default program, enters a directory, or enters an archive file. A preview never changes the default program. |
 | R-99 | One preview runs at a time. A second request while a preview runs is rejected. The next request works after the process exits. |
 | R-100 | The preview starts `oxeye --preview <path>`. `preview.program` in `config.toml` names another program. |
 | R-101 | A missing program shows a message and starts no process. On X11 the preview starts the program with the path only, in a normal window. |
@@ -34,16 +36,22 @@ path for privileged work.
 | R-112 | `file:duplicate` copies each item beside its source with the keep-both name. |
 | R-113 | `file:chmod`, `file:chown`, and `file:touch` change the mode, the owner and group, and the times of the item list. Each asks for its value in an input row. |
 | R-114 | `file:properties` shows the path, kind, size, mode, owner, group, and three times of the cursor entry in one overlay. |
-| R-115 | `trash:browse` opens the trash place in a pane. `trash:restore` restores the marks, and `trash:empty` removes every item after a confirm. |
+| R-115 | `trash:browse` opens the sidebar Trash place in a pane. `trash:restore` restores the marks, and `trash:empty` removes every item after a confirm. |
 | R-116 | `device:mount`, `device:unmount`, and `device:eject` act on a mount row or a mount point. They use UDisks2 first and the helper second. |
 | R-117 | `file:checksum` computes SHA-256 of each item on a task and shows the sums in a copyable overlay. |
 | R-118 | `select:all`, `select:none`, `select:invert`, `select:glob`, and `select:same-ext` change the mark set. `select:glob` asks for a pattern. |
 | R-119 | `file:copy-path`, `file:copy-name`, and `file:copy-uri` put one text on the system clipboard. |
 | R-120 | `pane:follow-link` moves the pane to the target of a symlink. A broken link is rejected with a message. |
-| R-121 | `archive:browse` lists the entries of the cursor archive in an overlay and extracts the marked entries. |
-| R-122 | `file:undo` reverts the last completed rename, move, copy, create, or trash of this session. A permanent delete is not undoable. |
-| R-123 | `file:folder-size` computes the total size of each marked directory on a task. The size column and a notification show the result. |
-| R-124 | `file:execute` runs an executable file in the pane directory after a confirm. A file without the execute bit is rejected. |
+| R-121 | `archive:browse` enters the cursor archive at its root. The pane lists the directories and files inside. |
+| R-122 | An archive location is read only. Copy out, preview, checksum, properties, select, and the current-listing search work inside. Paste, create, rename, delete, trash, chmod, chown, touch, compress, extract, recursive search, and execute are rejected. |
+| R-123 | At the archive root, `pane:parent` returns to the archive file in its folder. A damaged archive gives a message and no crash. |
+| R-124 | An archive preview extracts the entry to a temporary file under `$XDG_RUNTIME_DIR/bower/`, starts oxeye, and removes the file when the preview exits. |
+| R-125 | The tab and the pane header show the archive name and the path inside the archive. |
+| R-126 | `file:folder-size` computes the total size of each marked directory on a task. The size column and a notification show the result. |
+| R-127 | `file:execute` runs an executable file in the pane directory after a confirm. A file without the execute bit is rejected. |
+| R-128 | An undo journal survives a restart. `file:undo` reverts the last completed operation, and `file:redo` applies it again. |
+| R-129 | `undo:history` lists the last 20 journal entries with the operation, the path, the time, and the state. `Enter` on a row undoes every later entry in order. |
+| R-130 | `file:delete` sends the item to the freedesktop trash, like `file:trash`. `trash:empty` is the only permanent removal, and undo cannot revert it. |
 
 ## Quality attributes
 
@@ -55,21 +63,28 @@ path for privileged work.
 | N-17 | The product stays one binary. The elevated helper is a hidden mode of the same binary. |
 | N-18 | Root mode lists a directory of 10 000 entries within 2 s after authentication. |
 | N-19 | Every new command has a palette row and a default key chord. |
+| N-20 | An archive of 10 000 entries opens its root listing within 500 ms. |
+| N-21 | The undo journal holds at least 100 entries, and one undo step takes under 500 ms for 1 000 paths. |
+| N-22 | An archive entry preview above 256 MB is refused with a message and no extraction. |
 
 ## Out of scope
 
 | ID | Item |
 | --- | --- |
 | NG-13 | Network backends such as SFTP and SMB. |
-| NG-14 | Navigation inside an archive. The feature lists and extracts, and does not enter. |
-| NG-15 | Undo across a restart. |
-| NG-16 | A long-lived root daemon or a setuid helper. |
+| NG-14 | Writes inside an archive. The archive backend is read only. |
+| NG-15 | Nested archives. One archive level opens. |
+| NG-16 | Undo of `trash:empty`. |
 | NG-17 | A preview panel inside the window. The panel is removed (R-96). |
+| NG-18 | A long-lived root daemon or a setuid helper. |
 | AG-10 | A password on disk, in a log, in an argument, or in the environment. |
 | AG-11 | A helper that runs a shell, a user command, or a program as root. |
 | AG-12 | A root-mode pane that survives a restart. |
 | AG-13 | A preview process that outlives bower. |
 | AG-14 | An overwrite that drops a file without the conflict row. |
+| AG-15 | An undo that overwrites a path that changed after the operation. |
+| AG-16 | An archive entry path that leaves the archive root. |
+| AG-17 | A delete or a trash that leaves no journal entry. |
 
 ## Constraints
 
@@ -81,6 +96,8 @@ path for privileged work.
 | C-18 | An old `config.toml` loads without error. Removed keys are accepted and ignored. |
 | C-19 | The new IDs start at R-96, N-14, NG-13, AG-10, C-15, Q-7, A-7, and D-79. |
 | C-20 | The docs live in `docs/file-manager/` on `feat/file-manager`. |
+| C-21 | The undo journal lives in `$XDG_STATE_HOME/bower/undo/`. The preview temp lives in `$XDG_RUNTIME_DIR/bower/`. |
+| C-22 | The archive backend reads `zip`, `tar`, and `tar.gz` at one level. |
 
 ## Answered by you
 
@@ -89,7 +106,8 @@ path for privileged work.
 | Q-7 | Does the preview panel stay? | No. Remove the panel. Oxeye is the only preview, and it previews files only. |
 | Q-8 | Which privilege mechanism? | `pkexec` only. |
 | Q-9 | Where may elevated access apply? | Retry a denied task, and root mode on a pane for browsing. |
-| Q-10 | Which operations are in scope? | The full list: clipboard, metadata, trash, devices, checksums, selection, archive list, undo, folder size, and execute. |
+| Q-10 | Which operations are in scope? | The full list: clipboard, metadata, trash, devices, checksums, selection, archive navigation, undo, folder size, and execute. |
+| Q-11 | Should a permanent delete be undoable? | `file:delete` goes to the trash. The sidebar Trash holds it, and undo restores from there. Emptying the trash is final. |
 
 ## Decisions made for you
 
@@ -97,17 +115,22 @@ Override any row by telling me the ID and what you want instead.
 
 | ID | Question | Chose | Why |
 | --- | --- | --- | --- |
-| A-7 | Feature name | `file-manager` | It covers the operations, the preview, and the privilege path. |
+| A-7 | Feature name | `file-manager` | It covers the operations, the preview, the archive view, and the privilege path. |
 | A-8 | `l` and `Right` on a directory | Enter the directory | Oxeye accepts one file and shows an error for a directory. |
 | A-9 | Preview concurrency | One process, one rejection | A second overlay would cover the first with no way to close it. |
 | A-10 | X11 preview | A normal oxeye window | Layer-shell is Wayland only, and X11 support must not break. |
 | A-11 | polkit policy | The default `org.freedesktop.policykit.exec` action | No policy file to install. The desktop agent prompts. |
 | A-12 | Retry shape | One confirm row per task | One password for many files. A row per file is noise. |
 | A-13 | System clipboard | `wl-copy` and `wl-paste` when present | No new clipboard protocol code. The internal register always works. |
-| A-14 | Archive browse | A list overlay with extract | Full archive navigation needs a second storage backend (NG-14). |
-| A-15 | Undo depth | 50 operations, this session only | A journal on disk is a larger change (NG-15). |
+| A-14 | Archive entry | `Enter` and `archive:browse` enter the archive | `l` stays the preview key and shows the file through oxeye. |
+| A-15 | Undo scope | Persistent journal, redo, and a history overlay | A restart must not lose the last operation. |
 | A-16 | Metadata edits | One input row per value | The typed row and the confirm row already exist (R-85). |
 | A-17 | Device control | UDisks2 over D-Bus, helper second | UDisks2 is the desktop standard and holds the mount policy. |
 | A-18 | `config.toml` ratio | Two parts, and a three-part file drops the third | An old file must load (C-18). |
 | A-19 | Preview crate | Delete `bower-preview` | The panel is gone, so the provider seam has no user. |
-| A-20 | Feature split | One feature, three wave groups | The three areas share one registry, one storage seam, and one UI. |
+| A-20 | Feature split | One feature, four wave groups | The groups share one registry, one storage seam, and one UI. |
+| A-21 | Delete path | `file:delete` uses the freedesktop trash | The sidebar Trash already shows it, and undo restores from it. |
+| A-22 | Archive preview temp | Under `$XDG_RUNTIME_DIR/bower/`, removed on exit | Runtime storage is private and cleaned at logout. |
+| A-23 | Undo journal size | 100 entries or 30 days, whichever comes first | A bounded journal keeps the state directory small. |
+| A-24 | History overlay | Last 20 entries, `Enter` undoes to that row | One gesture covers several steps. |
+| A-25 | Archive copy out | A cross-scheme copy through the storage router | The plan builder and the task engine stay unchanged. |

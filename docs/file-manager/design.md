@@ -1,9 +1,10 @@
 # file-manager: design
 
-This feature changes bower in three linked groups. The window loses the preview
+This feature changes bower in four linked groups. The window loses the preview
 panel and gains an oxeye launcher. The file layer gains the operations of a
-full manager. A new privileged path serves a denied operation and a root-mode
-pane. The three groups share one command registry, one `Storage` seam, and one
+full manager. A read-only archive backend adds navigation inside a `zip`, a
+`tar`, or a `tar.gz`. A persistent undo journal and a privileged path complete
+the set. The groups share one command registry, one `Storage` seam, and one
 overlay model, so they ship as one feature with ordered waves.
 
 ## Current state
@@ -30,6 +31,10 @@ overlay model, so they ship as one feature with ordered waves.
   task with `TaskState::Failed(message)`.
 - `crates/bower/src/main.rs` starts the window. `crates/bower/src/cli.rs` reads
   one path. `crates/bower/src/session.rs` writes tabs and panes.
+- `crates/bower-fs/src/archive.rs` lists, extracts, and compresses an archive.
+  It has no `Storage` implementation, so a pane cannot enter an archive.
+- There is no undo. `file:delete` unlinks the item, and `file:trash` sends it to
+  the freedesktop trash. The sidebar Trash place lists the trash directory.
 - `~/.local/bin/oxeye --preview FILE` opens one Wayland layer-shell overlay.
   It has no IPC and accepts one file. The mode takes no frame slot and no
   session write.
@@ -57,8 +62,21 @@ and `wl-paste` when present (R-109, R-110, R-111).
 
 **Add the operations.** Add the `Storage` calls for mode, owner, and times. Add
 a `device` module over UDisks2. Add plans and commands for duplicate, chmod,
-chown, touch, properties, checksum, folder size, execute, archive list, undo,
-trash, and selection. Long work uses `TaskEngine` (R-112 to R-124).
+chown, touch, properties, checksum, folder size, execute, deletion, trash, and
+selection. Long work uses `TaskEngine` (R-112 to R-120, R-126 to R-127,
+R-130).
+
+**Add the archive backend.** Add `Scheme::Archive { container }` to `Location`.
+An `ArchiveStorage` implements `Storage` over `zip`, `tar`, and `tar.gz`. A
+`StorageRouter` sends each `Location` to `Local`, `ArchiveStorage`, or the
+elevated backend. A cross-scheme copy streams the entry bytes to the target
+(R-121 to R-125).
+
+**Add the undo journal.** Add `bower-fs/src/undo.rs` with one append-only
+`journal.jsonl` under `$XDG_STATE_HOME/bower/undo/`. Each completed plan adds
+one record with a fingerprint per path. `file:undo` and `file:redo` walk the
+journal. `undo:history` draws the last 20 records. `file:delete` now calls the
+trash, so its record is a trash record (R-128 to R-130).
 
 **Add elevation.** Add a hidden `bower __elevated` mode before the UI starts.
 It reads one length-framed request, runs it through `Local`, and writes frames
@@ -80,14 +98,20 @@ authentication leaves the flag false (R-103, R-104, R-108).
 | `crates/bower-ui/src/preview.rs` | Deleted | removed | R-96 |
 | `crates/bower-preview/` | Deleted. `kind_icon` moves to `bower-shared` | removed | R-96 |
 | `crates/bower-core/src/preview.rs` | `preview:open` and the launch rule | new | R-97, R-100, R-101 |
-| `crates/bower-core/src/register.rs` | Register, paste plan, undo stack | new | R-109 to R-112, R-122 |
-| `crates/bower-core/src/commands.rs` | New commands and the changed `pane:enter` | changed | R-97 to R-124 |
+| `crates/bower-core/src/register.rs` | Register and paste plan | new | R-109 to R-112 |
+| `crates/bower-core/src/undo.rs` | Journal record, undo, redo, and the path check | new | R-128, R-129 |
+| `crates/bower-ui/src/undo.rs` | The undo history overlay | new | R-129 |
+| `crates/bower-core/src/commands.rs` | New commands and the changed `pane:enter` | changed | R-97 to R-130 |
 | `crates/bower-core/src/catalog.rs` | New rows and default chords | changed | N-19 |
 | `crates/bower-fs/src/storage.rs` | Mode, owner, time, trash, and listing calls | changed | R-113, R-115 |
 | `crates/bower-fs/src/device.rs` | UDisks2 mount, unmount, eject | new | R-116 |
 | `crates/bower-fs/src/elevated.rs` | Request, reply, frames, `ElevatedStorage` | new | R-102 to R-108 |
 | `crates/bower-fs/src/checksum.rs` | SHA-256 stream over an entry | new | R-117 |
-| `crates/bower-fs/src/size.rs` | Directory size walk | new | R-123 |
+| `crates/bower-fs/src/size.rs` | Directory size walk | new | R-126 |
+| `crates/bower-fs/src/archive.rs` | Read-only `ArchiveStorage` over `zip`, `tar`, and `tar.gz` | changed | R-121 to R-125 |
+| `crates/bower-fs/src/router.rs` | One `Storage` that sends each scheme to its backend | new | R-122, A-25 |
+| `crates/bower-fs/src/undo.rs` | Append-only journal and the records | new | R-128, R-129 |
+| `crates/bower-shared/src/location.rs` | `Scheme::Archive { container }` and its display | changed | R-121, R-125 |
 | `crates/bower/src/main.rs` | `__elevated` route before the UI | changed | R-105 to R-107 |
 | `crates/bower-config/src/config.rs` | Two-part ratio, preview table, elevation and operations tables | changed | R-96, R-100, R-102 |
 | `crates/bower-shared/src/entry.rs` | `uid` and `gid` fields | changed | R-113, R-114 |
@@ -126,17 +150,43 @@ pub struct AppState {
     // ... existing fields minus `preview`
     pub register: Register,
     pub dir_sizes: BTreeMap<Location, u64>,
-    pub undo: VecDeque<UndoEntry>,
+    pub undo: UndoState,
 }
 
-// bower-core/src/register.rs
-pub enum UndoEntry {
-    Rename { from: Location, to: Location },
-    Move { pairs: Vec<(Location, Location)> },
-    Copy { created: Vec<Location> },
-    Create { at: Location },
-    Trash { items: Vec<Location> },
+// bower-fs/src/undo.rs — the journal is append-only; `state` moves a record
+pub enum JournalKind { Trash, Move, Copy, Rename, Create, Extract, Compress }
+pub enum JournalState { Done, Undone }
+pub struct JournalRecord {
+    pub id: u64,
+    pub at: i64,
+    pub kind: JournalKind,
+    pub state: JournalState,
+    pub elevated: bool,
+    pub items: Vec<JournalItem>,
 }
+pub struct JournalItem {
+    pub from: Vec<u8>,
+    pub to: Option<Vec<u8>>,
+    pub size: u64,
+    pub mtime_ns: i128,
+    pub inode: u64,
+}
+
+// bower-shared/src/location.rs — one new scheme
+pub enum Scheme {
+    Local,
+    Ssh { alias: String },
+    Archive { container: PathBuf },
+}
+
+// bower-fs/src/archive.rs — read-only, one level
+pub struct ArchiveStorage;
+// read_dir, stat, read_prefix, and read are implemented.
+// Every write call returns ErrorKind::NotSupported.
+
+// bower-fs/src/router.rs
+pub struct Router { local: Local, archive: ArchiveStorage, elevated: Option<ElevatedStorage> }
+// `copy` and `rename` between two schemes stream through `read` and `write`.
 
 // bower-fs/src/elevated.rs — the wire. Paths travel as bytes, so non-UTF-8 works.
 pub struct Request { pub op: ElevatedOp, pub sources: Vec<Vec<u8>>, pub target: Option<Vec<u8>>, pub policy: u8 }
@@ -165,6 +215,7 @@ program        = "oxeye"
 enabled        = true
 overlay_args   = ["--preview"]
 window_args    = []          # X11
+archive_max_bytes = 268435456  # 256 MB, R-124, N-22
 # old keys (collapsed, width, scroll_step, text_max_*) parse and do nothing
 
 [elevation]
@@ -172,7 +223,8 @@ enabled         = true
 timeout_seconds = 120        # one pkexec wait; 0 means no limit
 
 [operations]
-undo_limit = 50
+undo_limit        = 100      # A-23
+undo_max_age_days = 30       # A-23
 ```
 
 The default chords live in `crates/bower-config/src/defaults.rs` and in the
@@ -204,8 +256,11 @@ catalog rows:
 | `file:copy-name` | `,N` |
 | `file:copy-uri` | `,L` |
 | `pane:follow-link` | `,l` |
-| `archive:browse` | `,b` |
 | `file:undo` | `u` |
+| `file:redo` | `Ctrl+r` |
+| `undo:history` | `,H` |
+| `archive:browse` | `,b` |
+| `file:delete` | `D` (trash, R-130) |
 | `trash:browse` | `,T` |
 | `trash:restore` | `,u` |
 | `trash:empty` | `,E` |
@@ -238,8 +293,22 @@ and the default chord stands.
 | Trash restore on another device | Reject with the crate's limit message | R-115 |
 | UDisks2 is absent | `device:*` returns a message, and the helper path stays closed | R-116 |
 | No `wl-copy` | The internal register works, and no system clipboard write runs | R-111 |
-| Undo of a permanent delete | Reject, because no item exists to restore | R-122 |
-| Execute of a file without `+x` | Reject before any child starts | R-124 |
+| `Enter` on an archive file | Enter the archive root, start no program | R-98, R-121 |
+| `pane:parent` at the archive root | Go to the container file in its local folder | R-123 |
+| Paste or a write inside an archive | Reject with `not supported`, and change nothing | R-122 |
+| A damaged or encrypted archive | Message, empty listing, no crash | R-123 |
+| An archive path with `..` or an absolute name | Reject the entry, keep the listing | AG-16 |
+| An archive entry preview over 256 MB | Message, no extraction, no child | N-22 |
+| A nested archive inside an archive | Show the file, and reject `archive:browse` on it | NG-15 |
+| `find:recursive` inside an archive | Reject, because `fd` and `rg` read the local file system | R-122 |
+| Archive copy out to a local folder | Stream the entry bytes through the router | R-122, A-25 |
+| Undo of a path that changed after the operation | Refuse the step, keep the journal, show a message | AG-15 |
+| Undo after a restart | The journal loads, and the last `Done` record undoes | R-128 |
+| Undo of a delete | Restore the item from the freedesktop trash | R-130 |
+| Undo of `trash:empty` | Refuse, because the items are gone | NG-16 |
+| A corrupt journal line | Skip the line, keep the other records, warn once | R-128 |
+| Undo of an elevated operation | Run the inverse through `pkexec` and the helper | R-128 |
+| Execute of a file without `+x` | Reject before any child starts | R-127 |
 | Old `keymap.toml` with `file:copy` | Warn once, use the default for that chord | C-18 |
 | Old `config.toml` with three ratios | Drop the third part, no error | C-18 |
 | Root mode on restart | Off, because the session file has no field | R-108 |
@@ -259,12 +328,21 @@ and the default chord stands.
 | D-87 | The helper accepts a fixed operation list and no program | A root shell or a root program is a remote-code path | A generic `run` operation | R-107 |
 | D-88 | Root mode uses the helper for `read_dir` and `stat` only | Reads are the browsing path, and writes use a plan | Elevate every pane call | R-104 |
 | D-89 | The UDisks2 call is zbus, with the helper second | `zbus` is already a dependency, and UDisks2 holds mount policy | `udisksctl` text output | R-116 |
-| D-90 | Archive browse is a list overlay | Full navigation needs a second storage backend | An archive `Storage` in this feature | R-121 |
-| D-91 | Undo is in memory, 50 entries, session only | A disk journal is a separate feature | A persistent journal | R-122 |
+| D-90 | Archive navigation uses a read-only `ArchiveStorage` behind `Scheme::Archive` | One pane model and one `Storage` seam serve a local folder and an archive | A list overlay with extract only | R-121 to R-125 |
+| D-91 | Undo is an append-only journal with redo, 100 entries, 30 days | A restart must not lose the last operation | An in-memory stack | R-128, R-129 |
 | D-92 | chmod takes octal or symbolic text, chown takes `user:group` | One text row gives both forms without a new dialog | A bit grid or a separate dialog | R-113 |
 | D-93 | The system clipboard uses `wl-copy` and `wl-paste` | No new protocol code, and the internal register always works | A Wayland data-source crate | R-111 |
 | D-94 | Old preview keys stay in the `Preview` struct as ignored fields | `deny_unknown_fields` would reject an old file | A config version bump | C-18 |
-| D-95 | `file:execute` is refused in the helper | A root program is the largest privilege risk | Allow it after a second confirm | R-124, R-107 |
+| D-95 | `file:execute` is refused in the helper | A root program is the largest privilege risk | Allow it after a second confirm | R-127, R-107 |
+| D-96 | `file:delete` calls the freedesktop trash | The sidebar Trash already shows the item, and undo restores it | A private vault | R-130 |
+| D-97 | A cross-scheme copy streams through the router | The plan builder and the task engine need no scheme check | A separate archive copy plan | R-122, A-25 |
+| D-98 | An archive preview extracts to `$XDG_RUNTIME_DIR/bower/preview/` | Oxeye needs a real path, and runtime storage is private | A memory file or a pipe | R-124 |
+| D-99 | A journal record holds a size, an mtime, and an inode per path | Undo refuses a path that changed after the operation | A path-only record | AG-15 |
+| D-100 | The journal appends and fsyncs one line per completed plan | A crash loses at most the last line | A rewrite of the whole file per step | R-128 |
+| D-101 | The window process appends an elevated journal record after the helper reports done | The helper never writes the user journal, so root owns no user file | The helper writes the journal | R-128 |
+| D-102 | An archive entry path is checked against the archive root | A `..` or an absolute name must not escape the archive | Trust the archive header | AG-16 |
+| D-103 | `Enter` on an archive file enters the archive | A manager enters an archive on open, and `l` stays the preview | A separate `archive:enter` only | R-98, R-121 |
+| D-104 | `file:redo` clears on a new operation | A new action after undo gives a new timeline | A redo that survives a new operation | R-128 |
 
 ## Testing
 
@@ -278,11 +356,17 @@ and the default chord stands.
 | R-109 to R-112 | Register and plan tests over the in-memory storage | `cargo test -p bower-core register` |
 | R-113 to R-115 | Temp-dir tests for mode, owner, times, trash, and properties rows | `cargo test -p bower-fs -p bower-core metadata` |
 | R-116 | A UDisks2 test with a mock zbus service, plus one manual mount | `cargo test -p bower-fs device` and a manual check |
-| R-117, R-123 | Known bytes and a directory tree with a known total | `cargo test -p bower-fs checksum size` |
+| R-117, R-126 | Known bytes and a directory tree with a known total | `cargo test -p bower-fs checksum size` |
+| R-121 to R-125 | A `zip`, a `tar`, and a `tar.gz` fixture open, list, copy out, and preview | `cargo test -p bower-fs archive` |
+| R-128, R-129 | Undo and redo each journal kind on a temp tree, then a reload | `cargo test -p bower-core undo` |
+| R-130 | `file:delete` leaves a trash record and undo restores the file | `cargo test -p bower-core delete` |
 | R-118, R-119 | Mark-set tests and a stub `wl-copy` on `PATH` | `cargo test -p bower-core select` |
-| R-120, R-121 | A link fixture and an archive fixture | `cargo test -p bower-fs -p bower-core link archive` |
-| R-122 | Undo each journal entry on a temp tree | `cargo test -p bower-core undo` |
-| R-124 | A script with and without `+x`, with a stub spawn | `cargo test -p bower-core execute` |
+| R-120 | A link fixture | `cargo test -p bower-fs link` |
+| R-122 | A write call on an archive location returns `not supported` | `cargo test -p bower-fs archive_write` |
+| R-127 | A script with and without `+x`, with a stub spawn | `cargo test -p bower-core execute` |
+| N-20 | A 10 000 entry archive opens under 500 ms | `cargo test -p bower-fs archive_perf` |
+| N-21 | 100 records load, and one undo of 1 000 paths is under 500 ms | `cargo test -p bower-fs undo_perf` |
+| N-22 | An entry over the cap gives a message and no temp file | `cargo test -p bower-core archive_preview` |
 | N-14 | The overlay first frame under 400 ms | Manual: `oxeye --preview` on `people.csv` (oxeye N-1) |
 | N-18 | A root-mode listing of 10 000 entries under 2 s | Manual: a generated 10 000 entry directory in a root pane |
 | R-97 to R-101, live | One overlay on Hyprland, one close, one X11 start | Manual: `bower ~/Projects`, press `l` |
@@ -302,16 +386,35 @@ and the default chord stands.
 | An undo entry points at a path that changed | Undo checks the current state and rejects with a message |
 | The `wl-copy` helper is absent | The register still works. The feature does not fail. |
 | The old `file:copy` behaviour changes | The notice names the new command, and the docs record the mapping |
+| An archive with 100 000 entries holds a large name tree in memory | One parse builds the tree, and the listing is built on demand |
+| A preview temp file outlives a crash | The runtime directory is cleaned on start and on logout |
+| A journal line is half written after a crash | The line fails to parse, and the loader skips it with one warning |
+| An elevated operation has no journal record after a crash | The record appends immediately after the helper reports done (D-101) |
+| A trash restore crosses a mount | The `trash` crate refuses, and the message names the limit |
 
 ## Wave order
 
-`W1 -> W2 -> W3`. `W1 -> W4`. `W1 -> W5`. `W1 -> W6`. `W2 -> W7`. `W3 -> W8`.
+Dependencies: W1 to W2, W1 to W4, W1 to W5, W1 to W6, W2 to W7, W3 to W8,
+and W5 to W8.
 
-W1 lands the storage calls, the wire types, the config, and the registry rows,
-so no later wave edits the same foundation files. W2 removes the panel, which
-touches the shell, the root, the state, and the session. W3 adds the preview
-child, which needs the panel gone. W4 to W6 add the operation groups on the W1
-seam. W7 adds elevation, which needs the root-mode marker from W2. W8 is the
-hardening wave and the manual checks.
+W1 lands the storage calls, the archive scheme, the journal types, the wire
+types, the config, and the registry rows. No later wave edits the same
+foundation files.
+
+W2 removes the panel. It touches the shell, the root, the state, and the
+session.
+
+W3 adds the preview child. It needs the panel gone.
+
+W4 adds the register, the selection, the trash path, and the undo journal.
+
+W5 adds the archive backend and the navigation.
+
+W6 adds the metadata, properties, checksum, folder size, device, and execute
+groups.
+
+W7 adds elevation. It needs the root-mode marker from W2.
+
+W8 is the hardening wave and the manual checks.
 
 The wave files follow after the approval of this design and the requirements.
