@@ -207,6 +207,7 @@ impl Tab {
 | D-75 | `split_pane` reads the new pane directory and applies the sort and the hidden flag of the copied pane. | An empty second pane looks like a failed split, and it ignores R-32 and R-35 (R-11). |
 | D-76 | The tab commands hold `Ctrl+w t n`, `Ctrl+w t q`, and `Ctrl+w t Q`, and `tab:close-others` is new. | The pane group sets the pattern for a nested which-key group (R-92, R-94). |
 | D-77 | `app:terminal` moves to `<leader>t`. | The `Ctrl+w t` node needs its children, and one chord cannot both run a command and wait for a child (R-94). |
+| D-78 | `TabClose` rejects the last tab, `TabNew` reads the new pane, and the hint panel dims a row that cannot run, through `menu::tab_ready`. | One rule serves the context menu and the which-key layer, and a new tab draws real rows (R-95). |
 
 ## Testing
 
@@ -226,6 +227,8 @@ impl Tab {
 | R-92 | A unit test reads the four children of `Ctrl+w p`. A live run draws `p Pane` and then the four rows | `cargo test -p bower-core`, M-2 |
 | R-94 | A unit test reads the three children of `Ctrl+w t`. A live run draws the three rows | `cargo test -p bower-core`, M-4 |
 | R-94 | `close_others` keeps the active tab and drops the rest | `cargo test -p bower-core` |
+| R-95 | A unit test rejects the last close and reads the new tab rows. A live run shows the new tab with the same rows | `cargo test -p bower-core`, M-7 |
+| R-95 | A unit test reads the dim flag with one tab. A live run draws the two rows dim | `cargo test -p bower-ui`, M-6 |
 | R-93 | A unit test swaps a split and reads the leaves in reverse order | `cargo test -p bower-core` |
 | R-11 | A unit test presses the split chord and reads two panes and the axis. A live run reads rows in both panes | `cargo test -p bower-ui`, `cargo test -p bower-core`, M-2 |
 | R-92 | A live run draws four rows for `p` | M-2 |
@@ -261,3 +264,5 @@ W11-T3. The wave files name each missing test.
 | M-3 | `Ctrl+w p x` swaps the two panes, and each keeps its rows | closed. A live run on 2026-12-13 shows the cursor pane move from the left to the right. |
 | M-4 | `Ctrl+w t` draws `n New tab`, `q Close tab`, and `Q Close other tabs` | closed. A live run on 2026-12-13 shows the three rows. |
 | M-5 | `Ctrl+w t Q` closes every other tab and keeps the active one | open. The key injector cannot send Shift, so the unit test is the proof. |
+| M-6 | With one tab, `Ctrl+w t` draws `q` and `Q` dim | closed. A live run on 2026-12-13 shows the two grey rows. |
+| M-7 | `Ctrl+w t n` opens a tab in the same directory with the same rows | closed. A live run on 2026-12-13 shows tab 2 with the rows. |
