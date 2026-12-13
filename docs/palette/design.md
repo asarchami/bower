@@ -11,7 +11,9 @@ whose command cannot run. The palette element gains a centering wrapper.
 - `crates/bower-core/src/catalog.rs`: `CatalogCommand` at `:596` is the row
   without a real command, and its `run` answers
   `Outcome::rejected("<id> lands in a later wave")` at `:618`. `full_registry`
-  at `:626` adds one `CatalogCommand` for each such row. Ten rows are stubs.
+  at `:626` adds one `CatalogCommand` for each such row. Twelve rows are
+  stubs. A thirteenth row, `drag:cancel`, holds a real command that
+  `full_registry` never registers, so it draws the stub text too.
 - `crates/bower-ui/src/palette.rs`: `rows(commands, query)` reads every
   command of the registry and keeps the matching titles.
 - `crates/bower-ui/src/root.rs`: `overlay_element` at `:622` answers the open
@@ -71,7 +73,7 @@ fn palette_element(&self) -> Div {
 | A `:` line that names a stub | One rejected notice, and no panic | A-3, AG-8 |
 | A query that matches only stubs | No row draws, and `Enter` runs no command | R-90 |
 | No ready command at all | One empty panel, and the keys stay | R-89 |
-| An empty query with 66 ready rows | Ten rows draw, and `first` follows the cursor | R-87, R-90 |
+| An empty query with 63 ready rows | Ten rows draw, and `first` follows the cursor | R-87, R-90 |
 
 ## Decisions
 
@@ -95,6 +97,7 @@ fn palette_element(&self) -> Div {
 | --- | --- |
 | A new command reports ready by default | The failure shows an extra row, and no working row disappears (AG-8). |
 | A future stub forgets `is_ready` | The stub answers a rejected notice on `Enter`, as today. |
+| `drag:cancel` holds a real command and no registry row | The palette hides it, as it hides a stub. A later fix registers `DragCancel` in `full_registry` (D-29). |
 
 ## Manual checks
 

@@ -160,6 +160,13 @@ pub trait Command: Send + Sync {
     /// loader parses them, and `file:keymap-reset-all` writes them into
     /// `keymap.toml` (D-31, D-38).
     fn default_keys(&self) -> &'static [&'static str];
+    /// True when the command can run today (R-90).
+    ///
+    /// The default keeps a command visible. A catalog stub answers false, so
+    /// the palette draws no dead row (D-68).
+    fn is_ready(&self) -> bool {
+        true
+    }
     fn run(&self, cx: &mut CmdCtx) -> Outcome;
 }
 
