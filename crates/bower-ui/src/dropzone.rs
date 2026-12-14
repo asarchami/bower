@@ -7,7 +7,10 @@
 //! with no gpui context.
 
 use bower_core::{DragAction, DragOrigin, DragSession, DropZone, Plan, plan_of, zone_for};
-use bower_shared::Location;
+use bower_shared::{Location, Scheme};
+
+/// The one message of a drop on an archive pane (R-122).
+pub const ARCHIVE_DROP_MESSAGE: &str = "not supported inside an archive";
 
 /// The surface that takes one drop (R-60 to R-63).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +32,8 @@ pub struct ZoneAnswer {
     pub target: Location,
     pub accepts: bool,
     pub action: DragAction,
+    /// The one message of a rejected drop that the user must see (R-122).
+    pub message: Option<String>,
 }
 
 /// The directory that holds the dragged entries.
@@ -39,20 +44,42 @@ fn source_dir(session: &DragSession) -> Option<Location> {
     session.entries.first().and_then(|entry| entry.parent())
 }
 
+/// True when one location is inside an archive (R-122).
+fn in_archive(at: &Location) -> bool {
+    matches!(at.scheme, Scheme::Archive { .. })
+}
+
+/// True when one drag starts inside an archive (R-122, D-133).
+fn archive_drag(session: &DragSession) -> bool {
+    session.entries.iter().any(in_archive)
+}
+
 /// The answer of one zone, with the source directory rule applied (R-64).
+///
+/// A drop on an archive target is rejected with one message (R-122). A drag
+/// from an archive copies out, so the action stays `Copy` (D-133).
 fn zone_answer(
     kind: ZoneKind,
     session: &DragSession,
     target: &Location,
     shift: bool,
 ) -> ZoneAnswer {
+    let archive_target = in_archive(target);
     let zone = zone_for(session, target.clone(), source_dir(session).as_ref());
-    ZoneAnswer {
+    let mut answer = ZoneAnswer {
         kind,
         target: zone.target,
         accepts: zone.accepts,
         action: DragAction::from_shift(shift),
+        message: None,
+    };
+    if archive_target {
+        answer.accepts = false;
+        answer.message = Some(ARCHIVE_DROP_MESSAGE.to_string());
+    } else if archive_drag(session) {
+        answer.action = DragAction::Copy;
     }
+    answer
 }
 
 /// The answer of a pane body (R-60).
@@ -182,6 +209,47 @@ mod tests {
         assert!(from_pane.accepts);
         let plan = plan_for(&drag, &from_pane).expect("a plan for the accepted tab");
         assert_eq!(plan.len(), 2);
+    }
+
+    #[test]
+    fn archive_drop_on_an_archive_pane_is_rejected_with_one_message() {
+        let drag = source_drag();
+        let archive = Location::from_parts(
+            Scheme::Archive {
+                container: "/tmp/a.zip".into(),
+            },
+            "/inner".into(),
+        );
+        let answer = pane_zone(&drag, &archive, false);
+        assert!(!answer.accepts);
+        assert_eq!(answer.message.as_deref(), Some(ARCHIVE_DROP_MESSAGE));
+        assert!(
+            answer
+                .message
+                .as_deref()
+                .is_some_and(|text| text.contains("archive"))
+        );
+        assert_eq!(plan_for(&drag, &answer), None);
+    }
+
+    #[test]
+    fn archive_drag_from_an_archive_copies_out() {
+        let archive = Location::from_parts(
+            Scheme::Archive {
+                container: "/tmp/a.zip".into(),
+            },
+            "/inner".into(),
+        );
+        let drag = DragSession::new(vec![archive.join("a.txt")], DragOrigin::Pane, (10.0, 10.0));
+        let target = Location::new_local("/tmp/target");
+        let answer = pane_zone(&drag, &target, true);
+        assert!(answer.accepts);
+        assert_eq!(answer.action, DragAction::Copy);
+        assert_eq!(answer.message, None);
+        let plan = plan_for(&drag, &answer).expect("a copy-out plan");
+        assert_eq!(plan.kind, PlanKind::Copy);
+        assert_eq!(plan.items[0].from, archive.join("a.txt"));
+        assert_eq!(plan.items[0].to, target.join("a.txt"));
     }
 
     #[test]

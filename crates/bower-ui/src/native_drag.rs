@@ -13,7 +13,10 @@
 
 use std::path::{Path, PathBuf};
 
-use bower_shared::Location;
+use bower_shared::{Location, Scheme};
+
+/// The one message of a native drag that starts in an archive (R-122, D-133).
+pub const ARCHIVE_NATIVE_DRAG_MESSAGE: &str = "a native drag out of an archive is rejected";
 
 /// The `text/uri-list` payload of one native drag out (R-66).
 ///
@@ -143,23 +146,37 @@ fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
 pub struct NativeDrag {
     entries: Vec<Location>,
     cancelled: bool,
+    message: Option<String>,
 }
 
 impl NativeDrag {
     /// Start the drag with the entry list.
+    ///
+    /// A drag with an archive entry is rejected with one message, because the
+    /// entry has no real path (R-122, D-133).
     pub fn start(entries: Vec<Location>) -> Self {
+        let message = entries
+            .iter()
+            .any(|entry| matches!(entry.scheme, Scheme::Archive { .. }))
+            .then(|| ARCHIVE_NATIVE_DRAG_MESSAGE.to_string());
         Self {
             entries,
             cancelled: false,
+            message,
         }
+    }
+
+    /// The one message of a rejected native drag (R-122, D-133).
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
     }
 
     /// The `text/uri-list` payload of the live drag (R-66).
     ///
-    /// The call gives `None` after a cancel. The hook then gives the desktop
-    /// no payload.
+    /// The call gives `None` after a cancel or a rejection. The hook then
+    /// gives the desktop no payload.
     pub fn payload(&self) -> Option<String> {
-        if self.cancelled {
+        if self.cancelled || self.message.is_some() {
             return None;
         }
         Some(uri_list(&self.entries))
@@ -207,6 +224,20 @@ mod tests {
         let first = list.lines().next().expect("one line");
         assert_eq!(uri_to_path(first), Some(PathBuf::from("/src/a b.txt")));
         assert_eq!(uri_to_path("https://example.com/x"), None);
+    }
+
+    #[test]
+    fn archive_native_drag_out_of_an_archive_is_rejected_with_one_message() {
+        let archive = Location::from_parts(
+            Scheme::Archive {
+                container: "/tmp/a.zip".into(),
+            },
+            "/inner".into(),
+        );
+        let drag = NativeDrag::start(vec![archive.join("a.txt")]);
+        assert_eq!(drag.message(), Some(ARCHIVE_NATIVE_DRAG_MESSAGE));
+        assert!(drag.message().is_some_and(|text| text.contains("archive")));
+        assert_eq!(drag.payload(), None);
     }
 
     #[test]

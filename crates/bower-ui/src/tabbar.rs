@@ -5,6 +5,7 @@
 
 use bower_config::Theme;
 use bower_core::Tab;
+use bower_shared::Scheme;
 
 use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
@@ -36,6 +37,18 @@ pub fn chip_text(chip: &TabChip) -> String {
     text
 }
 
+/// The displayed title of one tab (R-125).
+///
+/// An archive pane shows the display form of the pane location, so the title
+/// holds the archive name and the path inside the archive. A local pane keeps
+/// the tab title.
+fn tab_title(tab: &Tab) -> String {
+    match tab.focused().map(|pane| &pane.at) {
+        Some(at) if matches!(at.scheme, Scheme::Archive { .. }) => at.to_string(),
+        _ => tab.title.clone(),
+    }
+}
+
 /// One chip for each tab, in tab order.
 ///
 /// The index starts at 1. A tab without an entry in `task_tabs` shows no dot.
@@ -44,7 +57,7 @@ pub fn chips(tabs: &[Tab], active: usize, task_tabs: &[bool]) -> Vec<TabChip> {
         .enumerate()
         .map(|(index, tab)| TabChip {
             index: index + 1,
-            title: tab.title.clone(),
+            title: tab_title(tab),
             active: index == active,
             task: task_tabs.get(index).copied().unwrap_or(false),
         })
@@ -114,6 +127,8 @@ impl Render for TabBar {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use bower_core::{AppState, Pane, rename};
     use bower_shared::{Listing, Location, PaneId, TabId};
 
@@ -121,6 +136,17 @@ mod tests {
 
     fn tab(id: u64, path: &str) -> Tab {
         let pane = Pane::new(PaneId(id), Listing::empty(Location::new_local(path), 0));
+        Tab::new(TabId(id), pane)
+    }
+
+    fn archive_tab(id: u64, container: &str, inner: &str) -> Tab {
+        let at = Location::from_parts(
+            Scheme::Archive {
+                container: PathBuf::from(container),
+            },
+            PathBuf::from(inner),
+        );
+        let pane = Pane::new(PaneId(id), Listing::empty(at, 0));
         Tab::new(TabId(id), pane)
     }
 
@@ -192,6 +218,16 @@ mod tests {
     fn a_character_that_is_not_a_digit_gives_none() {
         assert_eq!(selected_by_digit(3, 'x'), None);
         assert_eq!(selected_by_digit(3, '0'), None);
+    }
+
+    #[test]
+    fn archive_tab_title_names_the_archive_and_the_inner_path() {
+        let mut tab = archive_tab(1, "/tmp/a.zip", "/inner/sub");
+        tab.title = "cached".to_string();
+        let chips = chips(&[tab], 0, &[]);
+        assert_eq!(chips[0].title, "archive:/tmp/a.zip:/inner/sub");
+        assert!(chip_text(&chips[0]).contains("a.zip"));
+        assert!(chip_text(&chips[0]).contains("/inner/sub"));
     }
 
     #[test]

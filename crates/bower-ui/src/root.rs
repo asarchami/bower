@@ -7,6 +7,7 @@
 //! dispatch, so one chord runs one command and the next frame shows the result
 //! (design section 3.3, R-42).
 
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -18,7 +19,7 @@ use bower_core::{
     Outcome, Pane, ProcessSpec, SpawnMode, Tab, TaskEngine,
 };
 use bower_fs::Storage;
-use bower_shared::{PaneId, PlatformKey, Scheme};
+use bower_shared::{Location, PaneId, PlatformKey, Scheme};
 
 use crate::colour::token;
 use crate::dispatch::{self, Dispatcher, Step};
@@ -170,35 +171,52 @@ const PREVIEW_POLL: Duration = Duration::from_millis(10);
 pub struct PreviewChild {
     /// The running child. The worker clears the slot after the exit.
     slot: Arc<Mutex<Option<Child>>>,
+    storage: Arc<dyn Storage>,
+    temp_path: Option<PathBuf>,
 }
 
 impl PreviewChild {
     /// Start one waiting child and one worker thread (R-99, R-101, N-16).
     ///
     /// A missing program gives the error of the start, and the caller shows
-    /// one notice (R-101).
-    fn start(spec: &ProcessSpec) -> std::io::Result<Self> {
+    /// one notice (R-101). The worker removes `temp_path` after the exit
+    /// (R-124, D-118).
+    fn start(spec: &ProcessSpec, storage: Arc<dyn Storage>) -> std::io::Result<Self> {
         // The child keeps no pipe to the app, so the window never waits on a
         // pipe (R-37).
-        let child = Command::new(&spec.program)
+        let child = match Command::new(&spec.program)
             .args(&spec.args)
             .current_dir(&spec.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()?;
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(error) => {
+                remove_temp(storage.as_ref(), spec.temp_path.as_deref());
+                return Err(error);
+            }
+        };
         let slot = Arc::new(Mutex::new(Some(child)));
         let worker_slot = Arc::clone(&slot);
+        let worker_storage = Arc::clone(&storage);
+        let worker_temp = spec.temp_path.clone();
         let built = std::thread::Builder::new()
             .name("bower-preview".to_string())
-            .spawn(move || wait_for_exit(worker_slot));
+            .spawn(move || wait_for_exit(worker_slot, worker_storage, worker_temp));
         if let Err(error) = built {
             // A child with no worker would fill the slot for ever, so the
             // error path kills it (R-99, AG-13).
             kill_in(&slot);
+            remove_temp(storage.as_ref(), spec.temp_path.as_deref());
             return Err(error);
         }
-        Ok(Self { slot })
+        Ok(Self {
+            slot,
+            storage,
+            temp_path: spec.temp_path.clone(),
+        })
     }
 
     /// True while the child runs (R-99).
@@ -211,6 +229,7 @@ impl Drop for PreviewChild {
     /// Kill a child that still runs, then collect it (AG-13).
     fn drop(&mut self) {
         kill_in(&self.slot);
+        remove_temp(self.storage.as_ref(), self.temp_path.as_deref());
     }
 }
 
@@ -227,8 +246,13 @@ fn kill_in(slot: &Mutex<Option<Child>>) {
 ///
 /// The worker holds the lock for one short call, so the window can take the
 /// child and kill it (AG-13). A blocking `wait` holds the lock and stops the
-/// kill, so the worker uses `try_wait` with a short sleep.
-fn wait_for_exit(slot: Arc<Mutex<Option<Child>>>) {
+/// kill, so the worker uses `try_wait` with a short sleep. The worker removes
+/// `temp_path` after the exit (R-124, D-118).
+fn wait_for_exit(
+    slot: Arc<Mutex<Option<Child>>>,
+    storage: Arc<dyn Storage>,
+    temp_path: Option<PathBuf>,
+) {
     loop {
         let exited = {
             let mut guard = lock_slot(&slot);
@@ -239,15 +263,50 @@ fn wait_for_exit(slot: Arc<Mutex<Option<Child>>>) {
         };
         if exited {
             lock_slot(&slot).take();
+            remove_temp(storage.as_ref(), temp_path.as_deref());
             return;
         }
         std::thread::sleep(PREVIEW_POLL);
     }
 }
 
+/// Remove the runtime temp file of one preview request (R-124, D-118).
+fn remove_temp(storage: &dyn Storage, path: Option<&Path>) {
+    if let Some(path) = path {
+        let _ = storage.remove(&Location::new_local(path));
+    }
+}
+
+/// Clear the preview runtime folder at app start (R-124, D-118).
+///
+/// The call removes each entry of `preview::runtime_dir()`. A missing folder
+/// changes nothing. An open temp stays until the next start (D-118).
+pub fn clear_preview_runtime(storage: &dyn Storage) {
+    let folder = Location::new_local(bower_core::preview::runtime_dir());
+    let Ok(listing) = storage.read_dir(&folder) else {
+        return;
+    };
+    for entry in listing.entries.iter() {
+        let at = folder.join(&entry.name);
+        let _ = storage.remove(&at);
+    }
+}
+
 /// Lock the preview slot. A poisoned lock gives its inner value.
 fn lock_slot(slot: &Mutex<Option<Child>>) -> MutexGuard<'_, Option<Child>> {
     slot.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// The header text of one pane (R-125).
+///
+/// An archive pane shows the display form of the pane location, so the header
+/// holds the archive name and the path inside the archive. A local pane has no
+/// archive header.
+pub fn pane_header(at: &Location) -> Option<String> {
+    match at.scheme {
+        Scheme::Archive { .. } => Some(at.to_string()),
+        _ => None,
+    }
 }
 
 /// The name of the entry of one request: the last argument, or the folder.
@@ -327,6 +386,9 @@ pub struct Root {
 impl Root {
     /// Build the regions of one app state.
     pub fn new(state: AppState, theme: Theme, handles: WindowHandles) -> Self {
+        // An open temp from the last run lives until this start (R-124,
+        // D-118).
+        clear_preview_runtime(handles.storage.as_ref());
         let hint_delay = handles.hint_delay;
         let palette_context = palette_context_of(&state);
         let palette = Palette::new(&handles.dispatcher.registry, &palette_context);
@@ -516,7 +578,8 @@ impl Root {
             });
             return;
         }
-        match PreviewChild::start(spec) {
+        let storage = Arc::clone(&self.storage);
+        match PreviewChild::start(spec, storage) {
             Ok(child) => {
                 self.preview_child = Some(child);
                 self.notifier.push(Notice {
@@ -1319,6 +1382,23 @@ impl Root {
         token(&self.theme, group, name)
     }
 
+    /// Add the archive header row to one pane box (R-125).
+    fn add_pane_header(&self, boxed: Div, at: Option<&Location>) -> Div {
+        match at.and_then(pane_header) {
+            Some(text) => boxed.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .text_size(px(12.0))
+                    .text_color(token(&self.theme, "row", "meta"))
+                    .child(text),
+            ),
+            None => boxed,
+        }
+    }
+
     /// The middle column: the tab bar over the pane list.
     fn main_column(&self, text_colour: Rgba) -> Div {
         let body = match (&self.list, &self.second) {
@@ -1337,47 +1417,45 @@ impl Root {
                 };
                 let near = relative(ratio);
                 let far = relative(1.0 - ratio);
+                let near_at = self.pane_at_of_leaf(0);
+                let far_at = self.pane_at_of_leaf(1);
                 let mut split = div().flex().flex_1();
                 let (first, other) = if axis == Axis::Horizontal {
                     split = split.flex_row();
                     (
-                        div()
-                            .flex()
-                            .flex_col()
-                            .w(near)
-                            .h_full()
-                            .child(PaneView::element(near_list)),
-                        div()
-                            .flex()
-                            .flex_col()
-                            .w(far)
-                            .h_full()
-                            .child(PaneView::element(far_list)),
+                        self.add_pane_header(
+                            div().flex().flex_col().w(near).h_full(),
+                            near_at.as_ref(),
+                        )
+                        .child(PaneView::element(near_list)),
+                        self.add_pane_header(
+                            div().flex().flex_col().w(far).h_full(),
+                            far_at.as_ref(),
+                        )
+                        .child(PaneView::element(far_list)),
                     )
                 } else {
                     split = split.flex_col();
                     (
-                        div()
-                            .flex()
-                            .flex_col()
-                            .h(near)
-                            .w_full()
-                            .child(PaneView::element(near_list)),
-                        div()
-                            .flex()
-                            .flex_col()
-                            .h(far)
-                            .w_full()
-                            .child(PaneView::element(far_list)),
+                        self.add_pane_header(
+                            div().flex().flex_col().h(near).w_full(),
+                            near_at.as_ref(),
+                        )
+                        .child(PaneView::element(near_list)),
+                        self.add_pane_header(
+                            div().flex().flex_col().h(far).w_full(),
+                            far_at.as_ref(),
+                        )
+                        .child(PaneView::element(far_list)),
                     )
                 };
                 split.child(first).child(other)
             }
-            (Some(list), None) => div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .child(PaneView::element(list)),
+            (Some(list), None) => {
+                let at = focus_pane(&self.state).map(|pane| pane.at.clone());
+                self.add_pane_header(div().flex().flex_col().flex_1(), at.as_ref())
+                    .child(PaneView::element(list))
+            }
             (None, _) => {
                 let at = focus_pane(&self.state)
                     .map(|pane| pane.at.to_string())
@@ -1411,6 +1489,14 @@ impl Root {
             );
         }
         column
+    }
+
+    /// The location of the pane at one leaf of the active tab (R-125).
+    fn pane_at_of_leaf(&self, index: usize) -> Option<Location> {
+        let tab = self.state.active_tab()?;
+        let leaves = tab.root.leaves();
+        let id = leaves.get(index)?;
+        tab.panes.get(id).map(|pane| pane.at.clone())
     }
 
     /// The status bar of the cursor entry (R-135, N-24).
@@ -1692,6 +1778,21 @@ mod tests {
     fn the_boot_rows_hold_the_three_names_of_the_focused_pane() {
         let state = state();
         assert_eq!(boot_rows(&state), ["alpha.txt", "beta.txt", "gamma.txt"]);
+    }
+
+    #[test]
+    fn archive_pane_header_names_the_archive_and_the_inner_path() {
+        let at = Location::from_parts(
+            Scheme::Archive {
+                container: PathBuf::from("/tmp/a.zip"),
+            },
+            PathBuf::from("/inner/sub"),
+        );
+        let header = pane_header(&at).expect("the archive header");
+        assert_eq!(header, "archive:/tmp/a.zip:/inner/sub");
+        assert!(header.contains("a.zip"));
+        assert!(header.contains("/inner/sub"));
+        assert_eq!(pane_header(&Location::new_local("/tmp/one")), None);
     }
 
     #[test]
@@ -2489,6 +2590,69 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].kind, NoticeKind::Error);
         assert!(notices[0].text.contains("bower-no-such-preview-program"));
+    }
+
+    #[test]
+    fn archive_preview_temp_is_removed_after_the_child_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = bower_fs::Local::new();
+        let temp_path = dir.path().join("preview-temp.txt");
+        storage
+            .write(&Location::new_local(&temp_path), b"the inner file")
+            .unwrap();
+        let mut root = preview_root(&dir, shell_preview("true"));
+        let spec = ProcessSpec {
+            program: "/bin/sh".to_string(),
+            args: vec!["-c".to_string(), "true".to_string()],
+            cwd: dir.path().to_path_buf(),
+            mode: SpawnMode::Wait,
+            temp_path: Some(temp_path.clone()),
+        };
+        root.start_request(spec);
+        assert!(root.preview_child.is_some(), "the preview child starts");
+        assert!(
+            wait_until(|| storage.stat(&Location::new_local(&temp_path)).is_err()),
+            "the preview exit removes the temp path"
+        );
+    }
+
+    #[test]
+    fn archive_open_temp_stays_until_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = bower_fs::Local::new();
+        let temp_path = dir.path().join("open-temp.txt");
+        storage
+            .write(&Location::new_local(&temp_path), b"the inner file")
+            .unwrap();
+        let mut root = Root::new(state(), Theme::default(), handles());
+        let spec = ProcessSpec {
+            program: "/bin/sh".to_string(),
+            args: vec!["-c".to_string(), "true".to_string()],
+            cwd: dir.path().to_path_buf(),
+            mode: SpawnMode::Detached,
+            temp_path: Some(temp_path.clone()),
+        };
+        root.start_request(spec);
+        assert!(
+            storage.stat(&Location::new_local(&temp_path)).is_ok(),
+            "a detached open keeps its temp"
+        );
+    }
+
+    #[test]
+    fn archive_start_clears_the_runtime_temp_folder() {
+        let storage = bower_fs::Local::new();
+        let folder = Location::new_local(bower_core::preview::runtime_dir());
+        if storage.stat(&folder).is_err() {
+            storage.create_dir(&folder).unwrap();
+        }
+        let marker = folder.join("archive-start-marker.txt");
+        storage.write(&marker, b"open temp").unwrap();
+        let _root = Root::new(state(), Theme::default(), handles());
+        assert!(
+            storage.stat(&marker).is_err(),
+            "the start clears the runtime temp folder"
+        );
     }
 
     #[test]

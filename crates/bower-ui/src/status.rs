@@ -158,11 +158,12 @@ fn item_label(items: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
     use bower_core::{AppState, Pane, Tab};
-    use bower_shared::{Entry, Listing, Location, PaneId, Perms, TabId};
+    use bower_shared::{Entry, Listing, Location, PaneId, Perms, Scheme, TabId};
 
     use super::*;
 
@@ -239,6 +240,28 @@ mod tests {
         assert_eq!(StatusView::new(state.status()).fields.marks, "0 marked");
         state.marks.toggle(Location::new_local("/tmp/one/beta.txt"));
         assert_eq!(StatusView::new(state.status()).fields.marks, "1 marked");
+    }
+
+    #[test]
+    fn archive_status_row_names_the_archive_and_the_inner_path() {
+        let at = Location::from_parts(
+            Scheme::Archive {
+                container: PathBuf::from("/tmp/a.zip"),
+            },
+            PathBuf::from("/inner/sub"),
+        );
+        let listing = Listing {
+            at: at.clone(),
+            entries: Arc::from(vec![Entry::file("alpha.txt")]),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        };
+        let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        let view = StatusView::new(state.status());
+        assert_eq!(view.fields.path, "archive:/tmp/a.zip:/inner/sub");
+        assert!(view.text().contains("a.zip"));
+        assert!(view.text().contains("/inner/sub"));
     }
 
     #[test]
