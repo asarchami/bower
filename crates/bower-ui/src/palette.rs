@@ -487,8 +487,14 @@ mod tests {
     fn an_empty_query_lists_file_rows_before_view_rows() {
         let registry = bower_core::catalog::full_registry();
         let palette = Palette::new(&registry, &PaletteContext::local());
-        let first_file = palette.rows.iter().position(|row| row.group == bower_core::Group::File);
-        let first_view = palette.rows.iter().position(|row| row.group == bower_core::Group::View);
+        let first_file = palette
+            .rows
+            .iter()
+            .position(|row| row.group == bower_core::Group::File);
+        let first_view = palette
+            .rows
+            .iter()
+            .position(|row| row.group == bower_core::Group::View);
         assert!(first_file.is_some(), "the palette lists file rows");
         assert!(first_view.is_some(), "the palette lists view rows");
         assert!(first_file < first_view, "file rows stand first");
@@ -508,10 +514,7 @@ mod tests {
             Some("cmd:17"),
             "the cursor row is the last row of the window"
         );
-        assert_eq!(
-            palette.selected().map(|row| row.id),
-            Some("cmd:17")
-        );
+        assert_eq!(palette.selected().map(|row| row.id), Some("cmd:17"));
     }
 
     #[test]

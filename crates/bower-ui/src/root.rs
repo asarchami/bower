@@ -631,9 +631,15 @@ impl Root {
         if let Some(taken) = self.overlay_key(key, ctrl, alt) {
             return taken;
         }
-        // `Esc` with no overlay drops the mark set (R-25).
-        if key == "Esc" && !ctrl && !alt && !self.state.marks.is_empty() {
+        // `Esc` with no overlay drops the mark set and the register (R-25,
+        // R-109).
+        if key == "Esc"
+            && !ctrl
+            && !alt
+            && (!self.state.marks.is_empty() || !self.state.register.is_empty())
+        {
             self.state.marks.clear();
+            self.state.register.clear();
             self.stale = true;
             return true;
         }
@@ -1218,7 +1224,7 @@ impl Root {
         if self.state.finish_paste(&views) {
             self.notifier.push(Notice {
                 kind: NoticeKind::Info,
-                text: "the paste task ends, so the cut register clears".to_string(),
+                text: "the paste task ends, so the register clears".to_string(),
                 action: None,
             });
         }
@@ -2084,7 +2090,7 @@ impl Root {
             sizes.clone(),
             pane.at.clone(),
         )
-        .with_clip(clip);
+        .with_clip(clip.clone());
         if let Some(list) = existing {
             list.update(cx, |state, cx| {
                 state.delegate_mut().source = source;
@@ -2106,6 +2112,7 @@ impl Root {
             pane,
             linemode,
             marked,
+            clip,
             sizes,
             pane.at.clone(),
             theme.clone(),
@@ -3803,6 +3810,58 @@ mod tests {
         // The rejected request starts no process (R-99).
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert_eq!(read_text(&marker).lines().count(), 1);
+    }
+
+    #[test]
+    fn esc_clears_the_register_and_its_clip_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = preview_root(&dir, bower_core::PreviewRules::default());
+        assert!(root.run_command(bower_core::CommandId("file:yank"), None));
+        assert!(!root.state.register.is_empty());
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(root.state.register.is_empty(), "Esc clears the register");
+        let pane = focus_pane(&root.state).unwrap();
+        assert!(clip_rows(&root.state, pane).iter().all(|flag| flag.is_none()));
+    }
+
+    #[test]
+    fn the_clip_flag_survives_a_directory_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = preview_root(&dir, bower_core::PreviewRules::default());
+        root.storage
+            .create_dir(&Location::new_local(dir.path().join("inner")))
+            .unwrap();
+        root.state = bower_core::AppState::new(bower_core::Tab::new(
+            bower_shared::TabId(1),
+            bower_core::Pane::new(
+                bower_shared::PaneId(1),
+                root.storage.read_dir(&Location::new_local(dir.path())).unwrap(),
+            ),
+        ));
+        assert!(root.run_command(bower_core::CommandId("file:yank"), None));
+        let saved = root.state.register.items.clone();
+        let other = Location::new_local(dir.path().join("inner"));
+        let listing = root.storage.read_dir(&other).unwrap();
+        if let Some(pane) = root.state.active_tab_mut().and_then(|tab| tab.panes.get_mut(&bower_shared::PaneId(1))) {
+            pane.move_to(other.clone(), listing);
+        }
+        assert_eq!(root.state.register.items, saved, "a directory change keeps the register");
+        let listing = root.storage.read_dir(&Location::new_local(dir.path())).unwrap();
+        if let Some(pane) = root.state.active_tab_mut().and_then(|tab| tab.panes.get_mut(&bower_shared::PaneId(1))) {
+            pane.move_to(Location::new_local(dir.path()), listing);
+        }
+        let pane = focus_pane(&root.state).unwrap();
+        assert!(clip_rows(&root.state, pane).iter().any(|flag| *flag == Some(ClipFlag::Copy)));
+    }
+
+    #[test]
+    fn a_yank_sets_the_clip_flag_on_the_cursor_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = preview_root(&dir, bower_core::PreviewRules::default());
+        assert!(root.run_command(bower_core::CommandId("file:yank"), None));
+        let pane = focus_pane(&root.state).unwrap();
+        let flags = clip_rows(&root.state, pane);
+        assert_eq!(flags[0], Some(ClipFlag::Copy), "the cursor row is flagged");
     }
 
     #[test]

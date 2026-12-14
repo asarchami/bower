@@ -191,7 +191,7 @@ impl ListDelegate for PaneDelegate {
         // The kit paints the selected row from `list_active`, and the root
         // sets that token to the cursor tint. The row paints the other states
         // itself, so two layers never stack (D-57).
-        let background = if (current && !self.focused) || marked {
+        let background = if (current && !self.focused) || marked || clip.is_some() {
             token(theme, "row", "marked_bg")
         } else {
             token(theme, "region", "pane_bg")
@@ -219,12 +219,11 @@ impl ListDelegate for PaneDelegate {
                     .text_color(text)
                     // A mark shows as a dot in a fixed column, so the text
                     // layout stays stable (R-25).
-                    .child(
-                        div()
-                            .w(px(10.0))
-                            .text_color(accent)
-                            .child(if marked { "●" } else { "" }),
-                    )
+                    .child(div().w(px(10.0)).text_color(accent).child(if marked {
+                        "●"
+                    } else {
+                        ""
+                    }))
                     .child(
                         div()
                             .w(px(14.0))
@@ -235,6 +234,15 @@ impl ListDelegate for PaneDelegate {
                             ))
                             .child(crate::icons::entry_icon(entry)),
                     )
+                    // A cut or copy item shows one short tag right after the
+                    // icon, so the tag stays visible (R-109).
+                    .child(
+                        div().text_color(accent).child(match clip {
+                            Some(ClipFlag::Cut) => "cut",
+                            Some(ClipFlag::Copy) => "copy",
+                            None => "",
+                        }),
+                    )
                     .child(div().flex_1().overflow_hidden().child(if entry.hidden {
                         div()
                             .text_color(token(theme, "row", "hidden"))
@@ -242,17 +250,6 @@ impl ListDelegate for PaneDelegate {
                     } else {
                         div().child(entry.name_lossy().into_owned())
                     }))
-                    // A cut or copy item shows one short tag (R-109).
-                    .child(
-                        div()
-                            .w(px(30.0))
-                            .text_color(accent)
-                            .child(match clip {
-                                Some(ClipFlag::Cut) => "cut",
-                                Some(ClipFlag::Copy) => "copy",
-                                None => "",
-                            }),
-                    )
                     .child(match self.source.columns(index) {
                         Some(columns) => div().text_color(meta).child(columns),
                         None => div(),
@@ -283,13 +280,14 @@ impl PaneView {
         pane: &Pane,
         linemode: LineMode,
         marked: Vec<bool>,
+        clip: Vec<Option<ClipFlag>>,
         sizes: HashMap<Location, u64>,
         at: Location,
         theme: Theme,
         focused: bool,
     ) -> Self {
         Self {
-            rows: RowSource::new(pane, linemode, marked, sizes, at),
+            rows: RowSource::new(pane, linemode, marked, sizes, at).with_clip(clip),
             theme,
             focused,
         }
@@ -385,6 +383,7 @@ mod tests {
         let view = PaneView::new(
             &pane,
             LineMode::Name,
+            Vec::new(),
             Vec::new(),
             HashMap::new(),
             Location::new_local("/tmp"),

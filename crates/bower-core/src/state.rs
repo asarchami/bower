@@ -337,7 +337,9 @@ impl AppState {
             TaskState::Running => false,
             TaskState::Done => {
                 self.paste_task = None;
-                self.register.take_after_move()
+                let had = !self.register.is_empty();
+                self.register.clear();
+                had
             }
             TaskState::Cancelled | TaskState::Failed(_) => {
                 self.paste_task = None;

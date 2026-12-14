@@ -647,9 +647,8 @@ fn submit_paste(cx: &mut CmdCtx, items: Vec<Location>, cut: bool, target: Locati
         return Outcome::rejected("the register holds no entry with a name");
     }
     let id = cx.tasks.submit(plan, Priority::User);
-    if cut {
-        cx.state.paste_task = Some(id);
-    }
+    // A finished paste clears the register and its cut or copy tag (R-110).
+    cx.state.paste_task = Some(id);
     Outcome::Handled
 }
 
@@ -6255,6 +6254,31 @@ mod tests {
             ))
         );
         assert!(tasks.snapshot().is_empty());
+    }
+
+    #[test]
+    fn a_copy_paste_done_clears_the_register() {
+        let source = tempfile::tempdir().expect("the source directory");
+        let target = tempfile::tempdir().expect("the target directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(target.path(), &[]);
+        let from = write_file(&*storage, source.path(), "a.txt", 3);
+        state.register.set_yank(vec![from]);
+        let clipboard = StubClipboard::default();
+        let (outcome, _) = run_clipboard(
+            |cx, clip| paste(cx, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        let view = tasks.wait(views[0].id, TIMEOUT).expect("the copy task ends");
+        assert!(state.finish_paste(&[view]));
+        assert!(state.register.is_empty(), "a copy paste clears the register");
     }
 
     #[test]
