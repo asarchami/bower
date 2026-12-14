@@ -241,6 +241,7 @@ const REMOVED_IDS: &[(&str, &str)] = &[
     ("file:move", "file:cut"),
     ("file:delete", "file:trash"),
     ("preview:toggle", "preview:open"),
+    ("app:command-line", "app:palette"),
 ];
 
 /// The user rows of the file. A value may hold an argument after the id.

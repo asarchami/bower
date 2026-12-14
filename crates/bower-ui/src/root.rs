@@ -3826,10 +3826,15 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_shift_p_opens_the_palette() {
+    fn ctrl_p_and_colon_open_the_palette() {
         let mut root = root();
-        assert!(root.on_key("P", true, false, false));
-        assert!(root.state.palette_open, "the palette opens");
+        assert!(root.on_key("p", true, false, false));
+        assert!(root.state.palette_open, "Ctrl+p opens the palette");
+        root.refresh_overlays();
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(!root.state.palette_open);
+        assert!(root.on_key(":", false, false, false));
+        assert!(root.state.palette_open, "the colon opens the palette");
     }
 
     #[test]

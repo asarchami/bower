@@ -22,7 +22,13 @@ fn design() -> String {
 ///
 /// docs/file-manager/design.md holds the removal. A later wave adds its own
 /// id here when its command leaves the registry.
-const REMOVED_IDS: &[&str] = &["preview:toggle", "file:copy", "file:move", "file:delete"];
+const REMOVED_IDS: &[&str] = &[
+    "preview:toggle",
+    "file:copy",
+    "file:move",
+    "file:delete",
+    "app:command-line",
+];
 
 /// The ids that joined the registry after the initial table.
 ///

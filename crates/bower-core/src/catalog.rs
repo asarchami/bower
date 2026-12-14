@@ -809,16 +809,8 @@ const ROWS: &[CommandRow] = &[
         "Command palette",
         Group::App,
         "mgr",
-        &["Ctrl+Shift+P"],
+        &["Ctrl+p", ":"],
         "R-42",
-    ),
-    row(
-        "app:command-line",
-        "Command line",
-        Group::App,
-        "mgr",
-        &[":"],
-        "R-86",
     ),
     row(
         "app:shell",
@@ -943,12 +935,12 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_row_holds_the_colon_chord() {
+    fn the_palette_row_holds_the_colon_and_ctrl_p_chords() {
         let row = rows()
             .iter()
-            .find(|row| row.id == "app:command-line")
-            .expect("the table holds the command line row");
-        assert_eq!(row.chords, &[":"]);
+            .find(|row| row.id == "app:palette")
+            .expect("the table holds the palette row");
+        assert_eq!(row.chords, &["Ctrl+p", ":"]);
     }
 
     #[test]
