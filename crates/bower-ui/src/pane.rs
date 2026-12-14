@@ -217,13 +217,6 @@ impl ListDelegate for PaneDelegate {
                     .gap(px(6.0))
                     .w_full()
                     .text_color(text)
-                    // A mark shows as a dot in a fixed column, so the text
-                    // layout stays stable (R-25).
-                    .child(div().w(px(10.0)).text_color(accent).child(if marked {
-                        "●"
-                    } else {
-                        ""
-                    }))
                     .child(
                         div()
                             .w(px(14.0))
