@@ -2,13 +2,13 @@
 //!
 //! A command holds no state. It changes the app state through `CmdCtx`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use bower_config::LineMode;
 use bower_config::config::OpenerRule;
 use bower_fs::{Glob, SortKey, Storage};
-use bower_shared::{BowerError, Entry, ErrorKind, Kind, Location};
+use bower_shared::{BowerError, Entry, ErrorKind, Kind, Location, Scheme};
 
 use crate::FocusId;
 use crate::layout::{Axis, Crossing, Pane, Tab};
@@ -99,6 +99,22 @@ impl Command for TaskCancel {
     }
 }
 
+/// True when the focused pane shows an archive (R-122, R-132).
+pub(crate) fn in_archive(state: &AppState) -> bool {
+    state
+        .active_tab()
+        .and_then(Tab::focused)
+        .is_some_and(|pane| matches!(pane.at.scheme, Scheme::Archive { .. }))
+}
+
+/// Reject one write command inside an archive (R-122, D-107).
+///
+/// The palette hides the row through `Command::archive_ok`, and the run
+/// rejects the key of `keymap.toml` too, so an archive changes no file.
+fn no_archive(cx: &CmdCtx) -> Option<Outcome> {
+    in_archive(cx.state).then(|| Outcome::rejected("not supported inside an archive"))
+}
+
 /// The directory that receives the plan items.
 ///
 /// The call gives the directory of the focused pane. When `other` is true, it
@@ -118,6 +134,24 @@ fn target_dir(state: &AppState, other: bool) -> Option<Location> {
         .find(|id| **id != focused)
         .and_then(|id| tab.panes.get(id))
         .map(|pane| pane.at.clone())
+}
+
+/// The real folder of one pane place (R-138, D-120).
+///
+/// A pane inside an archive answers the folder of the container file. A shell
+/// and a terminal need a real directory.
+fn working_dir(at: &Location) -> Location {
+    match &at.scheme {
+        Scheme::Archive { container } => {
+            let folder = container
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("/"));
+            Location::from_parts(Scheme::Local, folder)
+        }
+        _ => at.clone(),
+    }
 }
 
 /// The conflict policy of one typed answer (R-27, DR-9).
@@ -258,7 +292,15 @@ impl Command for FileCut {
         &["x"]
     }
 
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
         fill_register(cx, true, &WaylandClipboard)
     }
 }
@@ -323,7 +365,15 @@ impl Command for FileTrash {
         &["d", "D"]
     }
 
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
         submit_plan(cx, PlanKind::Trash, false)
     }
 }
@@ -351,7 +401,15 @@ impl Command for FilePaste {
         &["p"]
     }
 
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
         paste(cx, &WaylandClipboard)
     }
 }
@@ -884,7 +942,15 @@ impl Command for FileCreateDir {
         &[]
     }
 
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
         ask_create(cx, CreateKind::Dir, "New directory name")
     }
 }
@@ -910,7 +976,15 @@ impl Command for FileCreateFile {
         &[]
     }
 
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
         ask_create(cx, CreateKind::File, "New file name")
     }
 }
@@ -936,7 +1010,15 @@ impl Command for FileCreateSymlink {
         &[]
     }
 
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
         ask_create(cx, CreateKind::Symlink, "New symlink name")
     }
 }
@@ -962,7 +1044,15 @@ impl Command for FileCreateHardlink {
         &[]
     }
 
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
         ask_create(cx, CreateKind::HardLink, "New hard link name")
     }
 }
@@ -991,7 +1081,15 @@ impl Command for FileOpenWith {
         &[]
     }
 
-    fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+    /// An archive rejects every write (R-138, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
         Outcome::NeedsInput(InputSpec::with_initial("Open with", ""))
     }
 }
@@ -1631,7 +1729,7 @@ impl Command for AppShell {
         let Some(dir) = target_dir(cx.state, false) else {
             return Outcome::rejected("the tab holds no focused pane");
         };
-        cx.state.open_request = Some(process::spec_of(&command, &dir));
+        cx.state.open_request = Some(process::spec_of(&command, &working_dir(&dir)));
         Outcome::Handled
     }
 }
@@ -1667,7 +1765,7 @@ impl Command for AppTerminal {
         let Some(dir) = target_dir(cx.state, false) else {
             return Outcome::rejected("the tab holds no focused pane");
         };
-        match process::spawn(&process::spec_of(cx.terminal_template, &dir)) {
+        match process::spawn(&process::spec_of(cx.terminal_template, &working_dir(&dir))) {
             Ok(()) => Outcome::Handled,
             Err(error) => Outcome::rejected(error.to_string()),
         }
@@ -2415,15 +2513,16 @@ fn shell_path(path: &str) -> String {
 ///
 /// The call reads the `[opener]` rules. A matching rule gives the command
 /// text. No matching rule gives `xdg-open`. The call stores the description
-/// in `open_request`, so a test runs with no child process.
-fn open_entry(cx: &mut CmdCtx, at: &Location) -> Outcome {
+/// in `open_request`, so a test runs with no child process. `temp` is true
+/// when `at` is the runtime temp file of an archive entry (R-124).
+fn open_entry(cx: &mut CmdCtx, at: &Location, temp: bool) -> Outcome {
     let path = at.to_string();
     if path.contains('\'') {
         return Outcome::rejected("the path holds a quote character");
     }
     let cwd = at.parent().unwrap_or_else(|| at.clone()).path;
     let suffix = at.path.extension().and_then(|extension| extension.to_str());
-    let request = match opener::resolve(cx.opener_rules, suffix, None) {
+    let mut request = match opener::resolve(cx.opener_rules, suffix, None) {
         Some(open) => match OpenAction::of(&open, &shell_path(&path)) {
             OpenAction::SelfOpen => return Outcome::rejected("the entry is a directory"),
             OpenAction::Run(text) => ProcessSpec {
@@ -2431,6 +2530,7 @@ fn open_entry(cx: &mut CmdCtx, at: &Location) -> Outcome {
                 args: vec!["-c".to_string(), text],
                 cwd,
                 mode: SpawnMode::Detached,
+                temp_path: None,
             },
         },
         None => ProcessSpec {
@@ -2443,16 +2543,32 @@ fn open_entry(cx: &mut CmdCtx, at: &Location) -> Outcome {
             ],
             cwd,
             mode: SpawnMode::Detached,
+            temp_path: None,
         },
     };
+    if temp {
+        request.temp_path = Some(at.path.clone());
+    }
     cx.state.open_request = Some(request);
     Outcome::Handled
 }
 
+/// Open one entry inside an archive (R-124, N-22).
+///
+/// The call writes the entry to a runtime temp file and starts the opener on
+/// that path. The app keeps the file until the next start (D-118).
+fn open_archive_entry(cx: &mut CmdCtx, at: &Location) -> Outcome {
+    let temp = match preview::extract_temp(cx.storage.as_ref(), at, cx.preview.archive_max_bytes) {
+        Ok(temp) => temp,
+        Err(error) => return Outcome::rejected(error.to_string()),
+    };
+    open_entry(cx, &temp, true)
+}
+
 /// Submit one `Extract` plan for the archive file `at` (R-98, D-103).
 ///
-/// The call starts no child. The task engine runs the plan, and W5-T2 reads
-/// the `[archive]` table for the top of the archive.
+/// The call starts no child. The task engine runs the plan. The `[archive]`
+/// table names the top of the archive in a later wave.
 fn extract_archive(cx: &mut CmdCtx, at: Location) -> Outcome {
     let item = PlanItem {
         from: at.clone(),
@@ -2471,7 +2587,8 @@ fn extract_archive(cx: &mut CmdCtx, at: Location) -> Outcome {
 /// The folder that receives the entries of the archive `at` (R-98).
 ///
 /// The call extracts beside the archive, the default of the `[archive]` table
-/// (`extract_beside = true`). W5-T2 reads the table and replaces this helper.
+/// (`extract_beside = true`). A later wave reads the table and replaces this
+/// helper.
 pub(crate) fn extract_target(at: &Location) -> Location {
     let parent = at.parent().unwrap_or_else(|| at.clone());
     let Some(stem) = at.path.file_stem().filter(|stem| !stem.is_empty()) else {
@@ -2497,7 +2614,8 @@ pub(crate) fn extract_target(at: &Location) -> Location {
 ///
 /// `Enter` runs the command, and `l` and `Right` run `preview:open` (D-80). A
 /// directory enters, an archive file gives an `Extract` plan, and another file
-/// goes to the opener rule (D-103).
+/// goes to the opener rule (D-103). An entry inside an archive opens through a
+/// runtime temp file (R-124).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PaneEnter;
 
@@ -2525,10 +2643,15 @@ impl Command for PaneEnter {
         if matches!(kind, Kind::Dir | Kind::Symlink) {
             return move_pane(cx, at);
         }
+        // An entry inside an archive has no real path, so the open goes
+        // through a runtime temp file (R-124, R-138).
+        if in_archive(cx.state) {
+            return open_archive_entry(cx, &at);
+        }
         if preview::is_archive(&at) {
             return extract_archive(cx, at);
         }
-        open_entry(cx, &at)
+        open_entry(cx, &at, false)
     }
 }
 
@@ -2557,11 +2680,39 @@ impl Command for PaneParent {
         let Some(pane) = cx.state.active_tab().and_then(|tab| tab.focused()) else {
             return Outcome::rejected("the pane is gone");
         };
-        let Some(parent) = pane.at.parent() else {
+        let at = pane.at.clone();
+        // The archive root returns to the container file in its folder
+        // (R-123).
+        if let Scheme::Archive { container } = &at.scheme
+            && at.is_root()
+        {
+            return move_to_container(cx, working_dir(&at), container);
+        }
+        let Some(parent) = at.parent() else {
             return Outcome::rejected("the pane is at the root");
         };
         move_pane(cx, parent)
     }
+}
+
+/// Move the pane to the folder of the container file and put the cursor on
+/// that file (R-123).
+fn move_to_container(cx: &mut CmdCtx, folder: Location, container: &Path) -> Outcome {
+    let outcome = move_pane(cx, folder);
+    if outcome != Outcome::Handled {
+        return outcome;
+    }
+    let name = container.file_name();
+    if let Some(pane) = focused_pane(cx.state)
+        && let Some(index) = pane
+            .listing
+            .entries
+            .iter()
+            .position(|entry| Some(entry.name.as_os_str()) == name)
+    {
+        pane.cursor = index;
+    }
+    Outcome::Handled
 }
 
 /// Close the focused pane and give its space to the other pane (R-16).

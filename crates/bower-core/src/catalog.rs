@@ -4,6 +4,7 @@
 //! and this module, so a stray id or a missing row fails the test.
 
 use crate::commands;
+use crate::preview;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome, Registry};
 
 /// One row of the table in design section 9.1.
@@ -465,6 +466,14 @@ const ROWS: &[CommandRow] = &[
         "R-129",
     ),
     row(
+        "archive:browse",
+        "Browse the archive",
+        Group::File,
+        "mgr",
+        &[",b"],
+        "R-121",
+    ),
+    row(
         "file:rename",
         "Rename",
         Group::File,
@@ -748,6 +757,7 @@ pub fn full_registry() -> Registry {
         .chain(commands::sidebar_commands())
         .chain(commands::view_commands())
         .chain(commands::preview_commands())
+        .chain(preview::archive_commands())
         .chain(commands::create_commands())
         .chain(commands::app_commands())
         .chain(crate::nav_commands());

@@ -39,6 +39,7 @@ const ADDED_IDS: &[&str] = &[
     "file:undo",
     "file:redo",
     "undo:history",
+    "archive:browse",
     "select:all",
     "select:none",
     "select:invert",

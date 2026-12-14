@@ -26,6 +26,12 @@ pub struct ProcessSpec {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub mode: SpawnMode,
+    /// The runtime temp file that the child reads (R-124, D-118).
+    ///
+    /// An archive entry has no real path, so the app writes the entry under
+    /// `$XDG_RUNTIME_DIR/bower/` and starts the program on that file. The
+    /// field is `None` for every other request.
+    pub temp_path: Option<PathBuf>,
 }
 
 /// Describe one template command for the directory `dir` (R-37).
@@ -38,6 +44,7 @@ pub fn spec_of(template: &str, dir: &Location) -> ProcessSpec {
         args: vec!["-c".to_string(), template.to_string()],
         cwd: dir.path.clone(),
         mode: SpawnMode::Detached,
+        temp_path: None,
     }
 }
 
@@ -122,6 +129,7 @@ mod tests {
         assert_eq!(spec.args, vec!["-c".to_string(), "$SHELL -l".to_string()]);
         assert_eq!(spec.cwd, PathBuf::from("/tmp/x"));
         assert_eq!(spec.mode, SpawnMode::Detached);
+        assert_eq!(spec.temp_path, None);
     }
 
     #[test]
@@ -131,6 +139,7 @@ mod tests {
             args: vec!["-c".to_string(), "true".to_string()],
             cwd: std::env::temp_dir(),
             mode: SpawnMode::Detached,
+            temp_path: None,
         };
         assert!(spawn(&spec).is_ok());
     }
@@ -142,6 +151,7 @@ mod tests {
             args: Vec::new(),
             cwd: std::env::temp_dir(),
             mode: SpawnMode::Detached,
+            temp_path: None,
         };
         assert!(spawn(&spec).is_err());
     }

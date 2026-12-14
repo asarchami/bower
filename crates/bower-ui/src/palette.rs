@@ -578,9 +578,10 @@ mod tests {
         ] {
             assert!(ids.contains(&id), "{id} holds no row");
         }
-        // `preview:open` joins the view rows in wave 3 (R-97, D-80), and the
+        // `preview:open` joins the view rows in wave 3 (R-97, D-80). The
         // wave 4 rows join the file and select groups (R-109, R-118).
-        assert_eq!(palette.rows.len(), 57);
+        // `archive:browse` joins the file group in wave 5 (R-121).
+        assert_eq!(palette.rows.len(), 58);
     }
 
     /// One file command that an archive allows and one that it rejects.
