@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, chown, lchown};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bower_shared::{
     BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, Perms, Result,
@@ -77,6 +77,8 @@ impl Storage for Local {
             kind: kind_of(&meta),
             size: meta.len(),
             modified: meta.modified().ok(),
+            atime: time_of(meta.atime()),
+            ctime: time_of(meta.ctime()),
             perms: Some(Perms::new(meta.permissions().mode() & 0o7777)),
             uid: meta.uid(),
             gid: meta.gid(),
@@ -286,6 +288,12 @@ fn open_for_times(path: &Path) -> std::io::Result<fs::File> {
     fs::File::open(path).or_else(|_| fs::File::options().write(true).open(path))
 }
 
+/// Build a time from one count of seconds since the Unix epoch (R-114).
+fn time_of(seconds: i64) -> Option<SystemTime> {
+    let seconds = u64::try_from(seconds).ok()?;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+}
+
 fn kind_of(meta: &fs::Metadata) -> Kind {
     let file_type = meta.file_type();
     if file_type.is_symlink() {
@@ -323,6 +331,8 @@ fn entry_of(at: &Location, row: &fs::DirEntry) -> Option<Entry> {
         kind: kind_of(&meta),
         size: meta.len(),
         modified: meta.modified().ok(),
+        atime: time_of(meta.atime()),
+        ctime: time_of(meta.ctime()),
         perms: Some(Perms::new(meta.mode() & 0o7777)),
         uid: meta.uid(),
         gid: meta.gid(),
@@ -391,6 +401,21 @@ mod tests {
             .set_times(&at, Some(when), Some(when))
             .expect("the time call succeeds");
         assert_eq!(modified(&at), when, "the directory holds the new time");
+    }
+
+    #[test]
+    fn a_local_entry_reports_the_access_and_change_time() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let at = entry_in(&dir, &local);
+        let entry = local.stat(&at).expect("the stat call succeeds");
+        let meta = fs::symlink_metadata(&at.path).expect("the entry metadata");
+        let atime = SystemTime::UNIX_EPOCH
+            + Duration::from_secs(u64::try_from(meta.atime()).expect("a positive time"));
+        let ctime = SystemTime::UNIX_EPOCH
+            + Duration::from_secs(u64::try_from(meta.ctime()).expect("a positive time"));
+        assert_eq!(entry.atime, Some(atime), "the entry holds the access time");
+        assert_eq!(entry.ctime, Some(ctime), "the entry holds the change time");
     }
 
     #[test]

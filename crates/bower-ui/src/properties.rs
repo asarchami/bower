@@ -2,7 +2,7 @@
 //!
 //! The properties panel shows one row for each marked entry. The row holds
 //! the path, the kind, the size, the mode, the owner, the group, and the
-//! change time. The panel stops at 20 rows and counts the rest.
+//! three times. The panel stops at 20 rows and counts the rest.
 //!
 //! The checksum panel shows one row for each checksum entry. The row holds
 //! the path and the digest. A row with no digest shows the failure message.
@@ -71,6 +71,8 @@ pub struct PropertyRow {
     pub mode: String,
     pub owner: String,
     pub group: String,
+    pub accessed: String,
+    pub modified: String,
     pub changed: String,
 }
 
@@ -88,6 +90,8 @@ impl PropertyRow {
                 mode: UNKNOWN.to_string(),
                 owner: UNKNOWN.to_string(),
                 group: UNKNOWN.to_string(),
+                accessed: UNKNOWN.to_string(),
+                modified: UNKNOWN.to_string(),
                 changed: UNKNOWN.to_string(),
             };
         };
@@ -100,17 +104,34 @@ impl PropertyRow {
                 .map_or_else(|| UNKNOWN.to_string(), |perms| perms.symbols()),
             owner: names.owner(entry.uid),
             group: names.group(entry.gid),
-            changed: stamp_label(entry.modified),
+            accessed: time_text(entry.atime),
+            modified: time_text(entry.modified),
+            changed: time_text(entry.ctime),
         }
     }
 
     /// The one text line of the row.
     pub fn line(&self) -> String {
         format!(
-            "{} {} {} {} {} {} {}",
-            self.path, self.kind, self.size, self.mode, self.owner, self.group, self.changed
+            "{} {} {} {} {} {} {} {} {}",
+            self.path,
+            self.kind,
+            self.size,
+            self.mode,
+            self.owner,
+            self.group,
+            self.accessed,
+            self.modified,
+            self.changed
         )
     }
+}
+
+/// The time text of one properties field (R-114).
+///
+/// A missing time shows `-`.
+fn time_text(time: Option<std::time::SystemTime>) -> String {
+    time.map_or_else(|| UNKNOWN.to_string(), |time| stamp_label(Some(time)))
 }
 
 /// Find the cached entry of one location (R-114).
@@ -290,6 +311,8 @@ mod tests {
         entry.size = 2048;
         entry.perms = Some(Perms::new(0o644));
         entry.modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_709_210_096));
+        entry.atime = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000));
+        entry.ctime = Some(SystemTime::UNIX_EPOCH);
         entry.uid = 1000;
         entry.gid = 1001;
         let mut state = state_with(vec![entry]);
@@ -311,11 +334,23 @@ mod tests {
         assert_eq!(row.mode, "rw-r--r--");
         assert_eq!(row.owner, "1000");
         assert_eq!(row.group, "1001");
-        assert_eq!(row.changed, "2024-02-29 12:34");
+        assert_eq!(row.accessed, "2001-09-09 01:46");
+        assert_eq!(row.modified, "2024-02-29 12:34");
+        assert_eq!(row.changed, "1970-01-01 00:00");
         assert_eq!(
             row.line(),
-            "/tmp/one/notes.txt file 2.0 KiB rw-r--r-- 1000 1001 2024-02-29 12:34"
+            "/tmp/one/notes.txt file 2.0 KiB rw-r--r-- 1000 1001 2001-09-09 01:46 2024-02-29 12:34 1970-01-01 00:00"
         );
+    }
+
+    #[test]
+    fn a_property_row_shows_a_dash_for_a_missing_time() {
+        let entry = Entry::file("notes.txt");
+        let at = Location::new_local("/tmp/one/notes.txt");
+        let row = PropertyRow::new(&at, Some(&entry), &PropertyNames::default());
+        assert_eq!(row.accessed, "-");
+        assert_eq!(row.modified, "-");
+        assert_eq!(row.changed, "-");
     }
 
     #[test]

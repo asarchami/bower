@@ -720,6 +720,8 @@ fn plain_entry(name: OsString, kind: Kind, size: u64) -> bower_shared::Entry {
         kind,
         size,
         modified: None,
+        atime: None,
+        ctime: None,
         perms: Some(Perms::new(0)),
         uid: 0,
         gid: 0,

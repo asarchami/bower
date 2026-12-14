@@ -75,6 +75,10 @@ pub struct Entry {
     pub kind: Kind,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// The last access time (R-114).
+    pub atime: Option<SystemTime>,
+    /// The last change time of the entry metadata (R-114).
+    pub ctime: Option<SystemTime>,
     pub perms: Option<Perms>,
     /// The owner id. A fixture or an archive entry uses zero.
     pub uid: u32,
@@ -94,6 +98,8 @@ impl Entry {
             kind: Kind::File,
             size: 0,
             modified: None,
+            atime: None,
+            ctime: None,
             perms: None,
             uid: 0,
             gid: 0,

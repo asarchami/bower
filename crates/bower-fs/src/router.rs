@@ -326,27 +326,84 @@ impl Default for Router {
 
 /// Copy one entry across two schemes (A-25).
 ///
-/// The storage trait writes one buffer, so the copy holds the whole entry.
-/// The plan builder copies files, so a folder answers an error.
+/// A file goes through one `read` call and one `write` call. A folder walks
+/// its children through `read_dir` and makes each folder with `create_dir`.
+/// The copy does not follow a symlink and answers one message.
 fn stream_copy(router: &Router, from: &Location, to: &Location, watch: &Progress) -> Result<()> {
     let source = router.backend(&from.scheme)?;
     let entry = source.stat(from)?;
+    if entry.kind == Kind::Symlink {
+        return Err(symlink_error(from));
+    }
+    let target = router.backend(&to.scheme)?;
     if entry.kind == Kind::Dir {
+        copy_dir(source, target, from, to, watch)?;
+        watch.send(ProgressMsg::Done);
+        return Ok(());
+    }
+    stream_file(source, target, from, to, entry.size, watch)?;
+    watch.send(ProgressMsg::Done);
+    Ok(())
+}
+
+/// Copy one folder and its children across two schemes (R-122, A-25).
+fn copy_dir(
+    source: &dyn Storage,
+    target: &dyn Storage,
+    from: &Location,
+    to: &Location,
+    watch: &Progress,
+) -> Result<()> {
+    let listing = source.read_dir(from)?;
+    if !listing.readable {
         return Err(BowerError::at(
-            ErrorKind::NotSupported,
-            "the router copies files only",
+            ErrorKind::Denied,
+            "the source folder is not readable",
             from.clone(),
         ));
     }
-    let mut reader = source.read(from, 0..entry.size)?;
+    target.create_dir(to)?;
+    for entry in listing.entries.iter() {
+        let child_from = from.join(&entry.name);
+        let child_to = to.join(&entry.name);
+        if entry.kind == Kind::Symlink {
+            return Err(symlink_error(&child_from));
+        }
+        if entry.kind == Kind::Dir {
+            copy_dir(source, target, &child_from, &child_to, watch)?;
+        } else {
+            stream_file(source, target, &child_from, &child_to, entry.size, watch)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy one file across two schemes through `read` and `write` (A-25).
+fn stream_file(
+    source: &dyn Storage,
+    target: &dyn Storage,
+    from: &Location,
+    to: &Location,
+    size: u64,
+    watch: &Progress,
+) -> Result<()> {
+    let mut reader = source.read(from, 0..size)?;
     let mut bytes = Vec::new();
     reader
         .read_to_end(&mut bytes)
         .map_err(|error| BowerError::at(ErrorKind::Io, error.to_string(), from.clone()))?;
-    router.backend(&to.scheme)?.write(to, &bytes)?;
+    target.write(to, &bytes)?;
     watch.send(ProgressMsg::Bytes(bytes.len() as u64));
-    watch.send(ProgressMsg::Done);
     Ok(())
+}
+
+/// The error of one cross-scheme copy of a symlink (A-25).
+fn symlink_error(at: &Location) -> BowerError {
+    BowerError::at(
+        ErrorKind::NotSupported,
+        "the router does not follow a symlink",
+        at.clone(),
+    )
 }
 
 #[cfg(test)]
@@ -407,6 +464,38 @@ mod tests {
         let router = Router::new();
         router.copy(&from, &to, Progress::none()).unwrap();
         assert_eq!(std::fs::read(&to.path).unwrap(), SECOND);
+        assert_eq!(std::fs::read(&container).unwrap(), before);
+    }
+
+    #[test]
+    fn a_copy_out_walks_a_nested_archive_directory() {
+        let dir = tempdir().unwrap();
+        let container = dir.path().join("nested.zip");
+        let file = std::fs::File::create(&container).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.add_directory("box/", SimpleFileOptions::default())
+            .unwrap();
+        for (name, bytes) in [("box/one.txt", FIRST), ("box/inner/two.txt", SECOND)] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        let before = std::fs::read(&container).unwrap();
+        let from = archive_at(&container, "/box");
+        let to = Location::new_local(dir.path().join("copy"));
+        let router = Router::new();
+        router.copy(&from, &to, Progress::none()).unwrap();
+        assert!(to.path.is_dir(), "the folder arrives");
+        assert_eq!(std::fs::read(to.path.join("one.txt")).unwrap(), FIRST);
+        assert!(to.path.join("inner").is_dir(), "the nested folder arrives");
+        assert_eq!(
+            std::fs::read(to.path.join("inner/two.txt")).unwrap(),
+            SECOND
+        );
+        let error = router
+            .write(&archive_at(&container, "/box/new.txt"), b"no")
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotSupported);
         assert_eq!(std::fs::read(&container).unwrap(), before);
     }
 
