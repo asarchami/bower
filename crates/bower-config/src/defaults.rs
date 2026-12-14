@@ -10,10 +10,10 @@ pub const THEME_FILE: &str = "theme.toml";
 pub const CONFIG_TEXT: &str = r##"# ~/.config/bower/config.toml
 [general]
 show_hidden     = false
-preview_delay   = 120          # ms
+preview_delay   = 120          # accepted and ignored (C-18, D-129)
 sort            = "name"       # name | size | mtime | ext  (R-32)
 reverse         = false
-ratio           = [0.18, 0.62, 0.20]   # sidebar, main, preview  (R-1)
+ratio           = [0.18, 0.82] # sidebar, main; a third part joins main  (R-1)
 linemode        = "name"       # name | permissions | size | time  (R-35)
 follow_symlinks = false
 confirm_delete  = "always"     # always | big | never  (R-27)
@@ -21,12 +21,19 @@ hint_delay      = 300          # ms, chord hint panel (R-67)
 leader          = "\\"         # chord sequence (R-76, D-23)
 
 [preview]
-collapsed     = false          # R-9
-width         = 0.20           # restored value when the panel expands
-scroll_step   = 3              # later release (R-24)
-text_max_bytes = 8388608       # later release (R-18)
-text_max_lines = 2000          # later release (R-18)
-image_max_px   = 4096          # later release (R-19)
+program           = "oxeye"    # the overlay program (R-97, R-100)
+enabled           = true       # R-100
+overlay_args      = ["--preview"]
+archive_max_bytes = 268435456  # 256 MB (R-124, N-22)
+# The old panel keys load and do nothing (C-18).
+
+[elevation]
+enabled         = true         # R-102, R-105, R-107
+timeout_seconds = 120          # one pkexec wait; 0 gives no limit  (R-105)
+
+[operations]
+undo_limit        = 100        # A-23, D-91
+undo_max_age_days = 30         # A-23, D-91
 
 [session]
 restore = true                 # R-44, D-26
@@ -103,7 +110,8 @@ rejected    = "#e06c75"
 [region]
 sidebar_bg  = "palette.sidebar"
 pane_bg     = "palette.bg"
-preview_bg  = "palette.sidebar"
+preview_bg  = "palette.sidebar"  # old panel key, ignored (D-131)
+status_bg   = "palette.sidebar"
 border      = "palette.muted"
 
 [row]

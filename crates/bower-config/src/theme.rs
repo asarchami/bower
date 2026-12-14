@@ -11,6 +11,8 @@ use crate::error::ConfigError;
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
     pub palette: BTreeMap<String, String>,
+    /// The live keys are `sidebar_bg`, `pane_bg`, `status_bg`, and `border`.
+    /// The old key `preview_bg` loads and does nothing (D-131).
     pub region: BTreeMap<String, String>,
     pub row: BTreeMap<String, String>,
     pub icon: BTreeMap<String, String>,
@@ -133,12 +135,21 @@ mod tests {
         let theme = Theme::from_text(path, defaults::THEME_TEXT).unwrap();
         assert_eq!(theme.color("row", "cursor_bg"), Some("#382f24"));
         assert_eq!(theme.color("icon", "broken"), Some("#e06c75"));
+        assert_eq!(theme.color("region", "status_bg"), Some("#0f1115"));
         // The preview looks like the sidebar, and the left border marks it
         // (R-1).
         assert_eq!(
             theme.color("region", "preview_bg"),
             theme.color("region", "sidebar_bg")
         );
+    }
+
+    #[test]
+    fn an_old_theme_file_with_the_preview_key_loads() {
+        let text = "[palette]\nbg = \"#14161a\"\nsidebar = \"#0f1115\"\n\n[region]\nsidebar_bg = \"palette.sidebar\"\npane_bg = \"palette.bg\"\npreview_bg = \"palette.sidebar\"\nborder = \"palette.sidebar\"\n";
+        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap();
+        assert_eq!(theme.color("region", "preview_bg"), Some("#0f1115"));
+        assert_eq!(theme.color("region", "status_bg"), None);
     }
 
     #[test]
