@@ -62,6 +62,9 @@ const YES_LABEL: &str = "Yes";
 /// The label of the cancel button of a confirm row (R-70).
 const NO_LABEL: &str = "Cancel";
 
+/// The label of the accept button of a text input row (R-70).
+const OK_LABEL: &str = "OK";
+
 /// The internal command id of the retry confirm row (R-102).
 const RETRY_COMMAND: bower_core::CommandId = bower_core::CommandId("task:retry-failed");
 
@@ -1677,6 +1680,7 @@ impl Root {
                 let confirm = self.input.as_ref().is_some_and(|spec| spec.confirm);
                 match (confirm, cx) {
                     (true, Some(cx)) => Some(self.confirm_element(cx)),
+                    (false, Some(cx)) => Some(self.text_element(cx)),
                     _ => Some(self.input_element()),
                 }
             }
@@ -1858,6 +1862,65 @@ impl Root {
             .panel()
             .child(div().text_color(text).child(spec.prompt.clone()))
             .child(div().flex().flex_row().gap(px(12.0)).child(yes).child(no));
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(panel.w(relative(0.45)))
+    }
+
+    /// The centered text input row with OK and Cancel buttons (R-70).
+    fn text_element(&self, cx: &mut Context<Self>) -> Div {
+        let Some(spec) = &self.input else {
+            return div();
+        };
+        let accent = self.colour("palette", "accent");
+        let cursor = self.colour("row", "cursor_bg");
+        let text = self.colour("row", "name");
+        let ok = div()
+            .px(px(12.0))
+            .py(px(4.0))
+            .bg(cursor)
+            .text_color(accent)
+            .child(OK_LABEL)
+            .id("input-ok")
+            .on_click(cx.listener(|root, _: &ClickEvent, window, cx| {
+                root.input_key("Enter");
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }));
+        let cancel = div()
+            .px(px(12.0))
+            .py(px(4.0))
+            .bg(cursor)
+            .text_color(text)
+            .child(NO_LABEL)
+            .id("input-cancel")
+            .on_click(cx.listener(|root, _: &ClickEvent, window, cx| {
+                root.input_key("Esc");
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }));
+        let panel = self
+            .panel()
+            .child(div().text_color(accent).child(spec.prompt.clone()))
+            .child(
+                div()
+                    .px(px(4.0))
+                    .py(px(2.0))
+                    .text_color(text)
+                    .child(self.input_text.clone()),
+            )
+            .child(div().flex().flex_row().gap(px(12.0)).child(ok).child(cancel));
         div()
             .absolute()
             .top(px(0.0))
