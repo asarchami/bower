@@ -152,10 +152,13 @@ impl Storage for Local {
         let listed = trash::os_limited::list().map_err(trash_fail)?;
         let mut matched = Vec::with_capacity(items.len());
         for at in items {
+            // A mark in the trash names the trashed path, and an undo record
+            // names the original path. Both match one item (R-115, R-128).
             let item = listed
                 .iter()
                 .find(|item| {
                     trashed_path(Path::new(&item.id)).as_deref() == Some(at.path.as_path())
+                        || item.original_path() == at.path
                 })
                 .ok_or_else(|| {
                     BowerError::at(
@@ -439,6 +442,17 @@ mod tests {
             fs::read(&at.path).expect("the restored entry"),
             b"data",
             "the entry returns with its data"
+        );
+        // An undo record names the original path, and the restore finds it.
+        local.trash(&at).expect("the second trash call succeeds");
+        let count = local
+            .restore_trash(&[at.clone()])
+            .expect("the restore by the original path succeeds");
+        assert_eq!(count, 1, "the restore answers one item");
+        assert_eq!(
+            fs::read(&at.path).expect("the restored entry"),
+            b"data",
+            "the entry returns after an undo-style restore"
         );
     }
 }
