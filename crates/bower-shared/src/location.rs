@@ -9,6 +9,10 @@ pub enum Scheme {
     Ssh {
         alias: String,
     },
+    /// A read-only path inside an archive file (R-121).
+    Archive {
+        container: PathBuf,
+    },
 }
 
 /// One place in one backend.
@@ -86,6 +90,12 @@ impl fmt::Display for Location {
         match &self.scheme {
             Scheme::Local => write!(f, "{}", self.path.display()),
             Scheme::Ssh { alias } => write!(f, "ssh://{alias}{}", self.path.display()),
+            Scheme::Archive { container } => write!(
+                f,
+                "archive:{}:{}",
+                container.display(),
+                self.path.display()
+            ),
         }
     }
 }
@@ -152,5 +162,17 @@ mod tests {
             PathBuf::from("/x"),
         );
         assert_eq!(ssh.to_string(), "ssh://box/x");
+    }
+
+    #[test]
+    fn an_archive_location_shows_its_container_and_path() {
+        let at = Location::from_parts(
+            Scheme::Archive {
+                container: PathBuf::from("/tmp/a.zip"),
+            },
+            PathBuf::from("/inner"),
+        );
+        assert_eq!(at.to_string(), "archive:/tmp/a.zip:/inner");
+        assert_eq!(at.join("b").path, PathBuf::from("/inner/b"));
     }
 }

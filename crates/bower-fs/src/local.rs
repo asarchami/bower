@@ -80,6 +80,8 @@ impl Storage for Local {
             size: meta.len(),
             modified: meta.modified().ok(),
             perms: Some(Perms::new(meta.permissions().mode() & 0o7777)),
+            uid: meta.uid(),
+            gid: meta.gid(),
             link_to,
         })
     }
@@ -218,6 +220,8 @@ fn entry_of(at: &Location, row: &fs::DirEntry) -> Option<Entry> {
         size: meta.len(),
         modified: meta.modified().ok(),
         perms: Some(Perms::new(meta.mode() & 0o7777)),
+        uid: meta.uid(),
+        gid: meta.gid(),
         link_to,
     })
 }

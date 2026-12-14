@@ -76,6 +76,10 @@ pub struct Entry {
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub perms: Option<Perms>,
+    /// The owner id. A fixture or an archive entry uses zero.
+    pub uid: u32,
+    /// The group id. A fixture or an archive entry uses zero.
+    pub gid: u32,
     pub link_to: Option<Location>,
     pub hidden: bool,
 }
@@ -91,6 +95,8 @@ impl Entry {
             size: 0,
             modified: None,
             perms: None,
+            uid: 0,
+            gid: 0,
             link_to: None,
             hidden,
         }
@@ -118,5 +124,13 @@ mod tests {
         assert!(Entry::file(".bashrc").hidden);
         assert!(!Entry::file("bashrc").hidden);
         assert_eq!(Kind::Dir.label(), "directory");
+    }
+
+    #[test]
+    fn an_entry_holds_the_owner_ids() {
+        let plain = Entry::file("a.txt");
+        assert_eq!((plain.uid, plain.gid), (0, 0));
+        let owned = Entry::file("a.txt");
+        assert_eq!((owned.uid, owned.gid), (0, 0));
     }
 }
