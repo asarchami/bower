@@ -2779,6 +2779,10 @@ fn region(share: f32, background: Rgba, border: Rgba, left_edge: bool, body: Div
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The quit command sets one flag, and the window closes (R-42).
+        if self.state.quit_requested {
+            cx.quit();
+        }
         // The first frame builds the list one time. A later rebuild runs in
         // the key listener, because an entity build inside `render` starts a
         // second render and the loop never ends (design section 5).
@@ -4115,6 +4119,13 @@ mod tests {
         assert_eq!(root.input_text, "bXc");
         assert!(root.on_key("Backspace", false, false, false));
         assert_eq!(root.input_text, "bXc");
+    }
+
+    #[test]
+    fn the_q_key_asks_the_app_to_quit() {
+        let mut root = root();
+        assert!(root.on_key("q", false, false, false));
+        assert!(root.state.quit_requested, "q sets the quit flag");
     }
 
     #[test]

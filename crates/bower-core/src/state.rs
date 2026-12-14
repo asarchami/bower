@@ -154,6 +154,8 @@ pub struct AppState {
     pub task_cursor: usize,
     /// True while the command palette draws (R-42).
     pub palette_open: bool,
+    /// True when the user asked the app to quit (R-42).
+    pub quit_requested: bool,
     /// The typed query of the palette, and the `:` line (R-70).
     pub palette_query: String,
     /// The row under the palette cursor.
@@ -214,6 +216,7 @@ impl Default for AppState {
             tasks_open: false,
             task_cursor: 0,
             palette_open: false,
+            quit_requested: false,
             palette_query: String::new(),
             palette_cursor: 0,
             menu_open: false,

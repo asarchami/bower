@@ -2255,7 +2255,37 @@ pub fn app_commands() -> Vec<Box<dyn Command>> {
         Box::new(AppTerminal),
         Box::new(AppPalette),
         Box::new(InputContextMenu),
+        Box::new(AppQuit),
     ]
+}
+
+/// Quit the app (R-42).
+///
+/// The command sets a flag. The window closes on the next frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AppQuit;
+
+impl Command for AppQuit {
+    fn id(&self) -> CommandId {
+        CommandId("app:quit")
+    }
+
+    fn title(&self) -> &'static str {
+        "Quit"
+    }
+
+    fn group(&self) -> Group {
+        Group::App
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["q"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        cx.state.quit_requested = true;
+        Outcome::Handled
+    }
 }
 
 /// Ask for a shell command and run it in the pane directory (R-37).
@@ -7372,6 +7402,7 @@ mod tests {
             ("app:terminal", "Terminal", &[][..]),
             ("app:palette", "Command palette", &[":"][..]),
             ("input:context-menu", "Context menu", &["Ctrl+Shift+M"][..]),
+            ("app:quit", "Quit", &["q"][..]),
         ];
         assert_eq!(commands.len(), rows.len());
         for (command, (id, title, keys)) in commands.iter().zip(rows) {

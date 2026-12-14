@@ -587,7 +587,6 @@ mod tests {
         let not_ready = [
             "app:keymap-editor",
             "app:open-config",
-            "app:quit",
             "drag:cancel",
             "file:compress",
             "file:extract",
@@ -642,7 +641,7 @@ mod tests {
         // metadata, copy-text, and device rows join the file group (R-113,
         // R-119, R-116). `pane:follow-link` stays in Navigate. The wave 7
         // root-mode rows join the view group (R-103, R-104).
-        assert_eq!(palette.rows.len(), 77);
+        assert_eq!(palette.rows.len(), 78);
     }
 
     /// One file command that an archive allows and one that it rejects.
