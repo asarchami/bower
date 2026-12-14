@@ -4,11 +4,15 @@
 // workspace lint that keeps `bower-core` and `bower-ui` free of file calls.
 #![allow(clippy::disallowed_methods)]
 
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "portal")]
 use bower::portal;
@@ -17,8 +21,15 @@ use bower_config::{Config, Keymap, Theme, defaults};
 use bower_core::{
     AppState, Bindings, Notifier, Pane, Registry, Tab, TaskEngine, build_keymap, full_registry,
 };
-use bower_fs::{Router, Storage};
-use bower_shared::{Listing, Location, PaneId, TabId};
+use bower_fs::elevated::{ElevatedOp, ElevatedStorage, Reply, Request, WireEntry};
+use bower_fs::trash::{empty_at, restore_at};
+use bower_fs::{
+    Local, Progress, ProgressMsg, Router, Storage, decode, encode, error_kind_to_u8, frame,
+    read_frame,
+};
+use bower_shared::{
+    BowerError, ErrorKind, Listing, Location, PaneId, Result as FsResult, Scheme, TabId,
+};
 use bower_ui::dispatch::Dispatcher;
 use bower_ui::gpui_prelude::{
     AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, application, init,
@@ -85,7 +96,19 @@ fn empty_bindings() -> Bindings {
 }
 
 fn main() -> ExitCode {
-    let args = match cli::parse(std::env::args_os().skip(1)) {
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if cli::elevated_mode(&arguments) {
+        // The helper takes the hidden argument only and no other value (R-105,
+        // N-17). This route runs before the parse, the socket, and the UI.
+        if arguments.len() != 1 {
+            return ExitCode::from(1);
+        }
+        let mut input = std::io::stdin().lock();
+        let mut output = std::io::stdout().lock();
+        let code = run_elevated(&mut input, &mut output);
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
+    let args = match cli::parse(arguments) {
         Ok(args) => args,
         Err(error) => {
             eprintln!("{error}\n\n{}", cli::USAGE);
@@ -113,7 +136,9 @@ fn main() -> ExitCode {
     // The boot reads the first tab directory (R-77, D-24). A failed read keeps
     // the window with an empty listing. The router sends a local path to the
     // local backend and an archive path to the archive backend (D-134).
-    let storage: Arc<dyn Storage> = Arc::new(Router::new());
+    let storage: Arc<dyn Storage> = Arc::new(Router::with_elevated(Some(Box::new(
+        ElevatedStorage::new(),
+    ))));
     let listing = match storage.read_dir(&at) {
         Ok(listing) => listing,
         Err(error) => {
@@ -282,6 +307,600 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Run the hidden helper mode over one input and one output stream (R-105,
+/// R-106, N-17).
+///
+/// The call reads one framed `Request` and writes `Reply` frames. The answer
+/// is 0 after `Done` and 1 after `Failed`. The helper opens no window, reads
+/// no config file, and writes no journal record (D-101).
+pub fn run_elevated(input: &mut impl Read, output: &mut impl Write) -> i32 {
+    let body = match read_frame(input) {
+        Ok(Some(body)) => body,
+        Ok(None) => {
+            let error = BowerError::parse("the request frame is absent");
+            let _ = write_reply(output, &failed_reply(&error));
+            return 1;
+        }
+        Err(error) => {
+            let _ = write_reply(output, &failed_reply(&error));
+            return 1;
+        }
+    };
+    let request: Request = match decode(&body) {
+        Ok(request) => request,
+        Err(error) => {
+            let _ = write_reply(output, &failed_reply(&error));
+            return 1;
+        }
+    };
+    match run_request(&request, output) {
+        Ok(count) => match write_reply(output, &Reply::Done { count }) {
+            Ok(()) => 0,
+            Err(_) => 1,
+        },
+        Err(error) => {
+            let _ = write_reply(output, &failed_reply(&error));
+            1
+        }
+    }
+}
+
+/// Run one request through the local file calls (R-106, R-107).
+///
+/// The answer is the count of the `Done` reply. The match holds no execute
+/// operation, because a root program is AG-11 (D-95).
+fn run_request(request: &Request, output: &mut impl Write) -> FsResult<u64> {
+    check_paths(request)?;
+    let local = Local::new();
+    match request.op {
+        ElevatedOp::Probe => Ok(0),
+        ElevatedOp::ReadDir => read_dir_request(&local, request, output),
+        ElevatedOp::Stat => stat_request(&local, request, output),
+        ElevatedOp::Copy => copy_request(&local, request, output),
+        ElevatedOp::Move => move_request(&local, request),
+        ElevatedOp::Trash => trash_request(request),
+        ElevatedOp::Delete => delete_request(&local, request),
+        ElevatedOp::CreateDir => create_dir_request(&local, request),
+        ElevatedOp::CreateFile => create_file_request(&local, request),
+        ElevatedOp::Symlink => symlink_request(&local, request),
+        ElevatedOp::HardLink => hard_link_request(&local, request),
+        ElevatedOp::SetPerms => set_perms_request(&local, request),
+        ElevatedOp::SetOwner => set_owner_request(&local, request),
+        ElevatedOp::SetTimes => set_times_request(&local, request),
+        ElevatedOp::RestoreTrash => restore_trash_request(request),
+        ElevatedOp::EmptyTrash => empty_trash_request(request),
+        ElevatedOp::Extract => extract_request(request),
+        ElevatedOp::Compress => compress_request(&local, request),
+        ElevatedOp::Write => write_request(&local, request),
+    }
+}
+
+/// Refuse every path that is not absolute (R-106, D-87).
+fn check_paths(request: &Request) -> FsResult<()> {
+    for bytes in &request.sources {
+        absolute_path(bytes)?;
+    }
+    if let Some(bytes) = &request.target {
+        absolute_path(bytes)?;
+    }
+    if let Some(bytes) = &request.backup {
+        absolute_path(bytes)?;
+    }
+    if let Some(bytes) = &request.trash_dir {
+        absolute_path(bytes)?;
+    }
+    Ok(())
+}
+
+/// Build one local location from path bytes (R-106).
+///
+/// A path that is not absolute gives `ErrorKind::Denied`.
+fn absolute_path(bytes: &[u8]) -> FsResult<Location> {
+    let path = PathBuf::from(OsString::from_vec(bytes.to_vec()));
+    if !path.is_absolute() {
+        return Err(BowerError::at(
+            ErrorKind::Denied,
+            "the helper accepts only absolute paths",
+            Location::from_parts(Scheme::Local, path),
+        ));
+    }
+    Ok(Location::from_parts(Scheme::Local, path))
+}
+
+/// The one source path of a request.
+fn one_source(request: &Request) -> FsResult<Location> {
+    match request.sources.as_slice() {
+        [bytes] => absolute_path(bytes),
+        _ => Err(BowerError::parse("the request needs one source path")),
+    }
+}
+
+/// Every source path of a request.
+fn sources(request: &Request) -> FsResult<Vec<Location>> {
+    request
+        .sources
+        .iter()
+        .map(|bytes| absolute_path(bytes))
+        .collect()
+}
+
+/// The target path of a request.
+fn target_path(request: &Request) -> FsResult<Location> {
+    match &request.target {
+        Some(bytes) => absolute_path(bytes),
+        None => Err(BowerError::parse("the request needs a target path")),
+    }
+}
+
+/// The trash root of a request (D-127).
+fn trash_root(request: &Request) -> FsResult<PathBuf> {
+    match &request.trash_dir {
+        Some(bytes) => Ok(absolute_path(bytes)?.path),
+        None => Err(BowerError::parse("the request needs a trash directory")),
+    }
+}
+
+/// The path bytes of one path.
+fn path_bytes(path: &Path) -> Vec<u8> {
+    path.as_os_str().as_bytes().to_vec()
+}
+
+/// Build one `Failed` reply from an error.
+fn failed_reply(error: &BowerError) -> Reply {
+    Reply::Failed {
+        kind: error_kind_to_u8(error.kind),
+        message: error.message.clone(),
+        item: error.at.as_ref().map(|at| path_bytes(&at.path)),
+    }
+}
+
+/// Write one `Reply` frame and flush it.
+fn write_reply(output: &mut impl Write, reply: &Reply) -> FsResult<()> {
+    let bytes = encode(reply)?;
+    output.write_all(&frame(&bytes))?;
+    output.flush()?;
+    Ok(())
+}
+
+/// Run one `ReadDir` request and write one `Listing` reply.
+fn read_dir_request(local: &Local, request: &Request, output: &mut impl Write) -> FsResult<u64> {
+    let at = one_source(request)?;
+    let listing = local.read_dir(&at)?;
+    let entries: Vec<WireEntry> = listing.entries.iter().map(WireEntry::from_entry).collect();
+    let count = entries.len() as u64;
+    let reply = Reply::Listing {
+        at: path_bytes(&listing.at.path),
+        entries,
+    };
+    write_reply(output, &reply)?;
+    Ok(count)
+}
+
+/// Run one `Stat` request and write one `Entry` reply.
+fn stat_request(local: &Local, request: &Request, output: &mut impl Write) -> FsResult<u64> {
+    let at = one_source(request)?;
+    let entry = local.stat(&at)?;
+    write_reply(output, &Reply::Entry(WireEntry::from_entry(&entry)))?;
+    Ok(1)
+}
+
+/// Run one `Copy` request and stream `Progress` frames (R-106).
+fn copy_request(local: &Local, request: &Request, output: &mut impl Write) -> FsResult<u64> {
+    let from = one_source(request)?;
+    let to = target_path(request)?;
+    let created = prepare_target(local, request, &to)?;
+    let count = copy_with_progress(output, local, &from, &to)?;
+    chown_if_created(local, &to, request.owner, created)?;
+    Ok(count)
+}
+
+/// Move an existing target to the backup path when the request names one
+/// (D-125).
+///
+/// The answer is true when the target is absent, so the next call creates it.
+fn prepare_target(local: &Local, request: &Request, target: &Location) -> FsResult<bool> {
+    let present = std::fs::symlink_metadata(&target.path).is_ok();
+    if let Some(bytes) = &request.backup
+        && present
+    {
+        let backup = absolute_path(bytes)?;
+        local.rename(target, &backup)?;
+        return Ok(true);
+    }
+    Ok(!present)
+}
+
+/// Give one created entry the owner of the request (D-128).
+fn chown_if_created(
+    local: &Local,
+    at: &Location,
+    owner: Option<(u32, u32)>,
+    created: bool,
+) -> FsResult<()> {
+    if !created {
+        return Ok(());
+    }
+    let Some((uid, gid)) = owner else {
+        return Ok(());
+    };
+    local.set_owner(at, uid, gid)
+}
+
+/// Copy one file and write each `Progress` frame before the copy ends.
+///
+/// The copy runs on a scoped thread, so the progress closure needs no borrow
+/// of the output stream.
+fn copy_with_progress(
+    output: &mut impl Write,
+    local: &Local,
+    from: &Location,
+    to: &Location,
+) -> FsResult<u64> {
+    let (sender, receiver) = mpsc::channel::<Reply>();
+    std::thread::scope(|scope| {
+        let copy = {
+            let local = local.clone();
+            let from = from.clone();
+            let to = to.clone();
+            scope.spawn(move || {
+                let progress = Progress::new(move |message| {
+                    if let ProgressMsg::Bytes(done) = message {
+                        let _ = sender.send(Reply::Progress { done, total: None });
+                    }
+                });
+                local.copy(&from, &to, progress)
+            })
+        };
+        let mut write_error = None;
+        let mut copied = 0u64;
+        for reply in receiver {
+            if let Reply::Progress { done, .. } = &reply {
+                copied = *done;
+            }
+            if let Err(error) = write_reply(&mut *output, &reply)
+                && write_error.is_none()
+            {
+                write_error = Some(error);
+            }
+        }
+        let result = copy
+            .join()
+            .unwrap_or_else(|_| Err(BowerError::io("the copy worker stopped")));
+        match write_error {
+            Some(error) => Err(error),
+            None => result.map(|()| copied),
+        }
+    })
+}
+
+/// Run one `Move` request and send no progress frame.
+fn move_request(local: &Local, request: &Request) -> FsResult<u64> {
+    let from = one_source(request)?;
+    let to = target_path(request)?;
+    let _created = prepare_target(local, request, &to)?;
+    local.rename(&from, &to)?;
+    Ok(1)
+}
+
+/// Run one `Trash` request into the request trash folder (D-127).
+fn trash_request(request: &Request) -> FsResult<u64> {
+    let root = trash_root(request)?;
+    let mut count = 0u64;
+    for bytes in &request.sources {
+        let at = absolute_path(bytes)?;
+        trash_one(&root, &at, request.owner)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Move one entry into the user trash folder and write its record (D-127).
+fn trash_one(root: &Path, at: &Location, owner: Option<(u32, u32)>) -> FsResult<()> {
+    let files = root.join("files");
+    let info = root.join("info");
+    ensure_trash_dir(&files, owner)?;
+    ensure_trash_dir(&info, owner)?;
+    let name = at.file_name().map(OsStr::to_os_string).ok_or_else(|| {
+        BowerError::at(
+            ErrorKind::Denied,
+            "the root path cannot enter the trash",
+            at.clone(),
+        )
+    })?;
+    let name = free_trash_name(&files, name);
+    let dest = files.join(&name);
+    std::fs::rename(&at.path, &dest).map_err(|error| io_error_at(at, error))?;
+    let record_path = info.join(record_name(&name));
+    let record = format!(
+        "[Trash Info]\nPath={}\nDeletionDate={}\n",
+        percent_encode(at.path.as_os_str().as_bytes()),
+        deletion_stamp()
+    );
+    if let Err(error) = std::fs::write(&record_path, record) {
+        let _ = std::fs::rename(&dest, &at.path);
+        return Err(io_error_at(&Location::new_local(&record_path), error));
+    }
+    chown_new_path(&record_path, owner)
+}
+
+/// Make one trash folder and give a new folder the owner of the request.
+fn ensure_trash_dir(path: &Path, owner: Option<(u32, u32)>) -> FsResult<()> {
+    let existed = std::fs::symlink_metadata(path).is_ok();
+    std::fs::create_dir_all(path)
+        .map_err(|error| io_error_at(&Location::new_local(path), error))?;
+    if existed {
+        return Ok(());
+    }
+    chown_new_path(path, owner)
+}
+
+/// Give one path the owner of the request when the request names one.
+fn chown_new_path(path: &Path, owner: Option<(u32, u32)>) -> FsResult<()> {
+    let Some((uid, gid)) = owner else {
+        return Ok(());
+    };
+    Local::new().set_owner(&Location::new_local(path), uid, gid)
+}
+
+/// Choose one trash name that does not clash (D-127).
+fn free_trash_name(files: &Path, name: OsString) -> OsString {
+    if std::fs::symlink_metadata(files.join(&name)).is_err() {
+        return name;
+    }
+    let mut number = 2u64;
+    loop {
+        let mut candidate = name.clone();
+        candidate.push(format!(".{number}"));
+        if std::fs::symlink_metadata(files.join(&candidate)).is_err() {
+            return candidate;
+        }
+        number += 1;
+    }
+}
+
+/// The record file name of one trash item name.
+fn record_name(name: &OsStr) -> OsString {
+    let mut file = OsString::from(name);
+    file.push(".trashinfo");
+    file
+}
+
+/// Percent-encode one path for a `.trashinfo` record (D-127).
+fn percent_encode(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for &byte in bytes {
+        let plain =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~');
+        if plain {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The current UTC time as a trash record stamp (D-127).
+fn deletion_stamp() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let days = seconds.div_euclid(86_400);
+    let day_seconds = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_date(days);
+    let hour = day_seconds / 3_600;
+    let minute = (day_seconds % 3_600) / 60;
+    let second = day_seconds % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}")
+}
+
+/// Convert one count of days since 1970-01-01 into a civil date.
+fn civil_date(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = if month <= 2 { year + 1 } else { year };
+    (year, month, day)
+}
+
+/// Run one `Delete` request.
+fn delete_request(local: &Local, request: &Request) -> FsResult<u64> {
+    let paths = sources(request)?;
+    for at in &paths {
+        local.remove(at)?;
+    }
+    Ok(paths.len() as u64)
+}
+
+/// Run one `CreateDir` request.
+fn create_dir_request(local: &Local, request: &Request) -> FsResult<u64> {
+    let paths = sources(request)?;
+    for at in &paths {
+        local.create_dir(at)?;
+        chown_if_created(local, at, request.owner, true)?;
+    }
+    Ok(paths.len() as u64)
+}
+
+/// Run one `CreateFile` request.
+fn create_file_request(local: &Local, request: &Request) -> FsResult<u64> {
+    let paths = sources(request)?;
+    for at in &paths {
+        local.create_file(at)?;
+        chown_if_created(local, at, request.owner, true)?;
+    }
+    Ok(paths.len() as u64)
+}
+
+/// Run one `Write` request.
+fn write_request(local: &Local, request: &Request) -> FsResult<u64> {
+    let at = one_source(request)?;
+    let data = request
+        .data
+        .as_deref()
+        .ok_or_else(|| BowerError::parse("the write request holds no data"))?;
+    let created = prepare_target(local, request, &at)?;
+    local.write(&at, data)?;
+    chown_if_created(local, &at, request.owner, created)?;
+    Ok(data.len() as u64)
+}
+
+/// Run one `Symlink` request.
+fn symlink_request(local: &Local, request: &Request) -> FsResult<u64> {
+    let target = one_source(request)?;
+    let at = target_path(request)?;
+    local.symlink(&target, &at)?;
+    chown_if_created(local, &at, request.owner, true)?;
+    Ok(1)
+}
+
+/// Run one `HardLink` request.
+fn hard_link_request(local: &Local, request: &Request) -> FsResult<u64> {
+    let from = one_source(request)?;
+    let to = target_path(request)?;
+    local.hard_link(&from, &to)?;
+    chown_if_created(local, &to, request.owner, true)?;
+    Ok(1)
+}
+
+/// Run one `SetPerms` request.
+fn set_perms_request(local: &Local, request: &Request) -> FsResult<u64> {
+    let mode = request
+        .mode
+        .ok_or_else(|| BowerError::parse("the mode request holds no mode"))?;
+    let paths = sources(request)?;
+    for at in &paths {
+        local.set_perms(at, mode)?;
+    }
+    Ok(paths.len() as u64)
+}
+
+/// Run one `SetOwner` request.
+fn set_owner_request(local: &Local, request: &Request) -> FsResult<u64> {
+    let (uid, gid) = request
+        .owner
+        .ok_or_else(|| BowerError::parse("the owner request holds no owner"))?;
+    let paths = sources(request)?;
+    for at in &paths {
+        local.set_owner(at, uid, gid)?;
+    }
+    Ok(paths.len() as u64)
+}
+
+/// Run one `SetTimes` request.
+fn set_times_request(local: &Local, request: &Request) -> FsResult<u64> {
+    let atime = match request.atime {
+        Some((seconds, nanos)) => Some(wire_time(seconds, nanos)?),
+        None => None,
+    };
+    let mtime = match request.mtime {
+        Some((seconds, nanos)) => Some(wire_time(seconds, nanos)?),
+        None => None,
+    };
+    let paths = sources(request)?;
+    for at in &paths {
+        local.set_times(at, atime, mtime)?;
+    }
+    Ok(paths.len() as u64)
+}
+
+/// Build one system time from the wire pair of seconds and nanoseconds.
+fn wire_time(seconds: i64, nanos: u32) -> FsResult<SystemTime> {
+    let base = if seconds >= 0 {
+        UNIX_EPOCH.checked_add(Duration::from_secs(seconds as u64))
+    } else {
+        UNIX_EPOCH.checked_sub(Duration::from_secs(seconds.unsigned_abs()))
+    };
+    base.and_then(|time| time.checked_add(Duration::from_nanos(u64::from(nanos))))
+        .ok_or_else(|| BowerError::parse("the time value is out of range"))
+}
+
+/// Run one `RestoreTrash` request.
+fn restore_trash_request(request: &Request) -> FsResult<u64> {
+    let root = trash_root(request)?;
+    let marks = sources(request)?;
+    let count = restore_at(&root, &marks)?;
+    Ok(count as u64)
+}
+
+/// Run one `EmptyTrash` request.
+fn empty_trash_request(request: &Request) -> FsResult<u64> {
+    let root = trash_root(request)?;
+    let count = empty_at(&root)?;
+    Ok(count as u64)
+}
+
+/// Run one `Extract` request.
+fn extract_request(request: &Request) -> FsResult<u64> {
+    let archive = one_source(request)?;
+    let target = target_path(request)?;
+    let before = if request.owner.is_some() {
+        collect_tree(&target.path)
+    } else {
+        BTreeSet::new()
+    };
+    let count = bower_fs::extract(&archive, &target)?;
+    if request.owner.is_some() {
+        let after = collect_tree(&target.path);
+        for path in after {
+            if !before.contains(&path) {
+                chown_new_path(&path, request.owner)?;
+            }
+        }
+    }
+    Ok(count as u64)
+}
+
+/// Collect one directory and every path below it.
+fn collect_tree(root: &Path) -> BTreeSet<PathBuf> {
+    let mut paths = BTreeSet::new();
+    if std::fs::symlink_metadata(root).is_err() {
+        return paths;
+    }
+    paths.insert(root.to_path_buf());
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rows) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for row in rows.flatten() {
+            let path = row.path();
+            paths.insert(path.clone());
+            if row.file_type().is_ok_and(|kind| kind.is_dir()) {
+                stack.push(path);
+            }
+        }
+    }
+    paths
+}
+
+/// Run one `Compress` request.
+fn compress_request(local: &Local, request: &Request) -> FsResult<u64> {
+    let archive = target_path(request)?;
+    let paths = sources(request)?;
+    let created = std::fs::symlink_metadata(&archive.path).is_err();
+    let count = bower_fs::compress(&archive, &paths)?;
+    chown_if_created(local, &archive, request.owner, created)?;
+    Ok(count as u64)
+}
+
+/// Map one file system failure to the helper error class.
+fn io_error_at(at: &Location, error: std::io::Error) -> BowerError {
+    let kind = match error.kind() {
+        std::io::ErrorKind::NotFound => ErrorKind::NotFound,
+        std::io::ErrorKind::PermissionDenied => ErrorKind::Denied,
+        _ => ErrorKind::Io,
+    };
+    BowerError::at(kind, error.to_string(), at.clone())
+}
+
 /// The modification time of this binary as `YYYY-MM-DD HH:MM` in UTC.
 fn build_stamp() -> String {
     let stamp = std::env::current_exe()
@@ -289,4 +908,137 @@ fn build_stamp() -> String {
         .and_then(|path| std::fs::metadata(path).ok())
         .and_then(|meta| meta.modified().ok());
     bower_shared::format::stamp_label(stamp)
+}
+
+#[cfg(test)]
+mod elevated_tests {
+    use std::io::Cursor;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+
+    use super::*;
+
+    /// Frame one request for the helper input.
+    fn request_bytes(request: &Request) -> Vec<u8> {
+        frame(&encode(request).expect("the request encodes"))
+    }
+
+    /// Decode every reply frame and prove that no byte stays outside a frame.
+    fn replies_of(bytes: &[u8]) -> Vec<Reply> {
+        let mut reader = Cursor::new(bytes);
+        let mut replies = Vec::new();
+        while let Some(body) = read_frame(&mut reader).expect("a well formed reply frame") {
+            replies.push(decode(&body).expect("the reply decodes"));
+        }
+        assert_eq!(
+            reader.position() as usize,
+            bytes.len(),
+            "no byte stays outside a frame"
+        );
+        replies
+    }
+
+    #[test]
+    fn an_elevated_read_directory_request_gives_a_listing_and_zero_exit() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        std::fs::write(dir.path().join("a.txt"), b"x").expect("the test file");
+        let mut request = Request::new(ElevatedOp::ReadDir);
+        request.sources = vec![dir.path().as_os_str().as_bytes().to_vec()];
+        let mut input = Cursor::new(request_bytes(&request));
+        let mut output = Vec::new();
+        let code = run_elevated(&mut input, &mut output);
+        assert_eq!(code, 0);
+        let replies = replies_of(&output);
+        let expected = dir.path().as_os_str().as_bytes().to_vec();
+        match replies.first() {
+            Some(Reply::Listing { at, entries }) => {
+                assert_eq!(at, &expected);
+                assert!(entries.iter().any(|entry| entry.name == b"a.txt"));
+            }
+            other => panic!("the first reply must be a listing: {other:?}"),
+        }
+        assert_eq!(replies.last(), Some(&Reply::Done { count: 1 }));
+    }
+
+    #[test]
+    fn an_elevated_refused_operation_gives_a_failed_frame_and_one_exit() {
+        let mut request = Request::new(ElevatedOp::ReadDir);
+        request.sources = vec![b"relative/path".to_vec()];
+        let mut input = Cursor::new(request_bytes(&request));
+        let mut output = Vec::new();
+        let code = run_elevated(&mut input, &mut output);
+        assert_eq!(code, 1);
+        let replies = replies_of(&output);
+        match replies.first() {
+            Some(Reply::Failed { kind, .. }) => {
+                assert_eq!(*kind, error_kind_to_u8(ErrorKind::Denied));
+            }
+            other => panic!("the first reply must be a failure: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_elevated_unknown_operation_gives_a_failed_frame_and_one_exit() {
+        let mut input = Cursor::new(frame(&[19u8]));
+        let mut output = Vec::new();
+        let code = run_elevated(&mut input, &mut output);
+        assert_eq!(code, 1);
+        let replies = replies_of(&output);
+        assert!(matches!(replies.as_slice(), [Reply::Failed { .. }]));
+    }
+
+    #[test]
+    fn a_malformed_elevated_frame_gives_exit_one_and_no_panic() {
+        let longer = frame(b"xy");
+        let short = &longer[..longer.len() - 1];
+        let mut input = Cursor::new(short.to_vec());
+        let mut output = Vec::new();
+        let code = run_elevated(&mut input, &mut output);
+        assert_eq!(code, 1);
+        let replies = replies_of(&output);
+        assert!(matches!(replies.as_slice(), [Reply::Failed { .. }]));
+        let mut empty = Cursor::new(Vec::new());
+        let mut empty_output = Vec::new();
+        assert_eq!(run_elevated(&mut empty, &mut empty_output), 1);
+    }
+
+    #[test]
+    fn an_elevated_created_file_takes_the_request_owner() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let meta = std::fs::metadata(dir.path()).expect("the directory metadata");
+        let target = dir.path().join("new.txt");
+        let mut request = Request::new(ElevatedOp::Write);
+        request.sources = vec![target.as_os_str().as_bytes().to_vec()];
+        request.data = Some(b"hello".to_vec());
+        request.owner = Some((meta.uid(), meta.gid()));
+        let mut input = Cursor::new(request_bytes(&request));
+        let mut output = Vec::new();
+        let code = run_elevated(&mut input, &mut output);
+        assert_eq!(code, 0);
+        assert_eq!(std::fs::read(&target).expect("the new file"), b"hello");
+        let created = std::fs::metadata(&target).expect("the new file metadata");
+        assert_eq!((created.uid(), created.gid()), (meta.uid(), meta.gid()));
+    }
+
+    #[test]
+    fn an_elevated_trash_uses_the_request_trash_dir() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let root = dir.path().join("Trash");
+        let item = dir.path().join("old file.txt");
+        std::fs::write(&item, b"data").expect("the test file");
+        let mut request = Request::new(ElevatedOp::Trash);
+        request.sources = vec![item.as_os_str().as_bytes().to_vec()];
+        request.trash_dir = Some(root.as_os_str().as_bytes().to_vec());
+        let mut input = Cursor::new(request_bytes(&request));
+        let mut output = Vec::new();
+        let code = run_elevated(&mut input, &mut output);
+        assert_eq!(code, 0);
+        assert!(!item.exists(), "the item leaves its path");
+        let trashed = root.join("files").join("old file.txt");
+        assert_eq!(std::fs::read(trashed).expect("the trashed file"), b"data");
+        let record = std::fs::read_to_string(root.join("info").join("old file.txt.trashinfo"))
+            .expect("the trash record");
+        assert!(record.contains("[Trash Info]"));
+        assert!(record.contains("old%20file.txt"));
+    }
 }

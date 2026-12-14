@@ -12,6 +12,18 @@ use bower_shared::Location;
 /// The help text of the app.
 pub const USAGE: &str = "bower [PATH]\n\n  PATH  a directory, or a file to put the cursor on\n\n  -h, --help     show this help\n  -V, --version  show the version";
 
+/// The hidden argument that selects the helper mode (R-105, D-86).
+pub use bower_fs::elevated::ELEVATED_ARG;
+
+/// True when the first argument selects the hidden helper mode (R-105, D-86).
+///
+/// The helper mode takes the hidden argument only and no other argument.
+pub fn elevated_mode(arguments: &[OsString]) -> bool {
+    arguments
+        .first()
+        .is_some_and(|argument| argument == ELEVATED_ARG)
+}
+
 /// The arguments of one app start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Args {
@@ -209,5 +221,19 @@ mod tests {
         let args = parse_text(&["/home/user", "-h"]).expect("the flag");
         assert!(args.help);
         assert_eq!(args.path, Some(PathBuf::from("/home/user")));
+    }
+
+    #[test]
+    fn the_elevated_argument_is_matched_at_the_first_position() {
+        assert!(elevated_mode(&[OsString::from(ELEVATED_ARG)]));
+        assert!(elevated_mode(&[
+            OsString::from(ELEVATED_ARG),
+            OsString::from("/tmp")
+        ]));
+        assert!(!elevated_mode(&[
+            OsString::from("/tmp"),
+            OsString::from(ELEVATED_ARG)
+        ]));
+        assert!(!elevated_mode(&[]));
     }
 }
