@@ -351,6 +351,46 @@ const ROWS: &[CommandRow] = &[
         "R-26",
     ),
     row(
+        "select:all",
+        "Mark every row",
+        Group::Select,
+        "mgr",
+        &["Ctrl+a"],
+        "R-118",
+    ),
+    row(
+        "select:none",
+        "Drop every mark",
+        Group::Select,
+        "mgr",
+        &["Ctrl+n"],
+        "R-118",
+    ),
+    row(
+        "select:invert",
+        "Invert the marks",
+        Group::Select,
+        "mgr",
+        &[",v"],
+        "R-118",
+    ),
+    row(
+        "select:glob",
+        "Mark a glob",
+        Group::Select,
+        "mgr",
+        &[",g"],
+        "R-118",
+    ),
+    row(
+        "select:same-ext",
+        "Mark the same suffix",
+        Group::Select,
+        "mgr",
+        &[",x"],
+        "R-118",
+    ),
+    row(
         "paste:copy",
         "Copy to the other pane",
         Group::File,
@@ -366,17 +406,64 @@ const ROWS: &[CommandRow] = &[
         &["ym"],
         "R-14",
     ),
-    row("file:copy", "Copy", Group::File, "mgr", &["y"], "R-27"),
-    row("file:move", "Move", Group::File, "mgr", &["x"], "R-27"),
+    row(
+        "file:yank",
+        "Yank",
+        Group::File,
+        "mgr",
+        &["y"],
+        "R-109, D-83",
+    ),
+    row("file:cut", "Cut", Group::File, "mgr", &["x"], "R-109"),
+    row(
+        "file:paste",
+        "Paste",
+        Group::File,
+        "mgr",
+        &["p"],
+        "R-110, R-136",
+    ),
+    row(
+        "clipboard:clear",
+        "Clear the clipboard",
+        Group::File,
+        "mgr",
+        &[",k"],
+        "R-109",
+    ),
+    row(
+        "file:duplicate",
+        "Duplicate",
+        Group::File,
+        "mgr",
+        &[",d"],
+        "R-112",
+    ),
     row(
         "file:trash",
         "Move to trash",
         Group::File,
         "mgr",
-        &["d"],
-        "R-27",
+        &["d", "D"],
+        "R-130",
     ),
-    row("file:delete", "Delete", Group::File, "mgr", &["D"], "R-27"),
+    row("file:undo", "Undo", Group::File, "mgr", &["u"], "R-128"),
+    row(
+        "file:redo",
+        "Redo",
+        Group::File,
+        "mgr",
+        &["Ctrl+Shift+Z"],
+        "R-128",
+    ),
+    row(
+        "undo:history",
+        "Undo history",
+        Group::File,
+        "mgr",
+        &[",H"],
+        "R-129",
+    ),
     row(
         "file:rename",
         "Rename",
@@ -656,6 +743,7 @@ pub fn full_registry() -> Registry {
     let shipped = commands::task_commands()
         .into_iter()
         .chain(commands::file_commands())
+        .chain(commands::select_commands())
         .chain(commands::tab_commands())
         .chain(commands::sidebar_commands())
         .chain(commands::view_commands())
@@ -710,5 +798,20 @@ mod tests {
         let registry = full_registry();
         assert_eq!(registry.len(), rows().len());
         assert!(!registry.is_empty());
+    }
+
+    #[test]
+    fn the_file_delete_row_leaves_the_table() {
+        assert!(!rows().iter().any(|row| row.id == "file:delete"));
+        assert!(full_registry().get(CommandId("file:delete")).is_none());
+    }
+
+    #[test]
+    fn the_trash_row_holds_the_two_delete_chords() {
+        let row = rows()
+            .iter()
+            .find(|row| row.id == "file:trash")
+            .expect("the table holds the trash row");
+        assert_eq!(row.chords, &["d", "D"]);
     }
 }

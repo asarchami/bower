@@ -222,9 +222,19 @@ fn main() -> ExitCode {
             empty_bindings()
         }
     };
+    // The undo journal loads once at start, so a restart keeps the last
+    // operation (R-128). A bad journal gives one line and no undo.
+    let journal = bower_fs::undo::Journal::load(None);
+    if let Err(error) = &journal {
+        eprintln!("the undo journal does not load: {error}");
+    }
+    let tasks = match journal {
+        Ok(journal) => TaskEngine::new(2, Arc::clone(&storage)).attach_journal(journal),
+        Err(_) => TaskEngine::new(2, Arc::clone(&storage)),
+    };
     let handles = WindowHandles {
         dispatcher: Dispatcher::new(bindings, registry),
-        tasks: TaskEngine::new(2, Arc::clone(&storage)),
+        tasks,
         notifier: Notifier::new(),
         storage,
         shell_template: config.shell.command.clone(),
@@ -243,6 +253,9 @@ fn main() -> ExitCode {
         });
     let mut state = AppState::new(Tab::new(TabId(1), pane));
     state.sidebar.places = places;
+    if let Err(error) = state.load_undo(None) {
+        eprintln!("the undo journal does not load: {error}");
+    }
     application()
         .with_assets(bower_ui::gpui_prelude::assets::AllAssets)
         .run(move |cx| {

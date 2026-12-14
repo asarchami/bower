@@ -3,6 +3,7 @@
 //! A command holds no state. It changes the app state through `CmdCtx`.
 
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use bower_config::LineMode;
 use bower_config::config::OpenerRule;
@@ -11,14 +12,17 @@ use bower_shared::{BowerError, Entry, ErrorKind, Kind, Location};
 
 use crate::FocusId;
 use crate::layout::{Axis, Crossing, Pane, Tab};
+use crate::notifier::{Notice, NoticeKind};
 use crate::opener::{self, OpenAction};
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan};
 use crate::preview::{self, PreviewOpen};
 use crate::process::{self, ProcessSpec, SpawnMode};
+use crate::register::{Clipboard, WaylandClipboard, item_list, system_paste, uri_list};
 use crate::sidebar;
 use crate::state::{AppState, PlaceKind};
 use crate::tabs;
-use crate::task::{Priority, TaskState};
+use crate::task::{Priority, TaskId, TaskState};
+use crate::undo::{ModeChange, OwnerChange, TimesChange, UndoAction, redo_last, undo_last};
 use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 
 /// Show or hide the task list panel (R-30).
@@ -95,27 +99,6 @@ impl Command for TaskCancel {
     }
 }
 
-/// The items that one file command acts on (design section 21).
-///
-/// The mark set wins when it holds an entry. A command without a mark acts on
-/// the entry under the cursor of the focused pane. A focused pane without a
-/// cursor entry gives an empty list.
-fn item_sources(state: &AppState) -> Vec<Location> {
-    if !state.marks.is_empty() {
-        return state.marks.sorted();
-    }
-    let Some(id) = state.focused_pane() else {
-        return Vec::new();
-    };
-    let Some(pane) = state.active_tab().and_then(|tab| tab.panes.get(&id)) else {
-        return Vec::new();
-    };
-    match pane.current() {
-        Some(entry) => vec![pane.at.join(&entry.name)],
-        None => Vec::new(),
-    }
-}
-
 /// The directory that receives the plan items.
 ///
 /// The call gives the directory of the focused pane. When `other` is true, it
@@ -151,61 +134,65 @@ fn conflict_policy_of(answer: &str) -> Option<ConflictPolicy> {
 /// Build one plan from the item list and the target directory.
 ///
 /// The call asks once for the whole plan when the target holds a name (R-27,
-/// DR-9). The `confirm` flag adds the delete prompt, because the view holds
-/// the `confirm_delete` rule from `config.toml` (W6).
-fn submit_plan(cx: &mut CmdCtx, kind: PlanKind, other_target: bool, confirm: bool) -> Outcome {
-    let sources = item_sources(cx.state);
+/// DR-9).
+fn submit_plan(cx: &mut CmdCtx, kind: PlanKind, other_target: bool) -> Outcome {
+    let sources = item_list(cx.state);
     if sources.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
     let Some(target) = target_dir(cx.state, other_target) else {
         return Outcome::rejected("the tab holds no second pane");
     };
+    let plan = match paste_plan(cx, kind, &sources, &target) {
+        Ok(plan) => plan,
+        Err(outcome) => return outcome,
+    };
+    submit_and_drop(cx, plan);
+    Outcome::Handled
+}
+
+/// The plan of one paste or one other operation on the item list (R-27, R-110).
+///
+/// A target that holds a name asks once for the conflict policy. The call
+/// builds the plan again with that policy.
+fn paste_plan(
+    cx: &mut CmdCtx,
+    kind: PlanKind,
+    sources: &[Location],
+    target: &Location,
+) -> std::result::Result<Plan, Outcome> {
     let request = PlanRequest {
         kind,
-        sources,
+        sources: sources.to_vec(),
         target: target.clone(),
         policy: ConflictPolicy::Ask,
         storage: &**cx.storage,
     };
-    let mut plan = match build_plan(&request) {
-        Ok(plan) => plan,
-        Err(error) => return Outcome::rejected(error.to_string()),
-    };
-    let asks = plan
+    let plan = build_plan(&request).map_err(|error| Outcome::rejected(error.to_string()))?;
+    if !plan
         .items
         .iter()
-        .any(|item| item.policy == ConflictPolicy::Ask);
-    if asks {
-        let value = match cx.ask("The target holds an entry with this name", "replace") {
-            Ok(value) => value,
-            Err(need) => return need,
-        };
-        let Some(policy) = conflict_policy_of(&value) else {
-            return Outcome::rejected("the answer names no conflict policy");
-        };
-        let request = PlanRequest {
-            kind,
-            sources: item_sources(cx.state),
-            target,
-            policy,
-            storage: &**cx.storage,
-        };
-        plan = match build_plan(&request) {
-            Ok(plan) => plan,
-            Err(error) => return Outcome::rejected(error.to_string()),
-        };
+        .any(|item| item.policy == ConflictPolicy::Ask)
+    {
+        return Ok(plan);
     }
-    if confirm {
-        let answer = match cx.ask("Delete these entries?", "yes") {
-            Ok(answer) => answer,
-            Err(need) => return need,
-        };
-        if answer != "yes" {
-            return Outcome::Handled;
-        }
-    }
-    let dropped = match kind {
+    let value = cx.ask("The target holds an entry with this name", "replace")?;
+    let Some(policy) = conflict_policy_of(&value) else {
+        return Err(Outcome::rejected("the answer names no conflict policy"));
+    };
+    let request = PlanRequest {
+        kind,
+        sources: sources.to_vec(),
+        target: target.clone(),
+        policy,
+        storage: &**cx.storage,
+    };
+    build_plan(&request).map_err(|error| Outcome::rejected(error.to_string()))
+}
+
+/// Submit one plan and drop the marks of the entries that it removes.
+fn submit_and_drop(cx: &mut CmdCtx, plan: Plan) -> TaskId {
+    let dropped = match plan.kind {
         PlanKind::Trash | PlanKind::Delete => plan
             .items
             .iter()
@@ -213,26 +200,26 @@ fn submit_plan(cx: &mut CmdCtx, kind: PlanKind, other_target: bool, confirm: boo
             .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    cx.tasks.submit(plan, Priority::User);
+    let id = cx.tasks.submit(plan, Priority::User);
     for from in &dropped {
         cx.state.marks.remove(from);
     }
-    Outcome::Handled
+    id
 }
 
-/// Copy the item list into the focused pane directory (R-27).
+/// Copy the item list into the register (R-109, D-83).
 ///
 /// The default chord `y` lives in `keymap.toml` and in design section 9.1.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct FileCopy;
+pub struct FileYank;
 
-impl Command for FileCopy {
+impl Command for FileYank {
     fn id(&self) -> CommandId {
-        CommandId("file:copy")
+        CommandId("file:yank")
     }
 
     fn title(&self) -> &'static str {
-        "Copy"
+        "Yank"
     }
 
     fn group(&self) -> Group {
@@ -244,23 +231,23 @@ impl Command for FileCopy {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        submit_plan(cx, PlanKind::Copy, false, false)
+        fill_register(cx, false, &WaylandClipboard)
     }
 }
 
-/// Move the item list into the focused pane directory (R-27).
+/// Cut the item list into the register (R-109, D-83).
 ///
 /// The default chord `x` lives in `keymap.toml` and in design section 9.1.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct FileMove;
+pub struct FileCut;
 
-impl Command for FileMove {
+impl Command for FileCut {
     fn id(&self) -> CommandId {
-        CommandId("file:move")
+        CommandId("file:cut")
     }
 
     fn title(&self) -> &'static str {
-        "Move"
+        "Cut"
     }
 
     fn group(&self) -> Group {
@@ -272,13 +259,50 @@ impl Command for FileMove {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        submit_plan(cx, PlanKind::Move, false, false)
+        fill_register(cx, true, &WaylandClipboard)
     }
 }
 
-/// Send the item list to the trash (R-27).
+/// Fill the register from the item list (R-109).
 ///
-/// The default chord `d` lives in `keymap.toml` and in design section 9.1.
+/// A cut register holds the items for a move. The call writes the
+/// `text/uri-list` of the list when the desktop holds `wl-copy` (R-111). A
+/// write that fails answers the message and keeps the register.
+fn fill_register(cx: &mut CmdCtx, cut: bool, clipboard: &dyn Clipboard) -> Outcome {
+    let items = item_list(cx.state);
+    if items.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let written = write_uri_list(&items, clipboard);
+    if cut {
+        cx.state.register.set_cut(items);
+    } else {
+        cx.state.register.set_yank(items);
+    }
+    written
+}
+
+/// Write the `text/uri-list` of one item list (R-111).
+///
+/// An item list with no local item gives no URI, so the call writes nothing.
+/// `Ok(None)` from the adapter means that the desktop holds no `wl-copy`, and
+/// the register stays the only source.
+fn write_uri_list(items: &[Location], clipboard: &dyn Clipboard) -> Outcome {
+    let text = uri_list(items);
+    if text.is_empty() {
+        return Outcome::Handled;
+    }
+    match clipboard.copy(&text) {
+        Ok(_) => Outcome::Handled,
+        Err(error) => Outcome::rejected(error.to_string()),
+    }
+}
+
+/// Send the item list to the trash (R-27, R-130).
+///
+/// The default chords `d` and `D` live in `keymap.toml` and in design
+/// section 9.1. Both chords run this one command, so every delete reaches the
+/// freedesktop trash (D-96).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FileTrash;
 
@@ -296,27 +320,27 @@ impl Command for FileTrash {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["d"]
+        &["d", "D"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        submit_plan(cx, PlanKind::Trash, false, false)
+        submit_plan(cx, PlanKind::Trash, false)
     }
 }
 
-/// Delete the item list (R-27).
+/// Copy or move the register into the focused pane directory (R-110).
 ///
-/// The default chord `D` lives in `keymap.toml` and in design section 9.1.
+/// The default chord `p` lives in `keymap.toml` and in design section 9.1.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct FileDelete;
+pub struct FilePaste;
 
-impl Command for FileDelete {
+impl Command for FilePaste {
     fn id(&self) -> CommandId {
-        CommandId("file:delete")
+        CommandId("file:paste")
     }
 
     fn title(&self) -> &'static str {
-        "Delete"
+        "Paste"
     }
 
     fn group(&self) -> Group {
@@ -324,12 +348,389 @@ impl Command for FileDelete {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["D"]
+        &["p"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        submit_plan(cx, PlanKind::Delete, false, true)
+        paste(cx, &WaylandClipboard)
     }
+}
+
+/// Paste the register, or the system clipboard when the register is empty
+/// (R-110, R-136).
+fn paste(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
+    let Some(target) = target_dir(cx.state, false) else {
+        return Outcome::rejected("the tab holds no focused pane");
+    };
+    if cx.state.register.is_empty() {
+        return paste_system(cx, clipboard, target);
+    }
+    let cut = cx.state.register.cut;
+    let items = cx.state.register.items.clone();
+    submit_paste(cx, items, cut, target)
+}
+
+/// Copy the items of the system clipboard into `target` (R-136, D-113).
+///
+/// A URI that names no local file gives one notice, and the other items still
+/// paste. A desktop with no `wl-paste` gives a message and no plan.
+fn paste_system(cx: &mut CmdCtx, clipboard: &dyn Clipboard, target: Location) -> Outcome {
+    let listed = match system_paste(clipboard) {
+        Ok(Some(listed)) => listed,
+        Ok(None) => return Outcome::rejected("the desktop holds no wl-paste program"),
+        Err(error) => return Outcome::rejected(error.to_string()),
+    };
+    let (items, messages) = listed;
+    for text in messages {
+        cx.notify.push(Notice {
+            kind: NoticeKind::Info,
+            text,
+            action: None,
+        });
+    }
+    if items.is_empty() {
+        return Outcome::rejected("the system clipboard holds no local file");
+    }
+    submit_paste(cx, items, false, target)
+}
+
+/// Build the paste plan and submit it (R-110).
+///
+/// A cut register builds a move. Its items stay until the task reports done,
+/// so `AppState::finish_paste` clears the register (R-110).
+fn submit_paste(cx: &mut CmdCtx, items: Vec<Location>, cut: bool, target: Location) -> Outcome {
+    let kind = if cut { PlanKind::Move } else { PlanKind::Copy };
+    let plan = match paste_plan(cx, kind, &items, &target) {
+        Ok(plan) => plan,
+        Err(outcome) => return outcome,
+    };
+    if plan.is_empty() {
+        return Outcome::rejected("the register holds no entry with a name");
+    }
+    let id = cx.tasks.submit(plan, Priority::User);
+    if cut {
+        cx.state.paste_task = Some(id);
+    }
+    Outcome::Handled
+}
+
+/// Empty the register and the system clipboard (R-109).
+///
+/// The default chord `,k` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClipboardClear;
+
+impl Command for ClipboardClear {
+    fn id(&self) -> CommandId {
+        CommandId("clipboard:clear")
+    }
+
+    fn title(&self) -> &'static str {
+        "Clear the clipboard"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",k"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        clear_clipboard(cx, &WaylandClipboard)
+    }
+}
+
+/// Empty the register and write an empty text to the system clipboard
+/// (R-109).
+fn clear_clipboard(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
+    cx.state.register.clear();
+    match clipboard.copy("") {
+        Ok(_) => Outcome::Handled,
+        Err(error) => Outcome::rejected(error.to_string()),
+    }
+}
+
+/// Copy each item of the list beside its source (R-112).
+///
+/// The default chord `,d` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileDuplicate;
+
+impl Command for FileDuplicate {
+    fn id(&self) -> CommandId {
+        CommandId("file:duplicate")
+    }
+
+    fn title(&self) -> &'static str {
+        "Duplicate"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",d"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        duplicate(cx)
+    }
+}
+
+/// Copy every item of the list into its own directory (R-112).
+///
+/// Each copy takes the first free name, so a duplicate of `notes.txt` gives
+/// `notes (1).txt`. An item at the root of its scheme gives no copy.
+fn duplicate(cx: &mut CmdCtx) -> Outcome {
+    let sources = item_list(cx.state);
+    if sources.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let mut items = Vec::new();
+    for from in sources {
+        let Some(parent) = from.parent() else {
+            continue;
+        };
+        let request = PlanRequest {
+            kind: PlanKind::Copy,
+            sources: vec![from],
+            target: parent,
+            policy: ConflictPolicy::KeepBoth,
+            storage: &**cx.storage,
+        };
+        match build_plan(&request) {
+            Ok(plan) => items.extend(plan.items),
+            Err(error) => return Outcome::rejected(error.to_string()),
+        }
+    }
+    if items.is_empty() {
+        return Outcome::rejected("the list holds no entry with a name");
+    }
+    let plan = Plan {
+        kind: PlanKind::Copy,
+        items,
+        total_bytes: None,
+    };
+    cx.tasks.submit(plan, Priority::User);
+    Outcome::Handled
+}
+
+/// Revert the newest completed operation (R-128).
+///
+/// The default chord `u` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileUndo;
+
+impl Command for FileUndo {
+    fn id(&self) -> CommandId {
+        CommandId("file:undo")
+    }
+
+    fn title(&self) -> &'static str {
+        "Undo"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["u"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        undo_step(cx, false)
+    }
+}
+
+/// Apply the newest undone operation again (R-128).
+///
+/// The default chord `Ctrl+Shift+Z` lives in `keymap.toml` and in design
+/// section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileRedo;
+
+impl Command for FileRedo {
+    fn id(&self) -> CommandId {
+        CommandId("file:redo")
+    }
+
+    fn title(&self) -> &'static str {
+        "Redo"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+Shift+Z"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        undo_step(cx, true)
+    }
+}
+
+/// Open or close the undo history overlay (R-129).
+///
+/// The default chord `,H` lives in `keymap.toml` and in design section 9.1.
+/// The rows stay in `AppState.undo`, and the view draws them (W4-T3).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UndoHistory;
+
+impl Command for UndoHistory {
+    fn id(&self) -> CommandId {
+        CommandId("undo:history")
+    }
+
+    fn title(&self) -> &'static str {
+        "Undo history"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",H"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if !refresh_undo(cx) {
+            return Outcome::rejected("the app holds no undo journal");
+        }
+        cx.state.undo_history_open = !cx.state.undo_history_open;
+        Outcome::Handled
+    }
+}
+
+/// Run one undo or redo step (R-128, R-129).
+///
+/// The call reads the newest record, runs its action, and then moves the
+/// record state. A refused step changes no record.
+fn undo_step(cx: &mut CmdCtx, redo: bool) -> Outcome {
+    if cx
+        .tasks
+        .snapshot()
+        .iter()
+        .any(|view| view.state == TaskState::Running)
+    {
+        return Outcome::rejected("a task runs, so the journal stays unchanged");
+    }
+    if !refresh_undo(cx) {
+        return Outcome::rejected("the app holds no undo journal");
+    }
+    let step = if redo {
+        redo_last(&cx.state.undo, &**cx.storage)
+    } else {
+        undo_last(&cx.state.undo, &**cx.storage)
+    };
+    let Some(step) = step else {
+        return Outcome::rejected(if redo {
+            "the journal holds no operation to redo"
+        } else {
+            "the journal holds no operation to undo"
+        });
+    };
+    let outcome = match &step.action {
+        UndoAction::Plan(plan) => {
+            cx.tasks.submit_step(plan.clone(), Priority::User);
+            Outcome::Handled
+        }
+        UndoAction::RestoreTrash { items } => match cx.storage.restore_trash(items) {
+            Ok(_count) => Outcome::Handled,
+            Err(error) => Outcome::rejected(error.to_string()),
+        },
+        UndoAction::SetMode { items } => write_modes(cx, items),
+        UndoAction::SetOwner { items } => write_owners(cx, items),
+        UndoAction::SetTimes { items } => write_times(cx, items),
+        UndoAction::Refused { reason } => Outcome::rejected(reason.clone()),
+        UndoAction::None => Outcome::rejected("the record holds no path that the step can act on"),
+    };
+    if !matches!(outcome, Outcome::Handled) {
+        return outcome;
+    }
+    let state = &mut *cx.state;
+    let moved = cx.tasks.with_journal(|journal| {
+        if redo {
+            state.undo.mark_done(journal, step.id)
+        } else {
+            state.undo.mark_undone(journal, step.id)
+        }
+    });
+    match moved {
+        None => Outcome::rejected("the app holds no undo journal"),
+        Some(Ok(())) => Outcome::Handled,
+        Some(Err(error)) => Outcome::rejected(error.to_string()),
+    }
+}
+
+/// Refresh the undo view from the engine journal (R-128).
+///
+/// A record that the view does not hold means that a new operation completed,
+/// so the redo stack clears (D-104). The result is false when the app holds no
+/// journal.
+fn refresh_undo(cx: &mut CmdCtx) -> bool {
+    let Some(records) = cx.tasks.journal_records() else {
+        return false;
+    };
+    let new_operation = records.iter().any(|record| {
+        !cx.state
+            .undo
+            .records
+            .iter()
+            .any(|held| held.id == record.id)
+    });
+    cx.state.undo.records = records;
+    if new_operation {
+        cx.state.undo.redos.clear();
+    }
+    true
+}
+
+/// Write the old modes of one record (R-137).
+fn write_modes(cx: &mut CmdCtx, items: &[ModeChange]) -> Outcome {
+    for item in items {
+        if let Err(error) = cx.storage.set_perms(&item.at, item.old) {
+            return Outcome::rejected(error.to_string());
+        }
+    }
+    Outcome::Handled
+}
+
+/// Write the old owners and groups of one record (R-137).
+fn write_owners(cx: &mut CmdCtx, items: &[OwnerChange]) -> Outcome {
+    for item in items {
+        if let Err(error) = cx.storage.set_owner(&item.at, item.uid, item.gid) {
+            return Outcome::rejected(error.to_string());
+        }
+    }
+    Outcome::Handled
+}
+
+/// Write the old times of one record (R-137).
+fn write_times(cx: &mut CmdCtx, items: &[TimesChange]) -> Outcome {
+    for item in items {
+        let atime = time_of(item.atime_ns);
+        let mtime = time_of(item.mtime_ns);
+        if let Err(error) = cx.storage.set_times(&item.at, atime, mtime) {
+            return Outcome::rejected(error.to_string());
+        }
+    }
+    Outcome::Handled
+}
+
+/// The time of one journal value (R-137).
+///
+/// A value of zero or less names no time, so the write keeps the time that the
+/// entry holds.
+fn time_of(ns: i128) -> Option<SystemTime> {
+    let ns = u64::try_from(ns).ok()?;
+    (ns > 0).then(|| SystemTime::UNIX_EPOCH + Duration::from_nanos(ns))
 }
 
 /// Copy the item list into the other pane directory (R-14).
@@ -356,7 +757,7 @@ impl Command for PasteCopy {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        submit_plan(cx, PlanKind::Copy, true, false)
+        submit_plan(cx, PlanKind::Copy, true)
     }
 }
 
@@ -384,7 +785,7 @@ impl Command for PasteMove {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        submit_plan(cx, PlanKind::Move, true, false)
+        submit_plan(cx, PlanKind::Move, true)
     }
 }
 
@@ -1285,12 +1686,31 @@ pub fn shell_spec(template: &str, dir: &Location) -> ProcessSpec {
 /// The full registry table of design section 9.1 joins here in W6.
 pub fn file_commands() -> Vec<Box<dyn Command>> {
     vec![
-        Box::new(FileCopy),
-        Box::new(FileMove),
+        Box::new(FileYank),
+        Box::new(FileCut),
+        Box::new(FilePaste),
+        Box::new(ClipboardClear),
+        Box::new(FileDuplicate),
         Box::new(FileTrash),
-        Box::new(FileDelete),
         Box::new(PasteCopy),
         Box::new(PasteMove),
+        Box::new(FileUndo),
+        Box::new(FileRedo),
+        Box::new(UndoHistory),
+    ]
+}
+
+/// The select commands that wave 4 ships (R-118).
+///
+/// The three commands of the initial table stay in `nav_commands`. This list
+/// holds the new mark commands, so the wave 4 list keeps its size.
+pub fn select_commands() -> Vec<Box<dyn Command>> {
+    vec![
+        Box::new(SelectAll),
+        Box::new(SelectNone),
+        Box::new(SelectInvert),
+        Box::new(SelectGlob),
+        Box::new(SelectSameExt),
     ]
 }
 
@@ -2559,7 +2979,10 @@ impl Command for PaneSwap {
     }
 }
 
-/// Toggle the mark of the entry under the cursor (R-25).
+/// Toggle the mark of the entry under the cursor (R-25, R-133).
+///
+/// The cursor moves one row down after the toggle, so a run of files takes
+/// one key per file (D-108).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SelectToggle;
 
@@ -2585,8 +3008,200 @@ impl Command for SelectToggle {
             return Outcome::rejected("the pane holds no entry at the cursor");
         };
         cx.state.marks.toggle(at);
+        step_cursor(cx, CursorStep::Down)
+    }
+}
+
+/// The locations of the rows of the focused pane that `keep` accepts (R-118).
+fn rows_where(state: &AppState, keep: impl Fn(&Entry) -> bool) -> Vec<Location> {
+    let Some(pane) = state.active_tab().and_then(Tab::focused) else {
+        return Vec::new();
+    };
+    pane.listing
+        .entries
+        .iter()
+        .filter(|entry| keep(entry))
+        .map(|entry| pane.at.join(&entry.name))
+        .collect()
+}
+
+/// Mark every location of one list (R-118).
+fn mark_rows(cx: &mut CmdCtx, rows: Vec<Location>) -> Outcome {
+    if rows.is_empty() {
+        return Outcome::rejected("no row matches");
+    }
+    for at in rows {
+        cx.state.marks.insert(at);
+    }
+    Outcome::Handled
+}
+
+/// Mark every row of the focused pane (R-118).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SelectAll;
+
+impl Command for SelectAll {
+    fn id(&self) -> CommandId {
+        CommandId("select:all")
+    }
+
+    fn title(&self) -> &'static str {
+        "Mark every row"
+    }
+
+    fn group(&self) -> Group {
+        Group::Select
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+a"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let rows = rows_where(cx.state, |_| true);
+        mark_rows(cx, rows)
+    }
+}
+
+/// Drop every mark of the app (R-118).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SelectNone;
+
+impl Command for SelectNone {
+    fn id(&self) -> CommandId {
+        CommandId("select:none")
+    }
+
+    fn title(&self) -> &'static str {
+        "Drop every mark"
+    }
+
+    fn group(&self) -> Group {
+        Group::Select
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+n"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        cx.state.marks.clear();
         Outcome::Handled
     }
+}
+
+/// Flip the mark of every row of the focused pane (R-118).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SelectInvert;
+
+impl Command for SelectInvert {
+    fn id(&self) -> CommandId {
+        CommandId("select:invert")
+    }
+
+    fn title(&self) -> &'static str {
+        "Invert the marks"
+    }
+
+    fn group(&self) -> Group {
+        Group::Select
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",v"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let rows = rows_where(cx.state, |_| true);
+        if rows.is_empty() {
+            return Outcome::rejected("the pane holds no entry");
+        }
+        for at in rows {
+            cx.state.marks.toggle(at);
+        }
+        Outcome::Handled
+    }
+}
+
+/// Mark the rows of the focused pane that match one glob (R-118).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SelectGlob;
+
+impl Command for SelectGlob {
+    fn id(&self) -> CommandId {
+        CommandId("select:glob")
+    }
+
+    fn title(&self) -> &'static str {
+        "Mark a glob"
+    }
+
+    fn group(&self) -> Group {
+        Group::Select
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",g"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let pattern = match cx.ask("Select pattern", "") {
+            Ok(pattern) => pattern,
+            Err(need) => return need,
+        };
+        let glob = match Glob::parse(&pattern) {
+            Ok(glob) => glob,
+            Err(error) => return Outcome::rejected(error.to_string()),
+        };
+        let rows = rows_where(cx.state, |entry| glob.matches(entry));
+        mark_rows(cx, rows)
+    }
+}
+
+/// Mark the rows of the focused pane with the suffix of the cursor entry
+/// (R-118).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SelectSameExt;
+
+impl Command for SelectSameExt {
+    fn id(&self) -> CommandId {
+        CommandId("select:same-ext")
+    }
+
+    fn title(&self) -> &'static str {
+        "Mark the same suffix"
+    }
+
+    fn group(&self) -> Group {
+        Group::Select
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",x"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some(wanted) = cursor_extension(cx.state) else {
+            return Outcome::rejected("the cursor entry holds no suffix");
+        };
+        let rows = rows_where(cx.state, |entry| {
+            extension_of(&entry.name_lossy()).is_some_and(|suffix| suffix == wanted)
+        });
+        mark_rows(cx, rows)
+    }
+}
+
+/// The suffix of the cursor entry, in lower case (R-118).
+fn cursor_extension(state: &AppState) -> Option<String> {
+    let pane = state.active_tab().and_then(Tab::focused)?;
+    extension_of(&pane.current()?.name_lossy())
+}
+
+/// The suffix of one name, in lower case (R-118).
+fn extension_of(name: &str) -> Option<String> {
+    Path::new(name)
+        .extension()
+        .map(|suffix| suffix.to_string_lossy().to_lowercase())
 }
 
 /// The places of the rows between two cursor positions (R-26).
@@ -2704,10 +3319,14 @@ impl Command for InputCancel {
 #[cfg(test)]
 mod tests {
     use std::ops::Range;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
+    use bower_fs::undo::{
+        Journal, JournalItem, JournalKind, JournalState, NewRecord, SchemeTag, WireLocation,
+    };
     use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
     use bower_shared::{Entry, IconId, Listing, Location, PaneId, Result, TabId};
 
@@ -2719,7 +3338,7 @@ mod tests {
     use crate::notifier::Notifier;
     use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
     use crate::state::{AppState, Place, PlaceKind};
-    use crate::task::{Priority, TaskEngine};
+    use crate::task::{Priority, TaskEngine, TaskView};
 
     /// The size of the test file.
     const MIB: u64 = 1024 * 1024;
@@ -3071,8 +3690,9 @@ mod tests {
             .join(" ")
     }
 
-    /// Run one command over two marks and give the mark count after the run.
-    fn marks_after_one_run(command: &dyn Command) -> usize {
+    /// Run one yank or cut step and one paste step over two marks, and give
+    /// the mark count after the paste.
+    fn marks_after_one_run(cut: bool) -> usize {
         let sources = tempfile::tempdir().expect("the source directory");
         let target = tempfile::tempdir().expect("the target directory");
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
@@ -3084,8 +3704,27 @@ mod tests {
         state
             .marks
             .insert(write_file(&*storage, sources.path(), "b.txt", 5));
+        let clipboard = StubClipboard::default();
         assert_eq!(
-            run_command(command, &mut state, &storage, &tasks),
+            run_clipboard(
+                |cx, clip| fill_register(cx, cut, clip),
+                &mut state,
+                &storage,
+                &tasks,
+                &clipboard
+            )
+            .0,
+            Outcome::Handled
+        );
+        assert_eq!(
+            run_clipboard(
+                |cx, clip| paste(cx, clip),
+                &mut state,
+                &storage,
+                &tasks,
+                &clipboard
+            )
+            .0,
             Outcome::Handled
         );
         let id = tasks.snapshot()[0].id;
@@ -3093,11 +3732,124 @@ mod tests {
         state.marks.len()
     }
 
-    /// One storage that records each copy pair, then passes the call to
-    /// `Local`.
+    /// One clipboard stub with a fixed text and no child process (R-111).
+    #[derive(Default)]
+    struct StubClipboard {
+        text: Option<String>,
+        written: Mutex<Vec<String>>,
+    }
+
+    impl StubClipboard {
+        /// One clipboard that answers `text`.
+        fn with_text(text: &str) -> Self {
+            Self {
+                text: Some(text.to_string()),
+                written: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// The texts that the test wrote, in call order.
+        fn written(&self) -> Vec<String> {
+            self.written.lock().expect("the written lock").clone()
+        }
+    }
+
+    impl Clipboard for StubClipboard {
+        fn copy(&self, text: &str) -> Result<Option<()>> {
+            self.written
+                .lock()
+                .expect("the written lock")
+                .push(text.to_string());
+            Ok(Some(()))
+        }
+
+        fn paste(&self) -> Result<Option<String>> {
+            Ok(self.text.clone())
+        }
+    }
+
+    /// Run one file step with a stub clipboard and give the outcome and the
+    /// notices of the run.
+    fn run_clipboard(
+        step: impl FnOnce(&mut CmdCtx, &dyn Clipboard) -> Outcome,
+        state: &mut AppState,
+        storage: &Arc<dyn Storage>,
+        tasks: &TaskEngine,
+        clipboard: &dyn Clipboard,
+    ) -> (Outcome, Vec<Notice>) {
+        let target = state.focus;
+        let notify = Notifier::new();
+        let preview_rules = preview::PreviewRules::default();
+        let mut cx = CmdCtx {
+            state,
+            storage,
+            tasks,
+            notify: &notify,
+            target,
+            shell_template: "",
+            terminal_template: "",
+            opener_rules: &[],
+            preview: &preview_rules,
+            answer: None,
+        };
+        let outcome = step(&mut cx, clipboard);
+        (outcome, notify.snapshot())
+    }
+
+    /// One engine with the undo journal of a temp state home (R-128).
+    fn engine_with_journal(storage: &Arc<dyn Storage>, home: &Path) -> TaskEngine {
+        let journal = Journal::load(Some(home.to_path_buf())).expect("the journal");
+        TaskEngine::new(1, Arc::clone(storage)).attach_journal(journal)
+    }
+
+    /// The journal form of one local location (D-117).
+    fn wire(at: &Location) -> WireLocation {
+        WireLocation {
+            scheme: SchemeTag::Local,
+            container: None,
+            path: at.path.as_os_str().as_bytes().to_vec(),
+        }
+    }
+
+    /// One journal item with the given size and mtime.
+    fn wire_item(from: &Location, to: Option<&Location>, size: u64, at: i128) -> JournalItem {
+        JournalItem {
+            from: wire(from),
+            to: to.map(wire),
+            backup: None,
+            size,
+            mtime_ns: at,
+            inode: 0,
+            old: None,
+        }
+    }
+
+    /// The fingerprint of one location as the journal keeps it (D-99).
+    fn fingerprint(storage: &dyn Storage, at: &Location) -> (u64, i128) {
+        let entry = storage.stat(at).expect("the test stat");
+        let mtime = entry
+            .modified
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since| since.as_nanos() as i128)
+            .unwrap_or(0);
+        (entry.size, mtime)
+    }
+
+    /// One state over an empty pane at `dir`.
+    fn empty_state(dir: &Path) -> AppState {
+        let at = Location::new_local(dir);
+        AppState::new(Tab::new(
+            TabId(1),
+            Pane::new(PaneId(1), Listing::empty(at, 0)),
+        ))
+    }
+
+    /// One storage that records each copy pair and each trash restore, then
+    /// passes the call to `Local`.
     struct RecordStorage {
         inner: Local,
         copies: Mutex<Vec<(Location, Location)>>,
+        restores: Mutex<Vec<Vec<Location>>>,
     }
 
     impl RecordStorage {
@@ -3105,12 +3857,18 @@ mod tests {
             Self {
                 inner: Local::new(),
                 copies: Mutex::new(Vec::new()),
+                restores: Mutex::new(Vec::new()),
             }
         }
 
         /// The copy pairs that the storage holds, in call order.
         fn copies(&self) -> Vec<(Location, Location)> {
             self.copies.lock().expect("the copies lock").clone()
+        }
+
+        /// The trash restore calls that the storage holds, in call order.
+        fn restores(&self) -> Vec<Vec<Location>> {
+            self.restores.lock().expect("the restores lock").clone()
         }
     }
 
@@ -3182,18 +3940,31 @@ mod tests {
         fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
             self.inner.watch(at, sink)
         }
+
+        fn restore_trash(&self, items: &[Location]) -> Result<usize> {
+            self.restores
+                .lock()
+                .expect("the restores lock")
+                .push(items.to_vec());
+            Ok(items.len())
+        }
     }
 
     #[test]
     fn the_file_commands_hold_their_ids_and_groups() {
         let commands = file_commands();
         let rows = [
-            ("file:copy", "Copy"),
-            ("file:move", "Move"),
+            ("file:yank", "Yank"),
+            ("file:cut", "Cut"),
+            ("file:paste", "Paste"),
+            ("clipboard:clear", "Clear the clipboard"),
+            ("file:duplicate", "Duplicate"),
             ("file:trash", "Move to trash"),
-            ("file:delete", "Delete"),
             ("paste:copy", "Copy to the other pane"),
             ("paste:move", "Move to the other pane"),
+            ("file:undo", "Undo"),
+            ("file:redo", "Redo"),
+            ("undo:history", "Undo history"),
         ];
         assert_eq!(commands.len(), rows.len());
         for (command, (id, title)) in commands.iter().zip(rows) {
@@ -3205,46 +3976,66 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_on_the_cursor_entry_builds_one_item() {
+    fn a_yank_fills_the_register_from_the_cursor_entry() {
         let dir = tempfile::tempdir().expect("the pane directory");
-        let record = Arc::new(RecordStorage::new());
-        let storage: Arc<dyn Storage> = record.clone();
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let mut state = pane_state(dir.path(), &["a.txt", "b.txt"]);
-        assert_eq!(
-            run_command(&FileCopy, &mut state, &storage, &tasks),
-            Outcome::Handled
+        let clipboard = StubClipboard::default();
+        let source = Location::new_local(dir.path().join("a.txt"));
+
+        let (outcome, _) = run_clipboard(
+            |cx, clip| fill_register(cx, false, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
         );
-        let views = tasks.snapshot();
-        assert_eq!(views.len(), 1);
-        assert_eq!(views[0].kind, PlanKind::Copy);
-        tasks
-            .wait(views[0].id, TIMEOUT)
-            .expect("the copy task ends");
-        let copies = record.copies();
-        assert_eq!(copies.len(), 1);
-        assert_eq!(copies[0].1, Location::new_local(dir.path().join("a.txt")));
+        assert_eq!(outcome, Outcome::Handled);
+        assert_eq!(state.register.items, vec![source.clone()]);
+        assert!(!state.register.cut);
+        assert_eq!(clipboard.written(), vec![uri_list(&[source])]);
     }
 
     #[test]
-    fn a_two_mark_copy_builds_two_items_and_keeps_the_marks() {
+    fn a_two_mark_yank_and_paste_build_two_items_and_keep_the_marks() {
         let sources = tempfile::tempdir().expect("the source directory");
         let target = tempfile::tempdir().expect("the target directory");
-        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let record = Arc::new(RecordStorage::new());
+        let storage: Arc<dyn Storage> = record.clone();
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let mut state = pane_state(target.path(), &["a.txt", "b.txt"]);
-        state
-            .marks
-            .insert(write_file(&*storage, sources.path(), "a.txt", 3));
-        state
-            .marks
-            .insert(write_file(&*storage, sources.path(), "b.txt", 5));
-        assert_eq!(
-            run_command(&FileCopy, &mut state, &storage, &tasks),
-            Outcome::Handled
+        let first = write_file(&*storage, sources.path(), "a.txt", 3);
+        let second = write_file(&*storage, sources.path(), "b.txt", 5);
+        state.marks.insert(first.clone());
+        state.marks.insert(second.clone());
+        let clipboard = StubClipboard::default();
+
+        let (outcome, _) = run_clipboard(
+            |cx, clip| fill_register(cx, false, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
         );
-        let id = tasks.snapshot()[0].id;
-        let view = tasks.wait(id, TIMEOUT).expect("the copy task ends");
+        assert_eq!(outcome, Outcome::Handled);
+        assert_eq!(state.register.items, vec![first.clone(), second.clone()]);
+        assert_eq!(clipboard.written(), vec![uri_list(&[first, second])]);
+
+        let (outcome, _) = run_clipboard(
+            |cx, clip| paste(cx, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].kind, PlanKind::Copy);
+        let view = tasks
+            .wait(views[0].id, TIMEOUT)
+            .expect("the copy task ends");
         assert_eq!(view.state, TaskState::Done);
         assert_eq!(view.total, Some(8));
         assert!(
@@ -3257,7 +4048,14 @@ mod tests {
                 .stat(&Location::new_local(target.path().join("b.txt")))
                 .is_ok()
         );
+        let copies = record.copies();
+        assert_eq!(copies.len(), 2);
+        assert_eq!(
+            copies[0].1,
+            Location::new_local(target.path().join("a.txt"))
+        );
         assert_eq!(state.marks.len(), 2);
+        assert_eq!(state.register.items.len(), 2);
     }
 
     #[test]
@@ -3284,36 +4082,175 @@ mod tests {
     }
 
     #[test]
-    fn a_delete_asks_for_a_confirm_and_submits_no_task() {
+    fn a_trash_clears_no_register() {
+        let sources = tempfile::tempdir().expect("the source directory");
+        let target = tempfile::tempdir().expect("the target directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(target.path(), &["a.txt", "b.txt"]);
+        let first = write_file(&*storage, sources.path(), "a.txt", 3);
+        let second = write_file(&*storage, sources.path(), "b.txt", 5);
+        state.marks.insert(first.clone());
+        state.marks.insert(second.clone());
+        let clipboard = StubClipboard::default();
+        let (outcome, _) = run_clipboard(
+            |cx, clip| fill_register(cx, false, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+
+        assert_eq!(
+            run_command(&FileTrash, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.register.items, vec![first, second]);
+        assert!(!state.register.cut);
+    }
+
+    #[test]
+    fn a_cut_paste_builds_a_move_and_clears_the_register_after_done() {
+        let sources = tempfile::tempdir().expect("the source directory");
+        let target = tempfile::tempdir().expect("the target directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(target.path(), &["a.txt", "b.txt"]);
+        let first = write_file(&*storage, sources.path(), "a.txt", 3);
+        state.marks.insert(first.clone());
+        let clipboard = StubClipboard::default();
+
+        let (outcome, _) = run_clipboard(
+            |cx, clip| fill_register(cx, true, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+        assert!(state.register.cut);
+
+        let (outcome, _) = run_clipboard(
+            |cx, clip| paste(cx, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].kind, PlanKind::Move);
+        assert_eq!(state.paste_task, Some(views[0].id));
+
+        let running = [TaskView {
+            id: views[0].id,
+            kind: PlanKind::Move,
+            done: 0,
+            total: None,
+            state: TaskState::Running,
+        }];
+        assert!(!state.finish_paste(&running));
+        assert_eq!(state.register.items, vec![first]);
+
+        let view = tasks
+            .wait(views[0].id, TIMEOUT)
+            .expect("the move task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(state.finish_paste(&tasks.snapshot()));
+        assert!(state.register.is_empty());
+        assert!(!state.register.cut);
+        assert_eq!(state.paste_task, None);
+    }
+
+    #[test]
+    fn a_paste_with_an_empty_register_reads_the_system_clipboard() {
+        let sources = tempfile::tempdir().expect("the source directory");
+        let target = tempfile::tempdir().expect("the target directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = pane_state(target.path(), &[]);
+        let source = write_file(&*storage, sources.path(), "a.txt", 3);
+        let text = format!(
+            "https://example.com/a\n{}",
+            uri_list(std::slice::from_ref(&source))
+        );
+        let clipboard = StubClipboard::with_text(&text);
+
+        let (outcome, notices) = run_clipboard(
+            |cx, clip| paste(cx, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].text.contains("not local"));
+        assert!(state.register.is_empty());
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].kind, PlanKind::Copy);
+        let view = tasks
+            .wait(views[0].id, TIMEOUT)
+            .expect("the copy task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(
+            storage
+                .stat(&Location::new_local(target.path().join("a.txt")))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_paste_with_an_empty_register_and_no_program_is_rejected() {
         let dir = tempfile::tempdir().expect("the pane directory");
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = pane_state(dir.path(), &["a.txt", "b.txt"]);
-        assert_eq!(
-            run_command(&FileDelete, &mut state, &storage, &tasks),
-            Outcome::NeedsInput(InputSpec::with_initial("Delete these entries?", "yes"))
+        let mut state = pane_state(dir.path(), &[]);
+        let clipboard = StubClipboard::default();
+
+        let (outcome, _) = run_clipboard(
+            |cx, clip| paste(cx, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
         );
+        let Outcome::Rejected(reason) = outcome else {
+            panic!("the paste gives no rejection");
+        };
+        assert!(reason.contains("wl-paste"));
         assert!(tasks.snapshot().is_empty());
     }
 
     #[test]
-    fn a_delete_runs_with_the_confirm_answer() {
+    fn a_duplicate_copies_beside_the_source() {
         let dir = tempfile::tempdir().expect("the pane directory");
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = pane_state(dir.path(), &["a.txt", "b.txt"]);
-        assert!(tasks.snapshot().is_empty());
+        write_file(&*storage, dir.path(), "notes.txt", 3);
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "notes.txt");
+
         assert_eq!(
-            run_answered(
-                &FileDelete,
-                &mut state,
-                &tasks,
-                "Delete these entries?",
-                "yes"
-            ),
+            run_command(&FileDuplicate, &mut state, &storage, &tasks),
             Outcome::Handled
         );
-        assert_eq!(tasks.snapshot().len(), 1);
+        let id = tasks.snapshot()[0].id;
+        let view = tasks.wait(id, TIMEOUT).expect("the copy task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(
+            storage
+                .stat(&Location::new_local(dir.path().join("notes (1).txt")))
+                .is_ok()
+        );
+        assert!(
+            storage
+                .stat(&Location::new_local(dir.path().join("notes.txt")))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -3323,8 +4260,25 @@ mod tests {
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         write_file(&*storage, dir.path(), "a.txt", 3);
         let mut state = pane_state(dir.path(), &["a.txt", "b.txt"]);
+        let clipboard = StubClipboard::default();
+        let (outcome, _) = run_clipboard(
+            |cx, clip| fill_register(cx, false, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+
+        let (outcome, _) = run_clipboard(
+            |cx, clip| paste(cx, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
         assert_eq!(
-            run_command(&FileCopy, &mut state, &storage, &tasks),
+            outcome,
             Outcome::NeedsInput(InputSpec::with_initial(
                 "The target holds an entry with this name",
                 "replace"
@@ -3360,6 +4314,202 @@ mod tests {
     }
 
     #[test]
+    fn an_undo_of_a_trash_record_restores_the_items() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let record = Arc::new(RecordStorage::new());
+        let storage: Arc<dyn Storage> = record.clone();
+        let tasks = engine_with_journal(&storage, home.path());
+        let at = Location::new_local(dir.path().join("gone.txt"));
+        tasks
+            .with_journal(|journal| {
+                journal.append(NewRecord::done(
+                    JournalKind::Trash,
+                    vec![wire_item(&at, None, 0, 0)],
+                ))
+            })
+            .expect("the engine holds a journal")
+            .expect("the record");
+        let mut state = empty_state(dir.path());
+
+        assert_eq!(
+            run_command(&FileUndo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(record.restores(), vec![vec![at]]);
+        let records = tasks.journal_records().expect("the journal records");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state, JournalState::Undone);
+        assert_eq!(state.undo.redos, vec![records[0].id]);
+    }
+
+    #[test]
+    fn a_redo_after_an_undo_applies_the_operation_again() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = engine_with_journal(&storage, home.path());
+        let from = write_file(&*storage, dir.path(), "a.txt", 4);
+        let to = write_file(&*storage, dir.path(), "b.txt", 4);
+        let (size, at) = fingerprint(&*storage, &to);
+        tasks
+            .with_journal(|journal| {
+                journal.append(NewRecord::done(
+                    JournalKind::Move,
+                    vec![wire_item(&from, Some(&to), size, at)],
+                ))
+            })
+            .expect("the engine holds a journal")
+            .expect("the record");
+        let mut state = empty_state(dir.path());
+
+        assert_eq!(
+            run_command(&FileUndo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let first = tasks.snapshot()[0].id;
+        let view = tasks.wait(first, TIMEOUT).expect("the undo task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(
+            storage.stat(&from).is_ok(),
+            "the undo moved the target back"
+        );
+        let records = tasks.journal_records().expect("the journal records");
+        assert_eq!(records[0].state, JournalState::Undone);
+
+        assert_eq!(
+            run_command(&FileRedo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[1].kind, PlanKind::Move);
+        let view = tasks
+            .wait(views[1].id, TIMEOUT)
+            .expect("the redo task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(storage.stat(&to).is_ok(), "the redo moved the target again");
+        let records = tasks.journal_records().expect("the journal records");
+        assert_eq!(records[0].state, JournalState::Done);
+        assert!(state.undo.redos.is_empty());
+    }
+
+    #[test]
+    fn a_partial_task_records_the_items_that_completed() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = engine_with_journal(&storage, home.path());
+        let mut items = Vec::new();
+        for index in 0..2 {
+            let from = write_file(&*storage, dir.path(), &format!("source-{index}.bin"), 3);
+            items.push(PlanItem {
+                from,
+                to: Location::new_local(dir.path().join(format!("target-{index}.bin"))),
+                policy: ConflictPolicy::Replace,
+            });
+        }
+        items.push(PlanItem {
+            from: Location::new_local(dir.path().join("missing.bin")),
+            to: Location::new_local(dir.path().join("target-2.bin")),
+            policy: ConflictPolicy::Replace,
+        });
+        let id = tasks.submit(
+            Plan {
+                kind: PlanKind::Copy,
+                items,
+                total_bytes: None,
+            },
+            Priority::User,
+        );
+        let view = tasks.wait(id, TIMEOUT).expect("the copy task ends");
+        assert!(matches!(view.state, TaskState::Failed(_)));
+
+        let records = tasks.journal_records().expect("the journal records");
+        assert_eq!(records.len(), 1);
+        assert!(records[0].partial);
+        assert_eq!(records[0].kind, JournalKind::Copy);
+        assert_eq!(records[0].items.len(), 2);
+
+        let mut state = empty_state(dir.path());
+        assert_eq!(
+            run_command(&FileUndo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[1].kind, PlanKind::Delete);
+    }
+
+    #[test]
+    fn the_history_command_opens_and_closes_the_overlay() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = engine_with_journal(&storage, home.path());
+        let mut state = empty_state(dir.path());
+
+        assert_eq!(
+            run_command(&UndoHistory, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert!(state.undo_history_open);
+        assert_eq!(
+            run_command(&UndoHistory, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert!(!state.undo_history_open);
+    }
+
+    #[test]
+    fn a_new_operation_clears_the_redo_stack() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let record = Arc::new(RecordStorage::new());
+        let storage: Arc<dyn Storage> = record.clone();
+        let tasks = engine_with_journal(&storage, home.path());
+        let at = Location::new_local(dir.path().join("gone.txt"));
+        let id = tasks
+            .with_journal(|journal| {
+                journal.append(NewRecord::done(
+                    JournalKind::Trash,
+                    vec![wire_item(&at, None, 0, 0)],
+                ))
+            })
+            .expect("the engine holds a journal")
+            .expect("the record");
+        let mut state = empty_state(dir.path());
+
+        assert_eq!(
+            run_command(&FileUndo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.undo.redos, vec![id]);
+
+        tasks
+            .with_journal(|journal| {
+                journal.append(NewRecord::done(
+                    JournalKind::Copy,
+                    vec![wire_item(&at, Some(&at), 0, 0)],
+                ))
+            })
+            .expect("the engine holds a journal")
+            .expect("the second record");
+        assert_eq!(
+            state.undo.redos,
+            vec![id],
+            "the view waits for the next run"
+        );
+
+        assert_eq!(
+            run_command(&UndoHistory, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert!(state.undo.redos.is_empty());
+        assert_eq!(state.undo.records.len(), 2);
+    }
+
+    #[test]
     fn the_create_and_opener_commands_hold_their_ids_and_groups() {
         let commands = create_commands();
         let rows = [
@@ -3376,7 +4526,7 @@ mod tests {
             assert_eq!(command.group(), Group::File);
             assert!(command.default_keys().is_empty());
         }
-        assert_eq!(file_commands().len(), 6);
+        assert_eq!(file_commands().len(), 11);
     }
 
     #[test]
@@ -3606,9 +4756,9 @@ mod tests {
     }
 
     #[test]
-    fn the_copy_and_the_move_keep_the_mark_set() {
-        assert_eq!(marks_after_one_run(&FileCopy), 2);
-        assert_eq!(marks_after_one_run(&FileMove), 2);
+    fn the_paste_keeps_the_mark_set() {
+        assert_eq!(marks_after_one_run(false), 2);
+        assert_eq!(marks_after_one_run(true), 2);
     }
 
     /// One sidebar row with the given kind.
@@ -4770,7 +5920,7 @@ mod tests {
     }
 
     #[test]
-    fn a_toggle_marks_the_cursor_row_and_the_mark_survives_a_move() {
+    fn a_toggle_marks_the_cursor_row_and_moves_the_cursor_down() {
         let (dir, storage) = local_tree();
         let sub = dir.path().join("sub");
         storage
@@ -4792,22 +5942,74 @@ mod tests {
                 .marks
                 .contains(&Location::new_local(dir.path().join("a.txt")))
         );
-        assert_eq!(
-            run_command(&SelectToggle, &mut state, &storage, &tasks),
-            Outcome::Handled
-        );
-        assert!(state.marks.is_empty());
+        assert_eq!(cursor_of(&state), 1, "the cursor moved one row down");
 
-        put_cursor_on(&mut state, "sub");
         assert_eq!(
             run_command(&SelectToggle, &mut state, &storage, &tasks),
             Outcome::Handled
         );
+        assert_eq!(state.marks.len(), 2);
+        assert!(state.marks.contains(&Location::new_local(&sub)));
         assert_eq!(
             run_command(&PaneEnter, &mut state, &storage, &tasks),
             Outcome::Handled
         );
         assert!(state.marks.contains(&Location::new_local(&sub)));
+    }
+
+    #[test]
+    fn the_mark_commands_mark_the_matching_rows() {
+        let (dir, storage) = local_tree();
+        for name in ["a.txt", "b.rs", "c.rs"] {
+            storage
+                .write(&Location::new_local(dir.path().join(name)), b"")
+                .expect("write the test row");
+        }
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+
+        assert_eq!(
+            run_command(&SelectAll, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.marks.len(), 3);
+        assert_eq!(
+            run_command(&SelectNone, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert!(state.marks.is_empty());
+        assert_eq!(
+            run_command(&SelectInvert, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.marks.len(), 3);
+        assert_eq!(
+            run_command(&SelectNone, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+
+        put_cursor_on(&mut state, "b.rs");
+        assert_eq!(
+            run_command(&SelectSameExt, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            state.marks.sorted(),
+            vec![
+                Location::new_local(dir.path().join("b.rs")),
+                Location::new_local(dir.path().join("c.rs")),
+            ]
+        );
+        state.marks.clear();
+
+        assert_eq!(
+            run_answered(&SelectGlob, &mut state, &tasks, "Select pattern", "*.txt"),
+            Outcome::Handled
+        );
+        assert_eq!(
+            state.marks.sorted(),
+            vec![Location::new_local(dir.path().join("a.txt"))]
+        );
     }
 
     #[test]
@@ -4919,6 +6121,21 @@ mod tests {
             assert_eq!(
                 bindings.lookup(crate::Section::Mgr, &sequence),
                 Some(CommandId(id)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn d_and_d_shift_d_reach_file_trash() {
+        let keymap = bower_config::Keymap::default();
+        let bindings = crate::build_keymap(&keymap, &crate::full_registry(), "\\")
+            .expect("the default chords build");
+        for text in ["d", "D"] {
+            let sequence = crate::parse_sequence(text).expect("the chord parses");
+            assert_eq!(
+                bindings.lookup(crate::Section::Mgr, &sequence),
+                Some(CommandId("file:trash")),
                 "{text}"
             );
         }

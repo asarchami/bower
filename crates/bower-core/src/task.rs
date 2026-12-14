@@ -6,15 +6,22 @@
 //! call passes the `Storage` seam (N-3, C-8).
 
 use std::collections::{BTreeMap, VecDeque};
+use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use bower_fs::undo::{
+    Journal, JournalItem, JournalKind, JournalRecord, JournalState, NewRecord, SchemeTag,
+    WireLocation,
+};
 use bower_fs::{Progress, ProgressMsg, Storage};
-use bower_shared::{BowerError, CancelToken, ErrorKind, Result};
+use bower_shared::{
+    BowerError, CancelToken, Entry as SharedEntry, ErrorKind, Location, Result, Scheme,
+};
 
-use crate::plan::{Plan, PlanItem, PlanKind};
+use crate::plan::{self, ConflictPolicy, Plan, PlanItem, PlanKind};
 
 /// The id of one task. The engine gives each new task the next number.
 pub type TaskId = u64;
@@ -52,6 +59,8 @@ struct Job {
     id: TaskId,
     plan: Plan,
     token: CancelToken,
+    /// True when the plan appends a journal record (R-128).
+    record: bool,
 }
 
 /// One task in the table.
@@ -73,6 +82,10 @@ struct Shared {
     tasks: Mutex<BTreeMap<TaskId, Entry>>,
     queue: Mutex<Queue>,
     wake: Condvar,
+    /// The undo journal (R-128, R-142). Empty until the app gives one.
+    journal: Mutex<Option<Journal>>,
+    /// The highest record id that a running plan reserved (R-141).
+    reserved: Mutex<u64>,
 }
 
 /// The engine that runs the plans (design section 3.5, R-30).
@@ -92,6 +105,8 @@ impl TaskEngine {
             tasks: Mutex::new(BTreeMap::new()),
             queue: Mutex::new(Queue::default()),
             wake: Condvar::new(),
+            journal: Mutex::new(None),
+            reserved: Mutex::new(0),
         });
         for _ in 0..workers.max(1) {
             let worker = Arc::clone(&shared);
@@ -109,8 +124,22 @@ impl TaskEngine {
     /// Add one plan to the queue and return its id.
     ///
     /// The view starts with `TaskState::Running` and `done` at zero. A worker
-    /// fills `total` from the plan.
+    /// fills `total` from the plan. A plan that the journal covers appends one
+    /// record when it ends (R-128, R-142).
     pub fn submit(&self, plan: Plan, priority: Priority) -> TaskId {
+        self.submit_inner(plan, priority, true)
+    }
+
+    /// Add one undo or redo plan to the queue and return its id.
+    ///
+    /// The step moves an existing record, so the plan appends no record
+    /// (R-129).
+    pub fn submit_step(&self, plan: Plan, priority: Priority) -> TaskId {
+        self.submit_inner(plan, priority, false)
+    }
+
+    /// Add one plan to the queue and give its id.
+    fn submit_inner(&self, plan: Plan, priority: Priority, record: bool) -> TaskId {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let token = CancelToken::new();
         let view = TaskView {
@@ -130,7 +159,12 @@ impl TaskEngine {
                 },
             );
         }
-        let job = Job { id, plan, token };
+        let job = Job {
+            id,
+            plan,
+            token,
+            record,
+        };
         {
             let mut queue = lock(&self.shared.queue);
             match priority {
@@ -140,6 +174,32 @@ impl TaskEngine {
         }
         self.shared.wake.notify_one();
         id
+    }
+
+    /// Give the engine the undo journal (R-128).
+    ///
+    /// The app loads the journal once at start and gives the engine that one
+    /// handle, so every record write runs in one place.
+    pub fn attach_journal(self, journal: Journal) -> Self {
+        *lock(&self.shared.journal) = Some(journal);
+        self
+    }
+
+    /// Run `step` with the undo journal (R-128, D-91).
+    ///
+    /// The call holds the journal lock, so a worker append never races a
+    /// `set_state` rewrite. A `None` result means that the app holds no
+    /// journal.
+    pub fn with_journal<R>(&self, step: impl FnOnce(&mut Journal) -> R) -> Option<R> {
+        let mut slot = lock(&self.shared.journal);
+        slot.as_mut().map(step)
+    }
+
+    /// The journal records, from the oldest kept one to the newest (R-129).
+    ///
+    /// `None` means that the app holds no journal.
+    pub fn journal_records(&self) -> Option<Vec<JournalRecord>> {
+        self.with_journal(|journal| journal.records().to_vec())
     }
 
     /// Set the cancel token of task `id`.
@@ -209,6 +269,57 @@ impl Shared {
         })
     }
 
+    /// The backup directory of one plan (R-141).
+    ///
+    /// The call reserves the next journal id and makes `undo/backup/<id>/`.
+    /// Two plans at once reserve two ids, so they never share a directory.
+    /// The record keeps the exact backup path, so a record id that differs
+    /// from the reserved id changes no undo step. `Ok(None)` means that the
+    /// app holds no journal, so the plan keeps the target in place.
+    fn backup_dir(&self) -> Result<Option<Location>> {
+        let mut slot = lock(&self.journal);
+        let Some(journal) = slot.as_mut() else {
+            return Ok(None);
+        };
+        let id = {
+            let mut reserved = lock(&self.reserved);
+            let id = journal.next_id().max(*reserved);
+            *reserved = id.saturating_add(1);
+            id
+        };
+        journal.create_backup_dir(id)?;
+        Ok(Some(Location::new_local(journal.backup_dir(id))))
+    }
+
+    /// Append the record of one plan that ended (R-128, R-142).
+    ///
+    /// A record that does not write leaves the task state alone, because the
+    /// operation itself completed.
+    fn record(&self, plan: &Plan, items: Vec<JournalItem>, partial: bool) {
+        let Some(kind) = journal_kind(plan.kind) else {
+            return;
+        };
+        let mut slot = lock(&self.journal);
+        if let Some(journal) = slot.as_mut() {
+            let new = NewRecord {
+                kind,
+                state: JournalState::Done,
+                elevated: false,
+                partial,
+                items,
+            };
+            let _ = journal.append(new);
+        }
+    }
+
+    /// Record the items that completed before a plan stopped (R-142).
+    fn record_partial(&self, plan: &Plan, items: Vec<JournalItem>) {
+        if items.is_empty() {
+            return;
+        }
+        self.record(plan, items, true);
+    }
+
     /// The next job of the queue. A user job leaves first.
     ///
     /// The call waits on the condition variable while the queue is empty.
@@ -249,20 +360,38 @@ const WORKER_PANIC: &str = "the worker panicked";
 ///
 /// One item step runs inside `catch_unwind`. A panic becomes a `Failed` state
 /// and stops the plan. The worker thread lives, so the next job still runs
-/// (design section 13).
+/// (design section 13). A recorded plan appends one journal record when it
+/// ends, and a plan that fails after an item records the items that completed
+/// (R-128, R-142).
 fn run_job(shared: &Arc<Shared>, job: Job) {
-    let Job { id, plan, token } = job;
+    let Job {
+        id,
+        plan,
+        token,
+        record,
+    } = job;
     let total = total_of(&*shared.storage, &plan);
     shared.update(id, |view| view.total = Some(total));
+    let mut completed = Vec::new();
+    // The backup directory of the plan, made on the first replaced target
+    // (R-141).
+    let mut backup_dir: Option<Location> = None;
     for item in &plan.items {
         if token.is_cancelled() {
             shared.update(id, |view| view.state = TaskState::Cancelled);
+            shared.record_partial(&plan, completed);
             return;
         }
         let base = shared.done_of(id);
         let sink = shared.progress(id, base);
         let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_item(&*shared.storage, plan.kind, item, sink)
+            let backup = if record {
+                backup_of_item(shared, &plan, item, &mut backup_dir)?
+            } else {
+                None
+            };
+            run_item(&*shared.storage, plan.kind, item, sink)?;
+            Ok::<Option<Location>, BowerError>(backup)
         }));
         let outcome = match step {
             Ok(outcome) => outcome,
@@ -270,22 +399,140 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
                 shared.update(id, |view| {
                     view.state = TaskState::Failed(WORKER_PANIC.to_string());
                 });
+                shared.record_partial(&plan, completed);
                 return;
             }
         };
         match outcome {
-            Ok(()) => {}
+            Ok(backup) => {
+                if record
+                    && let Some(entry) =
+                        journal_item(&*shared.storage, plan.kind, item, backup.as_ref())
+                {
+                    completed.push(entry);
+                }
+            }
             Err(error) if error.kind == ErrorKind::Cancelled => {
                 shared.update(id, |view| view.state = TaskState::Cancelled);
+                shared.record_partial(&plan, completed);
                 return;
             }
             Err(error) => {
                 shared.update(id, |view| view.state = TaskState::Failed(error.message));
+                shared.record_partial(&plan, completed);
                 return;
             }
         }
     }
     shared.update(id, |view| view.state = TaskState::Done);
+    if record {
+        shared.record(&plan, completed, false);
+    }
+}
+
+/// The backup of one replaced target (R-141).
+///
+/// The plan makes its backup directory on the first target that the plan
+/// replaces, so a plan with no replaced target leaves no directory. A failed
+/// backup gives the error, so the item stops before the write.
+fn backup_of_item(
+    shared: &Arc<Shared>,
+    plan: &Plan,
+    item: &PlanItem,
+    backup_dir: &mut Option<Location>,
+) -> Result<Option<Location>> {
+    if !needs_backup(plan.kind, item) || shared.storage.stat(&item.to).is_err() {
+        return Ok(None);
+    }
+    if backup_dir.is_none() {
+        let Some(dir) = shared.backup_dir()? else {
+            return Ok(None);
+        };
+        *backup_dir = Some(dir);
+    }
+    let Some(dir) = backup_dir.as_ref() else {
+        return Ok(None);
+    };
+    plan::backup_target(&*shared.storage, plan.kind, item, dir)
+}
+
+/// True when one plan item replaces an existing target (R-141).
+fn needs_backup(kind: PlanKind, item: &PlanItem) -> bool {
+    matches!(kind, PlanKind::Copy | PlanKind::Move)
+        && item.policy == ConflictPolicy::Replace
+        && item.from != item.to
+}
+
+/// One journal item of a plan item that completed (R-128, R-141, R-142).
+///
+/// The record keeps the scheme and the container of each path (D-117). A
+/// remote path gives no journal item, because the journal holds no alias. The
+/// size and the mtime belong to the path that the undo checks (D-99).
+fn journal_item(
+    storage: &dyn Storage,
+    kind: PlanKind,
+    item: &PlanItem,
+    backup: Option<&Location>,
+) -> Option<JournalItem> {
+    let from = wire_of(&item.from)?;
+    let (to, checked) = match kind {
+        PlanKind::Trash | PlanKind::Delete => (None, None),
+        _ => (Some(wire_of(&item.to)?), Some(&item.to)),
+    };
+    let (size, mtime_ns) = checked
+        .and_then(|at| storage.stat(at).ok())
+        .map(|entry| (entry.size, mtime_ns(&entry)))
+        .unwrap_or((0, 0));
+    Some(JournalItem {
+        from,
+        to,
+        backup: backup.and_then(wire_of),
+        size,
+        mtime_ns,
+        inode: 0,
+        old: None,
+    })
+}
+
+/// The journal form of one location (D-117).
+fn wire_of(at: &Location) -> Option<WireLocation> {
+    let (scheme, container) = match &at.scheme {
+        Scheme::Local => (SchemeTag::Local, None),
+        Scheme::Archive { container } => (
+            SchemeTag::Archive,
+            Some(container.as_os_str().as_bytes().to_vec()),
+        ),
+        Scheme::Ssh { .. } => return None,
+    };
+    Some(WireLocation {
+        scheme,
+        container,
+        path: at.path.as_os_str().as_bytes().to_vec(),
+    })
+}
+
+/// The mtime of one entry in nanoseconds since the Unix epoch (D-99).
+fn mtime_ns(entry: &SharedEntry) -> i128 {
+    entry
+        .modified
+        .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|since| since.as_nanos() as i128)
+        .unwrap_or(0)
+}
+
+/// The journal kind of one plan, or `None` when the plan records nothing.
+///
+/// A delete plan comes from an undo step only, so it records no new operation
+/// (R-128).
+fn journal_kind(kind: PlanKind) -> Option<JournalKind> {
+    match kind {
+        PlanKind::Copy => Some(JournalKind::Copy),
+        PlanKind::Move => Some(JournalKind::Move),
+        PlanKind::Trash => Some(JournalKind::Trash),
+        PlanKind::Extract => Some(JournalKind::Extract),
+        PlanKind::Compress => Some(JournalKind::Compress),
+        PlanKind::Delete => None,
+    }
 }
 
 /// The byte total of a plan.
@@ -335,8 +582,10 @@ fn move_item(storage: &dyn Storage, item: &PlanItem, sink: Progress) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::ops::Range;
-    use std::path::Path;
+    use std::os::unix::ffi::OsStringExt;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
@@ -505,6 +754,42 @@ mod tests {
             TaskState::Failed(message) => assert!(!message.is_empty(), "the message is empty"),
             other => panic!("the task reached {other:?}"),
         }
+    }
+
+    /// One engine with the undo journal of a temp state home (R-128).
+    fn engine_with_journal(storage: &Arc<dyn Storage>, home: &Path) -> TaskEngine {
+        let journal = Journal::load(Some(home.to_path_buf())).expect("the journal");
+        TaskEngine::new(1, Arc::clone(storage)).attach_journal(journal)
+    }
+
+    #[test]
+    fn a_replace_moves_the_old_target_into_the_journal_backup() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage = local_storage();
+        let engine = engine_with_journal(&storage, home.path());
+        let from = Location::new_local(dir.path().join("source.bin"));
+        let to = Location::new_local(dir.path().join("target.bin"));
+        storage.write(&from, b"new").expect("write the source");
+        storage.write(&to, b"old").expect("write the target");
+
+        let id = engine.submit(one_item(PlanKind::Copy, from, to), Priority::User);
+        let view = engine.wait(id, TIMEOUT).expect("the copy task ends");
+        assert_eq!(view.state, TaskState::Done);
+
+        let records = engine.journal_records().expect("the journal records");
+        assert_eq!(records.len(), 1);
+        assert!(!records[0].partial);
+        assert_eq!(records[0].kind, JournalKind::Copy);
+        let backup = records[0].items[0]
+            .backup
+            .as_ref()
+            .expect("the record holds a backup path");
+        let at = Location::new_local(PathBuf::from(OsString::from_vec(backup.path.clone())));
+        assert_eq!(
+            storage.read_prefix(&at, 64).expect("the backup bytes"),
+            b"old"
+        );
     }
 
     /// One backend that panics inside `copy` (design section 13).

@@ -22,14 +22,29 @@ fn design() -> String {
 ///
 /// docs/file-manager/design.md holds the removal. A later wave adds its own
 /// id here when its command leaves the registry.
-const REMOVED_IDS: &[&str] = &["preview:toggle"];
+const REMOVED_IDS: &[&str] = &["preview:toggle", "file:copy", "file:move", "file:delete"];
 
 /// The ids that joined the registry after the initial table.
 ///
 /// docs/file-manager/design.md holds the addition. `preview:open` comes from
 /// section "Route the open and preview keys" (R-97, D-80). A later wave adds
 /// its own ids here.
-const ADDED_IDS: &[&str] = &["preview:open"];
+const ADDED_IDS: &[&str] = &[
+    "preview:open",
+    "file:yank",
+    "file:cut",
+    "file:paste",
+    "clipboard:clear",
+    "file:duplicate",
+    "file:undo",
+    "file:redo",
+    "undo:history",
+    "select:all",
+    "select:none",
+    "select:invert",
+    "select:glob",
+    "select:same-ext",
+];
 
 /// The ids of the table in design section 9.1, in table order.
 ///
@@ -66,6 +81,7 @@ fn table_ids() -> Vec<String> {
 fn real_commands() -> Vec<Box<dyn Command>> {
     let mut commands = commands::task_commands();
     commands.extend(commands::file_commands());
+    commands.extend(commands::select_commands());
     commands.extend(commands::tab_commands());
     commands.extend(commands::sidebar_commands());
     commands

@@ -101,6 +101,34 @@ pub fn keep_both_name(name: &OsStr, taken: &dyn Fn(&OsStr) -> bool) -> OsString 
     }
 }
 
+/// Move one replaced target into the undo backup (R-141, D-123).
+///
+/// The call answers the backup path. A plan kind, a policy, or a missing
+/// target that needs no backup gives `Ok(None)`. A failed move gives the
+/// error, so the caller stops before the write.
+pub fn backup_target(
+    storage: &dyn Storage,
+    kind: PlanKind,
+    item: &PlanItem,
+    backup_dir: &Location,
+) -> Result<Option<Location>> {
+    if !matches!(kind, PlanKind::Copy | PlanKind::Move)
+        || item.policy != ConflictPolicy::Replace
+        || item.from == item.to
+    {
+        return Ok(None);
+    }
+    let Some(name) = item.to.file_name().map(|name| name.to_os_string()) else {
+        return Ok(None);
+    };
+    if storage.stat(&item.to).is_err() {
+        return Ok(None);
+    }
+    let backup = backup_dir.join(&name);
+    storage.rename(&item.to, &backup)?;
+    Ok(Some(backup))
+}
+
 /// Build the plan for one request (design section 21).
 ///
 /// A source without a file name drops from the plan. A conflict reads the
@@ -241,6 +269,66 @@ mod tests {
             Location::new_local(target.path().join("a.txt"))
         );
         assert_eq!(plan.items[1].policy, ConflictPolicy::Replace);
+    }
+
+    /// One copy item from `sources/a.txt` to `target/a.txt`.
+    fn replace_item(target: &tempfile::TempDir, sources: &tempfile::TempDir) -> PlanItem {
+        PlanItem {
+            from: Location::new_local(sources.path().join("a.txt")),
+            to: Location::new_local(target.path().join("a.txt")),
+            policy: ConflictPolicy::Replace,
+        }
+    }
+
+    #[test]
+    fn a_replace_moves_the_old_target_into_the_backup() {
+        let (target, sources, storage) = fixture();
+        let backup_dir = Location::new_local(sources.path().join("backup"));
+        storage
+            .create_dir(&backup_dir)
+            .expect("make the backup directory");
+        let item = replace_item(&target, &sources);
+
+        let backup = backup_target(&storage, PlanKind::Copy, &item, &backup_dir)
+            .expect("the backup")
+            .expect("one backup path");
+        assert_eq!(backup, backup_dir.join("a.txt"));
+        assert_eq!(
+            storage.read_prefix(&backup, 64).expect("the backup bytes"),
+            b"target"
+        );
+        assert!(storage.stat(&item.to).is_err(), "the target left the way");
+    }
+
+    #[test]
+    fn a_missing_target_gives_no_backup() {
+        let (target, sources, storage) = fixture();
+        let backup_dir = Location::new_local(sources.path().join("backup"));
+        let item = PlanItem {
+            from: Location::new_local(sources.path().join("b.txt")),
+            to: Location::new_local(target.path().join("b.txt")),
+            policy: ConflictPolicy::Replace,
+        };
+        assert_eq!(
+            backup_target(&storage, PlanKind::Copy, &item, &backup_dir).expect("no backup"),
+            None
+        );
+        assert!(
+            storage.stat(&backup_dir).is_err(),
+            "the call made no backup directory"
+        );
+    }
+
+    #[test]
+    fn a_trash_plan_keeps_no_backup() {
+        let (target, sources, storage) = fixture();
+        let backup_dir = Location::new_local(sources.path().join("backup"));
+        let item = replace_item(&target, &sources);
+        assert_eq!(
+            backup_target(&storage, PlanKind::Trash, &item, &backup_dir).expect("no backup"),
+            None
+        );
+        assert!(storage.stat(&item.to).is_ok(), "the target stayed");
     }
 
     #[test]

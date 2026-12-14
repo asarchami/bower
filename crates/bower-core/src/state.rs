@@ -2,13 +2,17 @@
 //! (design section 3.4, D-32).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::SystemTime;
 
-use bower_shared::{Location, PaneId};
+use bower_shared::{Location, PaneId, Result};
 
 use crate::focus::FocusId;
 use crate::layout::Tab;
 use crate::process::ProcessSpec;
+use crate::register::Register;
+use crate::task::{TaskId, TaskState, TaskView};
+use crate::undo::UndoState;
 
 /// One icon of the theme set (design section 3.8).
 ///
@@ -153,6 +157,15 @@ pub struct AppState {
     /// A command never starts a child. It stores the description here, and
     /// the view reads the field after the run and clears it.
     pub open_request: Option<ProcessSpec>,
+    /// The paste register (R-109, D-83).
+    pub register: Register,
+    /// The paste task that clears a cut register when it reports done
+    /// (R-110).
+    pub paste_task: Option<TaskId>,
+    /// The journal view of the undo history (R-128, R-129).
+    pub undo: UndoState,
+    /// True while the undo history overlay draws (R-129).
+    pub undo_history_open: bool,
 }
 
 impl Default for AppState {
@@ -173,6 +186,10 @@ impl Default for AppState {
             page_rows: PAGE_ROWS,
             visual_start: None,
             open_request: None,
+            register: Register::default(),
+            paste_task: None,
+            undo: UndoState::default(),
+            undo_history_open: false,
         }
     }
 }
@@ -247,6 +264,41 @@ impl AppState {
         match self.focus {
             FocusId::Pane(id) => Some(id),
             _ => None,
+        }
+    }
+
+    /// Load the undo journal once at app start (R-128).
+    ///
+    /// `state_home` of `None` uses the default XDG path. The call keeps the
+    /// records and the redo stack of the journal.
+    pub fn load_undo(&mut self, state_home: Option<PathBuf>) -> Result<()> {
+        self.undo = UndoState::load(state_home)?;
+        Ok(())
+    }
+
+    /// Clear a cut register after the paste task reports done (R-110).
+    ///
+    /// The view calls this on each draw with the current task views. A task
+    /// that runs keeps the register, and a task that fails keeps it too. The
+    /// result is true when the call cleared the register.
+    pub fn finish_paste(&mut self, views: &[TaskView]) -> bool {
+        let Some(id) = self.paste_task else {
+            return false;
+        };
+        let Some(view) = views.iter().find(|view| view.id == id) else {
+            self.paste_task = None;
+            return false;
+        };
+        match view.state {
+            TaskState::Running => false,
+            TaskState::Done => {
+                self.paste_task = None;
+                self.register.take_after_move()
+            }
+            TaskState::Cancelled | TaskState::Failed(_) => {
+                self.paste_task = None;
+                false
+            }
         }
     }
 
