@@ -61,12 +61,18 @@ struct Job {
     token: CancelToken,
     /// True when the plan appends a journal record (R-128).
     record: bool,
+    /// The storage of a retry task. `None` uses the engine storage.
+    storage: Option<Arc<dyn Storage>>,
 }
 
 /// One task in the table.
 struct Entry {
     view: TaskView,
     token: CancelToken,
+    /// True when the plan appends a journal record (R-128).
+    record: bool,
+    /// The failed and unstarted items of a denied task (R-102, D-111).
+    failed_items: Vec<PlanItem>,
 }
 
 /// The queue of waiting jobs. A user job leaves the queue first.
@@ -146,6 +152,17 @@ impl TaskEngine {
 
     /// Add one plan to the queue and give its id.
     fn submit_inner(&self, plan: Plan, priority: Priority, record: bool) -> TaskId {
+        self.submit_with_storage(plan, priority, record, None)
+    }
+
+    /// Add one plan with an optional storage for its items.
+    fn submit_with_storage(
+        &self,
+        plan: Plan,
+        priority: Priority,
+        record: bool,
+        storage: Option<Arc<dyn Storage>>,
+    ) -> TaskId {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let token = CancelToken::new();
         let view = TaskView {
@@ -162,6 +179,8 @@ impl TaskEngine {
                 Entry {
                     view,
                     token: token.clone(),
+                    record,
+                    failed_items: Vec::new(),
                 },
             );
         }
@@ -171,6 +190,7 @@ impl TaskEngine {
             plan,
             token,
             record,
+            storage,
         };
         {
             let mut queue = lock(&self.shared.queue);
@@ -234,6 +254,45 @@ impl TaskEngine {
     pub fn snapshot(&self) -> Vec<TaskView> {
         let tasks = lock(&self.shared.tasks);
         tasks.values().map(|entry| entry.view.clone()).collect()
+    }
+
+    /// The items that a denied task kept for a retry (R-102, D-111).
+    ///
+    /// The list holds the failed item and every unstarted item. `None` means
+    /// that the task is absent or that it kept no items. A retry clears the
+    /// list, so the app asks once.
+    pub fn failed_items(&self, task_id: TaskId) -> Option<Vec<PlanItem>> {
+        let tasks = lock(&self.shared.tasks);
+        let entry = tasks.get(&task_id)?;
+        if entry.failed_items.is_empty() {
+            None
+        } else {
+            Some(entry.failed_items.clone())
+        }
+    }
+
+    /// Submit one task for the failed and unstarted items of a denied task
+    /// (R-102, D-85, D-111).
+    ///
+    /// The call clears the kept list, so a second call gives an error. The
+    /// new task keeps the original kind and runs only those items through
+    /// `elevated`. The call reads no source, so it does not plan again.
+    pub fn retry_failed(&self, task_id: TaskId, elevated: &Arc<dyn Storage>) -> Result<TaskId> {
+        let (plan, record) = {
+            let mut tasks = lock(&self.shared.tasks);
+            let entry = tasks
+                .get_mut(&task_id)
+                .ok_or_else(|| BowerError::new(ErrorKind::NotFound, "the task does not exist"))?;
+            if entry.failed_items.is_empty() {
+                return Err(BowerError::new(
+                    ErrorKind::Conflict,
+                    "the task holds no failed items to retry",
+                ));
+            }
+            let items = std::mem::take(&mut entry.failed_items);
+            (Plan::retry(entry.view.kind, items), entry.record)
+        };
+        Ok(self.submit_with_storage(plan, Priority::User, record, Some(Arc::clone(elevated))))
     }
 
     /// Poll `snapshot` until task `id` leaves `TaskState::Running`.
@@ -337,11 +396,19 @@ impl Shared {
         Ok(Some(Location::new_local(journal.backup_dir(id))))
     }
 
+    /// Keep the failed item and every unstarted item for one retry (R-102).
+    fn set_failed_items(&self, id: TaskId, items: Vec<PlanItem>) {
+        let mut tasks = lock(&self.tasks);
+        if let Some(entry) = tasks.get_mut(&id) {
+            entry.failed_items = items;
+        }
+    }
+
     /// Append the record of one plan that ended (R-128, R-142).
     ///
     /// A record that does not write leaves the task state alone, because the
     /// operation itself completed.
-    fn record(&self, plan: &Plan, items: Vec<JournalItem>, partial: bool) {
+    fn record(&self, plan: &Plan, items: Vec<JournalItem>, partial: bool, elevated: bool) {
         let Some(kind) = journal_kind(plan.kind) else {
             return;
         };
@@ -350,7 +417,7 @@ impl Shared {
             let new = NewRecord {
                 kind,
                 state: JournalState::Done,
-                elevated: false,
+                elevated,
                 partial,
                 items,
             };
@@ -359,11 +426,11 @@ impl Shared {
     }
 
     /// Record the items that completed before a plan stopped (R-142).
-    fn record_partial(&self, plan: &Plan, items: Vec<JournalItem>) {
+    fn record_partial(&self, plan: &Plan, items: Vec<JournalItem>, elevated: bool) {
         if items.is_empty() {
             return;
         }
-        self.record(plan, items, true);
+        self.record(plan, items, true, elevated);
     }
 
     /// The next job of the queue. A user job leaves first.
@@ -415,65 +482,73 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
         plan,
         token,
         record,
+        storage: job_storage,
     } = job;
-    let total = total_of(&*shared.storage, &plan);
+    let elevated = job_storage.is_some();
+    let storage: Arc<dyn Storage> = match job_storage {
+        Some(storage) => storage,
+        None => Arc::clone(&shared.storage),
+    };
+    let total = total_of(&*storage, &plan);
     shared.update(id, |view| view.total = Some(total));
     let mut completed = Vec::new();
     // The backup directory of the plan, made on the first replaced target
     // (R-141).
     let mut backup_dir: Option<Location> = None;
-    for item in &plan.items {
+    for (index, item) in plan.items.iter().enumerate() {
         if token.is_cancelled() {
+            shared.record_partial(&plan, completed, elevated);
             shared.update(id, |view| view.state = TaskState::Cancelled);
-            shared.record_partial(&plan, completed);
             return;
         }
         let base = shared.done_of(id);
         let sink = shared.progress(id, base);
         let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let backup = if record {
-                backup_of_item(shared, &plan, item, &mut backup_dir)?
+                backup_of_item(shared, &*storage, &plan, item, &mut backup_dir)?
             } else {
                 None
             };
-            run_item(shared, plan.kind, item, sink)?;
+            run_item(shared, &*storage, plan.kind, item, sink)?;
             Ok::<Option<Location>, BowerError>(backup)
         }));
         let outcome = match step {
             Ok(outcome) => outcome,
             Err(_payload) => {
+                shared.record_partial(&plan, completed, elevated);
                 shared.update(id, |view| {
                     view.state = TaskState::Failed(WORKER_PANIC.to_string());
                 });
-                shared.record_partial(&plan, completed);
                 return;
             }
         };
         match outcome {
             Ok(backup) => {
                 if record
-                    && let Some(entry) =
-                        journal_item(&*shared.storage, plan.kind, item, backup.as_ref())
+                    && let Some(entry) = journal_item(&*storage, plan.kind, item, backup.as_ref())
                 {
                     completed.push(entry);
                 }
             }
             Err(error) if error.kind == ErrorKind::Cancelled => {
+                shared.record_partial(&plan, completed, elevated);
                 shared.update(id, |view| view.state = TaskState::Cancelled);
-                shared.record_partial(&plan, completed);
                 return;
             }
             Err(error) => {
+                if error.kind == ErrorKind::Denied {
+                    shared.set_failed_items(id, plan.items[index..].to_vec());
+                }
+                shared.record_partial(&plan, completed, elevated);
                 shared.update(id, |view| view.state = TaskState::Failed(error.message));
-                shared.record_partial(&plan, completed);
                 return;
             }
         }
     }
-    shared.update(id, |view| view.state = TaskState::Done);
     if record {
-        shared.record(&plan, completed, false);
+        shared.record(&plan, completed, false, elevated);
     }
+    shared.update(id, |view| view.state = TaskState::Done);
 }
 
 /// The backup of one replaced target (R-141).
@@ -483,11 +558,12 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
 /// backup gives the error, so the item stops before the write.
 fn backup_of_item(
     shared: &Arc<Shared>,
+    storage: &dyn Storage,
     plan: &Plan,
     item: &PlanItem,
     backup_dir: &mut Option<Location>,
 ) -> Result<Option<Location>> {
-    if !needs_backup(plan.kind, item) || shared.storage.stat(&item.to).is_err() {
+    if !needs_backup(plan.kind, item) || storage.stat(&item.to).is_err() {
         return Ok(None);
     }
     if backup_dir.is_none() {
@@ -499,7 +575,7 @@ fn backup_of_item(
     let Some(dir) = backup_dir.as_ref() else {
         return Ok(None);
     };
-    plan::backup_target(&*shared.storage, plan.kind, item, dir)
+    plan::backup_target(storage, plan.kind, item, dir)
 }
 
 /// True when one plan item replaces an existing target (R-141).
@@ -601,25 +677,31 @@ fn total_of(storage: &dyn Storage, plan: &Plan) -> u64 {
 }
 
 /// Run one item through the storage seam.
-fn run_item(shared: &Arc<Shared>, kind: PlanKind, item: &PlanItem, sink: Progress) -> Result<()> {
+fn run_item(
+    shared: &Arc<Shared>,
+    storage: &dyn Storage,
+    kind: PlanKind,
+    item: &PlanItem,
+    sink: Progress,
+) -> Result<()> {
     match kind {
-        PlanKind::Copy => shared.storage.copy(&item.from, &item.to, sink),
-        PlanKind::Move => move_item(&*shared.storage, item, sink),
-        PlanKind::Trash => bower_fs::trash::send(&item.from).map(|_outcome| ()),
-        PlanKind::Delete => shared.storage.remove(&item.from),
+        PlanKind::Copy => storage.copy(&item.from, &item.to, sink),
+        PlanKind::Move => move_item(storage, item, sink),
+        PlanKind::Trash => storage.trash(&item.from),
+        PlanKind::Delete => storage.remove(&item.from),
         PlanKind::Extract | PlanKind::Compress => Err(BowerError::new(
             ErrorKind::NotSupported,
             "the archive engine lands in W8",
         )),
         PlanKind::Checksum => {
-            let digest = sha256_stream(&*shared.storage, &item.from, |done| {
+            let digest = sha256_stream(storage, &item.from, |done| {
                 sink.send(ProgressMsg::Bytes(done));
             })?;
             shared.set_checksum(&item.from, digest);
             Ok(())
         }
         PlanKind::FolderSize => {
-            let size = folder_size(&*shared.storage, &item.from)?;
+            let size = folder_size(storage, &item.from)?;
             shared.set_folder_size(&item.from, size);
             Ok(())
         }
@@ -821,6 +903,212 @@ mod tests {
     fn engine_with_journal(storage: &Arc<dyn Storage>, home: &Path) -> TaskEngine {
         let journal = Journal::load(Some(home.to_path_buf())).expect("the journal");
         TaskEngine::new(1, Arc::clone(storage)).attach_journal(journal)
+    }
+
+    /// One storage over `Local` that can deny one copy source and logs copies
+    /// (R-102).
+    struct RetryStorage {
+        inner: Local,
+        deny: Option<&'static str>,
+        copies: Mutex<Vec<String>>,
+    }
+
+    impl RetryStorage {
+        fn new(deny: Option<&'static str>) -> Self {
+            Self {
+                inner: Local::new(),
+                deny,
+                copies: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn copied(&self) -> Vec<String> {
+            lock(&self.copies).clone()
+        }
+    }
+
+    impl Storage for RetryStorage {
+        fn read_dir(&self, at: &Location) -> Result<Listing> {
+            self.inner.read_dir(at)
+        }
+
+        fn stat(&self, at: &Location) -> Result<Entry> {
+            self.inner.stat(at)
+        }
+
+        fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
+            self.inner.read_prefix(at, max)
+        }
+
+        fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
+            self.inner.read(at, range)
+        }
+
+        fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
+            self.inner.write(at, data)
+        }
+
+        fn create_dir(&self, at: &Location) -> Result<()> {
+            self.inner.create_dir(at)
+        }
+
+        fn create_file(&self, at: &Location) -> Result<()> {
+            self.inner.create_file(at)
+        }
+
+        fn remove(&self, at: &Location) -> Result<()> {
+            self.inner.remove(at)
+        }
+
+        fn trash(&self, at: &Location) -> Result<()> {
+            self.inner.trash(at)
+        }
+
+        fn rename(&self, from: &Location, to: &Location) -> Result<()> {
+            self.inner.rename(from, to)
+        }
+
+        fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+            let name = from
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if self.deny == Some(name.as_str()) {
+                return Err(BowerError::new(ErrorKind::Denied, "the item is denied"));
+            }
+            lock(&self.copies).push(name);
+            self.inner.copy(from, to, watch)
+        }
+
+        fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
+            self.inner.symlink(target, at)
+        }
+
+        fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
+            self.inner.hard_link(from, to)
+        }
+
+        fn free_space(&self, at: &Location) -> Result<Option<u64>> {
+            self.inner.free_space(at)
+        }
+
+        fn mounts(&self) -> Result<Vec<Mount>> {
+            self.inner.mounts()
+        }
+
+        fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
+            self.inner.watch(at, sink)
+        }
+    }
+
+    /// One target location of the four-item retry plan.
+    fn retry_target(dir: &Path, index: usize) -> Location {
+        Location::new_local(dir.join(format!("target-{index}.bin")))
+    }
+
+    /// One engine with a journal, a four-item copy plan, and a storage that
+    /// denies `source-2.bin` (R-102).
+    fn retry_fixture() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        Arc<RetryStorage>,
+        TaskEngine,
+        TaskId,
+    ) {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage = Arc::new(RetryStorage::new(Some("source-2.bin")));
+        let storage_dyn: Arc<dyn Storage> = storage.clone();
+        let engine = engine_with_journal(&storage_dyn, home.path());
+        let id = engine.submit(many_items(dir.path(), 4), Priority::User);
+        let view = engine.wait(id, TIMEOUT).expect("the denied task ends");
+        assert!(
+            matches!(view.state, TaskState::Failed(_)),
+            "the task reached {:?}",
+            view.state
+        );
+        (dir, home, storage, engine, id)
+    }
+
+    #[test]
+    fn retry_a_denied_item_stops_the_plan_and_keeps_the_remaining_items() {
+        let (dir, _home, storage, engine, id) = retry_fixture();
+        assert_eq!(storage.copied(), vec!["source-0.bin", "source-1.bin"]);
+        assert!(
+            storage.stat(&retry_target(dir.path(), 0)).is_ok(),
+            "the first item ran"
+        );
+        assert!(
+            storage.stat(&retry_target(dir.path(), 1)).is_ok(),
+            "the second item ran"
+        );
+        assert!(
+            storage.stat(&retry_target(dir.path(), 2)).is_err(),
+            "the denied item did not run"
+        );
+        assert!(
+            storage.stat(&retry_target(dir.path(), 3)).is_err(),
+            "the plan stopped before the last item"
+        );
+
+        let kept = engine.failed_items(id).expect("the kept items");
+        assert_eq!(kept.len(), 2);
+        assert_eq!(
+            kept[0].from,
+            Location::new_local(dir.path().join("source-2.bin"))
+        );
+        assert_eq!(
+            kept[1].from,
+            Location::new_local(dir.path().join("source-3.bin"))
+        );
+
+        let records = engine.journal_records().expect("the journal records");
+        assert_eq!(records.len(), 1);
+        assert!(records[0].partial, "the record is partial");
+        assert!(!records[0].elevated, "the first run is not elevated");
+        assert_eq!(records[0].items.len(), 2);
+    }
+
+    #[test]
+    fn retry_runs_only_the_kept_items_through_the_given_storage() {
+        let (dir, _home, storage, engine, id) = retry_fixture();
+        let elevated = Arc::new(RetryStorage::new(None));
+        let elevated_dyn: Arc<dyn Storage> = elevated.clone();
+
+        let retry_id = engine
+            .retry_failed(id, &elevated_dyn)
+            .expect("the retry task");
+        let view = engine.wait(retry_id, TIMEOUT).expect("the retry task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(view.kind, PlanKind::Copy);
+        assert_eq!(elevated.copied(), vec!["source-2.bin", "source-3.bin"]);
+        assert_eq!(storage.copied(), vec!["source-0.bin", "source-1.bin"]);
+        for index in 0..4 {
+            assert!(
+                elevated.stat(&retry_target(dir.path(), index)).is_ok(),
+                "target {index} exists"
+            );
+        }
+        assert!(
+            engine.failed_items(id).is_none(),
+            "the retry consumed the kept items"
+        );
+        let conflict = engine
+            .retry_failed(id, &elevated_dyn)
+            .expect_err("a second retry is rejected");
+        assert_eq!(conflict.kind, ErrorKind::Conflict);
+        let missing = engine
+            .retry_failed(9_999, &elevated_dyn)
+            .expect_err("an unknown task is rejected");
+        assert_eq!(missing.kind, ErrorKind::NotFound);
+
+        let records = engine.journal_records().expect("the journal records");
+        assert_eq!(records.len(), 2);
+        assert!(records[0].partial, "the first record is partial");
+        assert_eq!(records[0].items.len(), 2);
+        assert!(!records[1].partial, "the retry record is full");
+        assert!(records[1].elevated, "the retry record is elevated");
+        assert_eq!(records[1].items.len(), 2);
     }
 
     #[test]

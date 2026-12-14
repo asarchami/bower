@@ -80,6 +80,18 @@ impl Plan {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
+
+    /// Build the plan for the items that a denied task kept (R-102, D-111).
+    ///
+    /// The call keeps the original kind and the exact items. It reads no
+    /// source, so a retry does not run an item that completed before.
+    pub fn retry(kind: PlanKind, items: Vec<PlanItem>) -> Self {
+        Self {
+            kind,
+            items,
+            total_bytes: None,
+        }
+    }
 }
 
 /// One request for a plan.
@@ -349,6 +361,19 @@ mod tests {
             None
         );
         assert!(storage.stat(&item.to).is_ok(), "the target stayed");
+    }
+
+    #[test]
+    fn retry_plan_keeps_the_given_items() {
+        let items = vec![PlanItem {
+            from: Location::new_local("/tmp/source.txt"),
+            to: Location::new_local("/tmp/target.txt"),
+            policy: ConflictPolicy::Replace,
+        }];
+        let plan = Plan::retry(PlanKind::Copy, items.clone());
+        assert_eq!(plan.kind, PlanKind::Copy);
+        assert_eq!(plan.items, items);
+        assert_eq!(plan.total_bytes, None);
     }
 
     #[test]
