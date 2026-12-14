@@ -491,6 +491,8 @@ pub struct Root {
     input: Option<bower_core::InputSpec>,
     input_origin: Option<bower_core::CommandId>,
     input_text: String,
+    /// The caret position of the input row, in characters (R-70).
+    input_cursor: usize,
     /// The time of the prefix press, while the hint timer runs (D-60).
     hint_start: Option<Instant>,
     hint_delay: u64,
@@ -592,6 +594,7 @@ impl Root {
             input: None,
             input_origin: None,
             input_text: String::new(),
+            input_cursor: 0,
             hint_start: None,
             hint_delay,
             storage: handles.storage,
@@ -753,6 +756,7 @@ impl Root {
                 // The rows wait for the answer, and the view draws the row
                 // (R-70, docs/overlays/design.md).
                 self.input_text = spec.initial.clone();
+                self.input_cursor = spec.initial.chars().count();
                 self.input = Some(spec);
                 self.input_origin = Some(id);
                 self.overlay = self.derive_overlay();
@@ -1044,6 +1048,7 @@ impl Root {
         self.retry_task = Some(task_id);
         self.input = Some(bower_core::InputSpec::confirm(RETRY_PROMPT, false));
         self.input_text = "no".to_string();
+        self.input_cursor = 0;
         self.input_origin = Some(RETRY_COMMAND);
         self.overlay = self.derive_overlay();
     }
@@ -1598,6 +1603,7 @@ impl Root {
                 self.input_origin = None;
                 self.retry_task = None;
                 self.input_text.clear();
+                self.input_cursor = 0;
                 self.overlay = self.derive_overlay();
                 let id = bower_core::CommandId("input:cancel");
                 self.run_command(id, None);
@@ -1620,12 +1626,50 @@ impl Root {
                 self.submit_input(if yes { "yes" } else { "no" }.to_string());
                 Some(true)
             }
+            "Left" if !confirm => {
+                self.input_cursor = self.input_cursor.saturating_sub(1);
+                Some(true)
+            }
+            "Right" if !confirm => {
+                let len = self.input_text.chars().count();
+                self.input_cursor = (self.input_cursor + 1).min(len);
+                Some(true)
+            }
+            "Home" if !confirm => {
+                self.input_cursor = 0;
+                Some(true)
+            }
+            "End" if !confirm => {
+                self.input_cursor = self.input_text.chars().count();
+                Some(true)
+            }
             "Backspace" if !confirm => {
-                self.input_text.pop();
+                let mut chars: Vec<char> = self.input_text.chars().collect();
+                let cursor = self.input_cursor.min(chars.len());
+                if cursor > 0 {
+                    chars.remove(cursor - 1);
+                    self.input_text = chars.into_iter().collect();
+                    self.input_cursor = cursor - 1;
+                }
+                Some(true)
+            }
+            "Delete" if !confirm => {
+                let mut chars: Vec<char> = self.input_text.chars().collect();
+                let cursor = self.input_cursor.min(chars.len());
+                if cursor < chars.len() {
+                    chars.remove(cursor);
+                    self.input_text = chars.into_iter().collect();
+                }
                 Some(true)
             }
             other if !confirm && other.chars().count() == 1 => {
-                self.input_text.push_str(other);
+                let mut chars: Vec<char> = self.input_text.chars().collect();
+                let cursor = self.input_cursor.min(chars.len());
+                if let Some(ch) = other.chars().next() {
+                    chars.insert(cursor, ch);
+                    self.input_text = chars.into_iter().collect();
+                    self.input_cursor = cursor + 1;
+                }
                 Some(true)
             }
             _ => None,
@@ -1641,6 +1685,7 @@ impl Root {
             return;
         };
         self.input_text.clear();
+        self.input_cursor = 0;
         self.overlay = self.derive_overlay();
         let answer = Answer::new(spec.prompt, text);
         self.run_command(id, Some(&answer));
@@ -1913,13 +1958,7 @@ impl Root {
         let panel = self
             .panel()
             .child(div().text_color(accent).child(spec.prompt.clone()))
-            .child(
-                div()
-                    .px(px(4.0))
-                    .py(px(2.0))
-                    .text_color(text)
-                    .child(self.input_text.clone()),
-            )
+            .child(self.input_field())
             .child(div().flex().flex_row().gap(px(12.0)).child(ok).child(cancel));
         div()
             .absolute()
@@ -1933,6 +1972,34 @@ impl Root {
             .child(panel.w(relative(0.45)))
     }
 
+    /// The bordered text field with a visible caret (R-70).
+    ///
+    /// The text splits at the caret, so the user sees where a key lands.
+    fn input_field(&self) -> Div {
+        let text = self.colour("row", "name");
+        let accent = self.colour("palette", "accent");
+        let background = self.colour("region", "sidebar_bg");
+        let chars: Vec<char> = self.input_text.chars().collect();
+        let cursor = self.input_cursor.min(chars.len());
+        let before: String = chars[..cursor].iter().collect();
+        let after: String = chars[cursor..].iter().collect();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .min_h(px(22.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .bg(background)
+            .border_1()
+            .border_color(accent)
+            .text_color(text)
+            .child(div().child(before))
+            .child(div().w(px(2.0)).h(px(16.0)).bg(accent))
+            .child(div().child(after))
+    }
+
     fn input_element(&self) -> Div {
         let Some(spec) = &self.input else {
             return div();
@@ -1943,7 +2010,7 @@ impl Root {
             .panel()
             .child(div().text_color(accent).child(spec.prompt.clone()));
         if !spec.confirm {
-            panel = panel.child(div().text_color(text).child(self.input_text.clone()));
+            panel = panel.child(self.input_field());
         }
         // Every input row is centered in the window (R-70).
         div()
@@ -4022,6 +4089,26 @@ mod tests {
         assert!(!root.state.register.cut);
         let pane = focus_pane(&root.state).unwrap();
         assert_eq!(clip_rows(&root.state, pane)[0], Some(ClipFlag::Copy));
+    }
+
+    #[test]
+    fn the_input_caret_moves_and_edits_in_the_middle() {
+        let mut root = root();
+        root.input = Some(bower_core::InputSpec::with_initial("Rename", "abc"));
+        root.input_origin = Some(bower_core::CommandId("file:rename"));
+        root.input_text = "abc".to_string();
+        root.input_cursor = 3;
+        root.overlay = Overlay::Input;
+        assert!(root.on_key("Left", false, false, false));
+        assert_eq!(root.input_cursor, 2);
+        assert!(root.on_key("X", false, false, false));
+        assert_eq!(root.input_text, "abXc");
+        assert_eq!(root.input_cursor, 3);
+        assert!(root.on_key("Home", false, false, false));
+        assert!(root.on_key("Delete", false, false, false));
+        assert_eq!(root.input_text, "bXc");
+        assert!(root.on_key("Backspace", false, false, false));
+        assert_eq!(root.input_text, "bXc");
     }
 
     #[test]
