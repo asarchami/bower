@@ -581,14 +581,14 @@ unknown-command warning, and the default chord stands.
 | R-132 | A palette test hides a write row in an archive and shows it in a local pane | `cargo test -p bower-ui palette_context` |
 | R-133 | A test marks two rows, runs a command, and reads two plan items | `cargo test -p bower-core marks` |
 | R-136 | An empty register and a stub `wl-paste` give a paste plan, and a remote URI is skipped | `cargo test -p bower-core system_paste` |
-| R-137 | chmod, chown, and touch undo to the old values | `cargo test -p bower-core meta_undo` |
-| R-138 | Archive open-with, compress, copy-uri, shell, and terminal rules | `cargo test -p bower-core archive_actions` |
-| R-139 | A root-only file preview is rejected, and a normal file previews | `cargo test -p bower-core root_preview` |
+| R-137 | chmod, chown, and touch undo to the old values and redo to the new ones | `cargo test -p bower-core metadata_chmod_journal_records_the_old_mode_and_undo_restores_it` and `cargo test -p bower-core metadata_chmod_undo_then_redo_applies_the_new_mode` |
+| R-138 | Archive open-with, compress, copy-uri, shell, and terminal rules | `cargo test -p bower-core archive_the_shell_starts_in_the_container_folder` and `cargo test -p bower-core archive` |
+| R-139 | A root-only file preview is rejected, and a normal file previews | `cargo test -p bower-core root_mode_preview` |
 | R-140 | 120 records and a 40-day record load as 100 and 30 days | `cargo test -p bower-fs undo_load` |
 | R-141 | A replace of an existing file restores the old bytes on undo | `cargo test -p bower-core undo_replace` |
 | R-143 | A context menu in an archive hides paste and shows properties | `cargo test -p bower-ui context_menu` |
 | R-144 | An old theme file loads, and the bar uses `status_bg` | `cargo test -p bower-config theme` |
-| R-142 | A task fails on item three, records two, and undo reverts both | `cargo test -p bower-core undo_partial` |
+| R-142 | A task fails on item three, records two, and undo reverts both | `cargo test -p bower-core a_partial_task_records_the_items_that_completed` |
 | D-126 | The new crates build, and `cargo deny` accepts their licences | `cargo build` and `cargo deny check licenses` |
 | R-118, R-119 | Mark-set tests and a stub `wl-copy` on `PATH` | `cargo test -p bower-core select` |
 | R-120 | A link fixture with a directory target and a file target | `cargo test -p bower-fs link` |

@@ -31,3 +31,40 @@ runs them.
 | M-6 | Undo a trash after a restart. The file returns to its original path. | R-128, R-130 |
 | M-7 | Copy a file in bower, paste it in another file manager, and paste that URI list back. | R-111, R-136 |
 | M-8 | Build with no X11 packages installed. `cargo build -p bower-ui` succeeds. | R-134, C-17 |
+
+## Defects found by the code audit
+
+A code review after wave 8 found the defects below. Each one is fixed and has
+a test. The commits follow the wave commits.
+
+| Defect | Requirement | Fix | Commit |
+| --- | --- | --- | --- |
+| The task engine refused `Extract` and `Compress`, so `Enter` on an archive did nothing | R-98 | `task.rs` runs `bower_fs::archive::extract` and `compress` | `12d4f2c` |
+| Undo did not put a replaced target back | R-141 | `undo_action` moves the backup to the target, and redo makes a new backup | `12d4f2c` |
+| A failed trash fell back to `remove` | R-130 | `trash::send` has no `remove` fallback | `12d4f2c` |
+| No live view drew the notification area | R-41, R-101, R-122 | `Root::render` draws `NotificationArea` | `a97326e` |
+| The context menu had no live caller | R-143 | `input:context-menu` command, `Overlay::Menu`, and key handling | `a97326e` |
+| The folder size never reached the size column or the status bar | R-126 | `RowSource` and `StatusFields` read `state.dir_sizes` | `a97326e` |
+| The retry row waited for the next key | R-102 | a 100 ms task tick calls `refresh_overlays` while a task runs | `a97326e` |
+| `tab:rename` lost its only reachable chord | N-19 | `Ctrl+w t r` default key | `a97326e` |
+| The properties overlay showed one time | R-114 | `Entry` holds `atime` and `ctime`, and the row shows three times | `c2ce67b` |
+| An archive directory copy out failed | R-122 | the router walks the directory and streams each file | `c2ce67b` |
+| `file:duplicate` had no archive guard | R-132 | `archive_ok` false and `no_archive` | `eb22272` |
+| Create operations appended no journal record | R-128 | `ask_create` appends a `Create` record | `eb22272` |
+| Elevated undo used the base storage | R-128 | `undo_step` picks the elevated storage for an elevated record | `eb22272` |
+| An empty pane showed `-` for its path | R-135 | `AppState::status` keeps the pane path and zero counts | `eb22272` |
+| Multi-step history undo stopped at the first plan | R-129 | an ordered walk in `AppState` starts the next step on `Done` | `eb22272` |
+| Redo of chmod, chown, and touch failed | R-137 | the journal item holds the new value | `36018be` |
+| The metadata record copied mtime into atime | R-137 | `Entry::atime` fills `atime_ns` | `36018be` |
+| Root-mode metadata used the user storage | R-139 | a root-mode pane uses `ElevatedStorage` | `36018be` |
+| Metadata and device calls blocked the UI thread | N-16 | `TaskEngine::submit_blocking` runs them on a worker | `36018be` |
+| A retry started one `pkexec` per item | N-15 | `Storage::run_batch` and one batched request | `36018be` |
+
+## Known limits
+
+- N-16: the archive preview temp extract reads and writes on the command
+  thread. The 256 MB cap bounds the work.
+- R-131: the catalog stubs from `initial` (`file:compress`, `file:rename`,
+  `find:recursive`, `sidebar:toggle`, and others) report `is_ready` false, so
+  the palette hides them. Every command that this feature adds is ready.
+- N-14, N-18, and the manual rows M-1 to M-8 need a live session.
