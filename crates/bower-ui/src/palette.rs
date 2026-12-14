@@ -527,18 +527,23 @@ mod tests {
             "focus:left",
             "cursor:down",
             "cursor:top",
-            "select:toggle",
-            "select:visual",
-            "pane:enter",
             "sidebar:cursor-down",
+            "pane:enter",
         ];
         let ids: Vec<&str> = palette.rows.iter().map(|row| row.id).collect();
         for id in hidden {
             assert!(!ids.contains(&id), "{id} holds a row");
         }
-        for id in ["view:split-v", "view:split-h", "pane:close", "tab:new"] {
+        for id in [
+            "view:split-v",
+            "view:split-h",
+            "pane:close",
+            "tab:new",
+            "select:toggle",
+            "select:visual",
+        ] {
             assert!(ids.contains(&id), "{id} holds no row");
         }
-        assert_eq!(palette.rows.len(), 44);
+        assert_eq!(palette.rows.len(), 47);
     }
 }

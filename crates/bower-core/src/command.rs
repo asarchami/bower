@@ -88,6 +88,23 @@ impl InputSpec {
     }
 }
 
+/// The place of the focused pane that a palette row reads (R-131, R-132).
+///
+/// An archive holds read-only data, so the palette must hide a command that
+/// writes inside it (D-106). The context keeps that rule out of the view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaletteContext {
+    /// True when the focused pane shows an archive (R-132).
+    pub in_archive: bool,
+}
+
+impl PaletteContext {
+    /// The context of a local directory.
+    pub fn local() -> Self {
+        Self { in_archive: false }
+    }
+}
+
 /// The result of one command run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -167,14 +184,29 @@ pub trait Command: Send + Sync {
     fn is_ready(&self) -> bool {
         true
     }
-    /// True when the palette lists this command (R-91).
+    /// True when the palette lists this command by its group (R-91).
     ///
-    /// A key moves the cursor and the focus faster than a palette row, so the
-    /// Navigate and Select groups stay out. The `focus:` keys move the same
-    /// way, and the design files them under View.
+    /// A key moves the focus faster than a palette row, so the Navigate group
+    /// stays out. The `focus:` keys move the same way, and the design files
+    /// them under View, so they stay out too.
     fn in_palette(&self) -> bool {
-        !matches!(self.group(), Group::Navigate | Group::Select)
-            && !self.id().as_str().starts_with("focus:")
+        !matches!(self.group(), Group::Navigate) && !self.id().as_str().starts_with("focus:")
+    }
+    /// True when the palette lists this command in the place `ctx`
+    /// (R-131, R-132, D-106).
+    ///
+    /// A command that cannot run today gives no row. Inside an archive, a
+    /// command that answers false from `archive_ok` gives no row either.
+    fn available(&self, ctx: &PaletteContext) -> bool {
+        self.is_ready() && (!ctx.in_archive || self.archive_ok())
+    }
+    /// True when the command can run inside an archive (R-132, D-107).
+    ///
+    /// The default keeps the command, because the allowed set is larger than
+    /// the rejected set. The commands that R-122 and R-138 reject override
+    /// this method and answer false.
+    fn archive_ok(&self) -> bool {
+        true
     }
     fn run(&self, cx: &mut CmdCtx) -> Outcome;
 }
@@ -182,6 +214,39 @@ pub trait Command: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A palette row that a test reads without a real command.
+    struct StubCommand {
+        id: &'static str,
+        group: Group,
+        archive_allowed: bool,
+    }
+
+    impl Command for StubCommand {
+        fn id(&self) -> CommandId {
+            CommandId(self.id)
+        }
+
+        fn title(&self) -> &'static str {
+            self.id
+        }
+
+        fn group(&self) -> Group {
+            self.group
+        }
+
+        fn default_keys(&self) -> &'static [&'static str] {
+            &[]
+        }
+
+        fn archive_ok(&self) -> bool {
+            self.archive_allowed
+        }
+
+        fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+            Outcome::Handled
+        }
+    }
 
     #[test]
     fn an_id_holds_its_area_and_name() {
@@ -202,5 +267,49 @@ mod tests {
             "rejected: no pane"
         );
         assert_eq!(Outcome::Handled.to_string(), "handled");
+    }
+
+    #[test]
+    fn a_select_row_is_in_the_palette() {
+        let command = StubCommand {
+            id: "select:toggle",
+            group: Group::Select,
+            archive_allowed: true,
+        };
+        assert!(command.in_palette());
+        assert!(command.available(&PaletteContext::local()));
+    }
+
+    #[test]
+    fn a_navigate_row_is_not_in_the_palette() {
+        let command = StubCommand {
+            id: "cursor:down",
+            group: Group::Navigate,
+            archive_allowed: true,
+        };
+        assert!(!command.in_palette());
+    }
+
+    #[test]
+    fn an_archive_palette_hides_a_rejected_row() {
+        let command = StubCommand {
+            id: "file:trash",
+            group: Group::File,
+            archive_allowed: false,
+        };
+        assert!(command.in_palette());
+        assert!(!command.available(&PaletteContext { in_archive: true }));
+    }
+
+    #[test]
+    fn a_local_palette_keeps_a_rejected_row() {
+        let command = StubCommand {
+            id: "file:trash",
+            group: Group::File,
+            archive_allowed: false,
+        };
+        assert!(command.available(&PaletteContext::local()));
+        assert!(command.available(&PaletteContext::default()));
+        assert!(!command.available(&PaletteContext { in_archive: true }));
     }
 }
