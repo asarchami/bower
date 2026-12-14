@@ -4,7 +4,7 @@ Depends on: W3
 Delivers: The register, `Space` selection, one trash command, the durable undo and redo journal, the history overlay, and system clipboard paste.
 Shared interfaces: `Register`, `UndoState`, the `items` rule, and the journal transport from design "Register and paste" and "Add the undo journal".
 
-- [ ] W4-T1 Add the register and undo modules | files: `crates/bower-core/src/{register,undo,lib}.rs` | test: `cargo test -p bower-core register` | commit: `feat(core): add the register and undo plans`
+- [x] W4-T1 Add the register and undo modules | files: `crates/bower-core/src/{register,undo,lib}.rs` | test: `cargo test -p bower-core register` | commit: `feat(core): add the register and undo plans`
   - Why: R-109, R-110, R-111, R-112, R-128, R-129, R-136, R-137
   - Context: design "Register and paste", `AppState`, `Plan`, and the `bower-fs` journal.
   - Steps:
@@ -16,7 +16,7 @@ Shared interfaces: `Register`, `UndoState`, the `items` rule, and the journal tr
   - Done when: the register and undo unit tests pass and no child runs in a test.
   - Watch: A move clears a cut register only after the task reports done. A remote URI is skipped with one message.
 
-- [ ] W4-T2 Add the file commands and remove `file:delete` | files: `crates/bower-core/src/{commands,catalog,state,plan,task}.rs` | test: `cargo test -p bower-core` | commit: `feat(core): add the file operation commands`
+- [x] W4-T2 Add the file commands and remove `file:delete` | files: `crates/bower-core/src/{commands,catalog,state,plan,task}.rs` | test: `cargo test -p bower-core` | commit: `feat(core): add the file operation commands`
   - Why: R-109, R-110, R-112, R-118, R-128 to R-130, R-133, R-136, R-141, R-142
   - Context: the command table, `submit_plan`, `Plan`, and the task engine. Design "Add the operations" and "Add the undo journal".
   - Steps:
@@ -29,7 +29,7 @@ Shared interfaces: `Register`, `UndoState`, the `items` rule, and the journal tr
   - Done when: the command tests pass and `file:delete` is absent from the catalog.
   - Watch: `commands.rs` is the shared hot file. Do not add a second item-list path. The `D` chord moves in the same task.
 
-- [ ] W4-T3 Draw the undo history and the paste feedback | files: `crates/bower-ui/src/{root,undo,lib}.rs` | test: `cargo test -p bower-ui undo` | commit: `feat(ui): add the undo history overlay`
+- [x] W4-T3 Draw the undo history and the paste feedback | files: `crates/bower-ui/src/{root,undo,lib}.rs` | test: `cargo test -p bower-ui undo` | commit: `feat(ui): add the undo history overlay`
   - Why: R-129, R-136, R-143
   - Context: the overlay model in `root.rs`, the palette pattern, and design "Add the undo journal".
   - Steps:
@@ -41,7 +41,7 @@ Shared interfaces: `Register`, `UndoState`, the `items` rule, and the journal tr
   - Done when: the history overlay opens, draws the rows, and sends the right action.
   - Watch: The overlay takes no layout space. The journal stays in `bower-fs`.
 
-- [ ] W4-T4 Match trash marks to the freedesktop trash | files: `crates/bower-fs/src/trash.rs` | test: `cargo test -p bower-fs trash` | commit: `feat(fs): match trash marks`
+- [x] W4-T4 Match trash marks to the freedesktop trash | files: `crates/bower-fs/src/trash.rs` | test: `cargo test -p bower-fs trash` | commit: `feat(fs): match trash marks`
   - Why: R-115, R-130, D-127
   - Context: `trash.rs`, the `Storage` trash calls from W1-T2, and the sidebar Trash place.
   - Steps:
@@ -52,3 +52,16 @@ Shared interfaces: `Register`, `UndoState`, the `items` rule, and the journal tr
   - Done when: the three tests pass and an unknown mark changes no file.
   - Watch: The `.trashinfo` original path is the source of truth. Do not restore a path that the info file does not name.
 
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T1 | The path fingerprint compares `size` and `mtime_ns` only | `Entry` holds no inode, and the record keeps the inode for a later check (AG-15) |
+| W4-T1 | Added `Journal::set_state` to `crates/bower-fs/src/undo.rs` with an atomic rewrite | R-129 needs a durable `Undone` state, and an inverse record would show two rows |
+| W4-T2 | `TaskEngine` owns the one `Mutex<Option<Journal>>`; commands reach it through `cx.tasks` | One writer, and a worker append never races a state rewrite |
+| W4-T2 | Added 14 lines to `crates/bower/src/main.rs` to load the journal at start | R-128 requires an undo after a restart |
+| W4-T2 | Deleted `FileCopy`, `FileMove`, and `FileDelete` and their `lib.rs` re-exports | R-130 and D-83 remove the commands, not only the catalog rows |
+| W4-T2 | `select_commands()` joins `full_registry`, and `nav_commands` keeps its 23 rows | The Select group is a file operation group (A-27) |
+| W4-T3 | Extended the file set to `menu.rs` and `palette.rs` test lists | The removed ids break six view tests, and the wave must stay green |
+| W4-T3 | `Enter` on a history row sends one undo or redo command per row and stops at the first failure | R-129 wants every later done entry, and one failure ends the walk |
+| W4-T3 | `AppState::finish_paste` runs from `refresh_overlays` | A command cannot wait for a task, and a cut register clears only after the task reports done |
