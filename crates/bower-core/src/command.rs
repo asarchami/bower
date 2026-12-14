@@ -46,6 +46,20 @@ pub enum Group {
     App,
 }
 
+impl Group {
+    /// The short name of one group, for a palette row (R-131).
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::Navigate => "navigate",
+            Group::Select => "select",
+            Group::File => "file",
+            Group::View => "view",
+            Group::Tab => "tab",
+            Group::App => "app",
+        }
+    }
+}
+
 /// One answered input row (R-70, D-61).
 ///
 /// The prompt names the question that the answer replies to, so a command that

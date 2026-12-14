@@ -59,6 +59,8 @@ pub fn score(query: &str, text: &str) -> Option<u32> {
 pub struct PaletteRow {
     pub id: &'static str,
     pub title: String,
+    /// The command group, so a row states what the app can do (R-131).
+    pub group: bower_core::Group,
     pub score: u32,
 }
 
@@ -87,6 +89,7 @@ pub fn rows(commands: &Registry, query: &str, ctx: &PaletteContext) -> Vec<Palet
             Some(PaletteRow {
                 id,
                 title: command.title().to_string(),
+                group: command.group(),
                 score,
             })
         })
@@ -295,6 +298,7 @@ mod tests {
             .map(|index| PaletteRow {
                 id: Box::leak(format!("cmd:{index}").into_boxed_str()),
                 title: format!("Command {index}"),
+                group: bower_core::Group::App,
                 score: 0,
             })
             .collect();

@@ -1657,7 +1657,15 @@ impl Root {
                 .child(self.state.palette_query.clone()),
         );
         for (index, row) in self.palette.window().iter().enumerate() {
-            let mut line = div().px(px(6.0)).child(row.title.clone());
+            // The group name tells the reader what the app can do (R-131).
+            let meta = self.colour("row", "meta");
+            let mut line = div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .px(px(6.0))
+                .child(div().child(row.title.clone()))
+                .child(div().text_color(meta).child(row.group.label()));
             if self.palette.first + index == self.palette.cursor {
                 line = line.bg(cursor);
             }
