@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use bower_core::catalog::{full_registry, rows};
 use bower_core::{
-    AppState, CmdCtx, Command, CommandId, Notifier, Outcome, Pane, Tab, TaskEngine, commands,
+    AppState, CmdCtx, Command, CommandId, Notifier, Outcome, Pane, PreviewRules, Tab, TaskEngine,
+    commands,
 };
 use bower_shared::{Listing, Location, PaneId, TabId};
 use std::sync::Arc;
@@ -22,6 +23,13 @@ fn design() -> String {
 /// docs/file-manager/design.md holds the removal. A later wave adds its own
 /// id here when its command leaves the registry.
 const REMOVED_IDS: &[&str] = &["preview:toggle"];
+
+/// The ids that joined the registry after the initial table.
+///
+/// docs/file-manager/design.md holds the addition. `preview:open` comes from
+/// section "Route the open and preview keys" (R-97, D-80). A later wave adds
+/// its own ids here.
+const ADDED_IDS: &[&str] = &["preview:open"];
 
 /// The ids of the table in design section 9.1, in table order.
 ///
@@ -75,6 +83,7 @@ fn the_registry_holds_one_command_for_each_row() {
 fn the_rows_match_the_design_table() {
     let mut table = table_ids();
     assert!(!table.is_empty(), "the test reads no table row");
+    table.extend(ADDED_IDS.iter().map(|id| id.to_string()));
     table.sort();
     let mut listed: Vec<String> = rows().iter().map(|row| row.id.to_string()).collect();
     listed.sort();
@@ -124,6 +133,7 @@ fn a_wired_command_runs_in_place_of_its_stub() {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            preview: &PreviewRules::default(),
             answer: None,
         };
         let outcome = command.run(&mut cx);

@@ -130,6 +130,8 @@ pub struct WindowHandles {
     pub terminal_template: String,
     /// The `[opener]` rules of `config.toml` (R-36).
     pub opener_rules: Vec<bower_config::config::OpenerRule>,
+    /// The `[preview]` values of `config.toml` (R-100, R-124).
+    pub preview: bower_core::PreviewRules,
     /// The delay before the hint panel opens, in ms (R-67, docs/overlays/design.md).
     pub hint_delay: u64,
 }
@@ -195,6 +197,8 @@ pub struct Root {
     terminal_template: String,
     /// The `[opener]` rules of `config.toml` (R-36).
     opener_rules: Vec<bower_config::config::OpenerRule>,
+    /// The `[preview]` values of `config.toml` (R-100, R-124).
+    preview: bower_core::PreviewRules,
     /// The list facts that the drawn list shows (R-4).
     revision: (usize, usize, usize),
     /// The row count of the drawn list.
@@ -250,6 +254,7 @@ impl Root {
             shell_template: handles.shell_template,
             terminal_template: handles.terminal_template,
             opener_rules: handles.opener_rules,
+            preview: handles.preview,
             revision,
             rows,
             stale: false,
@@ -382,6 +387,7 @@ impl Root {
             shell_template: &self.shell_template,
             terminal_template: &self.terminal_template,
             opener_rules: &self.opener_rules,
+            preview: &self.preview,
             answer,
         };
         dispatch::run(&self.dispatcher.registry, id, &mut cx)
@@ -1453,6 +1459,7 @@ mod tests {
             shell_template: String::new(),
             terminal_template: String::new(),
             opener_rules: Vec::new(),
+            preview: bower_core::PreviewRules::default(),
             hint_delay: 300,
         }
     }

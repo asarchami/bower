@@ -230,6 +230,7 @@ fn main() -> ExitCode {
         shell_template: config.shell.command.clone(),
         terminal_template: config.terminal.command.clone(),
         opener_rules: config.opener.rules.clone(),
+        preview: bower_core::PreviewRules::from(&config.preview),
         hint_delay: config.general.hint_delay,
     };
     let pane = Pane::new(PaneId(1), listing);

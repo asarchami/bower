@@ -8,12 +8,24 @@ use std::path::PathBuf;
 
 use bower_shared::Location;
 
+/// The wait of one child (D-81).
+///
+/// `Detached` returns at once, and the app holds no handle. `Wait` marks the
+/// one preview child, so the app keeps the handle and waits for the exit
+/// (R-99).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnMode {
+    Detached,
+    Wait,
+}
+
 /// One child process description (D-40).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessSpec {
     pub program: String,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    pub mode: SpawnMode,
 }
 
 /// Describe one template command for the directory `dir` (R-37).
@@ -25,13 +37,15 @@ pub fn spec_of(template: &str, dir: &Location) -> ProcessSpec {
         program: "sh".to_string(),
         args: vec!["-c".to_string(), template.to_string()],
         cwd: dir.path.clone(),
+        mode: SpawnMode::Detached,
     }
 }
 
 /// Start the child and return at once (R-37, design section 21).
 ///
 /// The call takes no handle, so the caller waits for nothing. The child holds
-/// no pipe to the app.
+/// no pipe to the app. A `Wait` child goes through the app, which keeps the
+/// handle (W3-T2).
 pub fn spawn(spec: &ProcessSpec) -> std::io::Result<()> {
     // The child keeps no pipe to the app and no terminal of the app, so an
     // opener that waits for a terminal cannot block the window (R-37).
@@ -62,6 +76,7 @@ mod tests {
         assert_eq!(spec.program, "sh");
         assert_eq!(spec.args, vec!["-c".to_string(), "$SHELL -l".to_string()]);
         assert_eq!(spec.cwd, PathBuf::from("/tmp/x"));
+        assert_eq!(spec.mode, SpawnMode::Detached);
     }
 
     #[test]
@@ -70,6 +85,7 @@ mod tests {
             program: "sh".to_string(),
             args: vec!["-c".to_string(), "true".to_string()],
             cwd: std::env::temp_dir(),
+            mode: SpawnMode::Detached,
         };
         assert!(spawn(&spec).is_ok());
     }
@@ -80,6 +96,7 @@ mod tests {
             program: "bower-no-such-program".to_string(),
             args: Vec::new(),
             cwd: std::env::temp_dir(),
+            mode: SpawnMode::Detached,
         };
         assert!(spawn(&spec).is_err());
     }

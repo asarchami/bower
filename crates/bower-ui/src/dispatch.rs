@@ -220,6 +220,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            preview: &bower_core::PreviewRules::default(),
             answer: None,
         };
         assert_eq!(

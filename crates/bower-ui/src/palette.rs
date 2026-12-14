@@ -574,10 +574,12 @@ mod tests {
             "tab:new",
             "select:toggle",
             "select:visual",
+            "preview:open",
         ] {
             assert!(ids.contains(&id), "{id} holds no row");
         }
-        assert_eq!(palette.rows.len(), 46);
+        // `preview:open` joins the view rows in wave 3 (R-97, D-80).
+        assert_eq!(palette.rows.len(), 47);
     }
 
     /// One file command that an archive allows and one that it rejects.

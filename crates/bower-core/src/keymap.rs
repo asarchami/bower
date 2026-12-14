@@ -281,11 +281,14 @@ fn user_rows(
 /// The section that holds the default chords of one command (design 9.1).
 fn section_of(id: CommandId) -> Section {
     match id.as_str() {
-        // Design 9.1 puts these rows in `mgr`, though their area differs.
+        // Design 9.1 puts these rows in `mgr`, though their area differs. The
+        // `preview:open` row sits in `mgr` too, because `l` must reach the
+        // command from a focused pane (R-97, D-80).
         "sidebar:toggle"
         | "sidebar:favorite-add"
         | "tab:new"
         | "input:context-menu"
+        | "preview:open"
         | "task:list" => Section::Mgr,
         "task:cancel" => Section::Task,
         "file:keymap-reset" | "file:keymap-reset-all" | "app:open-config" => Section::Keymap,

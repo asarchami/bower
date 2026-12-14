@@ -13,6 +13,7 @@ pub mod layout;
 pub mod notifier;
 pub mod opener;
 pub mod plan;
+pub mod preview;
 pub mod process;
 pub mod registry;
 pub mod search;
@@ -44,7 +45,8 @@ pub use layout::{Axis, Crossing, Node, Pane, Tab};
 pub use notifier::{Notice, NoticeKind, Notifier};
 pub use opener::{OpenAction, resolve};
 pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
-pub use process::{ProcessSpec, spawn, spec_of};
+pub use preview::{PreviewOpen, PreviewRules, preview_spec};
+pub use process::{ProcessSpec, SpawnMode, spawn, spec_of};
 pub use registry::Registry;
 pub use search::{SearchState, filter_rows, score, search_entries};
 pub use sidebar::{

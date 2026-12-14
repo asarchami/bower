@@ -12,8 +12,9 @@ use bower_shared::{BowerError, Entry, ErrorKind, Kind, Location};
 use crate::FocusId;
 use crate::layout::{Axis, Crossing, Pane, Tab};
 use crate::opener::{self, OpenAction};
-use crate::plan::{ConflictPolicy, PlanKind, PlanRequest, build_plan};
-use crate::process::{self, ProcessSpec};
+use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan};
+use crate::preview::{self, PreviewOpen};
+use crate::process::{self, ProcessSpec, SpawnMode};
 use crate::sidebar;
 use crate::state::{AppState, PlaceKind};
 use crate::tabs;
@@ -1470,6 +1471,14 @@ pub fn view_commands() -> Vec<Box<dyn Command>> {
     ]
 }
 
+/// The preview command that wave 3 ships (design section 9.1, D-80).
+///
+/// The catalog holds the `l` and `Right` chords, so `default_keys` names the
+/// same pair here.
+pub fn preview_commands() -> Vec<Box<dyn Command>> {
+    vec![Box::new(PreviewOpen)]
+}
+
 /// The focused pane of the active tab (design section 3.4).
 fn focused_pane(state: &mut AppState) -> Option<&mut Pane> {
     // A pane command acts only when a pane holds the focus, so `j` on the
@@ -1929,14 +1938,14 @@ impl Command for CursorPageUp {
 }
 
 /// The place and the kind of the entry under the focused cursor.
-fn cursor_entry(state: &AppState) -> Option<(Location, Kind)> {
+pub(crate) fn cursor_entry(state: &AppState) -> Option<(Location, Kind)> {
     let pane = state.active_tab()?.focused()?;
     let entry = pane.current()?;
     Some((pane.at.join(&entry.name), entry.kind))
 }
 
 /// Read one place through the storage seam and move the focused pane to it.
-fn move_pane(cx: &mut CmdCtx, to: Location) -> Outcome {
+pub(crate) fn move_pane(cx: &mut CmdCtx, to: Location) -> Outcome {
     let listing = match cx.storage.read_dir(&to) {
         Ok(listing) => listing,
         Err(error) => return Outcome::rejected(error.to_string()),
@@ -2001,6 +2010,7 @@ fn open_entry(cx: &mut CmdCtx, at: &Location) -> Outcome {
                 program: "sh".to_string(),
                 args: vec!["-c".to_string(), text],
                 cwd,
+                mode: SpawnMode::Detached,
             },
         },
         None => ProcessSpec {
@@ -2012,13 +2022,62 @@ fn open_entry(cx: &mut CmdCtx, at: &Location) -> Outcome {
                 path,
             ],
             cwd,
+            mode: SpawnMode::Detached,
         },
     };
     cx.state.open_request = Some(request);
     Outcome::Handled
 }
 
-/// Enter the entry under the cursor of the focused pane (R-4, R-36).
+/// Submit one `Extract` plan for the archive file `at` (R-98, D-103).
+///
+/// The call starts no child. The task engine runs the plan, and W5-T2 reads
+/// the `[archive]` table for the top of the archive.
+fn extract_archive(cx: &mut CmdCtx, at: Location) -> Outcome {
+    let item = PlanItem {
+        from: at.clone(),
+        to: extract_target(&at),
+        policy: ConflictPolicy::Replace,
+    };
+    let plan = Plan {
+        kind: PlanKind::Extract,
+        items: vec![item],
+        total_bytes: None,
+    };
+    cx.tasks.submit(plan, Priority::User);
+    Outcome::Handled
+}
+
+/// The folder that receives the entries of the archive `at` (R-98).
+///
+/// The call extracts beside the archive, the default of the `[archive]` table
+/// (`extract_beside = true`). W5-T2 reads the table and replaces this helper.
+pub(crate) fn extract_target(at: &Location) -> Location {
+    let parent = at.parent().unwrap_or_else(|| at.clone());
+    let Some(stem) = at.path.file_stem().filter(|stem| !stem.is_empty()) else {
+        return parent;
+    };
+    // `one.tar.gz` gives `one.tar` above, so a second `.tar` part goes too.
+    let name = if stem
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .ends_with(".tar")
+    {
+        Path::new(stem)
+            .file_stem()
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or(stem)
+    } else {
+        stem
+    };
+    Location::new_local(parent.path.join(name))
+}
+
+/// Enter the entry under the cursor of the focused pane (R-4, R-36, R-98).
+///
+/// `Enter` runs the command, and `l` and `Right` run `preview:open` (D-80). A
+/// directory enters, an archive file gives an `Extract` plan, and another file
+/// goes to the opener rule (D-103).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PaneEnter;
 
@@ -2036,7 +2095,7 @@ impl Command for PaneEnter {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["l", "Enter"]
+        &["Enter"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -2045,6 +2104,9 @@ impl Command for PaneEnter {
         };
         if matches!(kind, Kind::Dir | Kind::Symlink) {
             return move_pane(cx, at);
+        }
+        if preview::is_archive(&at) {
+            return extract_archive(cx, at);
         }
         open_entry(cx, &at)
     }
@@ -2819,6 +2881,7 @@ mod tests {
         assert!(!state.tasks_open);
         for open in [true, false] {
             let notify = Notifier::new();
+            let preview_rules = preview::PreviewRules::default();
             let mut cx = CmdCtx {
                 state: &mut state,
                 storage: &storage,
@@ -2828,6 +2891,7 @@ mod tests {
                 shell_template: "",
                 terminal_template: "",
                 opener_rules: &[],
+                preview: &preview_rules,
                 answer: None,
             };
             assert_eq!(TaskList.run(&mut cx), Outcome::Handled);
@@ -2841,6 +2905,7 @@ mod tests {
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let mut state = state();
         let notify = Notifier::new();
+        let preview_rules = preview::PreviewRules::default();
         let mut cx = CmdCtx {
             state: &mut state,
             storage: &storage,
@@ -2850,6 +2915,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            preview: &preview_rules,
             answer: None,
         };
         assert_eq!(
@@ -2885,6 +2951,7 @@ mod tests {
         state.task_cursor = 1;
         {
             let notify = Notifier::new();
+            let preview_rules = preview::PreviewRules::default();
             let mut cx = CmdCtx {
                 state: &mut state,
                 storage: &storage,
@@ -2894,6 +2961,7 @@ mod tests {
                 shell_template: "",
                 terminal_template: "",
                 opener_rules: &[],
+                preview: &preview_rules,
                 answer: None,
             };
             assert_eq!(TaskCancel.run(&mut cx), Outcome::Handled);
@@ -2951,6 +3019,7 @@ mod tests {
     ) -> Outcome {
         let target = state.focus;
         let notify = Notifier::new();
+        let preview_rules = preview::PreviewRules::default();
         let mut cx = CmdCtx {
             state,
             storage,
@@ -2960,6 +3029,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            preview: &preview_rules,
             answer: None,
         };
         command.run(&mut cx)
@@ -2975,6 +3045,7 @@ mod tests {
     ) -> Outcome {
         let target = state.focus;
         let notify = Notifier::new();
+        let preview_rules = preview::PreviewRules::default();
         let mut cx = CmdCtx {
             state,
             storage,
@@ -2984,6 +3055,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: rules,
+            preview: &preview_rules,
             answer: None,
         };
         command.run(&mut cx)
@@ -3485,6 +3557,7 @@ mod tests {
         let mut state = state();
         state.tabs[0].title = "Work".to_string();
         let notify = Notifier::new();
+        let preview_rules = preview::PreviewRules::default();
         let mut cx = CmdCtx {
             state: &mut state,
             storage: &storage,
@@ -3494,6 +3567,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            preview: &preview_rules,
             answer: None,
         };
         assert_eq!(
@@ -3509,6 +3583,7 @@ mod tests {
         let mut state = state();
         let at = state.tabs[0].focused().expect("the first pane").at.clone();
         let notify = Notifier::new();
+        let preview_rules = preview::PreviewRules::default();
         let mut cx = CmdCtx {
             state: &mut state,
             storage: &storage,
@@ -3518,6 +3593,7 @@ mod tests {
             shell_template: "",
             terminal_template: "",
             opener_rules: &[],
+            preview: &preview_rules,
             answer: None,
         };
         assert_eq!(TabNew.run(&mut cx), Outcome::Handled);
@@ -3582,6 +3658,7 @@ mod tests {
             .and_then(|tab| tab.panes.get(&tab.focus))
             .map(|pane| pane.cursor);
         {
+            let preview_rules = preview::PreviewRules::default();
             let mut cx = CmdCtx {
                 state: &mut state,
                 storage: &storage,
@@ -3591,6 +3668,7 @@ mod tests {
                 shell_template: "",
                 terminal_template: "",
                 opener_rules: &[],
+                preview: &preview_rules,
                 answer: None,
             };
             assert_eq!(SidebarCursorDown.run(&mut cx), Outcome::Handled);
@@ -3736,6 +3814,7 @@ mod tests {
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let target = state.focus;
         let notify = Notifier::new();
+        let preview_rules = preview::PreviewRules::default();
         let mut cx = CmdCtx {
             state,
             storage: &storage,
@@ -3745,6 +3824,7 @@ mod tests {
             shell_template,
             terminal_template,
             opener_rules: &[],
+            preview: &preview_rules,
             answer: None,
         };
         command.run(&mut cx)
@@ -3926,6 +4006,7 @@ mod tests {
         let target = state.focus;
         let notify = Notifier::new();
         let answer = Answer::new(prompt, text);
+        let preview_rules = preview::PreviewRules::default();
         let mut cx = CmdCtx {
             state,
             storage: &storage,
@@ -3935,6 +4016,7 @@ mod tests {
             shell_template: "$SHELL -l",
             terminal_template: "",
             opener_rules: &[],
+            preview: &preview_rules,
             answer: Some(&answer),
         };
         command.run(&mut cx)
@@ -3947,6 +4029,7 @@ mod tests {
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let notify = Notifier::new();
         let answer = Answer::new("Tab name", "work");
+        let preview_rules = preview::PreviewRules::default();
         let cx = CmdCtx {
             state: &mut state,
             storage: &storage,
@@ -3956,6 +4039,7 @@ mod tests {
             shell_template: "$SHELL -l",
             terminal_template: "",
             opener_rules: &[],
+            preview: &preview_rules,
             answer: Some(&answer),
         };
         assert_eq!(cx.ask("Tab name", "").as_deref(), Ok("work"));

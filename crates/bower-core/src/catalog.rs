@@ -49,8 +49,8 @@ const ROWS: &[CommandRow] = &[
         "Enter",
         Group::Navigate,
         "mgr",
-        &["l", "Enter"],
-        "R-4",
+        &["Enter"],
+        "R-4, R-98",
     ),
     row(
         "pane:parent",
@@ -253,6 +253,14 @@ const ROWS: &[CommandRow] = &[
         "mgr",
         &["Ctrl+b"],
         "R-9",
+    ),
+    row(
+        "preview:open",
+        "Preview",
+        Group::View,
+        "mgr",
+        &["l", "Right"],
+        "R-97, D-80",
     ),
     row(
         "sidebar:cursor-down",
@@ -651,6 +659,7 @@ pub fn full_registry() -> Registry {
         .chain(commands::tab_commands())
         .chain(commands::sidebar_commands())
         .chain(commands::view_commands())
+        .chain(commands::preview_commands())
         .chain(commands::create_commands())
         .chain(commands::app_commands())
         .chain(crate::nav_commands());
