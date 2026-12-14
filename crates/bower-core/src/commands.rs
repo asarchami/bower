@@ -1394,7 +1394,7 @@ impl Command for TabRename {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["r"]
+        &["r", "Ctrl+w t r"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -1843,6 +1843,38 @@ impl Command for AppCommandLine {
     }
 }
 
+/// Open the context menu at its first row (R-40, R-143).
+///
+/// The default chord `Ctrl+Shift+M` lives in `keymap.toml` and in design
+/// section 9.1. The context menu reads the state flags and the focused pane on
+/// each draw.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InputContextMenu;
+
+impl Command for InputContextMenu {
+    fn id(&self) -> CommandId {
+        CommandId("input:context-menu")
+    }
+
+    fn title(&self) -> &'static str {
+        "Context menu"
+    }
+
+    fn group(&self) -> Group {
+        Group::App
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+Shift+M"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        cx.state.menu_open = true;
+        cx.state.menu_cursor = 0;
+        Outcome::Handled
+    }
+}
+
 /// The app commands that wave 8 ships (design section 9.1).
 ///
 /// The list stays apart from the other lists, so each earlier list keeps its
@@ -1853,6 +1885,7 @@ pub fn app_commands() -> Vec<Box<dyn Command>> {
         Box::new(AppTerminal),
         Box::new(AppPalette),
         Box::new(AppCommandLine),
+        Box::new(InputContextMenu),
     ]
 }
 
@@ -6581,6 +6614,7 @@ mod tests {
             ("app:terminal", "Terminal", &[][..]),
             ("app:palette", "Command palette", &["Ctrl+Shift+P"][..]),
             ("app:command-line", "Command line", &[":"][..]),
+            ("input:context-menu", "Context menu", &["Ctrl+Shift+M"][..]),
         ];
         assert_eq!(commands.len(), rows.len());
         for (command, (id, title, keys)) in commands.iter().zip(rows) {
@@ -6589,6 +6623,19 @@ mod tests {
             assert_eq!(command.group(), Group::App);
             assert_eq!(command.default_keys(), keys);
         }
+    }
+
+    #[test]
+    fn the_context_menu_command_opens_the_menu_at_the_first_row() {
+        let mut state = state();
+        state.menu_open = false;
+        state.menu_cursor = 5;
+        assert_eq!(
+            run_app_command(&InputContextMenu, &mut state, "", ""),
+            Outcome::Handled
+        );
+        assert!(state.menu_open);
+        assert_eq!(state.menu_cursor, 0);
     }
 
     #[test]
@@ -7684,8 +7731,8 @@ mod tests {
             .iter()
             .filter_map(|(_, id)| id.map(crate::CommandId::as_str))
             .collect();
-        assert_eq!(ids.len(), 3, "{children:?}");
-        for id in ["tab:new", "tab:close", "tab:close-others"] {
+        assert_eq!(ids.len(), 4, "{children:?}");
+        for id in ["tab:new", "tab:close", "tab:close-others", "tab:rename"] {
             assert!(ids.contains(&id), "{id}");
         }
     }

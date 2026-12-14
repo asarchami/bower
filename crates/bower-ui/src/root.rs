@@ -7,7 +7,7 @@
 //! dispatch, so one chord runs one command and the next frame shows the result
 //! (design section 3.3, R-42).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 use bower_config::{LineMode, Theme};
 use bower_core::command::PaletteContext;
 use bower_core::{
-    Answer, AppState, Axis, Chord, CmdCtx, FocusId, Mods, Node, Notice, NoticeKind, Notifier,
-    Outcome, Pane, PlanKind, ProcessSpec, SpawnMode, Tab, TaskEngine, TaskId, TaskState, TaskView,
+    Answer, AppState, Axis, Chord, CmdCtx, FocusId, Group, Mods, Node, Notice, NoticeKind,
+    Notifier, Outcome, Pane, PlaceKind, PlanKind, ProcessSpec, SpawnMode, Tab, TaskEngine, TaskId,
+    TaskState, TaskView,
 };
 use bower_fs::{ElevatedRouter, ElevatedStorage, Storage};
 use bower_shared::{Kind, Listing, Location, PaneId, PlatformKey, Scheme};
@@ -27,6 +28,8 @@ use crate::dispatch::{self, Dispatcher, Step};
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 use crate::hints::HintPanel;
+use crate::menu::{self, MenuContext, MenuRow};
+use crate::notification::{self, NotificationArea};
 use crate::palette::{self, Palette};
 use crate::properties::{ChecksumPanel, PropertiesPanel};
 use crate::tasks::TaskPanel;
@@ -65,7 +68,13 @@ pub fn boot_rows(state: &AppState) -> Vec<String> {
         return Vec::new();
     };
     let marked = vec![false; pane.listing.entries.len()];
-    let rows = RowSource::new(pane, LineMode::Name, marked);
+    let rows = RowSource::new(
+        pane,
+        LineMode::Name,
+        marked,
+        state.dir_sizes.clone(),
+        pane.at.clone(),
+    );
     (0..rows.count()).map(|index| rows.label(index)).collect()
 }
 
@@ -166,6 +175,8 @@ pub enum Overlay {
     Properties,
     /// The checksum rows of the last checksum task (R-117).
     Checksum,
+    /// The context menu (R-40, R-143).
+    Menu,
     Hints,
     Input,
 }
@@ -179,6 +190,9 @@ impl Overlay {
 
 /// The time between two exit checks of the preview worker (R-99).
 const PREVIEW_POLL: Duration = Duration::from_millis(10);
+
+/// The time between two task poll ticks (R-102, R-126).
+const TASK_POLL: Duration = Duration::from_millis(100);
 
 /// The one waiting preview child (R-99, D-81, AG-13).
 ///
@@ -477,6 +491,8 @@ pub struct Root {
     retry_seen: HashSet<TaskId>,
     /// The failed task of the open retry confirm row (R-102).
     retry_task: Option<TaskId>,
+    /// True while the task poll loop runs (R-102).
+    task_poll_active: bool,
 }
 
 impl Root {
@@ -548,6 +564,7 @@ impl Root {
             read_generation: 0,
             retry_seen: HashSet::new(),
             retry_task: None,
+            task_poll_active: false,
         }
     }
 
@@ -911,7 +928,14 @@ impl Root {
 
     /// Show one retry confirm row for a denied task (R-102, D-111).
     fn prompt_retry_row(&mut self) {
-        if self.input.is_some() || self.retry_task.is_some() {
+        if self.input.is_some()
+            || self.retry_task.is_some()
+            || self.state.palette_open
+            || self.state.menu_open
+            || self.state.undo_history_open
+            || self.state.properties_open
+            || !self.state.checksums.is_empty()
+        {
             return;
         }
         let views = self.tasks.snapshot();
@@ -1089,6 +1113,9 @@ impl Root {
         if self.input.is_some() {
             return Overlay::Input;
         }
+        if self.state.menu_open {
+            return Overlay::Menu;
+        }
         if self.state.palette_open {
             return Overlay::Palette;
         }
@@ -1169,6 +1196,7 @@ impl Root {
             Overlay::History => self.history_key(key),
             Overlay::Properties => self.properties_key(key),
             Overlay::Checksum => self.checksum_key(key),
+            Overlay::Menu => self.menu_key(key),
             Overlay::Hints => self.hint_key(key),
             Overlay::Input => self.input_key(key),
         }
@@ -1208,6 +1236,77 @@ impl Root {
             }
             _ => None,
         }
+    }
+
+    /// The context that the context menu filters on (R-40, R-143).
+    fn menu_context(&self) -> MenuContext {
+        let has_second_pane = self
+            .state
+            .active_tab()
+            .is_some_and(|tab| tab.panes.len() >= 2);
+        let is_favorite = self
+            .state
+            .sidebar
+            .current()
+            .is_some_and(|place| place.kind == PlaceKind::Favorite);
+        MenuContext {
+            group: Group::File,
+            has_selection: !self.state.marks.is_empty(),
+            has_second_pane,
+            tabs: self.state.tabs.len(),
+            is_favorite,
+        }
+    }
+
+    /// The rows of the open context menu (R-40, R-143).
+    pub fn menu_rows(&self) -> Vec<MenuRow> {
+        menu::rows(
+            &self.dispatcher.registry,
+            &self.menu_context(),
+            &self.palette_context,
+        )
+    }
+
+    /// The key path of the open context menu (R-40, R-143).
+    fn menu_key(&mut self, key: &str) -> Option<bool> {
+        let last = self.menu_rows().len().saturating_sub(1);
+        match key {
+            "Esc" => {
+                self.state.menu_open = false;
+                self.state.menu_cursor = 0;
+                self.overlay = self.derive_overlay();
+                Some(true)
+            }
+            "j" | "Down" => {
+                self.state.menu_cursor = (self.state.menu_cursor + 1).min(last);
+                Some(true)
+            }
+            "k" | "Up" => {
+                self.state.menu_cursor = self.state.menu_cursor.saturating_sub(1);
+                Some(true)
+            }
+            "Enter" => {
+                self.run_menu_row();
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Run the command of the context menu cursor row (R-40, R-143).
+    fn run_menu_row(&mut self) {
+        let id = self
+            .menu_rows()
+            .get(self.state.menu_cursor)
+            .map(|row| bower_core::CommandId(row.id));
+        self.state.menu_open = false;
+        self.state.menu_cursor = 0;
+        self.overlay = self.derive_overlay();
+        let Some(id) = id else {
+            return;
+        };
+        self.stale = true;
+        self.run_command(id, None);
     }
 
     /// The key path of the open task list (R-30, R-83).
@@ -1455,6 +1554,7 @@ impl Root {
             Overlay::History => Some(self.history_element()),
             Overlay::Properties => Some(self.properties_element()),
             Overlay::Checksum => Some(self.checksum_element()),
+            Overlay::Menu => Some(self.menu_element()),
             Overlay::Input => Some(self.input_element()),
         }
     }
@@ -1534,6 +1634,29 @@ impl Root {
         // A full-window container centers the panel, and the panel keeps the
         // 55% width (R-89, D-70). The container stays absolute, so the overlay
         // holds no layout space (R-82).
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(column.w(relative(0.55)))
+    }
+
+    /// The context menu in the middle of the window (R-40, R-143).
+    fn menu_element(&self) -> Div {
+        let cursor = self.colour("row", "cursor_bg");
+        let mut column = self.panel();
+        for (index, row) in self.menu_rows().iter().enumerate() {
+            let mut line = div().px(px(6.0)).child(row.title.clone());
+            if index == self.state.menu_cursor {
+                line = line.bg(cursor);
+            }
+            column = column.child(line);
+        }
         div()
             .absolute()
             .top(px(0.0))
@@ -1811,6 +1934,7 @@ impl Root {
             self.list.clone(),
             &focus,
             linemode,
+            self.state.dir_sizes.clone(),
             focused,
             &theme,
             window,
@@ -1829,7 +1953,16 @@ impl Root {
                     .as_ref()
                     .filter(|(id, _)| *id == pane.id)
                     .map(|(_, list)| list.clone());
-                let list = Self::pane_list(existing, &pane, linemode, false, &theme, window, cx);
+                let list = Self::pane_list(
+                    existing,
+                    &pane,
+                    linemode,
+                    self.state.dir_sizes.clone(),
+                    false,
+                    &theme,
+                    window,
+                    cx,
+                );
                 self.second = Some((pane.id, list));
             }
             None => self.second = None,
@@ -1845,6 +1978,7 @@ impl Root {
         existing: Option<Entity<ListState<PaneDelegate>>>,
         pane: &Pane,
         linemode: LineMode,
+        sizes: HashMap<Location, u64>,
         focused: bool,
         theme: &Theme,
         window: &mut Window,
@@ -1852,7 +1986,13 @@ impl Root {
     ) -> Entity<ListState<PaneDelegate>> {
         let marked = vec![false; pane.listing.entries.len()];
         let cursor = pane.cursor;
-        let source = RowSource::new(pane, linemode, marked.clone());
+        let source = RowSource::new(
+            pane,
+            linemode,
+            marked.clone(),
+            sizes.clone(),
+            pane.at.clone(),
+        );
         if let Some(list) = existing {
             list.update(cx, |state, cx| {
                 state.delegate_mut().source = source;
@@ -1870,7 +2010,16 @@ impl Root {
             });
             return list;
         }
-        let list = PaneView::new(pane, linemode, marked, theme.clone(), focused).state(window, cx);
+        let list = PaneView::new(
+            pane,
+            linemode,
+            marked,
+            sizes,
+            pane.at.clone(),
+            theme.clone(),
+            focused,
+        )
+        .state(window, cx);
         list.update(cx, |state, cx| {
             // The kit paints `list_active` through its selected index, so an
             // unfocused pane holds no selection and shows the quiet tint (D-57).
@@ -2030,6 +2179,46 @@ impl Root {
     /// mark change reach the same frame.
     fn status_bar(&self) -> Div {
         StatusView::new(self.state.status()).element(&self.theme, STATUS_HEIGHT)
+    }
+
+    /// The rows of the notification area (R-41).
+    pub fn notification_rows(&self) -> Vec<String> {
+        notification::rows(&self.notifier.snapshot())
+    }
+
+    /// The notification area above the status bar (R-41).
+    ///
+    /// The layer stays absolute, so it covers no row of the layout.
+    fn notification_element(&self) -> Option<Div> {
+        let notices = self.notifier.snapshot();
+        if notices.is_empty() {
+            return None;
+        }
+        let area = NotificationArea {
+            notices,
+            theme: self.theme.clone(),
+        };
+        Some(
+            div()
+                .absolute()
+                .right(px(8.0))
+                .bottom(px(STATUS_HEIGHT + 8.0))
+                .child(self.panel().child(area.element())),
+        )
+    }
+
+    /// True while the task engine holds a running task (R-102, R-126).
+    pub fn tasks_running(&self) -> bool {
+        self.tasks
+            .snapshot()
+            .iter()
+            .any(|view| view.state == TaskState::Running)
+    }
+
+    /// Run one task poll tick and refresh the overlays and status fields
+    /// (R-102, R-126).
+    pub fn tick_tasks(&mut self) {
+        self.refresh_overlays();
     }
 }
 
@@ -2292,6 +2481,11 @@ impl Render for Root {
             root = root.track_focus(handle);
         }
         root = root.child(content);
+        // The notification area sits above the status bar and covers no row
+        // (R-41).
+        if let Some(notices) = self.notification_element() {
+            root = root.child(notices);
+        }
         // The overlay sits above the regions and holds no layout space (R-82).
         if let Some(overlay) = self.overlay_element() {
             root = root.child(overlay);
@@ -2301,6 +2495,31 @@ impl Render for Root {
         if self.background_pending() {
             let entity = cx.entity();
             window.on_next_frame(move |window, cx| walk_root_mode(entity, window, cx));
+        }
+        // A running task polls its result every 100 ms. A denied task shows
+        // its retry row and a folder size reaches the status bar without a
+        // key press (R-102, R-126).
+        if self.tasks_running() && !self.task_poll_active {
+            self.task_poll_active = true;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(TASK_POLL).await;
+                    let Ok(running) = this.update(cx, |root, cx| {
+                        root.tick_tasks();
+                        cx.notify();
+                        root.tasks_running()
+                    }) else {
+                        break;
+                    };
+                    if !running {
+                        let _ = this.update(cx, |root, _| {
+                            root.task_poll_active = false;
+                        });
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
         root.on_key_down(keys)
     }
@@ -2661,6 +2880,16 @@ mod tests {
     }
 
     #[test]
+    fn a_pushed_notice_gives_one_drawn_row() {
+        let mut root = root();
+        assert!(root.on_key("b", true, false, false));
+        let rows = root.notification_rows();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].starts_with("error: "));
+        assert!(rows[0].contains("sidebar:toggle"));
+    }
+
+    #[test]
     fn a_shifted_letter_gives_the_upper_case_key() {
         assert_eq!(key_name("g", true), ("G".to_string(), false));
         assert_eq!(key_name("j", false), ("j".to_string(), false));
@@ -2772,6 +3001,73 @@ mod tests {
         assert!(root.on_key("Enter", false, false, false));
         assert!(root.state.tasks_open);
         assert!(!root.state.palette_open);
+    }
+
+    /// Open the context menu at its first row (R-40).
+    fn open_menu(root: &mut Root) {
+        root.state.menu_open = true;
+        root.state.menu_cursor = 0;
+        root.refresh_overlays();
+    }
+
+    #[test]
+    fn the_context_menu_opens_from_the_command() {
+        let mut root = root();
+        let id = bower_core::CommandId("input:context-menu");
+        assert!(root.run_command(id, None));
+        assert!(root.state.menu_open);
+        assert_eq!(root.state.menu_cursor, 0);
+        root.refresh_overlays();
+        assert_eq!(root.overlay, Overlay::Menu);
+        assert!(root.overlay_element().is_some());
+    }
+
+    #[test]
+    fn the_context_menu_cursor_moves_with_j_and_k() {
+        let mut root = root();
+        open_menu(&mut root);
+        assert!(root.menu_rows().len() > 1);
+        assert!(root.on_key("j", false, false, false));
+        assert_eq!(root.state.menu_cursor, 1);
+        assert!(root.on_key("k", false, false, false));
+        assert_eq!(root.state.menu_cursor, 0);
+    }
+
+    #[test]
+    fn enter_runs_the_context_menu_row_command() {
+        let mut root = root();
+        open_menu(&mut root);
+        let index = root
+            .menu_rows()
+            .iter()
+            .position(|row| row.id == "file:properties")
+            .expect("the menu holds the properties row");
+        root.state.menu_cursor = index;
+        assert!(root.on_key("Enter", false, false, false));
+        assert!(root.state.properties_open);
+        assert!(!root.state.menu_open);
+    }
+
+    #[test]
+    fn esc_closes_the_context_menu() {
+        let mut root = root();
+        open_menu(&mut root);
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(!root.state.menu_open);
+        assert_eq!(root.overlay, Overlay::None);
+    }
+
+    #[test]
+    fn an_archive_context_hides_a_rejected_menu_row_and_keeps_an_allowed_row() {
+        let mut root = root();
+        root.palette_context = PaletteContext { in_archive: true };
+        open_menu(&mut root);
+        let ids: Vec<&str> = root.menu_rows().iter().map(|row| row.id).collect();
+        assert!(!ids.contains(&"file:trash"));
+        assert!(ids.contains(&"file:yank"));
+        root.palette_context = PaletteContext::local();
+        let local: Vec<&str> = root.menu_rows().iter().map(|row| row.id).collect();
+        assert!(local.contains(&"file:trash"));
     }
 
     #[test]
@@ -3627,5 +3923,80 @@ mod tests {
         assert!(root.input.is_none());
         root.refresh_overlays();
         assert!(root.input.is_none(), "the app asks one time");
+    }
+
+    #[test]
+    fn the_task_tick_opens_the_retry_row_and_keeps_an_open_palette() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = Local::new();
+        local
+            .write(
+                &Location::new_local(dir.path().join("source.bin")),
+                b"source",
+            )
+            .unwrap();
+        let base = Arc::new(TestStorage::denying("source.bin"));
+        let base_dyn: Arc<dyn Storage> = base.clone();
+        let at = Location::new_local(dir.path());
+        let listing = base_dyn.read_dir(&at).unwrap();
+        let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        let mut handles = handles();
+        handles.storage = base_dyn;
+        handles.tasks = TaskEngine::new(1, Arc::clone(&handles.storage));
+        let mut root = Root::new(state, Theme::default(), handles);
+        let plan = bower_core::Plan {
+            kind: bower_core::PlanKind::Copy,
+            items: vec![bower_core::PlanItem {
+                from: Location::new_local(dir.path().join("source.bin")),
+                to: Location::new_local(dir.path().join("target.bin")),
+                policy: bower_core::ConflictPolicy::Replace,
+            }],
+            total_bytes: None,
+        };
+        let id = root.tasks.submit(plan, bower_core::Priority::User);
+        let view = root
+            .tasks
+            .wait(id, Duration::from_secs(5))
+            .expect("the denied task ends");
+        assert!(matches!(view.state, TaskState::Failed(_)));
+        root.state.palette_open = true;
+        root.tick_tasks();
+        assert!(root.input.is_none(), "the palette keeps the retry row");
+        root.state.palette_open = false;
+        root.tick_tasks();
+        assert!(root.input.is_some());
+        assert_eq!(root.overlay, Overlay::Input);
+    }
+
+    #[test]
+    fn the_task_tick_refreshes_the_folder_size_status_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = bower_fs::Local::new();
+        let at = Location::new_local(dir.path());
+        let sub = at.join("sub");
+        storage.create_dir(&sub).unwrap();
+        storage.write(&sub.join("a.bin"), &[1u8; 10]).unwrap();
+        let listing = storage.read_dir(&at).unwrap();
+        let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        let mut root = Root::new(state, Theme::default(), handles());
+        assert_eq!(StatusView::new(root.state.status()).fields.folder_size, "-");
+        let plan = bower_core::Plan {
+            kind: bower_core::PlanKind::FolderSize,
+            items: vec![bower_core::PlanItem {
+                from: sub.clone(),
+                to: sub,
+                policy: bower_core::ConflictPolicy::Replace,
+            }],
+            total_bytes: None,
+        };
+        let id = root.tasks.submit(plan, bower_core::Priority::User);
+        let view = root
+            .tasks
+            .wait(id, Duration::from_secs(5))
+            .expect("the folder size task ends");
+        assert_eq!(view.state, TaskState::Done);
+        root.tick_tasks();
+        let status = StatusView::new(root.state.status());
+        assert_eq!(status.fields.folder_size, "10 B");
     }
 }

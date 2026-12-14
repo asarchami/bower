@@ -752,7 +752,7 @@ const ROWS: &[CommandRow] = &[
         "Rename tab",
         Group::Tab,
         "tab",
-        &["r"],
+        &["r", "Ctrl+w t r"],
         "R-43",
     ),
     row(

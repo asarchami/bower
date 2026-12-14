@@ -26,6 +26,8 @@ pub struct StatusFields {
     pub name: String,
     pub kind: String,
     pub size: String,
+    /// The computed size of the cursor directory (R-126).
+    pub folder_size: String,
     pub mode: String,
     pub changed: String,
     pub marks: String,
@@ -42,6 +44,7 @@ impl StatusFields {
             name: UNKNOWN.to_string(),
             kind: UNKNOWN.to_string(),
             size: UNKNOWN.to_string(),
+            folder_size: UNKNOWN.to_string(),
             mode: UNKNOWN.to_string(),
             changed: UNKNOWN.to_string(),
             marks: marked_label(0),
@@ -58,6 +61,9 @@ impl StatusFields {
             name: short_name(&info.name),
             kind: info.kind.clone(),
             size: size_label(info.size),
+            folder_size: info
+                .folder_size
+                .map_or_else(|| UNKNOWN.to_string(), size_label),
             mode: info.mode.clone().unwrap_or_else(|| UNKNOWN.to_string()),
             changed: info
                 .changed
@@ -74,6 +80,7 @@ impl StatusFields {
             self.name.as_str(),
             self.kind.as_str(),
             self.size.as_str(),
+            self.folder_size.as_str(),
             self.mode.as_str(),
             self.changed.as_str(),
             self.marks.as_str(),
@@ -192,13 +199,34 @@ mod tests {
         assert_eq!(view.fields.name, "alpha.txt");
         assert_eq!(view.fields.kind, "file");
         assert_eq!(view.fields.size, "1.5 KiB");
+        assert_eq!(view.fields.folder_size, UNKNOWN);
         assert_eq!(view.fields.mode, "rw-r--r--");
         assert_eq!(view.fields.changed, "2024-02-29 12:34");
         assert_eq!(view.fields.marks, "0 marked");
         assert_eq!(view.fields.items, "2 items");
         assert_eq!(view.fields.path, "/tmp/one");
-        assert_eq!(view.text().split(SEPARATOR).count(), 8);
+        assert_eq!(view.text().split(SEPARATOR).count(), 9);
         assert!(view.text().contains("alpha.txt"));
+    }
+
+    #[test]
+    fn the_bar_shows_the_folder_size_of_the_cursor_directory() {
+        let at = Location::new_local("/tmp/one");
+        let mut folder = Entry::file("sub");
+        folder.kind = bower_shared::Kind::Dir;
+        let listing = Listing {
+            at: at.clone(),
+            entries: Arc::from(vec![folder]),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        };
+        let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        assert_eq!(StatusView::new(state.status()).fields.folder_size, UNKNOWN);
+        state.dir_sizes.insert(at.join("sub"), 2048);
+        let view = StatusView::new(state.status());
+        assert_eq!(view.fields.folder_size, "2.0 KiB");
+        assert!(view.text().contains("2.0 KiB"));
     }
 
     #[test]

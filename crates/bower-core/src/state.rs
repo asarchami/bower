@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use bower_shared::{Location, PaneId, Result};
+use bower_shared::{Kind, Location, PaneId, Result};
 
 use crate::focus::FocusId;
 use crate::layout::Tab;
@@ -68,6 +68,8 @@ pub struct StatusInfo {
     pub name: String,
     pub kind: String,
     pub size: u64,
+    /// The computed size of the cursor directory (R-126).
+    pub folder_size: Option<u64>,
     pub mode: Option<String>,
     pub changed: Option<SystemTime>,
     pub marks: usize,
@@ -156,6 +158,10 @@ pub struct AppState {
     pub palette_query: String,
     /// The row under the palette cursor.
     pub palette_cursor: usize,
+    /// True while the context menu draws (R-40, R-143).
+    pub menu_open: bool,
+    /// The row under the context menu cursor.
+    pub menu_cursor: usize,
     /// The columns of every pane row (R-35).
     pub linemode: bower_config::LineMode,
     /// The visible row count of one page step (R-3).
@@ -202,6 +208,8 @@ impl Default for AppState {
             palette_open: false,
             palette_query: String::new(),
             palette_cursor: 0,
+            menu_open: false,
+            menu_cursor: 0,
             linemode: bower_config::LineMode::default(),
             page_rows: PAGE_ROWS,
             visual_start: None,
@@ -349,10 +357,18 @@ impl AppState {
     pub fn status(&self) -> Option<StatusInfo> {
         let pane = self.active_tab().and_then(Tab::focused)?;
         let entry = pane.listing.get(pane.cursor)?;
+        // The folder size belongs to the cursor directory, and the map holds
+        // only a completed folder-size result (R-126).
+        let folder_size = if entry.kind == Kind::Dir {
+            self.dir_sizes.get(&pane.at.join(&entry.name)).copied()
+        } else {
+            None
+        };
         Some(StatusInfo {
             name: entry.name_lossy().to_string(),
             kind: entry.kind.label().to_string(),
             size: entry.size,
+            folder_size,
             mode: entry.perms.map(|perms| perms.symbols()),
             changed: entry.modified,
             marks: self.marks.len(),

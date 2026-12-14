@@ -1,13 +1,14 @@
 //! The pane view: one virtualized list of the rows of one directory
 //! (design section 5, R-2, N-2).
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use bower_config::{LineMode, Theme};
 use bower_core::Pane;
-use bower_shared::Entry;
+use bower_shared::{Entry, Kind, Location};
 
 use crate::accessibility;
 use crate::colour::token;
@@ -54,15 +55,27 @@ pub struct RowSource {
     pub linemode: LineMode,
     pub cursor: usize,
     pub marked: Vec<bool>,
+    /// The computed folder sizes by location (R-126).
+    pub sizes: HashMap<Location, u64>,
+    /// The location of the pane, for the row path (R-126).
+    pub at: Location,
 }
 
 impl RowSource {
-    pub fn new(pane: &Pane, linemode: LineMode, marked: Vec<bool>) -> Self {
+    pub fn new(
+        pane: &Pane,
+        linemode: LineMode,
+        marked: Vec<bool>,
+        sizes: HashMap<Location, u64>,
+        at: Location,
+    ) -> Self {
         Self {
             entries: pane.listing.entries.clone(),
             linemode,
             cursor: pane.cursor,
             marked,
+            sizes,
+            at,
         }
     }
 
@@ -78,13 +91,26 @@ impl RowSource {
         self.marked.get(index).copied().unwrap_or(false)
     }
 
+    /// The size text of one entry (R-126).
+    ///
+    /// A directory that the map holds shows its computed folder size. Each
+    /// other entry shows its own size.
+    pub fn size_text(&self, entry: &Entry) -> String {
+        if entry.kind == Kind::Dir
+            && let Some(size) = self.sizes.get(&self.at.join(&entry.name))
+        {
+            return size_label(*size);
+        }
+        size_label(entry.size)
+    }
+
     /// The extra column text of one row.
     pub fn columns(&self, index: usize) -> Option<String> {
         let entry = self.entry(index)?;
         match self.linemode {
             LineMode::Name => None,
             LineMode::Permissions => Some(entry.perms.map(|p| p.symbols()).unwrap_or_default()),
-            LineMode::Size => Some(size_label(entry.size)),
+            LineMode::Size => Some(self.size_text(entry)),
             LineMode::Time => Some(age_label(SystemTime::now(), entry.modified)),
         }
     }
@@ -216,11 +242,13 @@ impl PaneView {
         pane: &Pane,
         linemode: LineMode,
         marked: Vec<bool>,
+        sizes: HashMap<Location, u64>,
+        at: Location,
         theme: Theme,
         focused: bool,
     ) -> Self {
         Self {
-            rows: RowSource::new(pane, linemode, marked),
+            rows: RowSource::new(pane, linemode, marked, sizes, at),
             theme,
             focused,
         }
@@ -269,12 +297,14 @@ mod tests {
         let entries: Vec<Entry> = (0..count)
             .map(|i| entry(&format!("file{i:06}.txt"), i as u64))
             .collect();
-        let _ = Listing::empty(at, 0);
+        let _ = Listing::empty(at.clone(), 0);
         RowSource {
             entries: Arc::from(entries),
             linemode,
             cursor: 0,
             marked: Vec::new(),
+            sizes: HashMap::new(),
+            at,
         }
     }
 
@@ -310,7 +340,15 @@ mod tests {
         };
         let pane = Pane::new(PaneId(1), listing);
         let theme = Theme::default();
-        let view = PaneView::new(&pane, LineMode::Name, Vec::new(), theme.clone(), true);
+        let view = PaneView::new(
+            &pane,
+            LineMode::Name,
+            Vec::new(),
+            HashMap::new(),
+            Location::new_local("/tmp"),
+            theme.clone(),
+            true,
+        );
         assert_eq!(view.theme, theme);
         assert_eq!(view.rows.count(), 1);
     }
@@ -321,6 +359,39 @@ mod tests {
         assert_eq!(rows.count(), 100_000);
         assert_eq!(rows.label(0), "file000000.txt");
         assert!(!rows.is_marked(3));
+    }
+
+    #[test]
+    fn a_directory_row_shows_its_computed_size() {
+        let at = Location::new_local("/tmp");
+        let mut folder = Entry::file("sub");
+        folder.kind = Kind::Dir;
+        folder.size = 0;
+        let mut file = Entry::file("notes.txt");
+        file.size = 512;
+        let listing = Listing {
+            at: at.clone(),
+            entries: Arc::from(vec![folder, file]),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        };
+        let pane = Pane::new(PaneId(1), listing);
+        let mut sizes = HashMap::new();
+        sizes.insert(at.join("sub"), 2048);
+        let rows = RowSource::new(&pane, LineMode::Size, Vec::new(), sizes, at);
+        let folder_index = rows
+            .entries
+            .iter()
+            .position(|entry| entry.name_lossy() == "sub")
+            .expect("the listing holds the folder");
+        let file_index = rows
+            .entries
+            .iter()
+            .position(|entry| entry.name_lossy() == "notes.txt")
+            .expect("the listing holds the file");
+        assert_eq!(rows.columns(folder_index).as_deref(), Some("2.0 KiB"));
+        assert_eq!(rows.columns(file_index).as_deref(), Some("512 B"));
     }
 
     #[test]
