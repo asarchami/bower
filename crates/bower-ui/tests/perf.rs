@@ -3,22 +3,28 @@
 // covers the crate source and not this test (design section 2).
 #![allow(clippy::disallowed_methods)]
 
-//! The performance gates of design section 15 (N-1, N-2, N-4, N-6).
+//! The performance gates of design section 15 (N-1, N-2, N-4, N-6, N-18).
 //!
 //! Every gate prints its measure and the compositor scale. The tests run in
 //! the debug profile, so each number is above a release build. The bounds
 //! come from the requirements and the test does not loosen them.
 
 use std::hint::black_box;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
-use bower_config::LineMode;
+use bower_config::{LineMode, Theme};
 use bower_core::{AppState, Pane, Tab};
 use bower_fs::testing::fixture_dir;
-use bower_shared::{Listing, Location, PaneId, TabId};
+use bower_fs::{
+    BoxReader, ElevatedRouter, Local, Mount, Progress, Router, Storage, WatchSink, WatcherHandle,
+};
+use bower_shared::{Entry, Listing, Location, PaneId, TabId};
 use bower_ui::pane::{self, ROW_HEIGHT, RowSource};
 use bower_ui::root;
+use bower_ui::shell::STATUS_HEIGHT;
+use bower_ui::status::StatusView;
 
 /// The row count of the large directory (N-2, N-6).
 const COUNT: usize = 100_000;
@@ -43,6 +49,12 @@ const MEMORY_BUDGET_MB: u64 = 500;
 /// The viewport height of one pane, in logical pixels.
 const VIEWPORT_HEIGHT: f32 = 880.0;
 
+/// The entry count of the root-mode listing gate (N-18).
+const ROOT_COUNT: usize = 10_000;
+
+/// The root-mode listing bound of N-18, in milliseconds.
+const ROOT_BUDGET_MS: f64 = 2_000.0;
+
 /// The fixture listing of one large directory.
 fn listing() -> Listing {
     let at = Location::new_local("/fixture");
@@ -61,6 +73,95 @@ fn state_from(listing: &Listing) -> AppState {
     AppState::new(Tab::new(TabId(1), pane))
 }
 
+/// The fake elevated storage of the root-mode listing gate (N-18).
+///
+/// `read_dir` builds 10 000 entries, and every other call goes to `Local`.
+struct FakeElevated {
+    inner: Local,
+    count: usize,
+}
+
+impl FakeElevated {
+    fn new(count: usize) -> Self {
+        Self {
+            inner: Local::new(),
+            count,
+        }
+    }
+}
+
+impl Storage for FakeElevated {
+    fn read_dir(&self, at: &Location) -> bower_fs::Result<Listing> {
+        Ok(Listing {
+            at: at.clone(),
+            entries: Arc::from(fixture_dir(self.count).expect("the in-memory fixture")),
+            generation: 1,
+            readable: true,
+            truncated: false,
+        })
+    }
+
+    fn stat(&self, at: &Location) -> bower_fs::Result<Entry> {
+        self.inner.stat(at)
+    }
+
+    fn read_prefix(&self, at: &Location, max: u64) -> bower_fs::Result<Vec<u8>> {
+        self.inner.read_prefix(at, max)
+    }
+
+    fn read(&self, at: &Location, range: Range<u64>) -> bower_fs::Result<BoxReader> {
+        self.inner.read(at, range)
+    }
+
+    fn write(&self, at: &Location, data: &[u8]) -> bower_fs::Result<()> {
+        self.inner.write(at, data)
+    }
+
+    fn create_dir(&self, at: &Location) -> bower_fs::Result<()> {
+        self.inner.create_dir(at)
+    }
+
+    fn create_file(&self, at: &Location) -> bower_fs::Result<()> {
+        self.inner.create_file(at)
+    }
+
+    fn remove(&self, at: &Location) -> bower_fs::Result<()> {
+        self.inner.remove(at)
+    }
+
+    fn trash(&self, at: &Location) -> bower_fs::Result<()> {
+        self.inner.trash(at)
+    }
+
+    fn rename(&self, from: &Location, to: &Location) -> bower_fs::Result<()> {
+        self.inner.rename(from, to)
+    }
+
+    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> bower_fs::Result<()> {
+        self.inner.copy(from, to, watch)
+    }
+
+    fn symlink(&self, target: &Location, at: &Location) -> bower_fs::Result<()> {
+        self.inner.symlink(target, at)
+    }
+
+    fn hard_link(&self, from: &Location, to: &Location) -> bower_fs::Result<()> {
+        self.inner.hard_link(from, to)
+    }
+
+    fn free_space(&self, at: &Location) -> bower_fs::Result<Option<u64>> {
+        self.inner.free_space(at)
+    }
+
+    fn mounts(&self) -> bower_fs::Result<Vec<Mount>> {
+        self.inner.mounts()
+    }
+
+    fn watch(&self, at: &Location, sink: WatchSink) -> bower_fs::Result<WatcherHandle> {
+        self.inner.watch(at, sink)
+    }
+}
+
 /// The work of one scroll frame: the visible range and the row labels.
 fn draw_frame(rows: &RowSource, scroll: f32) -> usize {
     let range = pane::visible_rows(scroll, VIEWPORT_HEIGHT, ROW_HEIGHT, rows.count());
@@ -69,6 +170,14 @@ fn draw_frame(rows: &RowSource, scroll: f32) -> usize {
         written += black_box(rows.label(index)).len();
     }
     black_box(written)
+}
+
+/// The work of one status bar build and draw: the fields and the bar element.
+fn draw_status(state: &AppState, theme: &Theme) -> usize {
+    let view = StatusView::new(state.status());
+    let line = view.text();
+    black_box(view.element(theme, STATUS_HEIGHT));
+    line.len()
 }
 
 /// The work of one cursor step and the frame that follows the step.
@@ -137,6 +246,58 @@ fn cold_start_under_300_ms() {
     assert!(
         mean < COLD_START_BUDGET_MS,
         "cold start {mean:.3} ms is above {COLD_START_BUDGET_MS:.0} ms"
+    );
+}
+
+/// R-135: a status bar build and draw over 100 000 entries stays inside one
+/// frame.
+#[test]
+fn status_bar_under_the_frame_budget_for_100_000_entries() {
+    let listing = listing();
+    let state = state_from(&listing);
+    let theme = Theme::default();
+    let scale = compositor_scale();
+    // One warm-up frame, so the first call does not count.
+    black_box(draw_status(&state, &theme));
+    let started = Instant::now();
+    let mut written = 0;
+    for _ in 0..FRAMES {
+        written += draw_status(&state, &theme);
+    }
+    black_box(written);
+    let per_frame = started.elapsed().as_secs_f64() * 1_000.0 / FRAMES as f64;
+    println!(
+        "status bar on {COUNT} entries: {per_frame:.4} ms per frame over {FRAMES} \
+         frames, budget {FRAME_BUDGET_MS:.1} ms, compositor scale {scale}"
+    );
+    assert!(
+        per_frame < FRAME_BUDGET_MS,
+        "status bar frame {per_frame:.4} ms is above {FRAME_BUDGET_MS:.1} ms"
+    );
+}
+
+/// N-18: a root-mode listing of 10 000 entries through the elevated router
+/// with a fake storage.
+#[test]
+fn root_mode_listing_of_10_000_entries_under_2_s() {
+    let at = Location::new_local("/root-only");
+    let base: Arc<dyn Storage> = Arc::new(Router::new());
+    let elevated: Arc<dyn Storage> = Arc::new(FakeElevated::new(ROOT_COUNT));
+    let router = ElevatedRouter::new(base, elevated);
+    let started = Instant::now();
+    let listing = router.read_dir(&at).expect("the root-mode listing");
+    let pane = Pane::new(PaneId(1), listing);
+    let rows = RowSource::new(&pane, LineMode::Name, Vec::new());
+    black_box(rows.count());
+    let elapsed = started.elapsed().as_secs_f64() * 1_000.0;
+    assert_eq!(rows.count(), ROOT_COUNT);
+    println!(
+        "N-18 root-mode listing: {elapsed:.3} ms for {ROOT_COUNT} entries, budget \
+         {ROOT_BUDGET_MS:.0} ms"
+    );
+    assert!(
+        elapsed < ROOT_BUDGET_MS,
+        "root-mode listing took {elapsed:.3} ms, and N-18 allows {ROOT_BUDGET_MS:.0} ms"
     );
 }
 

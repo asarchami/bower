@@ -182,8 +182,8 @@ jobs:
           restore-keys: |
             cargo-wayland-
             cargo-
-      - name: Build with the wayland backend only
-        run: cargo build -p bower-ui --no-default-features --features wayland
+      - name: Build the default Wayland feature set
+        run: cargo build -p bower-ui
 
   deny:
     runs-on: ubuntu-24.04
