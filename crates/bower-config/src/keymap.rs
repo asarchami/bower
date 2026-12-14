@@ -62,7 +62,6 @@ impl Keymap {
 mod tests {
     use super::*;
 
-
     #[test]
     fn the_default_text_round_trips() {
         let path = Path::new("/tmp/keymap.toml");
