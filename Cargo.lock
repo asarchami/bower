@@ -830,6 +830,7 @@ dependencies = [
  "bower-fs",
  "bower-shared",
  "fluent-bundle",
+ "nix",
  "tempfile",
  "unic-langid",
 ]

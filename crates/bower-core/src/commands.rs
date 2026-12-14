@@ -7,8 +7,10 @@ use std::time::{Duration, SystemTime};
 
 use bower_config::LineMode;
 use bower_config::config::OpenerRule;
+use bower_fs::undo::{JournalItem, JournalKind, NewRecord, OldMeta};
 use bower_fs::{Glob, SortKey, Storage};
 use bower_shared::{BowerError, Entry, ErrorKind, Kind, Location, Scheme};
+use nix::unistd::{Gid, Group as UnixGroup, Uid, User};
 
 use crate::FocusId;
 use crate::layout::{Axis, Crossing, Pane, Tab};
@@ -19,9 +21,9 @@ use crate::preview::{self, PreviewOpen};
 use crate::process::{self, ProcessSpec, SpawnMode};
 use crate::register::{Clipboard, WaylandClipboard, item_list, system_paste, uri_list};
 use crate::sidebar;
-use crate::state::{AppState, PlaceKind};
+use crate::state::{AppState, ChecksumRow, PROPERTIES_CAP, PlaceKind};
 use crate::tabs;
-use crate::task::{Priority, TaskId, TaskState};
+use crate::task::{Priority, TaskId, TaskState, mtime_ns, wire_of};
 use crate::undo::{ModeChange, OwnerChange, TimesChange, UndoAction, redo_last, undo_last};
 use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 
@@ -3467,6 +3469,1119 @@ impl Command for InputCancel {
     }
 }
 
+/// The accepted forms of a chmod value (R-113, D-92).
+const MODE_FORMS: &str = "the mode is not octal or symbolic (use 755 or u+x,go-w)";
+
+/// The accepted forms of a chown value (R-113, D-92).
+const OWNER_FORMS: &str = "the owner is not user:group, user, or :group";
+
+/// The accepted forms of a touch value (R-113).
+const TIME_FORMS: &str = "the time is not now or a date (use now or 2024-02-29 12:34)";
+
+/// Parse one chmod value against the current mode (R-113, D-92).
+///
+/// A text of octal digits sets the mode and keeps no other bit. A symbolic
+/// text holds clauses of who, operator, and permission bits. A clause without
+/// who changes all classes. The result is `None` for a bad value.
+pub fn parse_mode(text: &str, current: u32) -> Option<u32> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.bytes().all(|byte| byte.is_ascii_digit()) {
+        if text.len() > 4 {
+            return None;
+        }
+        let mode = u32::from_str_radix(text, 8).ok()?;
+        return (mode <= 0o7777).then_some(mode);
+    }
+    let mut out = current & 0o7777;
+    for clause in text.split(',') {
+        let clause = clause.trim();
+        if clause.is_empty() {
+            return None;
+        }
+        let bytes = clause.as_bytes();
+        let mut index = 0usize;
+        let mut shifts: Vec<u32> = Vec::new();
+        while index < bytes.len() {
+            match bytes[index] {
+                b'u' => shifts.push(6),
+                b'g' => shifts.push(3),
+                b'o' => shifts.push(0),
+                b'a' => {
+                    shifts.extend([6, 3, 0]);
+                }
+                _ => break,
+            }
+            index += 1;
+        }
+        if shifts.is_empty() {
+            shifts.extend([6, 3, 0]);
+        }
+        let &operator = bytes.get(index)?;
+        if !matches!(operator, b'+' | b'-' | b'=') {
+            return None;
+        }
+        index += 1;
+        let mut perms = 0u32;
+        let mut has_perm = false;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'r' => perms |= 0o4,
+                b'w' => perms |= 0o2,
+                b'x' => perms |= 0o1,
+                _ => return None,
+            }
+            has_perm = true;
+            index += 1;
+        }
+        if !has_perm && operator != b'=' {
+            return None;
+        }
+        let mut target_mask = 0u32;
+        let mut set_bits = 0u32;
+        for shift in shifts {
+            target_mask |= 0o7 << shift;
+            set_bits |= perms << shift;
+        }
+        match operator {
+            b'+' => out |= set_bits,
+            b'-' => out &= !set_bits,
+            b'=' => out = (out & !target_mask) | set_bits,
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Resolve one user name or numeric id with nix (R-113).
+fn resolve_user(text: &str) -> Option<Uid> {
+    if let Ok(Some(user)) = User::from_name(text) {
+        return Some(user.uid);
+    }
+    text.parse::<u32>().ok().map(Uid::from_raw)
+}
+
+/// Resolve one group name or numeric id with nix (R-113).
+fn resolve_group(text: &str) -> Option<Gid> {
+    if let Ok(Some(group)) = UnixGroup::from_name(text) {
+        return Some(group.gid);
+    }
+    text.parse::<u32>().ok().map(Gid::from_raw)
+}
+
+/// Parse one chown value into a user and a group (R-113, D-92).
+///
+/// The value is `user:group`, `user`, or `:group`. A missing side keeps the
+/// old value. A bad value gives `None`.
+pub fn parse_owner_spec(text: &str) -> Option<(Option<Uid>, Option<Gid>)> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (user_text, group_text) = match text.split_once(':') {
+        Some((user, group)) => {
+            if group.contains(':') {
+                return None;
+            }
+            (Some(user), Some(group))
+        }
+        None => (Some(text), None),
+    };
+    let uid = match user_text {
+        Some("") | None => None,
+        Some(name) => Some(resolve_user(name)?),
+    };
+    let gid = match group_text {
+        Some("") | None => None,
+        Some(name) => Some(resolve_group(name)?),
+    };
+    if uid.is_none() && gid.is_none() {
+        return None;
+    }
+    Some((uid, gid))
+}
+
+/// Parse one touch value (R-113).
+///
+/// The value is `now` or a UTC date text `YYYY-MM-DD` with an optional time
+/// `HH:MM` or `HH:MM:SS`. A bad value gives `None`.
+pub fn parse_touch_time(text: &str, now: SystemTime) -> Option<SystemTime> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.eq_ignore_ascii_case("now") {
+        return Some(now);
+    }
+    let (date, clock) = match text.split_once('T').or_else(|| text.split_once(' ')) {
+        Some((date, clock)) => (date, Some(clock)),
+        None => (text, None),
+    };
+    let mut date_parts = date.split('-');
+    let year: i64 = date_parts.next()?.parse().ok()?;
+    let month: i64 = date_parts.next()?.parse().ok()?;
+    let day: i64 = date_parts.next()?.parse().ok()?;
+    if date_parts.next().is_some() {
+        return None;
+    }
+    let (hour, minute, second) = match clock {
+        None => (0i64, 0i64, 0i64),
+        Some(clock) => {
+            let mut parts = clock.split(':');
+            let hour: i64 = parts.next()?.parse().ok()?;
+            let minute: i64 = parts.next()?.parse().ok()?;
+            let second: i64 = match parts.next() {
+                Some(text) => text.parse().ok()?,
+                None => 0,
+            };
+            if parts.next().is_some() {
+                return None;
+            }
+            (hour, minute, second)
+        }
+    };
+    if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
+        return None;
+    }
+    let days = days_from_civil(year, month, day)?;
+    let seconds = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)?;
+    if seconds >= 0 {
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds as u64))
+    } else {
+        Some(SystemTime::UNIX_EPOCH - Duration::from_secs(seconds.unsigned_abs()))
+    }
+}
+
+/// The days from 1970-01-01 to one civil date (R-113).
+fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=days_in_month).contains(&day) {
+        return None;
+    }
+    let adjusted = if month <= 2 { year - 1 } else { year };
+    let era = if adjusted >= 0 {
+        adjusted
+    } else {
+        adjusted - 399
+    } / 400;
+    let year_of_era = adjusted - era * 400;
+    let month_of_year = (month + 9) % 12;
+    let day_of_year = (153 * month_of_year + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Some(era * 146_097 + day_of_era - 719_468)
+}
+
+/// The journal item of one old metadata value (R-137, D-115).
+///
+/// `Entry` holds the modified time only, so the old access time takes the
+/// same value.
+fn metadata_item(at: &Location, entry: &Entry) -> Option<JournalItem> {
+    let from = wire_of(at)?;
+    let mtime_ns = mtime_ns(entry);
+    Some(JournalItem {
+        from,
+        to: None,
+        backup: None,
+        size: entry.size,
+        mtime_ns,
+        inode: 0,
+        old: Some(OldMeta {
+            mode: entry.perms.map(|perms| perms.mode).unwrap_or(0),
+            uid: entry.uid,
+            gid: entry.gid,
+            atime_ns: mtime_ns,
+            mtime_ns,
+        }),
+    })
+}
+
+/// Append one metadata journal record (R-137, D-115).
+///
+/// The call updates the undo view after the append. A missing journal leaves
+/// the write in place with no record.
+fn append_metadata(
+    cx: &mut CmdCtx,
+    kind: JournalKind,
+    items: Vec<JournalItem>,
+    partial: bool,
+) -> std::result::Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let new = NewRecord {
+        kind,
+        state: bower_fs::undo::JournalState::Done,
+        elevated: false,
+        partial,
+        items,
+    };
+    match cx.tasks.with_journal(|journal| journal.append(new)) {
+        Some(Err(error)) => Err(error.to_string()),
+        Some(Ok(_)) => {
+            refresh_undo(cx);
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
+/// Change the mode of the item list (R-113, D-92).
+///
+/// The default chord `,p` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileChmod;
+
+impl Command for FileChmod {
+    fn id(&self) -> CommandId {
+        CommandId("file:chmod")
+    }
+
+    fn title(&self) -> &'static str {
+        "Change mode"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",p"]
+    }
+
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
+        change_mode(cx)
+    }
+}
+
+/// Apply one chmod value to the item list (R-113).
+fn change_mode(cx: &mut CmdCtx) -> Outcome {
+    let sources = item_list(cx.state);
+    if sources.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let value = match cx.ask("Mode", "") {
+        Ok(value) => value,
+        Err(need) => return need,
+    };
+    let text = value.trim();
+    if parse_mode(text, 0).is_none() {
+        return Outcome::rejected(MODE_FORMS);
+    }
+    let mut planned = Vec::with_capacity(sources.len());
+    for at in sources {
+        let entry = match cx.storage.stat(&at) {
+            Ok(entry) => entry,
+            Err(error) => return Outcome::rejected(error.to_string()),
+        };
+        let current = entry.perms.map(|perms| perms.mode).unwrap_or(0);
+        let Some(mode) = parse_mode(text, current) else {
+            return Outcome::rejected(MODE_FORMS);
+        };
+        planned.push((at, entry, mode));
+    }
+    let mut recorded = Vec::new();
+    for (at, entry, mode) in &planned {
+        if let Err(error) = cx.storage.set_perms(at, *mode) {
+            if let Err(record) = append_metadata(cx, JournalKind::SetMode, recorded, true) {
+                return Outcome::rejected(record);
+            }
+            return Outcome::rejected(error.to_string());
+        }
+        if let Some(item) = metadata_item(at, entry) {
+            recorded.push(item);
+        }
+    }
+    match append_metadata(cx, JournalKind::SetMode, recorded, false) {
+        Ok(()) => Outcome::Handled,
+        Err(message) => Outcome::rejected(message),
+    }
+}
+
+/// Change the owner and group of the item list (R-113, D-92).
+///
+/// The default chord `,o` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileChown;
+
+impl Command for FileChown {
+    fn id(&self) -> CommandId {
+        CommandId("file:chown")
+    }
+
+    fn title(&self) -> &'static str {
+        "Change owner"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",o"]
+    }
+
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
+        change_owner(cx)
+    }
+}
+
+/// Apply one chown value to the item list (R-113).
+fn change_owner(cx: &mut CmdCtx) -> Outcome {
+    let sources = item_list(cx.state);
+    if sources.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let value = match cx.ask("Owner", "") {
+        Ok(value) => value,
+        Err(need) => return need,
+    };
+    let Some((uid, gid)) = parse_owner_spec(&value) else {
+        return Outcome::rejected(OWNER_FORMS);
+    };
+    let mut planned = Vec::with_capacity(sources.len());
+    for at in sources {
+        let entry = match cx.storage.stat(&at) {
+            Ok(entry) => entry,
+            Err(error) => return Outcome::rejected(error.to_string()),
+        };
+        let uid = uid.map(|id| id.as_raw()).unwrap_or(entry.uid);
+        let gid = gid.map(|id| id.as_raw()).unwrap_or(entry.gid);
+        planned.push((at, entry, uid, gid));
+    }
+    let mut recorded = Vec::new();
+    for (at, entry, uid, gid) in &planned {
+        if let Err(error) = cx.storage.set_owner(at, *uid, *gid) {
+            if let Err(record) = append_metadata(cx, JournalKind::SetOwner, recorded, true) {
+                return Outcome::rejected(record);
+            }
+            return Outcome::rejected(error.to_string());
+        }
+        if let Some(item) = metadata_item(at, entry) {
+            recorded.push(item);
+        }
+    }
+    match append_metadata(cx, JournalKind::SetOwner, recorded, false) {
+        Ok(()) => Outcome::Handled,
+        Err(message) => Outcome::rejected(message),
+    }
+}
+
+/// Set both times of the item list (R-113).
+///
+/// The default chord `,t` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileTouch;
+
+impl Command for FileTouch {
+    fn id(&self) -> CommandId {
+        CommandId("file:touch")
+    }
+
+    fn title(&self) -> &'static str {
+        "Touch"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",t"]
+    }
+
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
+        touch_times(cx)
+    }
+}
+
+/// Apply one touch value to the item list (R-113).
+fn touch_times(cx: &mut CmdCtx) -> Outcome {
+    let sources = item_list(cx.state);
+    if sources.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let value = match cx.ask("Time", "") {
+        Ok(value) => value,
+        Err(need) => return need,
+    };
+    let Some(when) = parse_touch_time(&value, SystemTime::now()) else {
+        return Outcome::rejected(TIME_FORMS);
+    };
+    let mut planned = Vec::with_capacity(sources.len());
+    for at in sources {
+        let entry = match cx.storage.stat(&at) {
+            Ok(entry) => entry,
+            Err(error) => return Outcome::rejected(error.to_string()),
+        };
+        planned.push((at, entry));
+    }
+    let mut recorded = Vec::new();
+    for (at, entry) in &planned {
+        if let Err(error) = cx.storage.set_times(at, Some(when), Some(when)) {
+            if let Err(record) = append_metadata(cx, JournalKind::SetTimes, recorded, true) {
+                return Outcome::rejected(record);
+            }
+            return Outcome::rejected(error.to_string());
+        }
+        if let Some(item) = metadata_item(at, entry) {
+            recorded.push(item);
+        }
+    }
+    match append_metadata(cx, JournalKind::SetTimes, recorded, false) {
+        Ok(()) => Outcome::Handled,
+        Err(message) => Outcome::rejected(message),
+    }
+}
+
+/// Open the properties overlay for the item list (R-114).
+///
+/// The default chord `Ctrl+i` lives in `keymap.toml` and in design section
+/// 9.1. The state keeps the first 20 entries and the count of the rest.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileProperties;
+
+impl Command for FileProperties {
+    fn id(&self) -> CommandId {
+        CommandId("file:properties")
+    }
+
+    fn title(&self) -> &'static str {
+        "Properties"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+i"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let items = item_list(cx.state);
+        if items.is_empty() {
+            return Outcome::rejected("the pane holds no entry to act on");
+        }
+        let rest = items.len().saturating_sub(PROPERTIES_CAP);
+        cx.state.properties = items.into_iter().take(PROPERTIES_CAP).collect();
+        cx.state.properties_rest = rest;
+        cx.state.properties_open = true;
+        Outcome::Handled
+    }
+}
+
+/// Build one plan of single locations (R-117, R-126).
+fn item_plan(kind: PlanKind, sources: Vec<Location>) -> Plan {
+    Plan {
+        kind,
+        items: sources
+            .into_iter()
+            .map(|at| PlanItem {
+                from: at.clone(),
+                to: at,
+                policy: ConflictPolicy::Replace,
+            })
+            .collect(),
+        total_bytes: None,
+    }
+}
+
+/// Submit one SHA-256 task for the item list (R-117).
+///
+/// The default chord `,C` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileChecksum;
+
+impl Command for FileChecksum {
+    fn id(&self) -> CommandId {
+        CommandId("file:checksum")
+    }
+
+    fn title(&self) -> &'static str {
+        "Checksum"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",C"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let sources = item_list(cx.state);
+        if sources.is_empty() {
+            return Outcome::rejected("the pane holds no entry to act on");
+        }
+        let mut rows = Vec::with_capacity(sources.len());
+        for at in &sources {
+            let entry = match cx.storage.stat(at) {
+                Ok(entry) => entry,
+                Err(error) => return Outcome::rejected(error.to_string()),
+            };
+            if entry.kind == Kind::Dir {
+                return Outcome::rejected(format!(
+                    "{at} is a directory, and a directory holds no checksum"
+                ));
+            }
+            rows.push(ChecksumRow {
+                at: at.clone(),
+                digest: String::new(),
+            });
+        }
+        let plan = item_plan(PlanKind::Checksum, sources);
+        cx.state.checksums = rows;
+        cx.tasks.submit(plan, Priority::User);
+        Outcome::Handled
+    }
+}
+
+/// Submit one folder-size task for the item list (R-126).
+///
+/// The default chord `,z` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileFolderSize;
+
+impl Command for FileFolderSize {
+    fn id(&self) -> CommandId {
+        CommandId("file:folder-size")
+    }
+
+    fn title(&self) -> &'static str {
+        "Folder size"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",z"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let sources = item_list(cx.state);
+        if sources.is_empty() {
+            return Outcome::rejected("the pane holds no entry to act on");
+        }
+        for at in &sources {
+            cx.state.dir_sizes.remove(at);
+        }
+        let plan = item_plan(PlanKind::FolderSize, sources);
+        cx.tasks.submit(plan, Priority::User);
+        Outcome::Handled
+    }
+}
+
+/// Put one text on the system clipboard (R-119).
+fn write_clipboard(text: &str, clipboard: &dyn Clipboard) -> Outcome {
+    match clipboard.copy(text) {
+        Ok(Some(())) => Outcome::Handled,
+        Ok(None) => Outcome::rejected("the desktop holds no wl-copy program"),
+        Err(error) => Outcome::rejected(error.to_string()),
+    }
+}
+
+/// Copy the display path of each item, one per line (R-119).
+fn copy_paths(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
+    let items = item_list(cx.state);
+    if items.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let mut text = String::new();
+    for item in &items {
+        text.push_str(&item.to_string());
+        text.push('\n');
+    }
+    write_clipboard(&text, clipboard)
+}
+
+/// Copy the name of each item, one per line (R-119).
+fn copy_names(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
+    let items = item_list(cx.state);
+    if items.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let mut text = String::new();
+    for item in &items {
+        let Some(name) = item.file_name() else {
+            continue;
+        };
+        text.push_str(&name.to_string_lossy());
+        text.push('\n');
+    }
+    if text.is_empty() {
+        return Outcome::rejected("the list holds no entry with a name");
+    }
+    write_clipboard(&text, clipboard)
+}
+
+/// Copy the `text/uri-list` of the item list (R-119).
+fn copy_uris(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
+    if let Some(outcome) = no_archive(cx) {
+        return outcome;
+    }
+    let items = item_list(cx.state);
+    if items.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let text = uri_list(&items);
+    if text.is_empty() {
+        return Outcome::rejected("the list holds no local item with a URI");
+    }
+    write_clipboard(&text, clipboard)
+}
+
+/// Copy the path of each item to the system clipboard (R-119).
+///
+/// The default chord `Ctrl+Shift+C` lives in `keymap.toml` and in design
+/// section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileCopyPath;
+
+impl Command for FileCopyPath {
+    fn id(&self) -> CommandId {
+        CommandId("file:copy-path")
+    }
+
+    fn title(&self) -> &'static str {
+        "Copy path"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+Shift+C"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        copy_paths(cx, &WaylandClipboard)
+    }
+}
+
+/// Copy the name of each item to the system clipboard (R-119).
+///
+/// The default chord `,N` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileCopyName;
+
+impl Command for FileCopyName {
+    fn id(&self) -> CommandId {
+        CommandId("file:copy-name")
+    }
+
+    fn title(&self) -> &'static str {
+        "Copy name"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",N"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        copy_names(cx, &WaylandClipboard)
+    }
+}
+
+/// Copy the `text/uri-list` of the item list to the clipboard (R-119).
+///
+/// The default chord `,L` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileCopyUri;
+
+impl Command for FileCopyUri {
+    fn id(&self) -> CommandId {
+        CommandId("file:copy-uri")
+    }
+
+    fn title(&self) -> &'static str {
+        "Copy URI"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",L"]
+    }
+
+    /// An archive rejects a URI copy (R-138, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        copy_uris(cx, &WaylandClipboard)
+    }
+}
+
+/// Move the pane to the target of the cursor symlink (R-120).
+///
+/// The default chord `,l` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaneFollowLink;
+
+impl Command for PaneFollowLink {
+    fn id(&self) -> CommandId {
+        CommandId("pane:follow-link")
+    }
+
+    fn title(&self) -> &'static str {
+        "Follow link"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",l"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        follow_link(cx)
+    }
+}
+
+/// Follow the symlink under the cursor (R-120).
+fn follow_link(cx: &mut CmdCtx) -> Outcome {
+    let Some((at, kind)) = cursor_entry(cx.state) else {
+        return Outcome::rejected("the pane holds no entry at the cursor");
+    };
+    if kind != Kind::Symlink {
+        return Outcome::rejected("the cursor entry is no symlink");
+    }
+    let entry = match cx.storage.stat(&at) {
+        Ok(entry) => entry,
+        Err(error) => return Outcome::rejected(error.to_string()),
+    };
+    let Some(link_to) = entry.link_to else {
+        return Outcome::rejected("the symlink holds no target");
+    };
+    let target = match cx.storage.stat(&link_to) {
+        Ok(_) => link_to,
+        Err(error) => match relative_link_target(&at, &link_to) {
+            Some(candidate) if cx.storage.stat(&candidate).is_ok() => candidate,
+            _ => {
+                return Outcome::rejected(format!("the symlink target is gone: {}", error.message));
+            }
+        },
+    };
+    let target_entry = match cx.storage.stat(&target) {
+        Ok(entry) => entry,
+        Err(error) => return Outcome::rejected(error.to_string()),
+    };
+    if target_entry.kind == Kind::Dir {
+        return move_pane(cx, target);
+    }
+    let parent = target.parent().unwrap_or_else(|| target.clone());
+    let outcome = move_pane(cx, parent);
+    if outcome != Outcome::Handled {
+        return outcome;
+    }
+    let Some(name) = target.file_name() else {
+        return Outcome::rejected("the symlink target has no name");
+    };
+    let Some(pane) = focused_pane(cx.state) else {
+        return Outcome::rejected("the pane is gone");
+    };
+    match pane
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name.as_os_str() == name)
+    {
+        Some(index) => {
+            pane.cursor = index;
+            Outcome::Handled
+        }
+        None => Outcome::rejected("the symlink target is not in its folder"),
+    }
+}
+
+/// The parent-relative target of a relative symlink (R-120).
+///
+/// `Local::stat` joins a relative target to the link path. This call turns
+/// that path into the path below the parent folder.
+fn relative_link_target(link: &Location, target: &Location) -> Option<Location> {
+    let rest = target.path.strip_prefix(&link.path).ok()?;
+    if rest.as_os_str().is_empty() {
+        return None;
+    }
+    let parent = link.parent()?;
+    Some(parent.join(rest))
+}
+
+/// Run one executable file after a confirm row (R-127).
+///
+/// The default chord `,R` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileExecute;
+
+impl Command for FileExecute {
+    fn id(&self) -> CommandId {
+        CommandId("file:execute")
+    }
+
+    fn title(&self) -> &'static str {
+        "Execute"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",R"]
+    }
+
+    /// An archive rejects execute (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
+        execute_file(cx)
+    }
+}
+
+/// Run one regular file with the execute bit (R-127).
+fn execute_file(cx: &mut CmdCtx) -> Outcome {
+    let items = item_list(cx.state);
+    if items.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    if items.len() != 1 {
+        return Outcome::rejected("execute runs one file at a time");
+    }
+    let at = &items[0];
+    let entry = match cx.storage.stat(at) {
+        Ok(entry) => entry,
+        Err(error) => return Outcome::rejected(error.to_string()),
+    };
+    if entry.kind != Kind::File {
+        return Outcome::rejected("execute runs a regular file only");
+    }
+    let Some(perms) = entry.perms else {
+        return Outcome::rejected("the file has no execute bit");
+    };
+    if perms.mode & 0o111 == 0 {
+        return Outcome::rejected("the file has no execute bit");
+    }
+    let answer = match cx.ask("Execute this file?", "yes") {
+        Ok(answer) => answer,
+        Err(need) => return need,
+    };
+    if answer.trim() != "yes" {
+        return Outcome::Handled;
+    }
+    let cwd = at.parent().unwrap_or_else(|| at.clone()).path;
+    cx.state.open_request = Some(ProcessSpec {
+        program: at.path.to_string_lossy().into_owned(),
+        args: Vec::new(),
+        cwd,
+        mode: SpawnMode::Detached,
+        temp_path: None,
+    });
+    Outcome::Handled
+}
+
+/// The location that a device command acts on (R-116).
+///
+/// A focused sidebar row gives its place. Another focus gives the first item
+/// of the item list.
+fn device_target(cx: &CmdCtx) -> std::result::Result<Location, Outcome> {
+    if cx.state.focus == FocusId::Sidebar {
+        return cx
+            .state
+            .sidebar
+            .current()
+            .map(|place| place.at.clone())
+            .ok_or_else(|| Outcome::rejected("the sidebar holds no row"));
+    }
+    item_list(cx.state)
+        .into_iter()
+        .next()
+        .ok_or_else(|| Outcome::rejected("the pane holds no entry to act on"))
+}
+
+/// Mount the file system of the mount row or mount point (R-116).
+///
+/// The default chord `,M` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DeviceMount;
+
+impl Command for DeviceMount {
+    fn id(&self) -> CommandId {
+        CommandId("device:mount")
+    }
+
+    fn title(&self) -> &'static str {
+        "Mount"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",M"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let at = match device_target(cx) {
+            Ok(at) => at,
+            Err(outcome) => return outcome,
+        };
+        match bower_fs::device::mount(&at) {
+            Ok(()) => Outcome::Handled,
+            Err(error) => Outcome::rejected(error.to_string()),
+        }
+    }
+}
+
+/// Unmount the file system of the mount row or mount point (R-116).
+///
+/// The default chord `,U` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DeviceUnmount;
+
+impl Command for DeviceUnmount {
+    fn id(&self) -> CommandId {
+        CommandId("device:unmount")
+    }
+
+    fn title(&self) -> &'static str {
+        "Unmount"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",U"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let at = match device_target(cx) {
+            Ok(at) => at,
+            Err(outcome) => return outcome,
+        };
+        match bower_fs::device::unmount(&at) {
+            Ok(()) => Outcome::Handled,
+            Err(error) => Outcome::rejected(error.to_string()),
+        }
+    }
+}
+
+/// Eject the drive of the mount row or mount point (R-116).
+///
+/// The default chord `,X` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DeviceEject;
+
+impl Command for DeviceEject {
+    fn id(&self) -> CommandId {
+        CommandId("device:eject")
+    }
+
+    fn title(&self) -> &'static str {
+        "Eject"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",X"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let at = match device_target(cx) {
+            Ok(at) => at,
+            Err(outcome) => return outcome,
+        };
+        match bower_fs::device::eject(&at) {
+            Ok(()) => Outcome::Handled,
+            Err(error) => Outcome::rejected(error.to_string()),
+        }
+    }
+}
+
+/// The metadata and operation commands that wave 6 ships (R-113 to R-127).
+///
+/// The list stays apart from `file_commands`, so each earlier list keeps its
+/// size. The catalog holds the chords of these ids (D-29).
+pub fn metadata_commands() -> Vec<Box<dyn Command>> {
+    vec![
+        Box::new(FileChmod),
+        Box::new(FileChown),
+        Box::new(FileTouch),
+        Box::new(FileProperties),
+        Box::new(FileChecksum),
+        Box::new(FileFolderSize),
+        Box::new(FileCopyPath),
+        Box::new(FileCopyName),
+        Box::new(FileCopyUri),
+        Box::new(PaneFollowLink),
+        Box::new(FileExecute),
+        Box::new(DeviceMount),
+        Box::new(DeviceUnmount),
+        Box::new(DeviceEject),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use std::ops::Range;
@@ -6308,5 +7423,498 @@ mod tests {
             .map(|(section, _, command)| (section, command))
             .collect();
         assert_eq!(rows, vec![("mgr", "focus:left")]);
+    }
+
+    /// Run one command with an answer and a named storage.
+    fn run_answered_on(
+        command: &dyn Command,
+        state: &mut AppState,
+        storage: &Arc<dyn Storage>,
+        tasks: &TaskEngine,
+        prompt: &str,
+        text: &str,
+    ) -> Outcome {
+        state.focus = FocusId::Pane(PaneId(1));
+        let target = state.focus;
+        let notify = Notifier::new();
+        let answer = Answer::new(prompt, text);
+        let preview_rules = preview::PreviewRules::default();
+        let mut cx = CmdCtx {
+            state,
+            storage,
+            tasks,
+            notify: &notify,
+            target,
+            shell_template: "",
+            terminal_template: "",
+            opener_rules: &[],
+            preview: &preview_rules,
+            answer: Some(&answer),
+        };
+        command.run(&mut cx)
+    }
+
+    /// The SHA-256 digest of `abc`.
+    const ABC_DIGEST: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    /// The SHA-256 digest of no bytes.
+    const EMPTY_DIGEST: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    #[test]
+    fn metadata_octal_parse() {
+        assert_eq!(parse_mode("755", 0o644), Some(0o755));
+        assert_eq!(parse_mode("0640", 0), Some(0o640));
+        assert_eq!(parse_mode("7777", 0), Some(0o7777));
+    }
+
+    #[test]
+    fn metadata_symbolic_parse() {
+        assert_eq!(parse_mode("u+x,go-w", 0o666), Some(0o744));
+        assert_eq!(parse_mode("a=r", 0o777), Some(0o444));
+        assert_eq!(parse_mode("o=rx", 0o640), Some(0o645));
+    }
+
+    #[test]
+    fn metadata_bad_chmod_text() {
+        assert!(parse_mode("u+q", 0).is_none());
+        assert!(parse_mode("888", 0).is_none());
+        assert!(parse_mode("", 0).is_none());
+        assert!(parse_mode("u+x,", 0).is_none());
+
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let at = write_file(&*storage, dir.path(), "a.txt", 3);
+        storage.set_perms(&at, 0o644).expect("the file mode");
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "a.txt");
+        assert_eq!(
+            run_answered_on(&FileChmod, &mut state, &storage, &tasks, "Mode", "u+q"),
+            Outcome::rejected(MODE_FORMS)
+        );
+        let entry = storage.stat(&at).expect("the file stat");
+        assert_eq!(entry.perms.map(|perms| perms.mode), Some(0o644));
+    }
+
+    #[test]
+    fn metadata_user_group_parse() {
+        let uid = nix::unistd::getuid();
+        let gid = nix::unistd::getgid();
+        let user = nix::unistd::User::from_uid(uid)
+            .expect("the user lookup")
+            .expect("the current user");
+        let group = nix::unistd::Group::from_gid(gid)
+            .expect("the group lookup")
+            .expect("the current group");
+        let pair = format!("{}:{}", user.name, group.name);
+        let (parsed_uid, parsed_gid) = parse_owner_spec(&pair).expect("the pair parses");
+        assert_eq!(parsed_uid.map(Uid::as_raw), Some(uid.as_raw()));
+        assert_eq!(parsed_gid.map(Gid::as_raw), Some(gid.as_raw()));
+        let (parsed_uid, parsed_gid) = parse_owner_spec(&user.name).expect("the user parses");
+        assert_eq!(parsed_uid.map(Uid::as_raw), Some(uid.as_raw()));
+        assert!(parsed_gid.is_none());
+        let only_group = format!(":{}", group.name);
+        let (parsed_uid, parsed_gid) = parse_owner_spec(&only_group).expect("the group parses");
+        assert!(parsed_uid.is_none());
+        assert_eq!(parsed_gid.map(Gid::as_raw), Some(gid.as_raw()));
+    }
+
+    #[test]
+    fn metadata_bad_chown() {
+        assert!(parse_owner_spec("no_such_user_xyz:no_such_group_xyz").is_none());
+        assert!(parse_owner_spec(":").is_none());
+        assert!(parse_owner_spec("").is_none());
+        assert!(parse_owner_spec("a:b:c").is_none());
+
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let at = write_file(&*storage, dir.path(), "a.txt", 3);
+        let before = storage.stat(&at).expect("the file stat");
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "a.txt");
+        assert_eq!(
+            run_answered_on(
+                &FileChown,
+                &mut state,
+                &storage,
+                &tasks,
+                "Owner",
+                "no_such_user_xyz"
+            ),
+            Outcome::rejected(OWNER_FORMS)
+        );
+        let after = storage.stat(&at).expect("the file stat");
+        assert_eq!((after.uid, after.gid), (before.uid, before.gid));
+    }
+
+    #[test]
+    fn metadata_25_mark_properties_view() {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = state();
+        for index in 0..25 {
+            state
+                .marks
+                .insert(Location::new_local(format!("/tmp/item-{index:02}.txt")));
+        }
+        assert_eq!(
+            run_command(&FileProperties, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert!(state.properties_open);
+        assert_eq!(state.properties.len(), 20);
+        assert_eq!(state.properties_rest, 5);
+        assert_eq!(
+            state.properties.first(),
+            Some(&Location::new_local("/tmp/item-00.txt"))
+        );
+    }
+
+    #[test]
+    fn metadata_checksum_plan_from_two_marks() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let first = write_file(&*storage, dir.path(), "a.txt", 0);
+        storage.write(&first, b"abc").expect("write the first file");
+        let second = write_file(&*storage, dir.path(), "b.txt", 0);
+        let mut state = local_state(dir.path(), &storage);
+        state.marks.insert(second.clone());
+        state.marks.insert(first.clone());
+        assert_eq!(
+            run_command(&FileChecksum, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].kind, PlanKind::Checksum);
+        assert_eq!(state.checksums.len(), 2);
+        let view = tasks
+            .wait(views[0].id, TIMEOUT)
+            .expect("the checksum task ends");
+        assert_eq!(view.state, TaskState::Done);
+        state.sync_task_results(&tasks);
+        assert_eq!(state.checksums[0].at, first);
+        assert_eq!(state.checksums[0].digest, ABC_DIGEST);
+        assert_eq!(state.checksums[1].at, second);
+        assert_eq!(state.checksums[1].digest, EMPTY_DIGEST);
+    }
+
+    #[test]
+    fn metadata_folder_size_plan() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let target = Location::new_local(dir.path().join("tree"));
+        storage.create_dir(&target).expect("make the tree");
+        storage
+            .write(&target.join("a.bin"), &[1u8; 4])
+            .expect("write the first file");
+        let nested = target.join("sub");
+        storage.create_dir(&nested).expect("make the subtree");
+        storage
+            .write(&nested.join("b.bin"), &[2u8; 6])
+            .expect("write the second file");
+        let mut state = local_state(dir.path(), &storage);
+        state.marks.insert(target.clone());
+        assert_eq!(
+            run_command(&FileFolderSize, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].kind, PlanKind::FolderSize);
+        let view = tasks
+            .wait(views[0].id, TIMEOUT)
+            .expect("the size task ends");
+        assert_eq!(view.state, TaskState::Done);
+        state.sync_task_results(&tasks);
+        assert_eq!(state.dir_sizes.get(&target), Some(&10));
+    }
+
+    #[test]
+    fn metadata_symlink_directory_target_enters() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let real = Location::new_local(dir.path().join("real"));
+        storage.create_dir(&real).expect("make the real folder");
+        let link = Location::new_local(dir.path().join("link"));
+        storage.symlink(&real, &link).expect("make the link");
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "link");
+        assert_eq!(
+            run_command(&PaneFollowLink, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let pane = state
+            .active_tab()
+            .expect("the tab")
+            .focused()
+            .expect("the pane");
+        assert_eq!(pane.at, real);
+    }
+
+    #[test]
+    fn metadata_symlink_file_target_opens_the_parent_with_the_cursor() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let real = write_file(&*storage, dir.path(), "real.txt", 3);
+        let sub = Location::new_local(dir.path().join("sub"));
+        storage.create_dir(&sub).expect("make the sub folder");
+        let link = sub.join("link.txt");
+        storage.symlink(&real, &link).expect("make the link");
+        let mut state = local_state(&sub.path, &storage);
+        put_cursor_on(&mut state, "link.txt");
+        assert_eq!(
+            run_command(&PaneFollowLink, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let pane = state
+            .active_tab()
+            .expect("the tab")
+            .focused()
+            .expect("the pane");
+        assert_eq!(pane.at, Location::new_local(dir.path()));
+        assert_eq!(
+            pane.current().map(|entry| entry.name_lossy().into_owned()),
+            Some("real.txt".to_string())
+        );
+    }
+
+    #[test]
+    fn metadata_symlink_broken_link_is_rejected() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let missing = Location::new_local(dir.path().join("missing.txt"));
+        let link = Location::new_local(dir.path().join("broken"));
+        storage.symlink(&missing, &link).expect("make the link");
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "broken");
+        let outcome = run_command(&PaneFollowLink, &mut state, &storage, &tasks);
+        let Outcome::Rejected(reason) = outcome else {
+            panic!("the broken link gives no rejection");
+        };
+        assert!(reason.contains("target"), "{reason}");
+        let pane = state
+            .active_tab()
+            .expect("the tab")
+            .focused()
+            .expect("the pane");
+        assert_eq!(pane.at, Location::new_local(dir.path()));
+    }
+
+    #[test]
+    fn metadata_execute_refusal_without_execute_bit() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let at = write_file(&*storage, dir.path(), "script.sh", 3);
+        storage.set_perms(&at, 0o644).expect("the file mode");
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "script.sh");
+        let outcome = run_command(&FileExecute, &mut state, &storage, &tasks);
+        let Outcome::Rejected(reason) = outcome else {
+            panic!("the execute gives no rejection");
+        };
+        assert!(reason.contains("execute bit"), "{reason}");
+        assert!(state.open_request.is_none());
+        assert!(tasks.snapshot().is_empty());
+    }
+
+    #[test]
+    fn metadata_execute_asks_for_a_confirm_then_sets_the_request() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let at = write_file(&*storage, dir.path(), "script.sh", 3);
+        storage.set_perms(&at, 0o755).expect("the file mode");
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "script.sh");
+        assert_eq!(
+            run_command(&FileExecute, &mut state, &storage, &tasks),
+            Outcome::NeedsInput(InputSpec::with_initial("Execute this file?", "yes"))
+        );
+        assert!(state.open_request.is_none());
+        assert_eq!(
+            run_answered_on(
+                &FileExecute,
+                &mut state,
+                &storage,
+                &tasks,
+                "Execute this file?",
+                "yes"
+            ),
+            Outcome::Handled
+        );
+        let request = state.open_request.as_ref().expect("the execute request");
+        assert_eq!(request.program, at.path.to_string_lossy());
+    }
+
+    #[test]
+    fn metadata_chmod_journal_records_the_old_mode_and_undo_restores_it() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = engine_with_journal(&storage, home.path());
+        let at = write_file(&*storage, dir.path(), "a.txt", 3);
+        storage.set_perms(&at, 0o644).expect("the old mode");
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "a.txt");
+        assert_eq!(
+            run_answered_on(&FileChmod, &mut state, &storage, &tasks, "Mode", "755"),
+            Outcome::Handled
+        );
+        assert_eq!(
+            storage.stat(&at).expect("the stat").perms.map(|p| p.mode),
+            Some(0o755)
+        );
+        let records = tasks.journal_records().expect("the journal records");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].kind, JournalKind::SetMode);
+        let old = records[0].items[0].old.expect("the old metadata");
+        assert_eq!(old.mode, 0o644);
+        assert_eq!(
+            run_command(&FileUndo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            storage.stat(&at).expect("the stat").perms.map(|p| p.mode),
+            Some(0o644)
+        );
+    }
+
+    #[test]
+    fn metadata_chown_journal_records_the_old_owner() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = engine_with_journal(&storage, home.path());
+        let at = write_file(&*storage, dir.path(), "a.txt", 3);
+        let before = storage.stat(&at).expect("the stat");
+        let uid = nix::unistd::getuid();
+        let gid = nix::unistd::getgid();
+        let user = nix::unistd::User::from_uid(uid)
+            .expect("the user lookup")
+            .expect("the current user");
+        let group = nix::unistd::Group::from_gid(gid)
+            .expect("the group lookup")
+            .expect("the current group");
+        let pair = format!("{}:{}", user.name, group.name);
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "a.txt");
+        assert_eq!(
+            run_answered_on(&FileChown, &mut state, &storage, &tasks, "Owner", &pair),
+            Outcome::Handled
+        );
+        let records = tasks.journal_records().expect("the journal records");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].kind, JournalKind::SetOwner);
+        let old = records[0].items[0].old.expect("the old metadata");
+        assert_eq!((old.uid, old.gid), (before.uid, before.gid));
+    }
+
+    #[test]
+    fn metadata_touch_journal_records_the_old_times_and_undo_restores_them() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = engine_with_journal(&storage, home.path());
+        let at = write_file(&*storage, dir.path(), "a.txt", 3);
+        let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        storage
+            .set_times(&at, Some(old_time), Some(old_time))
+            .expect("the old time");
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "a.txt");
+        assert_eq!(
+            run_answered_on(&FileTouch, &mut state, &storage, &tasks, "Time", "now"),
+            Outcome::Handled
+        );
+        let records = tasks.journal_records().expect("the journal records");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].kind, JournalKind::SetTimes);
+        let old = records[0].items[0].old.expect("the old metadata");
+        assert_eq!(old.mtime_ns, 1_600_000_000_000_000_000);
+        assert_eq!(old.atime_ns, old.mtime_ns);
+        assert_eq!(
+            run_command(&FileUndo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(
+            storage.stat(&at).expect("the stat").modified,
+            Some(old_time)
+        );
+    }
+
+    #[test]
+    fn metadata_copy_path_and_uri_write_lines() {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = state();
+        state.marks.insert(Location::new_local("/tmp/a file.txt"));
+        state.marks.insert(Location::new_local("/tmp/b.txt"));
+        let clipboard = StubClipboard::default();
+        let (outcome, _) = run_clipboard(
+            |cx, clip| copy_paths(cx, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+        assert_eq!(
+            clipboard.written(),
+            vec!["/tmp/a file.txt\n/tmp/b.txt\n".to_string()]
+        );
+        let clipboard = StubClipboard::default();
+        let (outcome, _) = run_clipboard(
+            |cx, clip| copy_names(cx, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+        assert_eq!(clipboard.written(), vec!["a file.txt\nb.txt\n".to_string()]);
+        let clipboard = StubClipboard::default();
+        let (outcome, _) = run_clipboard(
+            |cx, clip| copy_uris(cx, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+        assert_eq!(
+            clipboard.written(),
+            vec!["file:///tmp/a%20file.txt\nfile:///tmp/b.txt\n".to_string()]
+        );
+    }
+
+    #[test]
+    fn metadata_commands_hold_chords_and_palette_rows() {
+        let commands = metadata_commands();
+        assert_eq!(commands.len(), 14);
+        let rows = crate::rows();
+        for command in &commands {
+            let id = command.id().as_str();
+            let row = rows
+                .iter()
+                .find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("the catalog holds no row for {id}"));
+            assert_eq!(row.title, command.title(), "{id}");
+            assert_eq!(row.group, command.group(), "{id}");
+            assert_eq!(row.chords, command.default_keys(), "{id}");
+            assert!(!command.default_keys().is_empty(), "{id}");
+            assert!(command.in_palette(), "{id}");
+            assert!(
+                command.available(&crate::command::PaletteContext::local()),
+                "{id}"
+            );
+        }
     }
 }

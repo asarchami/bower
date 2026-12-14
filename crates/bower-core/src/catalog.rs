@@ -264,6 +264,14 @@ const ROWS: &[CommandRow] = &[
         "R-97, D-80",
     ),
     row(
+        "pane:follow-link",
+        "Follow link",
+        Group::View,
+        "mgr",
+        &[",l"],
+        "R-120",
+    ),
+    row(
         "sidebar:cursor-down",
         "Next place",
         Group::Navigate,
@@ -439,6 +447,103 @@ const ROWS: &[CommandRow] = &[
         "mgr",
         &[",d"],
         "R-112",
+    ),
+    row(
+        "file:chmod",
+        "Change mode",
+        Group::File,
+        "mgr",
+        &[",p"],
+        "R-113, D-92",
+    ),
+    row(
+        "file:chown",
+        "Change owner",
+        Group::File,
+        "mgr",
+        &[",o"],
+        "R-113, D-92",
+    ),
+    row("file:touch", "Touch", Group::File, "mgr", &[",t"], "R-113"),
+    row(
+        "file:properties",
+        "Properties",
+        Group::File,
+        "mgr",
+        &["Ctrl+i"],
+        "R-114",
+    ),
+    row(
+        "file:checksum",
+        "Checksum",
+        Group::File,
+        "mgr",
+        &[",C"],
+        "R-117",
+    ),
+    row(
+        "file:folder-size",
+        "Folder size",
+        Group::File,
+        "mgr",
+        &[",z"],
+        "R-126",
+    ),
+    row(
+        "file:copy-path",
+        "Copy path",
+        Group::File,
+        "mgr",
+        &["Ctrl+Shift+C"],
+        "R-119",
+    ),
+    row(
+        "file:copy-name",
+        "Copy name",
+        Group::File,
+        "mgr",
+        &[",N"],
+        "R-119",
+    ),
+    row(
+        "file:copy-uri",
+        "Copy URI",
+        Group::File,
+        "mgr",
+        &[",L"],
+        "R-119, R-138",
+    ),
+    row(
+        "file:execute",
+        "Execute",
+        Group::File,
+        "mgr",
+        &[",R"],
+        "R-127",
+    ),
+    row(
+        "device:mount",
+        "Mount",
+        Group::File,
+        "mgr",
+        &[",M"],
+        "R-116",
+    ),
+    row(
+        "device:unmount",
+        "Unmount",
+        Group::File,
+        "mgr",
+        &[",U"],
+        "R-116",
+    ),
+    row(
+        "device:eject",
+        "Eject",
+        Group::File,
+        "mgr",
+        &[",X"],
+        "R-116",
     ),
     row(
         "file:trash",
@@ -759,6 +864,7 @@ pub fn full_registry() -> Registry {
         .chain(commands::preview_commands())
         .chain(preview::archive_commands())
         .chain(commands::create_commands())
+        .chain(commands::metadata_commands())
         .chain(commands::app_commands())
         .chain(crate::nav_commands());
     for command in shipped {

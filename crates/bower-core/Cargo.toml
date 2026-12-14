@@ -11,6 +11,7 @@ bower-config.workspace = true
 bower-fs.workspace = true
 bower-shared.workspace = true
 fluent-bundle.workspace = true
+nix.workspace = true
 unic-langid.workspace = true
 
 [dev-dependencies]

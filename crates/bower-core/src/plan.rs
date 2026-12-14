@@ -19,6 +19,26 @@ pub enum PlanKind {
     Delete,
     Extract,
     Compress,
+    /// Compute the SHA-256 digest of each item (R-117).
+    Checksum,
+    /// Compute the total size of each item (R-126).
+    FolderSize,
+}
+
+impl PlanKind {
+    /// The short label of one plan kind, for a task row.
+    pub fn label(self) -> &'static str {
+        match self {
+            PlanKind::Copy => "copy",
+            PlanKind::Move => "move",
+            PlanKind::Trash => "trash",
+            PlanKind::Delete => "delete",
+            PlanKind::Extract => "extract",
+            PlanKind::Compress => "compress",
+            PlanKind::Checksum => "checksum",
+            PlanKind::FolderSize => "folder size",
+        }
+    }
 }
 
 /// The answer to a conflict (R-27, DR-9).

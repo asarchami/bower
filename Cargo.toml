@@ -31,6 +31,8 @@ gpui-kit = "=0.12.0"
 
 notify = "9"
 arc-swap = "1"
+# The user and group lookup for chown (R-113, D-126).
+nix = { version = "0.32", features = ["user"] }
 # The journal record and the helper wire (D-84). The `alloc` feature gives
 # `to_allocvec`, and the crate needs no other feature.
 postcard = { version = "1", default-features = false, features = ["alloc"] }

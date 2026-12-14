@@ -45,6 +45,20 @@ const ADDED_IDS: &[&str] = &[
     "select:invert",
     "select:glob",
     "select:same-ext",
+    "file:chmod",
+    "file:chown",
+    "file:touch",
+    "file:properties",
+    "file:checksum",
+    "file:folder-size",
+    "file:copy-path",
+    "file:copy-name",
+    "file:copy-uri",
+    "pane:follow-link",
+    "file:execute",
+    "device:mount",
+    "device:unmount",
+    "device:eject",
 ];
 
 /// The ids of the table in design section 9.1, in table order.

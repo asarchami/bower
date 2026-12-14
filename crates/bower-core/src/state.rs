@@ -11,7 +11,7 @@ use crate::focus::FocusId;
 use crate::layout::Tab;
 use crate::process::ProcessSpec;
 use crate::register::Register;
-use crate::task::{TaskId, TaskState, TaskView};
+use crate::task::{TaskEngine, TaskId, TaskState, TaskView};
 use crate::undo::UndoState;
 
 /// One icon of the theme set (design section 3.8).
@@ -125,6 +125,16 @@ impl MarkSet {
     }
 }
 
+/// The item cap of the properties overlay (R-114).
+pub const PROPERTIES_CAP: usize = 20;
+
+/// One checksum row of the checksum overlay (R-117).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChecksumRow {
+    pub at: Location,
+    pub digest: String,
+}
+
 /// The visible row count of one page step before the view measures a page.
 const PAGE_ROWS: usize = 40;
 
@@ -166,6 +176,16 @@ pub struct AppState {
     pub undo: UndoState,
     /// True while the undo history overlay draws (R-129).
     pub undo_history_open: bool,
+    /// True while the properties overlay draws (R-114).
+    pub properties_open: bool,
+    /// The entries that the properties overlay shows, at most 20 (R-114).
+    pub properties: Vec<Location>,
+    /// The count of the item list past the properties cap (R-114).
+    pub properties_rest: usize,
+    /// The checksum rows of the last checksum task (R-117).
+    pub checksums: Vec<ChecksumRow>,
+    /// The folder sizes that folder-size tasks computed (R-126).
+    pub dir_sizes: HashMap<Location, u64>,
 }
 
 impl Default for AppState {
@@ -190,6 +210,11 @@ impl Default for AppState {
             paste_task: None,
             undo: UndoState::default(),
             undo_history_open: false,
+            properties_open: false,
+            properties: Vec::new(),
+            properties_rest: 0,
+            checksums: Vec::new(),
+            dir_sizes: HashMap::new(),
         }
     }
 }
@@ -300,6 +325,21 @@ impl AppState {
                 false
             }
         }
+    }
+
+    /// Read the completed task results into the state (R-117, R-126).
+    ///
+    /// A checksum row takes the digest of its location. The call adds each
+    /// completed folder size to `dir_sizes`. The task engine holds the
+    /// results, because a worker cannot write the app state.
+    pub fn sync_task_results(&mut self, tasks: &TaskEngine) {
+        let checksums = tasks.checksum_results();
+        for row in &mut self.checksums {
+            if let Some(digest) = checksums.get(&row.at) {
+                row.digest = digest.clone();
+            }
+        }
+        self.dir_sizes.extend(tasks.folder_sizes());
     }
 
     /// The status fields of the drawn pane (R-135).

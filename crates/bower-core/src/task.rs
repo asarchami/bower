@@ -5,7 +5,7 @@
 //! worker does. The engine holds no file system call of its own: each file
 //! call passes the `Storage` seam (N-3, C-8).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -16,7 +16,7 @@ use bower_fs::undo::{
     Journal, JournalItem, JournalKind, JournalRecord, JournalState, NewRecord, SchemeTag,
     WireLocation,
 };
-use bower_fs::{Progress, ProgressMsg, Storage};
+use bower_fs::{Progress, ProgressMsg, Storage, folder_size, sha256_stream};
 use bower_shared::{
     BowerError, CancelToken, Entry as SharedEntry, ErrorKind, Location, Result, Scheme,
 };
@@ -86,6 +86,10 @@ struct Shared {
     journal: Mutex<Option<Journal>>,
     /// The highest record id that a running plan reserved (R-141).
     reserved: Mutex<u64>,
+    /// The last SHA-256 digest of each checksum location (R-117).
+    checksums: Mutex<HashMap<Location, String>>,
+    /// The last folder size of each location (R-126).
+    folder_sizes: Mutex<HashMap<Location, u64>>,
 }
 
 /// The engine that runs the plans (design section 3.5, R-30).
@@ -107,6 +111,8 @@ impl TaskEngine {
             wake: Condvar::new(),
             journal: Mutex::new(None),
             reserved: Mutex::new(0),
+            checksums: Mutex::new(HashMap::new()),
+            folder_sizes: Mutex::new(HashMap::new()),
         });
         for _ in 0..workers.max(1) {
             let worker = Arc::clone(&shared);
@@ -159,6 +165,7 @@ impl TaskEngine {
                 },
             );
         }
+        self.shared.clear_results(&plan);
         let job = Job {
             id,
             plan,
@@ -202,6 +209,16 @@ impl TaskEngine {
         self.with_journal(|journal| journal.records().to_vec())
     }
 
+    /// The completed checksum digests by location (R-117).
+    pub fn checksum_results(&self) -> HashMap<Location, String> {
+        lock(&self.shared.checksums).clone()
+    }
+
+    /// The completed folder sizes by location (R-126).
+    pub fn folder_sizes(&self) -> HashMap<Location, u64> {
+        lock(&self.shared.folder_sizes).clone()
+    }
+
     /// Set the cancel token of task `id`.
     ///
     /// A task that already left `TaskState::Running` keeps its final state. An
@@ -237,6 +254,35 @@ impl TaskEngine {
 }
 
 impl Shared {
+    /// Drop a result that a new plan replaces (R-117, R-126).
+    fn clear_results(&self, plan: &Plan) {
+        match plan.kind {
+            PlanKind::Checksum => {
+                let mut results = lock(&self.checksums);
+                for item in &plan.items {
+                    results.remove(&item.from);
+                }
+            }
+            PlanKind::FolderSize => {
+                let mut results = lock(&self.folder_sizes);
+                for item in &plan.items {
+                    results.remove(&item.from);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Store one checksum digest (R-117).
+    fn set_checksum(&self, at: &Location, digest: String) {
+        lock(&self.checksums).insert(at.clone(), digest);
+    }
+
+    /// Store one folder size (R-126).
+    fn set_folder_size(&self, at: &Location, size: u64) {
+        lock(&self.folder_sizes).insert(at.clone(), size);
+    }
+
     /// Set `done` for task `id`. The count comes from one progress message.
     fn set_done(self: &Arc<Self>, id: TaskId, done: u64) {
         self.update(id, |view| view.done = done);
@@ -390,7 +436,7 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
             } else {
                 None
             };
-            run_item(&*shared.storage, plan.kind, item, sink)?;
+            run_item(shared, plan.kind, item, sink)?;
             Ok::<Option<Location>, BowerError>(backup)
         }));
         let outcome = match step {
@@ -474,6 +520,9 @@ fn journal_item(
     item: &PlanItem,
     backup: Option<&Location>,
 ) -> Option<JournalItem> {
+    if matches!(kind, PlanKind::Checksum | PlanKind::FolderSize) {
+        return None;
+    }
     let from = wire_of(&item.from)?;
     let (to, checked) = match kind {
         PlanKind::Trash | PlanKind::Delete => (None, None),
@@ -495,7 +544,7 @@ fn journal_item(
 }
 
 /// The journal form of one location (D-117).
-fn wire_of(at: &Location) -> Option<WireLocation> {
+pub(crate) fn wire_of(at: &Location) -> Option<WireLocation> {
     let (scheme, container) = match &at.scheme {
         Scheme::Local => (SchemeTag::Local, None),
         Scheme::Archive { container } => (
@@ -512,7 +561,7 @@ fn wire_of(at: &Location) -> Option<WireLocation> {
 }
 
 /// The mtime of one entry in nanoseconds since the Unix epoch (D-99).
-fn mtime_ns(entry: &SharedEntry) -> i128 {
+pub(crate) fn mtime_ns(entry: &SharedEntry) -> i128 {
     entry
         .modified
         .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
@@ -531,7 +580,7 @@ fn journal_kind(kind: PlanKind) -> Option<JournalKind> {
         PlanKind::Trash => Some(JournalKind::Trash),
         PlanKind::Extract => Some(JournalKind::Extract),
         PlanKind::Compress => Some(JournalKind::Compress),
-        PlanKind::Delete => None,
+        PlanKind::Delete | PlanKind::Checksum | PlanKind::FolderSize => None,
     }
 }
 
@@ -552,16 +601,28 @@ fn total_of(storage: &dyn Storage, plan: &Plan) -> u64 {
 }
 
 /// Run one item through the storage seam.
-fn run_item(storage: &dyn Storage, kind: PlanKind, item: &PlanItem, sink: Progress) -> Result<()> {
+fn run_item(shared: &Arc<Shared>, kind: PlanKind, item: &PlanItem, sink: Progress) -> Result<()> {
     match kind {
-        PlanKind::Copy => storage.copy(&item.from, &item.to, sink),
-        PlanKind::Move => move_item(storage, item, sink),
+        PlanKind::Copy => shared.storage.copy(&item.from, &item.to, sink),
+        PlanKind::Move => move_item(&*shared.storage, item, sink),
         PlanKind::Trash => bower_fs::trash::send(&item.from).map(|_outcome| ()),
-        PlanKind::Delete => storage.remove(&item.from),
+        PlanKind::Delete => shared.storage.remove(&item.from),
         PlanKind::Extract | PlanKind::Compress => Err(BowerError::new(
             ErrorKind::NotSupported,
             "the archive engine lands in W8",
         )),
+        PlanKind::Checksum => {
+            let digest = sha256_stream(&*shared.storage, &item.from, |done| {
+                sink.send(ProgressMsg::Bytes(done));
+            })?;
+            shared.set_checksum(&item.from, digest);
+            Ok(())
+        }
+        PlanKind::FolderSize => {
+            let size = folder_size(&*shared.storage, &item.from)?;
+            shared.set_folder_size(&item.from, size);
+            Ok(())
+        }
     }
 }
 
