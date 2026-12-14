@@ -272,6 +272,22 @@ const ROWS: &[CommandRow] = &[
         "R-120",
     ),
     row(
+        "pane:elevate",
+        "Elevate the pane",
+        Group::View,
+        "mgr",
+        &["Ctrl+w r"],
+        "R-103, R-104",
+    ),
+    row(
+        "pane:drop-elevation",
+        "Drop root mode",
+        Group::View,
+        "mgr",
+        &["Ctrl+w R"],
+        "R-103",
+    ),
+    row(
         "sidebar:cursor-down",
         "Next place",
         Group::Navigate,
@@ -712,7 +728,7 @@ const ROWS: &[CommandRow] = &[
         "Rename tab",
         Group::Tab,
         "tab",
-        &["r", "Ctrl+w r"],
+        &["r"],
         "R-43",
     ),
     row(
@@ -866,6 +882,7 @@ pub fn full_registry() -> Registry {
         .chain(commands::create_commands())
         .chain(commands::metadata_commands())
         .chain(commands::app_commands())
+        .chain(commands::root_commands())
         .chain(crate::nav_commands());
     for command in shipped {
         let _ = registry.add(command);

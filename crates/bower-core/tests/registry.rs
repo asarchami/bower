@@ -59,6 +59,8 @@ const ADDED_IDS: &[&str] = &[
     "device:mount",
     "device:unmount",
     "device:eject",
+    "pane:elevate",
+    "pane:drop-elevation",
 ];
 
 /// The ids of the table in design section 9.1, in table order.

@@ -582,8 +582,9 @@ mod tests {
         // wave 4 rows join the file and select groups (R-109, R-118).
         // `archive:browse` joins the file group in wave 5 (R-121). The wave 6
         // metadata, copy-text, and device rows join the file group (R-113,
-        // R-119, R-116). `pane:follow-link` stays in Navigate.
-        assert_eq!(palette.rows.len(), 72);
+        // R-119, R-116). `pane:follow-link` stays in Navigate. The wave 7
+        // root-mode rows join the view group (R-103, R-104).
+        assert_eq!(palette.rows.len(), 74);
     }
 
     /// One file command that an archive allows and one that it rejects.

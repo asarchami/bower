@@ -109,6 +109,29 @@ pub(crate) fn in_archive(state: &AppState) -> bool {
         .is_some_and(|pane| matches!(pane.at.scheme, Scheme::Archive { .. }))
 }
 
+/// True when the focused pane holds root mode (R-103).
+pub(crate) fn root_mode_pane(state: &AppState) -> bool {
+    state
+        .active_tab()
+        .and_then(Tab::focused)
+        .is_some_and(|pane| pane.root)
+}
+
+/// True when the user storage can read `at` (R-139, D-119).
+///
+/// The root-only rule uses the user storage, not the elevated storage. A file
+/// opens with read access, and a directory returns a readable listing.
+pub(crate) fn user_can_read(storage: &dyn Storage, at: &Location) -> bool {
+    match storage.stat(at) {
+        Ok(entry) => match entry.kind {
+            Kind::Dir => storage.read_dir(at).is_ok_and(|listing| listing.readable),
+            Kind::File => storage.read_prefix(at, 0).is_ok(),
+            _ => true,
+        },
+        Err(_) => false,
+    }
+}
+
 /// Reject one write command inside an archive (R-122, D-107).
 ///
 /// The palette hides the row through `Command::archive_ok`, and the run
@@ -1230,7 +1253,7 @@ impl Command for TabRename {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["r", "Ctrl+w r"]
+        &["r"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -1718,6 +1741,9 @@ impl Command for AppShell {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if root_mode_pane(cx.state) {
+            return Outcome::rejected("root mode refuses a shell");
+        }
         if cx.shell_template.is_empty() {
             return Outcome::rejected("the config holds no command");
         }
@@ -1761,6 +1787,9 @@ impl Command for AppTerminal {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if root_mode_pane(cx.state) {
+            return Outcome::rejected("root mode refuses a terminal");
+        }
         if cx.terminal_template.is_empty() {
             return Outcome::rejected("the config holds no command");
         }
@@ -2715,6 +2744,78 @@ fn move_to_container(cx: &mut CmdCtx, folder: Location, container: &Path) -> Out
         pane.cursor = index;
     }
     Outcome::Handled
+}
+
+/// Turn on root mode for the focused pane (R-103, R-104).
+///
+/// The command checks the place, and the view sends the `Probe` request on a
+/// worker. A zero exit sets the flag (D-112). An archive or a remote pane
+/// rejects the command, because the helper is local only.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaneElevate;
+
+impl Command for PaneElevate {
+    fn id(&self) -> CommandId {
+        CommandId("pane:elevate")
+    }
+
+    fn title(&self) -> &'static str {
+        "Elevate the pane"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w r"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some(pane) = cx.state.active_tab().and_then(Tab::focused) else {
+            return Outcome::rejected("the pane is gone");
+        };
+        match pane.at.scheme {
+            Scheme::Local => Outcome::Handled,
+            Scheme::Archive { .. } => Outcome::rejected("root mode refuses an archive pane"),
+            Scheme::Ssh { .. } => Outcome::rejected("root mode refuses a remote pane"),
+        }
+    }
+}
+
+/// Turn off root mode for the focused pane (R-103).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaneDropElevation;
+
+impl Command for PaneDropElevation {
+    fn id(&self) -> CommandId {
+        CommandId("pane:drop-elevation")
+    }
+
+    fn title(&self) -> &'static str {
+        "Drop root mode"
+    }
+
+    fn group(&self) -> Group {
+        Group::View
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["Ctrl+w R"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some(pane) = cx.state.active_tab_mut().and_then(Tab::focused_mut) else {
+            return Outcome::rejected("the pane is gone");
+        };
+        pane.root = false;
+        Outcome::Handled
+    }
+}
+
+/// The root-mode commands of wave 7 (R-103, R-104).
+pub fn root_commands() -> Vec<Box<dyn Command>> {
+    vec![Box::new(PaneElevate), Box::new(PaneDropElevation)]
 }
 
 /// Close the focused pane and give its space to the other pane (R-16).
@@ -4054,6 +4155,11 @@ impl Command for FileChecksum {
         }
         let mut rows = Vec::with_capacity(sources.len());
         for at in &sources {
+            if root_mode_pane(cx.state) && !user_can_read(cx.storage.as_ref(), at) {
+                return Outcome::rejected(format!(
+                    "root mode refuses a checksum of {at}, because the user cannot read it"
+                ));
+            }
             let entry = match cx.storage.stat(at) {
                 Ok(entry) => entry,
                 Err(error) => return Outcome::rejected(error.to_string()),
@@ -4102,6 +4208,15 @@ impl Command for FileFolderSize {
         let sources = item_list(cx.state);
         if sources.is_empty() {
             return Outcome::rejected("the pane holds no entry to act on");
+        }
+        if root_mode_pane(cx.state) {
+            for at in &sources {
+                if !user_can_read(cx.storage.as_ref(), at) {
+                    return Outcome::rejected(format!(
+                        "root mode refuses a folder size of {at}, because the user cannot read it"
+                    ));
+                }
+            }
         }
         for at in &sources {
             cx.state.dir_sizes.remove(at);
@@ -4396,6 +4511,9 @@ impl Command for FileExecute {
 
 /// Run one regular file with the execute bit (R-127).
 fn execute_file(cx: &mut CmdCtx) -> Outcome {
+    if root_mode_pane(cx.state) {
+        return Outcome::rejected("root mode refuses execute");
+    }
     let items = item_list(cx.state);
     if items.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
@@ -7916,5 +8034,175 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    /// One backend that denies every read to the user (R-139).
+    struct DeniedStorage {
+        inner: Local,
+    }
+
+    impl DeniedStorage {
+        fn new() -> Self {
+            Self {
+                inner: Local::new(),
+            }
+        }
+    }
+
+    impl Storage for DeniedStorage {
+        fn read_dir(&self, at: &Location) -> Result<Listing> {
+            self.inner.read_dir(at)
+        }
+
+        fn stat(&self, at: &Location) -> Result<Entry> {
+            Err(BowerError::at(ErrorKind::Denied, "denied", at.clone()))
+        }
+
+        fn read_prefix(&self, at: &Location, _max: u64) -> Result<Vec<u8>> {
+            Err(BowerError::at(ErrorKind::Denied, "denied", at.clone()))
+        }
+
+        fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
+            self.inner.read(at, range)
+        }
+
+        fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
+            self.inner.write(at, data)
+        }
+
+        fn create_dir(&self, at: &Location) -> Result<()> {
+            self.inner.create_dir(at)
+        }
+
+        fn create_file(&self, at: &Location) -> Result<()> {
+            self.inner.create_file(at)
+        }
+
+        fn remove(&self, at: &Location) -> Result<()> {
+            self.inner.remove(at)
+        }
+
+        fn trash(&self, at: &Location) -> Result<()> {
+            self.inner.trash(at)
+        }
+
+        fn rename(&self, from: &Location, to: &Location) -> Result<()> {
+            self.inner.rename(from, to)
+        }
+
+        fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+            self.inner.copy(from, to, watch)
+        }
+
+        fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
+            self.inner.symlink(target, at)
+        }
+
+        fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
+            self.inner.hard_link(from, to)
+        }
+
+        fn free_space(&self, at: &Location) -> Result<Option<u64>> {
+            self.inner.free_space(at)
+        }
+
+        fn mounts(&self) -> Result<Vec<Mount>> {
+            self.inner.mounts()
+        }
+
+        fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
+            self.inner.watch(at, sink)
+        }
+    }
+
+    /// One root-mode pane with the rows `names` at `/tmp`.
+    fn root_mode_state(names: &[&str]) -> AppState {
+        let mut state = pane_state(Path::new("/tmp"), names);
+        state
+            .active_tab_mut()
+            .expect("the active tab")
+            .focused_mut()
+            .expect("the focused pane")
+            .root = true;
+        state
+    }
+
+    #[test]
+    fn root_mode_elevate_rejects_an_archive_pane() {
+        let mut state = state();
+        state
+            .active_tab_mut()
+            .expect("the active tab")
+            .focused_mut()
+            .expect("the focused pane")
+            .at = Location::from_parts(
+            Scheme::Archive {
+                container: PathBuf::from("/tmp/a.zip"),
+            },
+            PathBuf::from("/"),
+        );
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let outcome = run_command(&PaneElevate, &mut state, &storage, &tasks);
+        assert!(matches!(outcome, Outcome::Rejected(ref reason) if reason.contains("root mode")));
+    }
+
+    #[test]
+    fn root_mode_elevate_rejects_a_remote_pane() {
+        let mut state = state();
+        state
+            .active_tab_mut()
+            .expect("the active tab")
+            .focused_mut()
+            .expect("the focused pane")
+            .at = Location::from_parts(
+            Scheme::Ssh {
+                alias: "host".to_string(),
+            },
+            PathBuf::from("/srv"),
+        );
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let outcome = run_command(&PaneElevate, &mut state, &storage, &tasks);
+        assert!(matches!(outcome, Outcome::Rejected(ref reason) if reason.contains("root mode")));
+    }
+
+    #[test]
+    fn root_mode_refuses_a_shell_terminal_and_execute() {
+        let mut state = root_mode_state(&["a.bin"]);
+        let storage: Arc<dyn Storage> = Arc::new(DeniedStorage::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let commands: [&dyn Command; 3] = [&AppShell, &AppTerminal, &FileExecute];
+        for command in commands {
+            let outcome = run_command(command, &mut state, &storage, &tasks);
+            assert!(
+                matches!(outcome, Outcome::Rejected(ref reason) if reason.contains("root mode")),
+                "{}",
+                command.id()
+            );
+            assert!(state.open_request.is_none());
+        }
+    }
+
+    #[test]
+    fn root_mode_refuses_a_checksum_of_an_unreadable_entry() {
+        let mut state = root_mode_state(&["secret.txt"]);
+        let storage: Arc<dyn Storage> = Arc::new(DeniedStorage::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let outcome = run_command(&FileChecksum, &mut state, &storage, &tasks);
+        assert!(matches!(outcome, Outcome::Rejected(ref reason) if reason.contains("root mode")));
+        assert!(state.checksums.is_empty());
+        assert!(tasks.snapshot().is_empty());
+    }
+
+    #[test]
+    fn root_mode_refuses_a_folder_size_of_an_unreadable_entry() {
+        let mut state = root_mode_state(&["secret"]);
+        let storage: Arc<dyn Storage> = Arc::new(DeniedStorage::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let outcome = run_command(&FileFolderSize, &mut state, &storage, &tasks);
+        assert!(matches!(outcome, Outcome::Rejected(ref reason) if reason.contains("root mode")));
+        assert!(state.dir_sizes.is_empty());
+        assert!(tasks.snapshot().is_empty());
     }
 }

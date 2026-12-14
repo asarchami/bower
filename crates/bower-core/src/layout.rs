@@ -160,6 +160,11 @@ pub struct Pane {
     pub history: DirHistory,
     /// The last eight listings, for an instant paint on a back step (R-10).
     pub back_stack: Vec<Listing>,
+    /// True while the pane reads through the elevated storage (R-103, R-108).
+    ///
+    /// This flag stays in memory only. The session file never stores it
+    /// (AG-12).
+    pub root: bool,
 }
 
 impl Pane {
@@ -178,6 +183,7 @@ impl Pane {
             show_hidden: false,
             history: DirHistory::default(),
             back_stack: Vec::new(),
+            root: false,
         };
         // The drawn rows follow `show_hidden` from the first frame, so the dot
         // key reveals the hidden entries (R-35).

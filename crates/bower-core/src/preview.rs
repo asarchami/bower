@@ -12,7 +12,7 @@ use bower_fs::Storage;
 use bower_shared::{BowerError, ErrorKind, Kind, Location, Result, Scheme};
 
 use crate::command::{CmdCtx, Command, CommandId, Group, Outcome};
-use crate::commands::{cursor_entry, in_archive, move_pane};
+use crate::commands::{cursor_entry, in_archive, move_pane, root_mode_pane, user_can_read};
 use crate::process::{ProcessSpec, SpawnMode};
 
 /// The `[preview]` values of `config.toml` (R-100, R-124).
@@ -192,18 +192,30 @@ impl Command for PreviewOpen {
         let Some((at, kind)) = cursor_entry(cx.state) else {
             return Outcome::rejected("the pane holds no entry at the cursor");
         };
+        let inside = in_archive(cx.state);
+        // Root mode stays local, and it makes no temp copy of an archive
+        // entry (R-139, D-119).
+        if root_mode_pane(cx.state) && (inside || is_archive(&at)) {
+            return Outcome::rejected("root mode refuses an archive preview");
+        }
         if matches!(kind, Kind::Dir | Kind::Symlink) {
             return move_pane(cx, at);
         }
         // An archive file enters the archive root and starts no preview
         // (R-97, D-103). A pane inside an archive previews one entry through
         // a runtime temp file (R-124).
-        let inside = in_archive(cx.state);
         if !inside && is_archive(&at) {
             return enter_archive(cx, &at);
         }
         if !cx.preview.enabled {
             return Outcome::rejected("the preview is disabled");
+        }
+        // The command refuses a root-only entry before a child starts or a
+        // temp copy exists (R-139, D-119).
+        if root_mode_pane(cx.state) && !user_can_read(cx.storage.as_ref(), &at) {
+            return Outcome::rejected(
+                "root mode refuses a preview of an entry that the user cannot read",
+            );
         }
         if inside {
             return preview_archive_entry(cx, &at);
@@ -279,10 +291,11 @@ pub fn archive_commands() -> Vec<Box<dyn Command>> {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
     use std::sync::Arc;
 
-    use bower_fs::{Local, Router, Storage};
-    use bower_shared::{Location, PaneId, TabId};
+    use bower_fs::{BoxReader, Local, Mount, Progress, Router, Storage, WatchSink, WatcherHandle};
+    use bower_shared::{Entry, Listing, Location, PaneId, TabId};
 
     use super::*;
     use crate::plan::PlanKind;
@@ -1068,5 +1081,170 @@ mod tests {
             bindings.lookup(crate::Section::Mgr, &sequence),
             Some(CommandId("archive:browse"))
         );
+    }
+
+    /// One backend that denies every read to the user (R-139).
+    struct DeniedStorage;
+
+    impl Storage for DeniedStorage {
+        fn read_dir(&self, at: &Location) -> Result<Listing> {
+            Err(BowerError::at(ErrorKind::Denied, "denied", at.clone()))
+        }
+
+        fn stat(&self, at: &Location) -> Result<Entry> {
+            Err(BowerError::at(ErrorKind::Denied, "denied", at.clone()))
+        }
+
+        fn read_prefix(&self, at: &Location, _max: u64) -> Result<Vec<u8>> {
+            Err(BowerError::at(ErrorKind::Denied, "denied", at.clone()))
+        }
+
+        fn read(&self, at: &Location, _range: Range<u64>) -> Result<BoxReader> {
+            Err(BowerError::at(ErrorKind::Denied, "denied", at.clone()))
+        }
+
+        fn write(&self, at: &Location, _data: &[u8]) -> Result<()> {
+            Err(BowerError::at(ErrorKind::NotSupported, "test", at.clone()))
+        }
+
+        fn create_dir(&self, at: &Location) -> Result<()> {
+            Err(BowerError::at(ErrorKind::NotSupported, "test", at.clone()))
+        }
+
+        fn create_file(&self, at: &Location) -> Result<()> {
+            Err(BowerError::at(ErrorKind::NotSupported, "test", at.clone()))
+        }
+
+        fn remove(&self, at: &Location) -> Result<()> {
+            Err(BowerError::at(ErrorKind::NotSupported, "test", at.clone()))
+        }
+
+        fn trash(&self, at: &Location) -> Result<()> {
+            Err(BowerError::at(ErrorKind::NotSupported, "test", at.clone()))
+        }
+
+        fn rename(&self, from: &Location, _to: &Location) -> Result<()> {
+            Err(BowerError::at(
+                ErrorKind::NotSupported,
+                "test",
+                from.clone(),
+            ))
+        }
+
+        fn copy(&self, from: &Location, _to: &Location, _watch: Progress) -> Result<()> {
+            Err(BowerError::at(
+                ErrorKind::NotSupported,
+                "test",
+                from.clone(),
+            ))
+        }
+
+        fn symlink(&self, _target: &Location, at: &Location) -> Result<()> {
+            Err(BowerError::at(ErrorKind::NotSupported, "test", at.clone()))
+        }
+
+        fn hard_link(&self, from: &Location, _to: &Location) -> Result<()> {
+            Err(BowerError::at(
+                ErrorKind::NotSupported,
+                "test",
+                from.clone(),
+            ))
+        }
+
+        fn free_space(&self, at: &Location) -> Result<Option<u64>> {
+            Err(BowerError::at(ErrorKind::NotSupported, "test", at.clone()))
+        }
+
+        fn mounts(&self) -> Result<Vec<Mount>> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn watch(&self, at: &Location, _sink: WatchSink) -> Result<WatcherHandle> {
+            Err(BowerError::at(ErrorKind::NotSupported, "test", at.clone()))
+        }
+    }
+
+    /// One root-mode pane with the rows `names` at `at`.
+    fn root_state(at: &std::path::Path, names: &[&str]) -> AppState {
+        let listing = Listing {
+            at: Location::new_local(at),
+            entries: Arc::from(
+                names
+                    .iter()
+                    .map(|name| Entry::file(*name))
+                    .collect::<Vec<_>>(),
+            ),
+            generation: 1,
+            readable: true,
+            truncated: false,
+        };
+        let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        state
+            .active_tab_mut()
+            .expect("the active tab")
+            .focused_mut()
+            .expect("the focused pane")
+            .root = true;
+        state
+    }
+
+    #[test]
+    fn root_mode_preview_refuses_a_root_only_entry() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let storage: Arc<dyn Storage> = Arc::new(DeniedStorage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = root_state(dir.path(), &["secret.txt"]);
+        let outcome = run_with_preview(
+            &PreviewOpen,
+            &mut state,
+            &storage,
+            &tasks,
+            &PreviewRules::default(),
+        );
+        assert!(matches!(outcome, Outcome::Rejected(ref reason) if reason.contains("root mode")));
+        assert!(state.open_request.is_none(), "no child starts");
+    }
+
+    #[test]
+    fn root_mode_preview_allows_a_user_readable_entry() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let at = Location::new_local(dir.path().join("a.txt"));
+        storage.write(&at, b"hello").expect("write the test row");
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = root_state(dir.path(), &["a.txt"]);
+        let outcome = run_with_preview(
+            &PreviewOpen,
+            &mut state,
+            &storage,
+            &tasks,
+            &PreviewRules::default(),
+        );
+        assert_eq!(outcome, Outcome::Handled);
+        assert!(state.open_request.is_some());
+    }
+
+    #[test]
+    fn root_mode_preview_refuses_an_archive_entry() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let storage: Arc<dyn Storage> = Arc::new(Router::new());
+        let archive = archive_fixture(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = place_state(&archive_root(&archive), &storage);
+        state
+            .active_tab_mut()
+            .expect("the active tab")
+            .focused_mut()
+            .expect("the focused pane")
+            .root = true;
+        let outcome = run_with_preview(
+            &PreviewOpen,
+            &mut state,
+            &storage,
+            &tasks,
+            &PreviewRules::default(),
+        );
+        assert!(matches!(outcome, Outcome::Rejected(ref reason) if reason.contains("root mode")));
+        assert!(state.open_request.is_none());
     }
 }

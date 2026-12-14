@@ -423,6 +423,32 @@ mod tests {
     }
 
     #[test]
+    fn a_session_round_trip_gives_every_pane_root_false() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let mut state = sample_state(dir.path());
+        for tab in &mut state.tabs {
+            for pane in tab.panes.values_mut() {
+                pane.root = true;
+            }
+        }
+        let path = dir.path().join("session.toml");
+        save(&state, &path).expect("the session write");
+        let text = fs::read_to_string(&path).expect("the session text");
+        assert!(
+            !text.contains("root = true"),
+            "the file stores no root flag"
+        );
+        let session = load(&path).0.expect("the session file");
+        let home = Location::new_local(dir.path());
+        let restored = to_state(&session, |path| path.is_dir(), &home);
+        for tab in &restored.tabs {
+            for pane in tab.panes.values() {
+                assert!(!pane.root, "a restart starts every flag false");
+            }
+        }
+    }
+
+    #[test]
     fn a_state_home_gives_its_session_file() {
         let path = session_path(Some(PathBuf::from("/state")));
         assert_eq!(path, PathBuf::from("/state/bower/session.toml"));

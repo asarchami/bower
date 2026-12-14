@@ -7,6 +7,7 @@
 //! dispatch, so one chord runs one command and the next frame shows the result
 //! (design section 3.3, R-42).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,10 +17,10 @@ use bower_config::{LineMode, Theme};
 use bower_core::command::PaletteContext;
 use bower_core::{
     Answer, AppState, Axis, Chord, CmdCtx, FocusId, Mods, Node, Notice, NoticeKind, Notifier,
-    Outcome, Pane, PlanKind, ProcessSpec, SpawnMode, Tab, TaskEngine, TaskState, TaskView,
+    Outcome, Pane, PlanKind, ProcessSpec, SpawnMode, Tab, TaskEngine, TaskId, TaskState, TaskView,
 };
-use bower_fs::Storage;
-use bower_shared::{Location, PaneId, PlatformKey, Scheme};
+use bower_fs::{ElevatedRouter, ElevatedStorage, Storage};
+use bower_shared::{Kind, Listing, Location, PaneId, PlatformKey, Scheme};
 
 use crate::colour::token;
 use crate::dispatch::{self, Dispatcher, Step};
@@ -44,6 +45,16 @@ use crate::undo::HistoryPanel;
 
 /// The width share of the sidebar (R-1).
 const SIDEBAR_SHARE: f32 = 0.18;
+
+/// The marker text in the header of a root-mode pane (R-103).
+pub const ROOT_MARKER: &str = "root";
+
+/// The one confirm row of a denied task (R-102).
+const RETRY_PROMPT: &str =
+    "The task failed on a denied item. Retry the failed items with elevated rights?";
+
+/// The internal command id of the retry confirm row (R-102).
+const RETRY_COMMAND: bower_core::CommandId = bower_core::CommandId("task:retry-failed");
 
 /// The row text of the focused pane of the active tab (design section 5).
 ///
@@ -302,6 +313,11 @@ fn lock_slot(slot: &Mutex<Option<Child>>) -> MutexGuard<'_, Option<Child>> {
     slot.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+/// Lock one shared value. A poisoned lock gives its inner value.
+fn lock_value<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
+    slot.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 /// The header text of one pane (R-125).
 ///
 /// An archive pane shows the display form of the pane location, so the header
@@ -312,6 +328,57 @@ pub fn pane_header(at: &Location) -> Option<String> {
         Scheme::Archive { .. } => Some(at.to_string()),
         _ => None,
     }
+}
+
+/// The header text of one pane, with the root-mode marker (R-103).
+///
+/// The marker joins the archive header when the pane holds both states.
+pub fn pane_header_text(at: Option<&Location>, root: bool) -> Option<String> {
+    let archive = at.and_then(pane_header);
+    match (archive, root) {
+        (Some(text), true) => Some(format!("{text}  {ROOT_MARKER}")),
+        (Some(text), false) => Some(text),
+        (None, true) => Some(ROOT_MARKER.to_string()),
+        (None, false) => None,
+    }
+}
+
+/// One probe result from the worker (R-103, R-104, N-16).
+struct RootProbe {
+    generation: u64,
+    pane: PaneId,
+    result: std::result::Result<(), String>,
+}
+
+/// The history step of one root-mode read (R-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootHistory {
+    Back,
+    Forward,
+}
+
+/// One listing result from the root-mode worker (R-104, D-121).
+struct RootRead {
+    generation: u64,
+    pane: PaneId,
+    to: Location,
+    listing: std::result::Result<Listing, String>,
+    history: Option<RootHistory>,
+}
+
+/// The action of one root-mode navigation command (R-104).
+enum RootNav {
+    Read(Location, Option<RootHistory>),
+    Reject(&'static str),
+}
+
+/// One pane by its id, across every tab.
+fn pane_mut_by_id(state: &mut AppState, id: PaneId) -> Option<&mut Pane> {
+    state
+        .tabs
+        .iter_mut()
+        .flat_map(|tab| tab.panes.values_mut())
+        .find(|pane| pane.id == id)
 }
 
 /// The name of the entry of one request: the last argument, or the folder.
@@ -390,6 +457,26 @@ pub struct Root {
     hover_token_set: bool,
     /// True after the first render builds the drawn views.
     built: bool,
+    /// The concrete elevated storage that `probe` runs on (R-103).
+    probe_storage: Arc<ElevatedStorage>,
+    /// The elevated backend for root-mode reads and retries (R-104, R-102).
+    elevated: Arc<dyn Storage>,
+    /// The result slot of the one running probe (N-16).
+    probe_slot: Arc<Mutex<Option<RootProbe>>>,
+    /// True while a probe runs on its worker.
+    probe_pending: bool,
+    /// The generation of the last probe, so a stale result drops.
+    probe_generation: u64,
+    /// The result slot of the one running root-mode read (D-121).
+    read_slot: Arc<Mutex<Option<RootRead>>>,
+    /// True while a root-mode read runs on its worker.
+    read_pending: bool,
+    /// The generation of the last root-mode read, so a stale result drops.
+    read_generation: u64,
+    /// The tasks that the retry confirm row asked about (R-102).
+    retry_seen: HashSet<TaskId>,
+    /// The failed task of the open retry confirm row (R-102).
+    retry_task: Option<TaskId>,
 }
 
 impl Root {
@@ -412,6 +499,8 @@ impl Root {
         let palette_context = palette_context_of(&state);
         let revision = revision_of(&state);
         let rows = row_count(&state);
+        let probe_storage = Arc::new(ElevatedStorage::new());
+        let elevated: Arc<dyn Storage> = probe_storage.clone();
         Self {
             state,
             theme,
@@ -449,6 +538,16 @@ impl Root {
             window_active: true,
             hover_token_set: false,
             built: false,
+            probe_storage,
+            elevated,
+            probe_slot: Arc::new(Mutex::new(None)),
+            probe_pending: false,
+            probe_generation: 0,
+            read_slot: Arc::new(Mutex::new(None)),
+            read_pending: false,
+            read_generation: 0,
+            retry_seen: HashSet::new(),
+            retry_task: None,
         }
     }
 
@@ -520,6 +619,12 @@ impl Root {
                 // The key handler holds no window, so the next render rebuilds
                 // the list and the other views from the state (R-4).
                 self.stale = true;
+                if id.as_str() == "pane:elevate" {
+                    self.start_elevation_probe();
+                }
+                if id.as_str() == "pane:drop-elevation" {
+                    self.cancel_root_background();
+                }
                 // A child that exited frees the slot, so the next request
                 // works (R-99).
                 self.sync_preview_child();
@@ -623,8 +728,289 @@ impl Root {
         }
     }
 
+    /// True while a probe or a root-mode read waits on a worker (N-16).
+    fn background_pending(&self) -> bool {
+        self.probe_pending || self.read_pending
+    }
+
+    /// Send one `Probe` request on a worker (R-103, D-112, N-16).
+    ///
+    /// A zero exit sets the flag when the worker reports back. A failure
+    /// leaves the flag false and shows one message (R-104).
+    fn start_elevation_probe(&mut self) {
+        if self.probe_pending {
+            return;
+        }
+        let Some(pane) = focus_pane(&self.state) else {
+            return;
+        };
+        if pane.root || !matches!(pane.at.scheme, Scheme::Local) {
+            return;
+        }
+        let pane_id = pane.id;
+        self.probe_generation += 1;
+        let generation = self.probe_generation;
+        let slot = Arc::clone(&self.probe_slot);
+        let elevated = Arc::clone(&self.probe_storage);
+        *lock_value(&self.probe_slot) = None;
+        self.probe_pending = true;
+        let built = std::thread::Builder::new()
+            .name("bower-root-probe".to_string())
+            .spawn(move || {
+                let result = elevated.probe().map_err(|error| error.to_string());
+                *lock_value(&slot) = Some(RootProbe {
+                    generation,
+                    pane: pane_id,
+                    result,
+                });
+            });
+        if let Err(error) = built {
+            self.probe_pending = false;
+            self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: format!("the root probe starts no worker: {error}"),
+                action: None,
+            });
+        }
+    }
+
+    /// Read one root-mode directory through `ElevatedRouter` on a worker
+    /// (R-104, D-121, N-16).
+    fn start_root_read(&mut self, to: Location, history: Option<RootHistory>) {
+        let Some(pane) = focus_pane(&self.state) else {
+            return;
+        };
+        if !pane.root {
+            return;
+        }
+        let pane_id = pane.id;
+        self.read_generation += 1;
+        let generation = self.read_generation;
+        let slot = Arc::clone(&self.read_slot);
+        let storage: Arc<dyn Storage> = Arc::new(ElevatedRouter::new(
+            Arc::clone(&self.storage),
+            Arc::clone(&self.elevated),
+        ));
+        *lock_value(&self.read_slot) = None;
+        self.read_pending = true;
+        let built = std::thread::Builder::new()
+            .name("bower-root-read".to_string())
+            .spawn(move || {
+                let listing = storage.read_dir(&to).map_err(|error| error.to_string());
+                let mut slot = lock_value(&slot);
+                if slot
+                    .as_ref()
+                    .is_none_or(|current| current.generation <= generation)
+                {
+                    *slot = Some(RootRead {
+                        generation,
+                        pane: pane_id,
+                        to,
+                        listing,
+                        history,
+                    });
+                }
+            });
+        if let Err(error) = built {
+            self.read_pending = false;
+            self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: format!("the root read starts no worker: {error}"),
+                action: None,
+            });
+        }
+    }
+
+    /// Drop a pending probe or read after the root flag clears (R-103).
+    fn cancel_root_background(&mut self) {
+        self.probe_generation += 1;
+        self.probe_pending = false;
+        *lock_value(&self.probe_slot) = None;
+        self.read_generation += 1;
+        self.read_pending = false;
+        *lock_value(&self.read_slot) = None;
+    }
+
+    /// Apply the results of the probe and root-mode read workers (R-103,
+    /// R-104, D-121).
+    ///
+    /// The call runs from the frame loop and from tests, so a slow `pkexec`
+    /// wait never blocks the UI (N-16).
+    pub fn poll_root_mode(&mut self) {
+        let probe = lock_value(&self.probe_slot).take();
+        if let Some(done) = probe
+            && done.generation == self.probe_generation
+        {
+            self.probe_pending = false;
+            match done.result {
+                Ok(()) => {
+                    if let Some(pane) = pane_mut_by_id(&mut self.state, done.pane)
+                        && matches!(pane.at.scheme, Scheme::Local)
+                    {
+                        pane.root = true;
+                        self.stale = true;
+                    }
+                }
+                Err(message) => {
+                    if let Some(pane) = pane_mut_by_id(&mut self.state, done.pane) {
+                        pane.root = false;
+                    }
+                    self.notifier.push(Notice {
+                        kind: NoticeKind::Error,
+                        text: format!("root mode stays off: {message}"),
+                        action: None,
+                    });
+                }
+            }
+        }
+        let read = lock_value(&self.read_slot).take();
+        if let Some(done) = read
+            && done.generation == self.read_generation
+        {
+            self.read_pending = false;
+            self.apply_root_read(done);
+        }
+        self.prompt_retry_row();
+        self.overlay = self.derive_overlay();
+    }
+
+    /// Move the pane of one finished root-mode read (R-104).
+    fn apply_root_read(&mut self, done: RootRead) {
+        match done.listing {
+            Ok(listing) => {
+                let Some(pane) = pane_mut_by_id(&mut self.state, done.pane) else {
+                    return;
+                };
+                if let Some(step) = done.history {
+                    let current = pane.at.clone();
+                    match step {
+                        RootHistory::Back => {
+                            let _ = pane.history.back(current);
+                        }
+                        RootHistory::Forward => {
+                            let _ = pane.history.forward(current);
+                        }
+                    }
+                    let history = std::mem::take(&mut pane.history);
+                    pane.move_to(done.to, listing);
+                    pane.history = history;
+                } else {
+                    pane.move_to(done.to, listing);
+                }
+                self.state.focus = FocusId::Pane(done.pane);
+                self.sidebar.focused = false;
+                self.stale = true;
+            }
+            Err(message) => self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: format!("root mode read fails: {message}"),
+                action: None,
+            }),
+        }
+    }
+
+    /// Show one retry confirm row for a denied task (R-102, D-111).
+    fn prompt_retry_row(&mut self) {
+        if self.input.is_some() || self.retry_task.is_some() {
+            return;
+        }
+        let views = self.tasks.snapshot();
+        let mut candidate = None;
+        for view in views {
+            if matches!(view.state, TaskState::Failed(_))
+                && !self.retry_seen.contains(&view.id)
+                && self.tasks.failed_items(view.id).is_some()
+            {
+                candidate = Some(view.id);
+                break;
+            }
+        }
+        let Some(task_id) = candidate else {
+            return;
+        };
+        self.retry_seen.insert(task_id);
+        self.retry_task = Some(task_id);
+        self.input = Some(bower_core::InputSpec::with_initial(RETRY_PROMPT, "no"));
+        self.input_text = "no".to_string();
+        self.input_origin = Some(RETRY_COMMAND);
+        self.overlay = self.derive_overlay();
+    }
+
+    /// Answer the retry confirm row (R-102, D-111).
+    ///
+    /// A yes sends only the failed and unstarted items through the elevated
+    /// storage. Any other text closes the row and asks no second time.
+    fn retry_answer(&mut self, answer: Option<&Answer>) -> Outcome {
+        let Some(task_id) = self.retry_task.take() else {
+            return Outcome::rejected("the retry confirm row holds no task");
+        };
+        let yes = answer.is_some_and(|answer| answer.text.trim().eq_ignore_ascii_case("yes"));
+        if !yes {
+            return Outcome::Handled;
+        }
+        match self.tasks.retry_failed(task_id, &self.elevated) {
+            Ok(_) => {
+                self.notifier.push(Notice {
+                    kind: NoticeKind::Info,
+                    text: "the failed items run with elevated rights".to_string(),
+                    action: None,
+                });
+                Outcome::Handled
+            }
+            Err(error) => Outcome::rejected(error.to_string()),
+        }
+    }
+
+    /// Move one root-mode pane without a read on the UI thread (R-104,
+    /// D-121).
+    fn root_mode_navigation(&mut self, id: bower_core::CommandId) -> Option<Outcome> {
+        let pane = focus_pane(&self.state)?;
+        if !pane.root {
+            return None;
+        }
+        let action = match id.as_str() {
+            "pane:enter" | "preview:open" => match pane.current() {
+                Some(entry) if matches!(entry.kind, Kind::Dir | Kind::Symlink) => {
+                    Some(RootNav::Read(pane.at.join(&entry.name), None))
+                }
+                Some(_) => None,
+                None => return None,
+            },
+            "pane:parent" => match pane.at.parent() {
+                Some(parent) => Some(RootNav::Read(parent, None)),
+                None => Some(RootNav::Reject("the pane is at the root")),
+            },
+            "pane:history-back" => match pane.history.back.last().cloned() {
+                Some(to) => Some(RootNav::Read(to, Some(RootHistory::Back))),
+                None => Some(RootNav::Reject("the history holds no earlier place")),
+            },
+            "pane:history-forward" => match pane.history.forward.last().cloned() {
+                Some(to) => Some(RootNav::Read(to, Some(RootHistory::Forward))),
+                None => Some(RootNav::Reject("the history holds no later place")),
+            },
+            "sidebar:goto" => match self.state.sidebar.current() {
+                Some(place) => Some(RootNav::Read(place.at.clone(), None)),
+                None => Some(RootNav::Reject("the sidebar holds no row")),
+            },
+            _ => None,
+        }?;
+        match action {
+            RootNav::Read(to, history) => {
+                self.start_root_read(to, history);
+                Some(Outcome::Handled)
+            }
+            RootNav::Reject(reason) => Some(Outcome::rejected(reason)),
+        }
+    }
+
     /// Run one command and answer its outcome, with no view change (R-70).
     fn run_outcome(&mut self, id: bower_core::CommandId, answer: Option<&Answer>) -> Outcome {
+        if id == RETRY_COMMAND {
+            return self.retry_answer(answer);
+        }
+        if let Some(outcome) = self.root_mode_navigation(id) {
+            return outcome;
+        }
         let target = self.state.focus;
         let mut cx = CmdCtx {
             state: &mut self.state,
@@ -762,6 +1148,7 @@ impl Root {
                 self.state.tabs.len(),
             );
         }
+        self.prompt_retry_row();
         self.overlay = self.derive_overlay();
     }
 
@@ -1014,6 +1401,7 @@ impl Root {
             "Esc" => {
                 self.input = None;
                 self.input_origin = None;
+                self.retry_task = None;
                 self.input_text.clear();
                 self.overlay = self.derive_overlay();
                 let id = bower_core::CommandId("input:cancel");
@@ -1308,6 +1696,10 @@ impl Root {
             return;
         };
         let to = place.at.clone();
+        if focus_pane(&self.state).is_some_and(|pane| pane.root) {
+            self.start_root_read(to, None);
+            return;
+        }
         let listing = match self.storage.read_dir(&to) {
             Ok(listing) => listing,
             Err(error) => {
@@ -1507,9 +1899,13 @@ impl Root {
         token(&self.theme, group, name)
     }
 
-    /// Add the archive header row to one pane box (R-125).
-    fn add_pane_header(&self, boxed: Div, at: Option<&Location>) -> Div {
-        match at.and_then(pane_header) {
+    /// Add the archive or root header row to one pane box (R-125, R-103).
+    fn add_pane_header(&self, boxed: Div, pane: Option<&(Location, bool)>) -> Div {
+        let (at, root) = match pane {
+            Some((at, root)) => (Some(at), *root),
+            None => (None, false),
+        };
+        match pane_header_text(at, root) {
             Some(text) => boxed.child(
                 div()
                     .flex()
@@ -1542,20 +1938,20 @@ impl Root {
                 };
                 let near = relative(ratio);
                 let far = relative(1.0 - ratio);
-                let near_at = self.pane_at_of_leaf(0);
-                let far_at = self.pane_at_of_leaf(1);
+                let near_pane = self.pane_state_of_leaf(0);
+                let far_pane = self.pane_state_of_leaf(1);
                 let mut split = div().flex().flex_1();
                 let (first, other) = if axis == Axis::Horizontal {
                     split = split.flex_row();
                     (
                         self.add_pane_header(
                             div().flex().flex_col().w(near).h_full(),
-                            near_at.as_ref(),
+                            near_pane.as_ref(),
                         )
                         .child(PaneView::element(near_list)),
                         self.add_pane_header(
                             div().flex().flex_col().w(far).h_full(),
-                            far_at.as_ref(),
+                            far_pane.as_ref(),
                         )
                         .child(PaneView::element(far_list)),
                     )
@@ -1564,12 +1960,12 @@ impl Root {
                     (
                         self.add_pane_header(
                             div().flex().flex_col().h(near).w_full(),
-                            near_at.as_ref(),
+                            near_pane.as_ref(),
                         )
                         .child(PaneView::element(near_list)),
                         self.add_pane_header(
                             div().flex().flex_col().h(far).w_full(),
-                            far_at.as_ref(),
+                            far_pane.as_ref(),
                         )
                         .child(PaneView::element(far_list)),
                     )
@@ -1577,8 +1973,8 @@ impl Root {
                 split.child(first).child(other)
             }
             (Some(list), None) => {
-                let at = focus_pane(&self.state).map(|pane| pane.at.clone());
-                self.add_pane_header(div().flex().flex_col().flex_1(), at.as_ref())
+                let pane = focus_pane(&self.state).map(|pane| (pane.at.clone(), pane.root));
+                self.add_pane_header(div().flex().flex_col().flex_1(), pane.as_ref())
                     .child(PaneView::element(list))
             }
             (None, _) => {
@@ -1616,12 +2012,13 @@ impl Root {
         column
     }
 
-    /// The location of the pane at one leaf of the active tab (R-125).
-    fn pane_at_of_leaf(&self, index: usize) -> Option<Location> {
+    /// The location and root flag of the pane at one leaf of the active tab
+    /// (R-125, R-103).
+    fn pane_state_of_leaf(&self, index: usize) -> Option<(Location, bool)> {
         let tab = self.state.active_tab()?;
         let leaves = tab.root.leaves();
         let id = leaves.get(index)?;
-        tab.panes.get(id).map(|pane| pane.at.clone())
+        tab.panes.get(id).map(|pane| (pane.at.clone(), pane.root))
     }
 
     /// The status bar of the cursor entry (R-135, N-24).
@@ -1657,6 +2054,21 @@ fn walk_hint(entity: Entity<Root>, window: &mut Window, cx: &mut App) {
     });
     if entity.read(cx).hint_walking() {
         window.on_next_frame(move |window, cx| walk_hint(entity, window, cx));
+    }
+}
+
+/// Poll the root-mode workers on each frame while one runs (R-103, R-104,
+/// N-16).
+fn walk_root_mode(entity: Entity<Root>, window: &mut Window, cx: &mut App) {
+    entity.update(cx, |root, cx| {
+        root.poll_root_mode();
+        if root.needs_rebuild() {
+            root.rebuild_views(window, cx);
+        }
+        cx.notify();
+    });
+    if entity.read(cx).background_pending() {
+        window.on_next_frame(move |window, cx| walk_root_mode(entity, window, cx));
     }
 }
 
@@ -1866,7 +2278,7 @@ impl Render for Root {
             .child(region(SIDEBAR_SHARE, sidebar_bg, border, false, sidebar))
             .child(main);
         // The status bar is the bottom row of the window (R-135, D-110).
-        let window = div()
+        let content = div()
             .flex()
             .flex_col()
             .size_full()
@@ -1876,10 +2288,16 @@ impl Render for Root {
         if let Some(handle) = &self.root_focus {
             root = root.track_focus(handle);
         }
-        root = root.child(window);
+        root = root.child(content);
         // The overlay sits above the regions and holds no layout space (R-82).
         if let Some(overlay) = self.overlay_element() {
             root = root.child(overlay);
+        }
+        // A probe or a root-mode read waits on a worker, so the frame loop
+        // polls its result without a block (N-16).
+        if self.background_pending() {
+            let entity = cx.entity();
+            window.on_next_frame(move |window, cx| walk_root_mode(entity, window, cx));
         }
         root.on_key_down(keys)
     }
@@ -1887,13 +2305,16 @@ impl Render for Root {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
     use std::sync::Arc;
+    use std::sync::mpsc;
 
     use bower_fs::undo::{
         Journal, JournalItem, JournalKind, JournalState, NewRecord, OldMeta, SchemeTag,
         WireLocation,
     };
-    use bower_shared::{Entry, IconId, Listing, Location, PaneId, TabId};
+    use bower_fs::{BoxReader, Local, Mount, Progress, WatchSink, WatcherHandle};
+    use bower_shared::{BowerError, Entry, ErrorKind, IconId, Listing, Location, PaneId, TabId};
 
     use super::*;
 
@@ -2851,5 +3272,357 @@ mod tests {
             "start\n",
             "the drop kills the child (AG-13)"
         );
+    }
+
+    /// One backend for the root-mode tests.
+    ///
+    /// The backend logs each copy, denies one copy name, or gates a read_dir
+    /// on a worker (R-102, R-104, D-121).
+    struct TestStorage {
+        inner: Local,
+        deny_copy: Option<&'static str>,
+        copies: Mutex<Vec<String>>,
+        read_listing: Option<Listing>,
+        read_entered: Option<Mutex<mpsc::Sender<()>>>,
+        read_release: Option<Mutex<mpsc::Receiver<()>>>,
+    }
+
+    impl TestStorage {
+        fn new() -> Self {
+            Self {
+                inner: Local::new(),
+                deny_copy: None,
+                copies: Mutex::new(Vec::new()),
+                read_listing: None,
+                read_entered: None,
+                read_release: None,
+            }
+        }
+
+        fn denying(name: &'static str) -> Self {
+            let mut storage = Self::new();
+            storage.deny_copy = Some(name);
+            storage
+        }
+
+        fn gated(listing: Listing) -> (Self, mpsc::Receiver<()>, mpsc::Sender<()>) {
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let mut storage = Self::new();
+            storage.read_listing = Some(listing);
+            storage.read_entered = Some(Mutex::new(entered_tx));
+            storage.read_release = Some(Mutex::new(release_rx));
+            (storage, entered_rx, release_tx)
+        }
+
+        fn copied(&self) -> Vec<String> {
+            lock_value(&self.copies).clone()
+        }
+    }
+
+    impl Storage for TestStorage {
+        fn read_dir(&self, at: &Location) -> bower_shared::Result<Listing> {
+            if let Some(listing) = &self.read_listing {
+                if let Some(entered) = &self.read_entered {
+                    let _ = lock_value(entered).send(());
+                }
+                if let Some(release) = &self.read_release {
+                    let _ = lock_value(release).recv_timeout(Duration::from_secs(2));
+                }
+                return Ok(listing.clone());
+            }
+            self.inner.read_dir(at)
+        }
+
+        fn stat(&self, at: &Location) -> bower_shared::Result<Entry> {
+            self.inner.stat(at)
+        }
+
+        fn read_prefix(&self, at: &Location, max: u64) -> bower_shared::Result<Vec<u8>> {
+            self.inner.read_prefix(at, max)
+        }
+
+        fn read(&self, at: &Location, range: Range<u64>) -> bower_shared::Result<BoxReader> {
+            self.inner.read(at, range)
+        }
+
+        fn write(&self, at: &Location, data: &[u8]) -> bower_shared::Result<()> {
+            self.inner.write(at, data)
+        }
+
+        fn create_dir(&self, at: &Location) -> bower_shared::Result<()> {
+            self.inner.create_dir(at)
+        }
+
+        fn create_file(&self, at: &Location) -> bower_shared::Result<()> {
+            self.inner.create_file(at)
+        }
+
+        fn remove(&self, at: &Location) -> bower_shared::Result<()> {
+            self.inner.remove(at)
+        }
+
+        fn trash(&self, at: &Location) -> bower_shared::Result<()> {
+            self.inner.trash(at)
+        }
+
+        fn rename(&self, from: &Location, to: &Location) -> bower_shared::Result<()> {
+            self.inner.rename(from, to)
+        }
+
+        fn copy(
+            &self,
+            from: &Location,
+            to: &Location,
+            watch: Progress,
+        ) -> bower_shared::Result<()> {
+            let name = from
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if self.deny_copy == Some(name.as_str()) {
+                return Err(BowerError::new(ErrorKind::Denied, "the item is denied"));
+            }
+            lock_value(&self.copies).push(name);
+            self.inner.copy(from, to, watch)
+        }
+
+        fn symlink(&self, target: &Location, at: &Location) -> bower_shared::Result<()> {
+            self.inner.symlink(target, at)
+        }
+
+        fn hard_link(&self, from: &Location, to: &Location) -> bower_shared::Result<()> {
+            self.inner.hard_link(from, to)
+        }
+
+        fn free_space(&self, at: &Location) -> bower_shared::Result<Option<u64>> {
+            self.inner.free_space(at)
+        }
+
+        fn mounts(&self) -> bower_shared::Result<Vec<Mount>> {
+            self.inner.mounts()
+        }
+
+        fn watch(&self, at: &Location, sink: WatchSink) -> bower_shared::Result<WatcherHandle> {
+            self.inner.watch(at, sink)
+        }
+    }
+
+    /// Write one executable fake `pkexec` script in `dir`.
+    fn fake_pkexec(dir: &Path, body: &str) -> PathBuf {
+        let path = dir.join("pkexec-fake");
+        let storage = Local::new();
+        let location = Location::new_local(&path);
+        storage
+            .write(&location, format!("#!/bin/sh\n{body}\n").as_bytes())
+            .expect("the script writes");
+        storage
+            .set_perms(&location, 0o755)
+            .expect("the script is executable");
+        path
+    }
+
+    #[test]
+    fn root_mode_flag_sets_on_a_successful_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = fake_pkexec(dir.path(), "exit 0");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let at = Location::new_local(dir.path());
+        let listing = storage.read_dir(&at).unwrap();
+        let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        let mut root = Root::new(state, Theme::default(), handles());
+        let elevated = Arc::new(ElevatedStorage::with_pkexec(
+            script,
+            PathBuf::from("/bin/bower"),
+            Some(Duration::from_secs(5)),
+        ));
+        root.probe_storage = Arc::clone(&elevated);
+        root.elevated = elevated;
+        assert!(root.run_command(bower_core::CommandId("pane:elevate"), None));
+        assert!(
+            wait_until(|| {
+                root.poll_root_mode();
+                focus_pane(&root.state).is_some_and(|pane| pane.root)
+            }),
+            "the zero exit sets the flag"
+        );
+        assert!(root.notifier.is_empty());
+    }
+
+    #[test]
+    fn root_mode_flag_stays_false_on_a_failed_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = fake_pkexec(dir.path(), "exit 1");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let at = Location::new_local(dir.path());
+        let listing = storage.read_dir(&at).unwrap();
+        let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        let mut root = Root::new(state, Theme::default(), handles());
+        let elevated = Arc::new(ElevatedStorage::with_pkexec(
+            script,
+            PathBuf::from("/bin/bower"),
+            Some(Duration::from_secs(5)),
+        ));
+        root.probe_storage = Arc::clone(&elevated);
+        root.elevated = elevated;
+        assert!(root.run_command(bower_core::CommandId("pane:elevate"), None));
+        assert!(wait_until(|| {
+            root.poll_root_mode();
+            !root.probe_pending
+        }));
+        assert!(!focus_pane(&root.state).expect("the pane").root);
+        let notices = root.notifier.snapshot();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Error);
+        assert!(notices[0].text.contains("root mode"));
+    }
+
+    #[test]
+    fn root_mode_drop_elevation_clears_the_flag() {
+        let mut root = root();
+        focus_pane_mut(&mut root.state).expect("the pane").root = true;
+        assert!(root.run_command(bower_core::CommandId("pane:drop-elevation"), None));
+        assert!(!focus_pane(&root.state).expect("the pane").root);
+    }
+
+    #[test]
+    fn root_mode_marker_draws_in_the_pane_header() {
+        let at = Location::new_local("/tmp/one");
+        assert_eq!(pane_header_text(Some(&at), false), None);
+        let header = pane_header_text(Some(&at), true).expect("the root marker");
+        assert!(header.contains(ROOT_MARKER));
+        assert_eq!(pane_header_text(None, true).as_deref(), Some(ROOT_MARKER));
+        let archive = Location::from_parts(
+            Scheme::Archive {
+                container: PathBuf::from("/tmp/a.zip"),
+            },
+            PathBuf::from("/inner"),
+        );
+        let both = pane_header_text(Some(&archive), true).expect("the archive and root header");
+        assert!(both.contains(ROOT_MARKER));
+        assert!(both.contains("a.zip"));
+    }
+
+    #[test]
+    fn root_mode_archive_pane_rejects_pane_elevate() {
+        let mut state = state();
+        focus_pane_mut(&mut state).expect("the pane").at = Location::from_parts(
+            Scheme::Archive {
+                container: PathBuf::from("/tmp/a.zip"),
+            },
+            PathBuf::from("/"),
+        );
+        let mut root = Root::new(state, Theme::default(), handles());
+        assert!(root.run_command(bower_core::CommandId("pane:elevate"), None));
+        assert!(!focus_pane(&root.state).expect("the pane").root);
+        let notices = root.notifier.snapshot();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Error);
+        assert!(notices[0].text.contains("root mode"));
+        assert!(!root.probe_pending);
+    }
+
+    #[test]
+    fn root_mode_navigation_reads_through_elevated_on_a_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let base: Arc<dyn Storage> = Arc::new(Local::new());
+        let root_at = Location::new_local(dir.path());
+        let sub = root_at.join("sub");
+        base.create_dir(&sub).unwrap();
+        let listing = base.read_dir(&root_at).unwrap();
+        let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        focus_pane_mut(&mut state).expect("the pane").root = true;
+        let mut root = Root::new(state, Theme::default(), handles());
+        let root_only = Listing {
+            at: sub.clone(),
+            entries: Arc::from(vec![Entry::file("root-only.txt")]),
+            generation: 1,
+            readable: true,
+            truncated: false,
+        };
+        let (gated, entered, release) = TestStorage::gated(root_only);
+        let gated = Arc::new(gated);
+        root.elevated = gated;
+        let start = Instant::now();
+        assert!(root.run_command(bower_core::CommandId("pane:enter"), None));
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "the key does not wait for the helper"
+        );
+        assert!(
+            entered.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "the worker read starts"
+        );
+        assert_eq!(
+            focus_pane(&root.state).expect("the pane").at,
+            root_at,
+            "the pane waits for the read"
+        );
+        release.send(()).unwrap();
+        assert!(wait_until(|| {
+            root.poll_root_mode();
+            focus_pane(&root.state).expect("the pane").at == sub
+        }));
+        assert_eq!(boot_rows(&root.state), ["root-only.txt"]);
+    }
+
+    #[test]
+    fn root_mode_retry_row_appears_and_retry_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = Local::new();
+        for index in 0..2 {
+            local
+                .write(
+                    &Location::new_local(dir.path().join(format!("source-{index}.bin"))),
+                    b"source",
+                )
+                .unwrap();
+        }
+        let base = Arc::new(TestStorage::denying("source-1.bin"));
+        let elevated = Arc::new(TestStorage::new());
+        let base_dyn: Arc<dyn Storage> = base.clone();
+        let elevated_dyn: Arc<dyn Storage> = elevated.clone();
+        let at = Location::new_local(dir.path());
+        let listing = base_dyn.read_dir(&at).unwrap();
+        let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        let mut handles = handles();
+        handles.storage = base_dyn;
+        handles.tasks = TaskEngine::new(1, Arc::clone(&handles.storage));
+        let mut root = Root::new(state, Theme::default(), handles);
+        root.elevated = elevated_dyn;
+        let items: Vec<bower_core::PlanItem> = (0..2)
+            .map(|index| bower_core::PlanItem {
+                from: Location::new_local(dir.path().join(format!("source-{index}.bin"))),
+                to: Location::new_local(dir.path().join(format!("target-{index}.bin"))),
+                policy: bower_core::ConflictPolicy::Replace,
+            })
+            .collect();
+        let plan = bower_core::Plan {
+            kind: bower_core::PlanKind::Copy,
+            items,
+            total_bytes: None,
+        };
+        let id = root.tasks.submit(plan, bower_core::Priority::User);
+        let view = root
+            .tasks
+            .wait(id, Duration::from_secs(5))
+            .expect("the denied task ends");
+        assert!(matches!(view.state, TaskState::Failed(_)));
+        assert_eq!(base.copied(), vec!["source-0.bin"]);
+        root.poll_root_mode();
+        let row = root.input.as_ref().expect("the retry confirm row");
+        assert!(row.prompt.contains("Retry"));
+        assert_eq!(root.overlay, Overlay::Input);
+        root.input_text = "yes".to_string();
+        assert_eq!(root.input_key("Enter"), Some(true));
+        assert!(
+            wait_until(|| elevated.copied().contains(&"source-1.bin".to_string())),
+            "the retry copies the failed and unstarted items"
+        );
+        assert_eq!(base.copied(), vec!["source-0.bin"]);
+        assert_eq!(elevated.copied(), vec!["source-1.bin"]);
+        assert!(root.input.is_none());
+        root.refresh_overlays();
+        assert!(root.input.is_none(), "the app asks one time");
     }
 }
