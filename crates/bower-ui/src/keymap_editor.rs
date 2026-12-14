@@ -269,7 +269,7 @@ mod tests {
         let mut registry = Registry::new();
         for (id, keys) in [
             ("sidebar:toggle", &["Ctrl+b"][..]),
-            ("preview:toggle", &["Ctrl+p"][..]),
+            ("view:split-v", &["Ctrl+w v"][..]),
         ] {
             registry
                 .add(Box::new(Fake {
@@ -328,7 +328,7 @@ mod tests {
     #[test]
     fn a_conflict_names_the_command_that_holds_the_chord() {
         let mut editor = editor();
-        editor.cursor = index_of(&editor, "preview:toggle");
+        editor.cursor = index_of(&editor, "focus:up");
         editor.record("Ctrl+b", &bindings());
         let row = &editor.rows[editor.cursor];
         assert_eq!(row.chord, "Ctrl+b");
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn a_free_chord_answers_no_conflict() {
         let mut editor = editor();
-        editor.cursor = index_of(&editor, "preview:toggle");
+        editor.cursor = index_of(&editor, "focus:up");
         editor.record("Ctrl+w y", &bindings());
         assert_eq!(editor.rows[editor.cursor].conflict, None);
     }

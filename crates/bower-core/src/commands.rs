@@ -20,36 +20,6 @@ use crate::tabs;
 use crate::task::{Priority, TaskState};
 use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 
-/// Collapse or restore the preview panel (R-9).
-///
-/// The default chord `Ctrl+p` lives in `keymap.toml` and in design section
-/// 9.1. `default_keys` is empty until the keymap loader reads the table in W6.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct TogglePreview;
-
-impl Command for TogglePreview {
-    fn id(&self) -> CommandId {
-        CommandId("preview:toggle")
-    }
-
-    fn title(&self) -> &'static str {
-        "Toggle preview"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+p"]
-    }
-
-    fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        cx.state.preview.toggle();
-        Outcome::Handled
-    }
-}
-
 /// Show or hide the task list panel (R-30).
 ///
 /// Opening the list closes the palette, because one overlay holds the keyboard
@@ -1342,13 +1312,6 @@ pub fn create_commands() -> Vec<Box<dyn Command>> {
 /// The full registry table of design section 9.1 joins here in W6.
 pub fn task_commands() -> Vec<Box<dyn Command>> {
     vec![Box::new(TaskList), Box::new(TaskCancel)]
-}
-
-/// The commands that wave 3 ships.
-///
-/// The full registry table of design section 9.1 joins here in W6.
-pub fn preview_commands() -> Vec<Box<dyn Command>> {
-    vec![Box::new(TogglePreview)]
 }
 
 /// The tab commands that wave 5 ships (design section 9.1).
@@ -2836,16 +2799,6 @@ mod tests {
     }
 
     #[test]
-    fn the_command_holds_its_id_and_group() {
-        let command = TogglePreview;
-        assert_eq!(command.id().as_str(), "preview:toggle");
-        assert_eq!(command.id().area(), "preview");
-        assert_eq!(command.title(), "Toggle preview");
-        assert_eq!(command.group(), Group::View);
-        assert!(!command.default_keys().is_empty());
-    }
-
-    #[test]
     fn the_task_commands_hold_their_ids_and_groups() {
         let commands = task_commands();
         assert_eq!(commands.len(), 2);
@@ -2856,55 +2809,6 @@ mod tests {
         assert_eq!(commands[1].title(), "Cancel a task");
         assert_eq!(commands[1].group(), Group::App);
         assert!(!commands[1].default_keys().is_empty());
-    }
-
-    #[test]
-    fn the_command_flips_the_panel_and_keeps_the_width() {
-        let storage: Arc<dyn Storage> = Arc::new(Local);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = state();
-        state.preview.width = 0.24;
-        {
-            let notify = Notifier::new();
-            let mut cx = CmdCtx {
-                state: &mut state,
-                storage: &storage,
-                notify: &notify,
-                tasks: &tasks,
-                target: FocusId::Preview,
-                shell_template: "",
-                terminal_template: "",
-                opener_rules: &[],
-                answer: None,
-            };
-            assert_eq!(TogglePreview.run(&mut cx), Outcome::Handled);
-        }
-        assert!(state.preview.collapsed);
-        assert_eq!(state.preview.width, 0.24);
-        {
-            let notify = Notifier::new();
-            let mut cx = CmdCtx {
-                state: &mut state,
-                storage: &storage,
-                notify: &notify,
-                tasks: &tasks,
-                target: FocusId::Preview,
-                shell_template: "",
-                terminal_template: "",
-                opener_rules: &[],
-                answer: None,
-            };
-            assert_eq!(TogglePreview.run(&mut cx), Outcome::Handled);
-        }
-        assert!(!state.preview.collapsed);
-        assert_eq!(state.preview.width, 0.24);
-    }
-
-    #[test]
-    fn the_list_holds_one_command() {
-        let commands = preview_commands();
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].id().as_str(), "preview:toggle");
     }
 
     #[test]
@@ -3545,7 +3449,10 @@ mod tests {
         );
         let tab = state.active_tab().expect("the new tab");
         assert_eq!(tab.id, TabId(2));
-        assert_eq!(tab.focused().expect("the pane").at, Location::new_local(dir.path()));
+        assert_eq!(
+            tab.focused().expect("the pane").at,
+            Location::new_local(dir.path())
+        );
         assert_eq!(tab.focused().expect("the pane").listing.entries.len(), 1);
     }
 
@@ -4604,7 +4511,7 @@ mod tests {
             run_command(&FocusNext, &mut state, &storage, &tasks),
             Outcome::Handled
         );
-        assert_eq!(state.focus, FocusId::Preview);
+        assert_eq!(state.focus, FocusId::Sidebar);
     }
 
     /// One state of two panes across one split on `axis`, and the focus on
@@ -4648,12 +4555,12 @@ mod tests {
         );
         assert_eq!(state.focus, FocusId::Sidebar);
 
-        state.focus = FocusId::Preview;
+        state.focus = FocusId::Pane(PaneId(1));
         assert_eq!(
             run_command(&FocusRight, &mut state, &storage, &tasks),
             Outcome::rejected("the focus holds no region in that direction")
         );
-        assert_eq!(state.focus, FocusId::Preview);
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
     }
 
     #[test]
@@ -4671,9 +4578,9 @@ mod tests {
         state.focus = FocusId::Pane(PaneId(2));
         assert_eq!(
             run_command(&FocusRight, &mut state, &storage, &tasks),
-            Outcome::Handled
+            Outcome::rejected("the focus holds no region in that direction")
         );
-        assert_eq!(state.focus, FocusId::Preview);
+        assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
     }
 
     #[test]

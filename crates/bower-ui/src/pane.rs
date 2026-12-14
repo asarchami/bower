@@ -173,7 +173,7 @@ impl ListDelegate for PaneDelegate {
                             .text_color(token(
                                 theme,
                                 "icon",
-                                &bower_preview::kind_icon(entry).to_string(),
+                                &bower_shared::icon::kind_icon(entry).to_string(),
                             ))
                             .child(crate::icons::entry_icon(entry)),
                     )

@@ -286,7 +286,6 @@ fn section_of(id: CommandId) -> Section {
         | "sidebar:favorite-add"
         | "tab:new"
         | "input:context-menu"
-        | "preview:toggle"
         | "task:list" => Section::Mgr,
         "task:cancel" => Section::Task,
         "file:keymap-reset" | "file:keymap-reset-all" | "app:open-config" => Section::Keymap,
@@ -342,7 +341,6 @@ mod tests {
 
     use super::*;
     use crate::command::{CmdCtx, Command, Group, Outcome};
-    use crate::commands::preview_commands;
 
     /// One command with a fixed id and fixed chord text.
     struct Fake {
@@ -379,13 +377,9 @@ mod tests {
         })
     }
 
-    /// `preview:toggle` with `Ctrl+p`, `sidebar:toggle` with `Ctrl+b`, and
-    /// `view:split-v` with `Ctrl+w v`.
+    /// `sidebar:toggle` with `Ctrl+b`, and `view:split-v` with `Ctrl+w v`.
     fn registry() -> Registry {
         let mut registry = Registry::new();
-        for command in preview_commands() {
-            registry.add(command).unwrap();
-        }
         registry.add(fake("sidebar:toggle", &["Ctrl+b"])).unwrap();
         registry.add(fake("view:split-v", &["Ctrl+w v"])).unwrap();
         registry
@@ -409,10 +403,6 @@ mod tests {
         assert_eq!(
             bindings.lookup(Section::Mgr, &sequence("Ctrl+w v")),
             Some(CommandId("view:split-v"))
-        );
-        assert_eq!(
-            bindings.lookup(Section::Mgr, &sequence("Ctrl+p")),
-            Some(CommandId("preview:toggle"))
         );
         assert!(bindings.warnings().is_empty());
     }
@@ -438,7 +428,7 @@ mod tests {
 
     #[test]
     fn one_chord_bound_twice_in_a_section_fails() {
-        let text = "[mgr]\n\"C-b\" = \"sidebar:toggle\"\n\"Ctrl+b\" = \"preview:toggle\"\n";
+        let text = "[mgr]\n\"C-b\" = \"sidebar:toggle\"\n\"Ctrl+b\" = \"sidebar:toggle\"\n";
         let error = build(&keymap("/tmp/keymap.toml", text), &registry(), "\\").unwrap_err();
         let message = error.to_string();
         assert!(
@@ -446,7 +436,6 @@ mod tests {
         );
         assert!(message.contains("mgr"));
         assert!(message.contains("sidebar:toggle"));
-        assert!(message.contains("preview:toggle"));
     }
 
     #[test]
@@ -465,7 +454,7 @@ mod tests {
 
     #[test]
     fn an_unknown_section_name_fails() {
-        let text = "[nope]\n\"C-x\" = \"preview:toggle\"\n";
+        let text = "[nope]\n\"C-x\" = \"sidebar:toggle\"\n";
         let error = build(&keymap("/tmp/keymap.toml", text), &registry(), "\\").unwrap_err();
         assert_eq!(error, KeymapError::UnknownSection("nope".into()));
     }
@@ -473,11 +462,11 @@ mod tests {
     #[test]
     fn a_user_row_replaces_a_default_row() {
         let before = build(&empty(), &registry(), "\\").unwrap();
-        let text = "[mgr]\n\"C-b\" = \"preview:toggle\"\n";
+        let text = "[mgr]\n\"C-b\" = \"view:split-v\"\n";
         let after = build(&keymap("/tmp/keymap.toml", text), &registry(), "\\").unwrap();
         assert_eq!(
             after.lookup(Section::Mgr, &sequence("Ctrl+b")),
-            Some(CommandId("preview:toggle"))
+            Some(CommandId("view:split-v"))
         );
         assert_eq!(
             after.trie(Section::Mgr).unwrap().len(),
@@ -486,7 +475,7 @@ mod tests {
         // The row shadows the default command, so the loader warns (R-47).
         assert_eq!(after.warnings().len(), 1);
         assert!(after.warnings()[0].contains("sidebar:toggle"));
-        assert!(after.warnings()[0].contains("preview:toggle"));
+        assert!(after.warnings()[0].contains("view:split-v"));
     }
 
     #[test]

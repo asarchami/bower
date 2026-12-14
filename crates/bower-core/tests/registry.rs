@@ -17,6 +17,12 @@ fn design() -> String {
     std::fs::read_to_string(&path).expect("the design file")
 }
 
+/// The ids that left the registry after the initial table.
+///
+/// docs/file-manager/design.md holds the removal. A later wave adds its own
+/// id here when its command leaves the registry.
+const REMOVED_IDS: &[&str] = &["preview:toggle"];
+
 /// The ids of the table in design section 9.1, in table order.
 ///
 /// The filter on `| \`` skips the header row and the separator row.
@@ -44,13 +50,13 @@ fn table_ids() -> Vec<String> {
             .expect("the table row holds a first cell");
         ids.push(cell.trim().trim_matches('`').to_string());
     }
+    ids.retain(|id| !REMOVED_IDS.contains(&id.as_str()));
     ids
 }
 
 /// The real commands of `commands.rs`.
 fn real_commands() -> Vec<Box<dyn Command>> {
-    let mut commands = commands::preview_commands();
-    commands.extend(commands::task_commands());
+    let mut commands = commands::task_commands();
     commands.extend(commands::file_commands());
     commands.extend(commands::tab_commands());
     commands.extend(commands::sidebar_commands());

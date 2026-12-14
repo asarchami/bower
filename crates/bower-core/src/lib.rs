@@ -31,9 +31,9 @@ pub use commands::{
     FocusLeft, FocusNext, FocusRight, FocusUp, InputCancel, PaneClose, PaneEnter, PaneHistoryBack,
     PaneHistoryForward, PaneParent, PasteCopy, PasteMove, SelectClear, SelectToggle, SelectVisual,
     SortExt, SortMtime, SortName, SortReverse, SortSize, SplitH, SplitV, TabClose, TabNew, TabNext,
-    TabPrev, TabRename, TabSelect, TabSwap, TaskCancel, TaskList, ToggleHidden, TogglePreview,
-    ViewFilter, app_commands, apply_filter, file_commands, preview_commands, shell_spec,
-    sidebar_commands, tab_commands, task_commands, view_commands,
+    TabPrev, TabRename, TabSelect, TabSwap, TaskCancel, TaskList, ToggleHidden, ViewFilter,
+    app_commands, apply_filter, file_commands, shell_spec, sidebar_commands, tab_commands,
+    task_commands, view_commands,
 };
 pub use drag::{DragAction, DragOrigin, DragSession, DropZone, START_PX, plan_of, zone_for};
 pub use focus::FocusId;
@@ -51,7 +51,7 @@ pub use sidebar::{
     FixedFolders, add_favorite, favorite_rows, fixed_places, mount_places, move_favorite,
     remove_favorite, rename_favorite,
 };
-pub use state::{AppState, MarkSet, Place, PlaceKind, PreviewState, SidebarState};
+pub use state::{AppState, MarkSet, Place, PlaceKind, SidebarState};
 pub use tabs::{activate, close, duplicate, next, prev, rename, swap};
 pub use task::{Priority, TaskEngine, TaskId, TaskState, TaskView};
 

@@ -1,5 +1,5 @@
-//! The window root: the sidebar, the tab bar, the pane list, and the preview
-//! in one view tree (design sections 1, 6, 7, and 8).
+//! The window root: the sidebar, the tab bar, and the pane list in one view
+//! tree (design sections 1, 6, and 7).
 //!
 //! The root holds one app state and one theme. The root builds the pane list
 //! on the first render. It rebuilds the list after each command that changes
@@ -11,13 +11,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bower_config::{LineMode, Theme};
+use bower_core::command::PaletteContext;
 use bower_core::{
     Answer, AppState, Axis, Chord, CmdCtx, FocusId, Mods, Node, Notice, NoticeKind, Notifier,
     Outcome, Pane, Tab, TaskEngine,
 };
 use bower_fs::Storage;
-use bower_preview::{CancelToken, PreviewBody, PreviewKey, PreviewRegistry, PreviewRequest};
-use bower_shared::{PaneId, PlatformKey};
+use bower_shared::{PaneId, PlatformKey, Scheme};
 
 use crate::colour::token;
 use crate::dispatch::{self, Dispatcher, Step};
@@ -33,18 +33,11 @@ use crate::gpui_prelude::{
     Window, div, px, relative,
 };
 use crate::pane::{PaneDelegate, PaneView, RowSource};
-use crate::preview::PreviewView;
 use crate::sidebar::SidebarView;
 use crate::tabbar::{TabBar, chips};
 
 /// The width share of the sidebar (R-1).
 const SIDEBAR_SHARE: f32 = 0.18;
-
-/// The width share of the preview panel (R-1).
-const PREVIEW_SHARE: f32 = 0.20;
-
-/// The preview text before the first hover (design section 8).
-pub const SELECT_ENTRY: &str = "Select an entry";
 
 /// The row text of the focused pane of the active tab (design section 5).
 ///
@@ -69,6 +62,15 @@ fn focus_pane_mut(state: &mut AppState) -> Option<&mut Pane> {
     state.active_tab_mut().and_then(Tab::focused_mut)
 }
 
+/// The palette context of the focused pane (R-132).
+///
+/// The archive scheme is the one condition. A local pane answers false.
+fn palette_context_of(state: &AppState) -> PaletteContext {
+    let in_archive =
+        focus_pane(state).is_some_and(|pane| matches!(pane.at.scheme, Scheme::Archive { .. }));
+    PaletteContext { in_archive }
+}
+
 /// The leaf of the active tab that the focus does not hold (R-11).
 ///
 /// A tab with one pane answers `None`.
@@ -77,6 +79,9 @@ fn other_leaf(tab: &Tab, focus: PaneId) -> Option<PaneId> {
 }
 
 /// The draw order of the two panes, from the tab tree (R-93).
+///
+/// The test of a swap reads it. The view reads the tree directly.
+#[cfg(test)]
 fn draw_order(state: &AppState) -> Option<(PaneId, PaneId)> {
     match state.active_tab()?.root.leaves().as_slice() {
         [first, second] => Some((*first, *second)),
@@ -161,9 +166,10 @@ pub struct Root {
     pub second: Option<(PaneId, Entity<ListState<PaneDelegate>>)>,
     pub sidebar: SidebarView,
     pub tabbar: TabBar,
-    pub preview: PreviewView,
-    /// The providers of the preview panel (design section 8).
-    pub preview_registry: PreviewRegistry,
+    /// The palette context of the focused pane (R-132).
+    ///
+    /// A local pane answers false for `in_archive` today.
+    pub palette_context: PaletteContext,
     pub dispatcher: Dispatcher,
     pub tasks: TaskEngine,
     pub notifier: Notifier,
@@ -204,7 +210,7 @@ pub struct Root {
 }
 
 impl Root {
-    /// Build the three regions of one app state.
+    /// Build the regions of one app state.
     pub fn new(state: AppState, theme: Theme, handles: WindowHandles) -> Self {
         let hint_delay = handles.hint_delay;
         let palette = Palette::new(&handles.dispatcher.registry);
@@ -213,8 +219,7 @@ impl Root {
         let focused = state.focus == FocusId::Sidebar;
         let sidebar = SidebarView::new(state.sidebar.clone(), focused, theme.clone());
         let tabbar = TabBar::new(chips(&state.tabs, state.active, &[]), theme.clone());
-        let mut preview = PreviewView::new(theme.clone());
-        preview.state.body = PreviewBody::Message(SELECT_ENTRY.to_string());
+        let palette_context = palette_context_of(&state);
         let revision = revision_of(&state);
         let rows = row_count(&state);
         Self {
@@ -224,8 +229,7 @@ impl Root {
             second: None,
             sidebar,
             tabbar,
-            preview,
-            preview_registry: PreviewRegistry::new(vec![Box::new(bower_preview::MetaProvider)]),
+            palette_context,
             dispatcher: handles.dispatcher,
             tasks: handles.tasks,
             notifier: handles.notifier,
@@ -405,12 +409,11 @@ impl Root {
             self.dispatcher.pending.clone(),
             self.hint_delay,
         );
-        self.hint
-            .refresh(
-                &self.dispatcher.bindings,
-                &self.dispatcher.registry,
-                self.state.tabs.len(),
-            );
+        self.hint.refresh(
+            &self.dispatcher.bindings,
+            &self.dispatcher.registry,
+            self.state.tabs.len(),
+        );
         self.hint_start = Some(now);
         self.overlay = self.derive_overlay();
     }
@@ -471,8 +474,7 @@ impl Root {
             self.theme.clone(),
         );
         if !self.dispatcher.pending.is_empty() {
-            self.hint
-                .refresh(
+            self.hint.refresh(
                 &self.dispatcher.bindings,
                 &self.dispatcher.registry,
                 self.state.tabs.len(),
@@ -875,12 +877,7 @@ impl Root {
         if !unread {
             return false;
         }
-        let changed = self.click_row(index);
-        if changed {
-            // The panel reads the entry under the new cursor (R-17, R-58).
-            self.refresh_preview();
-        }
-        changed
+        self.click_row(index)
     }
 
     /// Give the keyboard focus to the region under the app focus.
@@ -1018,8 +1015,8 @@ impl Root {
         list
     }
 
-    /// Rebuild the sidebar, the tab bar, the preview, and the pane list from
-    /// the state (design sections 5, 6, 7, and 8).
+    /// Rebuild the sidebar, the tab bar, and the pane list from the state
+    /// (design sections 5, 6, and 7).
     pub fn rebuild_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_overlays();
         let focused = self.state.focus == FocusId::Sidebar && self.window_active;
@@ -1028,44 +1025,9 @@ impl Root {
             chips(&self.state.tabs, self.state.active, &[]),
             self.theme.clone(),
         );
-        self.preview.theme = self.theme.clone();
-        // The panel follows the state flags and the cursor entry (R-58, R-72).
-        self.preview.state.collapsed = self.state.preview.collapsed;
-        self.preview.state.width = self.state.preview.width;
+        self.palette_context = palette_context_of(&self.state);
         self.rebuild_list(window, cx);
-        // The list clamps the cursor, so the preview reads the row that the
-        // panel draws.
-        self.refresh_preview();
         self.built = true;
-    }
-
-    /// Build the preview body from the entry under the cursor (R-17, R-58,
-    /// R-72).
-    ///
-    /// A live entry renders through the registry, and the panel stores the
-    /// key of that request. A pane with no entry stores the prompt message
-    /// and no key.
-    fn refresh_preview(&mut self) {
-        let request = focus_pane(&self.state).and_then(|pane| {
-            let entry = pane.listing.get(pane.cursor)?;
-            Some(PreviewRequest {
-                at: pane.at.join(&entry.name),
-                entry: entry.clone(),
-                generation: pane.listing.generation,
-            })
-        });
-        let Some(req) = request else {
-            self.preview.state.body = PreviewBody::Message(SELECT_ENTRY.to_string());
-            self.preview.state.key = None;
-            return;
-        };
-        let key = PreviewKey {
-            at: req.at.clone(),
-            generation: req.generation,
-            scroll: 0,
-        };
-        self.preview.state.body = self.preview_registry.render(&req, &CancelToken::new());
-        self.preview.state.key = Some(key);
     }
 
     /// Read one token as a colour, with the palette behind a missing token.
@@ -1229,12 +1191,10 @@ pub fn key_name(key: &str, shift: bool) -> (String, bool) {
     }
 }
 
-/// One region of the row: a width share, a background, and a left border.
 /// One region of the window (R-1).
 ///
 /// `left_edge` marks the region with a left border. The sidebar draws none, so
-/// the window edge stays clean. The preview draws one, so it reads as its own
-/// panel against the main pane.
+/// the window edge stays clean.
 fn region(share: f32, background: Rgba, border: Rgba, left_edge: bool, body: Div) -> Div {
     let mut region = div()
         .flex()
@@ -1296,7 +1256,6 @@ impl Render for Root {
         self.sync_list_selection(cx);
         let surface = self.colour("region", "pane_bg");
         let sidebar_bg = self.colour("region", "sidebar_bg");
-        let preview_bg = self.colour("region", "preview_bg");
         let border = self.colour("region", "border");
         let text_colour = self.colour("row", "name");
         // One press on a row names the sidebar and the row cursor (R-8, D-47).
@@ -1322,7 +1281,6 @@ impl Render for Root {
                 }))
                 .into_any_element()
         });
-        let preview = self.preview.element();
         let main = self.main_column(text_colour);
         // gpui binds a key listener to an element, so the root element holds
         // the handler. A prefix waits and a command run redraws the frame.
@@ -1387,8 +1345,7 @@ impl Render for Root {
             .size_full()
             .bg(surface)
             .child(region(SIDEBAR_SHARE, sidebar_bg, border, false, sidebar))
-            .child(main)
-            .child(region(PREVIEW_SHARE, preview_bg, border, true, preview));
+            .child(main);
         let mut root = div().relative().size_full();
         if let Some(handle) = &self.root_focus {
             root = root.track_focus(handle);
@@ -1483,10 +1440,7 @@ mod tests {
             .split(Axis::Horizontal, 0.5)
             .expect("the first split");
         assert_eq!(draw_order(&state), Some((focus, new)));
-        state
-            .active_tab_mut()
-            .expect("the tab")
-            .swap_panes();
+        state.active_tab_mut().expect("the tab").swap_panes();
         assert_eq!(draw_order(&state), Some((new, focus)));
     }
 
@@ -1515,7 +1469,6 @@ mod tests {
         assert_eq!(root.tabbar.chips[0].title, "one");
         assert!(root.sidebar.rows().is_empty());
         assert!(root.list.is_none());
-        assert_eq!(root.preview.rows()[0].1, SELECT_ENTRY);
         assert_eq!(
             boot_rows(&root.state),
             ["alpha.txt", "beta.txt", "gamma.txt"]
@@ -1682,55 +1635,6 @@ mod tests {
         );
     }
 
-    /// One state over the rows of one directory, in name order.
-    fn sorted_state(dir: &tempfile::TempDir) -> AppState {
-        let storage = bower_fs::Local::new();
-        let at = Location::new_local(dir.path());
-        let mut listing = storage.read_dir(&at).unwrap();
-        let mut entries: Vec<Entry> = listing.entries.to_vec();
-        entries.sort_by(|left, right| left.name_lossy().cmp(&right.name_lossy()));
-        listing.entries = Arc::from(entries);
-        AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)))
-    }
-
-    #[test]
-    fn the_preview_of_one_file_entry_holds_five_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = bower_fs::Local::new();
-        let at = Location::new_local(dir.path());
-        storage.write(&at.join("notes.txt"), b"").unwrap();
-        let mut root = Root::new(sorted_state(&dir), Theme::default(), handles());
-        root.refresh_preview();
-        let PreviewBody::Meta(view) = &root.preview.state.body else {
-            panic!("the metadata provider gives a metadata body");
-        };
-        assert_eq!(view.rows.len(), 5);
-        assert_eq!(view.rows[0].1, "notes.txt");
-        assert_ne!(root.preview.icon(), IconId::new("broken"));
-        assert!(root.preview.state.key.is_some());
-    }
-
-    #[test]
-    fn a_cursor_move_changes_the_preview_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = bower_fs::Local::new();
-        let at = Location::new_local(dir.path());
-        storage.write(&at.join("alpha.txt"), b"").unwrap();
-        storage.write(&at.join("beta.txt"), b"").unwrap();
-        let mut root = Root::new(sorted_state(&dir), Theme::default(), handles());
-        root.refresh_preview();
-        let first = root.preview.rows()[0].1.clone();
-        assert_eq!(first, "alpha.txt");
-        assert!(root.on_key("j", false, false, false));
-        assert!(root.needs_rebuild());
-        // The render path rebuilds the views and reads the preview again.
-        root.refresh_preview();
-        let moved = root.preview.rows()[0].1.clone();
-        assert_eq!(moved, "beta.txt");
-        assert_ne!(moved, first);
-        assert_ne!(root.preview.icon(), IconId::new("broken"));
-    }
-
     #[test]
     fn one_chord_runs_one_command() {
         let mut root = root();
@@ -1738,9 +1642,6 @@ mod tests {
         assert!(root.on_key("t", false, false, false));
         assert_eq!(root.state.tabs.len(), 2);
         assert!(root.notifier.is_empty());
-        assert!(!root.state.preview.collapsed);
-        assert!(root.on_key("p", true, false, false));
-        assert!(root.state.preview.collapsed);
     }
 
     #[test]

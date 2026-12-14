@@ -544,6 +544,6 @@ mod tests {
         ] {
             assert!(ids.contains(&id), "{id} holds no row");
         }
-        assert_eq!(palette.rows.len(), 47);
+        assert_eq!(palette.rows.len(), 46);
     }
 }

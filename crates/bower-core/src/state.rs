@@ -2,8 +2,8 @@
 //! (design section 3.4, D-32).
 
 use std::collections::HashMap;
+use std::time::SystemTime;
 
-use bower_preview::{PreviewBody, PreviewKey};
 use bower_shared::{Location, PaneId};
 
 use crate::focus::FocusId;
@@ -12,8 +12,8 @@ use crate::process::ProcessSpec;
 
 /// One icon of the theme set (design section 3.8).
 ///
-/// The type lives in `bower-shared`, because `bower-preview` names it too
-/// (D-36). This re-export keeps the wave 1 path.
+/// The type lives in `bower-shared` (D-36). This re-export keeps the wave 1
+/// path.
 pub use bower_shared::IconId;
 
 /// The cancel flag of one task (design section 3.5).
@@ -55,50 +55,20 @@ impl SidebarState {
     }
 }
 
-/// The preview panel state (design section 8).
+/// The fields of the status bar (R-135).
 ///
-/// A collapse and a restore keep `width`, so the panel comes back at its old
-/// size (R-9).
-#[derive(Clone, Debug)]
-pub struct PreviewState {
-    /// The body that the panel draws.
-    pub body: PreviewBody,
-    pub collapsed: bool,
-    /// The share of the window that the panel wants (R-9).
-    pub width: f32,
-    /// The key of the request that the body answers. `None` means no request.
-    pub key: Option<PreviewKey>,
-}
-
-impl Default for PreviewState {
-    fn default() -> Self {
-        Self {
-            body: PreviewBody::Message("no preview".to_string()),
-            collapsed: false,
-            width: 0.2,
-            key: None,
-        }
-    }
-}
-
-impl PreviewState {
-    /// Flip the panel and report the new state. The width stays (R-9).
-    pub fn toggle(&mut self) -> bool {
-        self.collapsed = !self.collapsed;
-        self.collapsed
-    }
-
-    /// Collapse the panel and report the new state. The width stays (R-9).
-    pub fn collapse(&mut self) -> bool {
-        self.collapsed = true;
-        self.collapsed
-    }
-
-    /// Restore the panel and report the new state. The width stays (R-9).
-    pub fn restore(&mut self) -> bool {
-        self.collapsed = false;
-        self.collapsed
-    }
+/// The struct reads memory only, so a draw calls no file system.
+/// A field that the entry lacks stays `None`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusInfo {
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+    pub mode: Option<String>,
+    pub changed: Option<SystemTime>,
+    pub marks: usize,
+    pub items: usize,
+    pub path: Location,
 }
 
 /// The marked entries. A mark belongs to the app, so it survives a tab change
@@ -164,7 +134,6 @@ pub struct AppState {
     pub marks: MarkSet,
     pub focus: FocusId,
     pub sidebar: SidebarState,
-    pub preview: PreviewState,
     pub tasks_open: bool,
     pub task_cursor: usize,
     /// True while the command palette draws (R-42).
@@ -195,7 +164,6 @@ impl Default for AppState {
             marks: MarkSet::default(),
             focus: FocusId::Sidebar,
             sidebar: SidebarState::default(),
-            preview: PreviewState::default(),
             tasks_open: false,
             task_cursor: 0,
             palette_open: false,
@@ -235,7 +203,7 @@ impl AppState {
         self.tabs.get_mut(self.active)
     }
 
-    /// The regions in walk order: sidebar, each pane, preview (D-32).
+    /// The regions in walk order: the sidebar and each pane (D-32).
     pub fn focus_order(&self) -> Vec<FocusId> {
         let mut order = vec![FocusId::Sidebar];
         if let Some(tab) = self.active_tab() {
@@ -243,7 +211,6 @@ impl AppState {
                 order.push(FocusId::Pane(pane));
             }
         }
-        order.push(FocusId::Preview);
         order
     }
 
@@ -283,41 +250,46 @@ impl AppState {
         }
     }
 
-    /// The key of one row, for a preview request.
+    /// The status fields of the drawn pane (R-135).
     ///
-    /// A panel scroll arrives in a later release, so `scroll` stays 0 (R-24).
-    fn key_of(&self, pane: PaneId, index: usize) -> Option<PreviewKey> {
-        let tab = self.active_tab()?;
-        let pane = tab.panes.get(&pane)?;
-        let entry = pane.listing.get(index)?;
-        Some(PreviewKey {
-            at: pane.at.join(&entry.name),
-            generation: pane.listing.generation,
-            scroll: 0,
+    /// The function reads the cursor entry, the mark set, the listing, and
+    /// the pane path. It calls no file system. An empty pane gives `None`.
+    pub fn status(&self) -> Option<StatusInfo> {
+        let pane = self.active_tab().and_then(Tab::focused)?;
+        let entry = pane.listing.get(pane.cursor)?;
+        Some(StatusInfo {
+            name: entry.name_lossy().to_string(),
+            kind: entry.kind.label().to_string(),
+            size: entry.size,
+            mode: entry.perms.map(|perms| perms.symbols()),
+            changed: entry.modified,
+            marks: self.marks.len(),
+            items: pane.listing.entries.len(),
+            path: pane.at.clone(),
         })
-    }
-
-    /// Route a hover from one pane row (R-72).
-    ///
-    /// Only the pane under the focus sends a request. A hover in the other
-    /// pane changes no cursor and no focus, and it gives `None`.
-    pub fn hover(&mut self, pane: PaneId, index: usize) -> Option<PreviewKey> {
-        if self.focus != FocusId::Pane(pane) {
-            return None;
-        }
-        self.key_of(pane, index)
     }
 
     /// Route a press from one pane row (R-72).
     ///
-    /// A press takes the focus and moves the cursor of that pane. A press on a
-    /// pane that the tab lacks, or past the last row, changes nothing.
-    pub fn press(&mut self, pane: PaneId, index: usize) -> Option<PreviewKey> {
-        let key = self.key_of(pane, index)?;
-        let tab = self.active_tab_mut()?;
-        tab.panes.get_mut(&pane)?.cursor = index;
+    /// A press takes the focus and moves the cursor of that pane. True means
+    /// the state changed. A press on a pane that the tab lacks, or past the
+    /// last row, changes nothing and answers false.
+    pub fn press(&mut self, pane: PaneId, index: usize) -> bool {
+        let Some(tab) = self.active_tab_mut() else {
+            return false;
+        };
+        let Some(target) = tab.panes.get(&pane) else {
+            return false;
+        };
+        if index >= target.listing.entries.len() {
+            return false;
+        }
+        let Some(target) = tab.panes.get_mut(&pane) else {
+            return false;
+        };
+        target.cursor = index;
         self.focus = FocusId::Pane(pane);
-        Some(key)
+        true
     }
 }
 
@@ -325,8 +297,9 @@ impl AppState {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use std::time::Duration;
 
-    use bower_shared::{Entry, Listing, TabId};
+    use bower_shared::{Entry, Listing, Perms, TabId};
 
     use bower_config::LineMode;
 
@@ -380,22 +353,20 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_visits_four_regions_and_wraps() {
+    fn the_walk_visits_three_regions_and_wraps() {
         let mut tab = tab();
         tab.split(Axis::Horizontal, 0.5).unwrap();
         let mut state = AppState::new(tab);
         state.focus = FocusId::Sidebar;
-        assert_eq!(state.focus_order().len(), 4);
+        assert_eq!(state.focus_order().len(), 3);
         assert!(state.focus_next());
         assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
         assert!(state.focus_next());
         assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
         assert!(state.focus_next());
-        assert_eq!(state.focus, FocusId::Preview);
-        assert!(state.focus_next());
         assert_eq!(state.focus, FocusId::Sidebar);
         assert!(state.focus_prev());
-        assert_eq!(state.focus, FocusId::Preview);
+        assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
     }
 
     #[test]
@@ -407,56 +378,63 @@ mod tests {
     }
 
     #[test]
-    fn a_hover_in_the_other_pane_sends_no_request() {
-        let mut state = two_pane_state();
-        assert!(state.hover(PaneId(2), 1).is_none());
-        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
-        assert_eq!(cursor_of(&state, PaneId(1)), 0);
-        assert_eq!(cursor_of(&state, PaneId(2)), 0);
+    fn the_status_reads_the_cursor_entry() {
+        let at = Location::new_local("/tmp");
+        let mut file = Entry::file("notes.txt");
+        file.size = 2048;
+        file.perms = Some(Perms::new(0o644));
+        file.modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(90));
+        let listing = Listing {
+            at: at.clone(),
+            entries: Arc::from(vec![Entry::file("alpha"), file]),
+            generation: 3,
+            readable: true,
+            truncated: false,
+        };
+        let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        state.marks.insert(at.join("alpha"));
+        assert!(state.press(PaneId(1), 1));
+
+        let info = state.status().expect("the pane holds two rows");
+        assert_eq!(info.name, "notes.txt");
+        assert_eq!(info.kind, "file");
+        assert_eq!(info.size, 2048);
+        assert_eq!(info.mode, Some("rw-r--r--".to_string()));
+        assert_eq!(
+            info.changed,
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(90))
+        );
+        assert_eq!(info.marks, 1);
+        assert_eq!(info.items, 2);
+        assert_eq!(info.path, at);
+
+        assert!(state.press(PaneId(1), 0));
+        let moved = state.status().expect("the pane holds two rows");
+        assert_eq!(moved.name, "alpha");
+        assert_eq!(moved.size, 0);
+        assert_eq!(moved.mode, None);
     }
 
     #[test]
-    fn a_hover_in_the_focused_pane_names_the_row() {
-        let mut state = two_pane_state();
-        let key = state.hover(PaneId(1), 1).expect("the pane holds the focus");
-        assert_eq!(key.generation, 7);
-        assert_eq!(key.scroll, 0);
-        assert_eq!(key.at.path, std::path::Path::new("/tmp/b"));
-        assert_eq!(cursor_of(&state, PaneId(1)), 0);
+    fn an_empty_pane_gives_no_status() {
+        let state = AppState::new(tab());
+        assert!(state.status().is_none());
     }
 
     #[test]
     fn a_press_moves_the_focus_and_the_cursor() {
         let mut state = two_pane_state();
-        let key = state.press(PaneId(2), 1).expect("the pane holds two rows");
-        assert_eq!(key.at.path, std::path::Path::new("/tmp/b"));
+        assert!(state.press(PaneId(2), 1));
         assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
         assert_eq!(cursor_of(&state, PaneId(2)), 1);
     }
 
     #[test]
-    fn a_press_past_the_last_row_gives_none() {
+    fn a_press_past_the_last_row_gives_false() {
         let mut state = two_pane_state();
-        assert!(state.press(PaneId(2), 99).is_none());
-    }
-
-    #[test]
-    fn a_collapse_keeps_the_preview_width() {
-        let mut preview = PreviewState {
-            width: 0.31,
-            ..PreviewState::default()
-        };
-        assert!(preview.collapse());
-        assert!(preview.collapsed);
-        assert_eq!(preview.width, 0.31);
-        assert!(!preview.toggle());
-        assert!(!preview.collapsed);
-        assert_eq!(preview.width, 0.31);
-        assert!(preview.toggle());
-        assert!(preview.collapsed);
-        assert!(!preview.restore());
-        assert!(!preview.collapsed);
-        assert_eq!(preview.width, 0.31);
+        assert!(!state.press(PaneId(2), 99));
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
+        assert_eq!(cursor_of(&state, PaneId(2)), 0);
     }
 
     #[test]

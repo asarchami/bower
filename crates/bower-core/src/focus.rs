@@ -6,7 +6,6 @@ pub enum FocusId {
     #[default]
     Sidebar,
     Pane(PaneId),
-    Preview,
 }
 
 #[cfg(test)]

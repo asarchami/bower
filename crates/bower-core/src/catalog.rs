@@ -255,14 +255,6 @@ const ROWS: &[CommandRow] = &[
         "R-9",
     ),
     row(
-        "preview:toggle",
-        "Toggle preview",
-        Group::View,
-        "mgr",
-        &["Ctrl+p"],
-        "R-9",
-    ),
-    row(
         "sidebar:cursor-down",
         "Next place",
         Group::Navigate,
@@ -653,9 +645,8 @@ impl Command for CatalogCommand {
 /// command gets a `CatalogCommand`.
 pub fn full_registry() -> Registry {
     let mut registry = Registry::new();
-    let shipped = commands::preview_commands()
+    let shipped = commands::task_commands()
         .into_iter()
-        .chain(commands::task_commands())
         .chain(commands::file_commands())
         .chain(commands::tab_commands())
         .chain(commands::sidebar_commands())

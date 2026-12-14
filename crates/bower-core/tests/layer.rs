@@ -45,13 +45,7 @@ fn fs_lines(source: &str) -> Vec<&str> {
 
 #[test]
 fn no_crate_outside_the_ui_layer_holds_gpui() {
-    for name in [
-        "bower-core",
-        "bower-fs",
-        "bower-preview",
-        "bower-config",
-        "bower-shared",
-    ] {
+    for name in ["bower-core", "bower-fs", "bower-config", "bower-shared"] {
         let text = manifest(name);
         assert!(!text.is_empty(), "{name} has no manifest");
         assert!(

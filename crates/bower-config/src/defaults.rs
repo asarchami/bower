@@ -70,7 +70,6 @@ pub const KEYMAP_TEXT: &str = r##"# ~/.config/bower/keymap.toml  (R-50)
 "C-d"      = "cursor:page-down"
 "Space"    = "select:toggle"
 "C-b"      = "sidebar:toggle"
-"C-p"      = "preview:toggle"
 "C-w f"    = "focus:next"
 "C-h"      = "focus:left"
 "."        = "view:toggle-hidden"

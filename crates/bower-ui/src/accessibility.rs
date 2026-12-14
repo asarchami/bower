@@ -11,8 +11,6 @@ use bower_shared::PaneId;
 pub const REGION_SIDEBAR: &str = "Sidebar";
 /// The name of the file pane region (design section 14).
 pub const REGION_PANE: &str = "Files pane";
-/// The name of the preview region (design section 14).
-pub const REGION_PREVIEW: &str = "Preview";
 /// The name of the tab bar region.
 pub const REGION_TABS: &str = "Tab bar";
 /// The name of the task list region (design section 13).
@@ -68,7 +66,6 @@ pub fn focus_stops(state: &AppState) -> Vec<String> {
             let mut stop = match id {
                 FocusId::Sidebar => REGION_SIDEBAR.to_string(),
                 FocusId::Pane(pane) => pane_name(pane),
-                FocusId::Preview => REGION_PREVIEW.to_string(),
             };
             if id == state.focus {
                 add_state(&mut stop, "focused");
@@ -78,15 +75,9 @@ pub fn focus_stops(state: &AppState) -> Vec<String> {
         .collect()
 }
 
-/// The five region names in draw order.
-pub fn region_names() -> [&'static str; 5] {
-    [
-        REGION_SIDEBAR,
-        REGION_PANE,
-        REGION_TABS,
-        REGION_PREVIEW,
-        REGION_TASKS,
-    ]
+/// The four region names in draw order.
+pub fn region_names() -> [&'static str; 4] {
+    [REGION_SIDEBAR, REGION_PANE, REGION_TABS, REGION_TASKS]
 }
 
 #[cfg(test)]
@@ -105,17 +96,17 @@ mod tests {
     }
 
     #[test]
-    fn the_five_region_names_follow_the_draw_order() {
+    fn the_four_region_names_follow_the_draw_order() {
         assert_eq!(
             region_names(),
-            ["Sidebar", "Files pane", "Tab bar", "Preview", "Task list"]
+            ["Sidebar", "Files pane", "Tab bar", "Task list"]
         );
     }
 
     #[test]
     fn the_region_names_hold_the_design_text() {
         let names = region_names();
-        for name in ["Sidebar", "Files pane", "Preview"] {
+        for name in ["Sidebar", "Files pane"] {
             assert!(names.contains(&name), "the region names lack {name}");
         }
     }
@@ -136,27 +127,24 @@ mod tests {
     }
 
     #[test]
-    fn one_split_gives_four_focus_stops() {
+    fn one_split_gives_three_focus_stops() {
         let stops = focus_stops(&split_state());
-        assert_eq!(
-            stops,
-            ["Sidebar", "Pane one, focused", "Pane two", "Preview"]
-        );
+        assert_eq!(stops, ["Sidebar", "Pane one, focused", "Pane two"]);
     }
 
     #[test]
     fn the_focused_stop_names_the_focus() {
         let mut state = split_state();
-        state.focus = FocusId::Preview;
+        state.focus = FocusId::Pane(PaneId(2));
         let stops = focus_stops(&state);
-        assert_eq!(stops.len(), 4);
-        assert_eq!(stops[3], "Preview, focused");
+        assert_eq!(stops.len(), 3);
+        assert_eq!(stops[2], "Pane two, focused");
         assert!(!stops[1].ends_with(", focused"));
     }
 
     #[test]
-    fn a_state_without_a_tab_walks_two_regions() {
+    fn a_state_without_a_tab_walks_the_sidebar() {
         let stops = focus_stops(&AppState::default());
-        assert_eq!(stops, ["Sidebar, focused", "Preview"]);
+        assert_eq!(stops, ["Sidebar, focused"]);
     }
 }

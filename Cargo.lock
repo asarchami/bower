@@ -828,7 +828,6 @@ version = "0.1.0"
 dependencies = [
  "bower-config",
  "bower-fs",
- "bower-preview",
  "bower-shared",
  "fluent-bundle",
  "tempfile",
@@ -851,15 +850,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bower-preview"
-version = "0.1.0"
-dependencies = [
- "bower-fs",
- "bower-shared",
- "tempfile",
-]
-
-[[package]]
 name = "bower-shared"
 version = "0.1.0"
 
@@ -870,7 +860,6 @@ dependencies = [
  "bower-config",
  "bower-core",
  "bower-fs",
- "bower-preview",
  "bower-shared",
  "gpui-kit",
  "gpui-pre-platform",
