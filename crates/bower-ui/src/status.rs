@@ -60,7 +60,7 @@ impl StatusFields {
         Self {
             name: short_name(&info.name),
             kind: info.kind.clone(),
-            size: size_label(info.size),
+            size: info.size.map_or_else(|| UNKNOWN.to_string(), size_label),
             folder_size: info
                 .folder_size
                 .map_or_else(|| UNKNOWN.to_string(), size_label),
@@ -238,6 +238,25 @@ mod tests {
         assert_eq!(view.fields.marks, "0 marked");
         assert!(view.text().contains("0 items"));
         assert!(view.text().contains("0 marked"));
+    }
+
+    #[test]
+    fn an_empty_pane_shows_the_pane_path_and_the_counts() {
+        let at = Location::new_local("/tmp/empty");
+        let listing = Listing::empty(at.clone(), 0);
+        let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        state.marks.insert(at.join("ghost"));
+        let view = StatusView::new(state.status());
+        assert_eq!(view.fields.name, UNKNOWN);
+        assert_eq!(view.fields.kind, UNKNOWN);
+        assert_eq!(view.fields.size, UNKNOWN);
+        assert_eq!(view.fields.folder_size, UNKNOWN);
+        assert_eq!(view.fields.mode, UNKNOWN);
+        assert_eq!(view.fields.changed, UNKNOWN);
+        assert_eq!(view.fields.path, "/tmp/empty");
+        assert_eq!(view.fields.items, "0 items");
+        assert_eq!(view.fields.marks, "1 marked");
+        assert!(view.text().contains("/tmp/empty"));
     }
 
     #[test]

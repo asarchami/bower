@@ -4,12 +4,13 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bower_config::LineMode;
 use bower_config::config::OpenerRule;
 use bower_fs::undo::{JournalItem, JournalKind, NewRecord, OldMeta};
-use bower_fs::{Glob, SortKey, Storage};
+use bower_fs::{ElevatedStorage, Glob, SortKey, Storage};
 use bower_shared::{BowerError, Entry, ErrorKind, Kind, Location, Scheme};
 use nix::unistd::{Gid, Group as UnixGroup, Uid, User};
 
@@ -25,7 +26,9 @@ use crate::sidebar;
 use crate::state::{AppState, ChecksumRow, PROPERTIES_CAP, PlaceKind};
 use crate::tabs;
 use crate::task::{Priority, TaskId, TaskState, mtime_ns, wire_of};
-use crate::undo::{ModeChange, OwnerChange, TimesChange, UndoAction, redo_last, undo_last};
+use crate::undo::{
+    ModeChange, OwnerChange, TimesChange, UndoAction, UndoState, redo_last, undo_last,
+};
 use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 
 /// Show or hide the task list panel (R-30).
@@ -699,7 +702,15 @@ impl Command for FileDuplicate {
         &[",d"]
     }
 
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
         duplicate(cx)
     }
 }
@@ -832,11 +843,53 @@ impl Command for UndoHistory {
     }
 }
 
-/// Run one undo or redo step (R-128, R-129).
+/// The ordered record ids of one history walk (R-129).
+///
+/// An undo walk takes done records from the newest one down. A redo walk
+/// takes undone records from the oldest one up. The result holds at most
+/// `steps` ids.
+pub fn history_walk_ids(state: &UndoState, redo: bool, steps: usize) -> Vec<u64> {
+    if redo {
+        state.redos.iter().rev().take(steps).copied().collect()
+    } else {
+        state
+            .records
+            .iter()
+            .rev()
+            .filter(|record| record.state == bower_fs::undo::JournalState::Done)
+            .take(steps)
+            .map(|record| record.id)
+            .collect()
+    }
+}
+
+/// Clear the pending history walk (R-129).
+fn clear_undo_walk(state: &mut AppState) {
+    state.pending_undo_walk.clear();
+    state.pending_undo_redo = false;
+    state.pending_undo_task = None;
+}
+
+/// Run one undo or redo step, or run the next step of an open history walk
+/// (R-128, R-129).
 ///
 /// The call reads the newest record, runs its action, and then moves the
-/// record state. A refused step changes no record.
+/// record state. A refused step changes no record. A failed walk step clears
+/// the walk.
 fn undo_step(cx: &mut CmdCtx, redo: bool) -> Outcome {
+    undo_step_with_elevated(cx, redo, None)
+}
+
+/// Run one undo or redo step with an optional elevated storage (R-128,
+/// R-129).
+///
+/// `elevated_storage` lets a test inject a fake backend. A `None` value builds
+/// `ElevatedStorage::new()` only when the record is elevated.
+fn undo_step_with_elevated(
+    cx: &mut CmdCtx,
+    redo: bool,
+    elevated_storage: Option<Arc<dyn Storage>>,
+) -> Outcome {
     if cx
         .tasks
         .snapshot()
@@ -846,23 +899,93 @@ fn undo_step(cx: &mut CmdCtx, redo: bool) -> Outcome {
         return Outcome::rejected("a task runs, so the journal stays unchanged");
     }
     if !refresh_undo(cx) {
+        clear_undo_walk(cx.state);
         return Outcome::rejected("the app holds no undo journal");
     }
+    if cx.state.pending_undo_walk.is_empty() {
+        return one_undo_step(cx, redo, None, elevated_storage.as_ref()).0;
+    }
+    let walk_redo = cx.state.pending_undo_redo;
+    let storage = elevated_storage;
+    loop {
+        let Some(expected) = cx.state.pending_undo_walk.first().copied() else {
+            clear_undo_walk(cx.state);
+            return Outcome::Handled;
+        };
+        let (outcome, task) = one_undo_step(cx, walk_redo, Some(expected), storage.as_ref());
+        if !matches!(outcome, Outcome::Handled) {
+            clear_undo_walk(cx.state);
+            return outcome;
+        }
+        cx.state.pending_undo_walk.remove(0);
+        if cx.state.pending_undo_walk.is_empty() {
+            // The walk is done. A task of the last step may still run.
+            cx.state.pending_undo_redo = false;
+            cx.state.pending_undo_task = None;
+            return Outcome::Handled;
+        }
+        if let Some(task) = task {
+            // A task runs now, so the task tick starts the next step.
+            cx.state.pending_undo_task = Some(task);
+            return Outcome::Handled;
+        }
+    }
+}
+
+/// Run one undo or redo step and answer its outcome and its plan task
+/// (R-128, R-129).
+///
+/// `expected` is the record id of a history walk. A different record stops
+/// the walk, because the journal changed during the walk.
+fn one_undo_step(
+    cx: &mut CmdCtx,
+    redo: bool,
+    expected: Option<u64>,
+    elevated_storage: Option<&Arc<dyn Storage>>,
+) -> (Outcome, Option<TaskId>) {
     let step = if redo {
         redo_last(&cx.state.undo, &**cx.storage)
     } else {
         undo_last(&cx.state.undo, &**cx.storage)
     };
     let Some(step) = step else {
-        return Outcome::rejected(if redo {
+        let outcome = Outcome::rejected(if redo {
             "the journal holds no operation to redo"
         } else {
             "the journal holds no operation to undo"
         });
+        return (outcome, None);
     };
+    if let Some(expected) = expected
+        && step.id != expected
+    {
+        return (
+            Outcome::rejected("the journal changed during the history walk"),
+            None,
+        );
+    }
+    let mut task = None;
     let outcome = match &step.action {
         UndoAction::Plan(plan) => {
-            cx.tasks.submit_step(plan.clone(), Priority::User);
+            let elevated = cx
+                .state
+                .undo
+                .records
+                .iter()
+                .find(|record| record.id == step.id)
+                .is_some_and(|record| record.elevated);
+            let storage: Arc<dyn Storage> = if elevated {
+                match elevated_storage {
+                    Some(storage) => Arc::clone(storage),
+                    None => Arc::new(ElevatedStorage::new()),
+                }
+            } else {
+                Arc::clone(cx.storage)
+            };
+            task = Some(
+                cx.tasks
+                    .submit_step_with_storage(plan.clone(), Priority::User, storage),
+            );
             Outcome::Handled
         }
         UndoAction::RestoreTrash { items } => match cx.storage.restore_trash(items) {
@@ -876,7 +999,7 @@ fn undo_step(cx: &mut CmdCtx, redo: bool) -> Outcome {
         UndoAction::None => Outcome::rejected("the record holds no path that the step can act on"),
     };
     if !matches!(outcome, Outcome::Handled) {
-        return outcome;
+        return (outcome, task);
     }
     let state = &mut *cx.state;
     let moved = cx.tasks.with_journal(|journal| {
@@ -886,11 +1009,12 @@ fn undo_step(cx: &mut CmdCtx, redo: bool) -> Outcome {
             state.undo.mark_undone(journal, step.id)
         }
     });
-    match moved {
+    let outcome = match moved {
         None => Outcome::rejected("the app holds no undo journal"),
         Some(Ok(())) => Outcome::Handled,
         Some(Err(error)) => Outcome::rejected(error.to_string()),
-    }
+    };
+    (outcome, task)
 }
 
 /// Refresh the undo view from the engine journal (R-128).
@@ -1082,8 +1206,45 @@ fn ask_create(cx: &mut CmdCtx, kind: CreateKind, prompt: &str) -> Outcome {
         CreateKind::Dir | CreateKind::File => None,
     };
     match apply_create(cx.storage.as_ref(), kind, &dir, &name, link_from.as_ref()) {
-        Ok(_) => Outcome::Handled,
+        Ok(at) => match append_create(cx, &at) {
+            Ok(()) => Outcome::Handled,
+            Err(message) => Outcome::rejected(message),
+        },
         Err(error) => Outcome::rejected(error.to_string()),
+    }
+}
+
+/// Append one `Create` journal record for a new entry (R-128).
+///
+/// The record holds the new location and its fingerprint. A missing journal
+/// leaves the entry in place with no record.
+fn append_create(cx: &mut CmdCtx, at: &Location) -> std::result::Result<(), String> {
+    let entry = cx.storage.stat(at).map_err(|error| error.to_string())?;
+    let Some(from) = wire_of(at) else {
+        return Ok(());
+    };
+    let new = NewRecord {
+        kind: JournalKind::Create,
+        state: bower_fs::undo::JournalState::Done,
+        elevated: false,
+        partial: false,
+        items: vec![JournalItem {
+            from,
+            to: None,
+            backup: None,
+            size: entry.size,
+            mtime_ns: mtime_ns(&entry),
+            inode: 0,
+            old: None,
+        }],
+    };
+    match cx.tasks.with_journal(|journal| journal.append(new)) {
+        Some(Err(error)) => Err(error.to_string()),
+        Some(Ok(_)) => {
+            refresh_undo(cx);
+            Ok(())
+        }
+        None => Ok(()),
     }
 }
 
@@ -5419,6 +5580,7 @@ mod tests {
     struct RecordStorage {
         inner: Local,
         copies: Mutex<Vec<(Location, Location)>>,
+        removes: Mutex<Vec<Location>>,
         restores: Mutex<Vec<Vec<Location>>>,
         restore_error: Mutex<Option<String>>,
         empties: Mutex<usize>,
@@ -5430,6 +5592,7 @@ mod tests {
             Self {
                 inner: Local::new(),
                 copies: Mutex::new(Vec::new()),
+                removes: Mutex::new(Vec::new()),
                 restores: Mutex::new(Vec::new()),
                 restore_error: Mutex::new(None),
                 empties: Mutex::new(0),
@@ -5440,6 +5603,11 @@ mod tests {
         /// The copy pairs that the storage holds, in call order.
         fn copies(&self) -> Vec<(Location, Location)> {
             self.copies.lock().expect("the copies lock").clone()
+        }
+
+        /// The remove calls that the storage holds, in call order.
+        fn removes(&self) -> Vec<Location> {
+            self.removes.lock().expect("the removes lock").clone()
         }
 
         /// The trash restore calls that the storage holds, in call order.
@@ -5511,6 +5679,10 @@ mod tests {
         }
 
         fn remove(&self, at: &Location) -> Result<()> {
+            self.removes
+                .lock()
+                .expect("the removes lock")
+                .push(at.clone());
             self.inner.remove(at)
         }
 
@@ -5880,6 +6052,32 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_is_hidden_and_rejected_inside_an_archive() {
+        let mut state = state();
+        state
+            .active_tab_mut()
+            .expect("the active tab")
+            .focused_mut()
+            .expect("the focused pane")
+            .at = Location::from_parts(
+            Scheme::Archive {
+                container: PathBuf::from("/tmp/a.zip"),
+            },
+            PathBuf::from("/"),
+        );
+        let command = FileDuplicate;
+        assert!(!command.archive_ok());
+        assert!(!command.available(&crate::command::PaletteContext { in_archive: true }));
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        assert_eq!(
+            run_command(&command, &mut state, &storage, &tasks),
+            Outcome::rejected("not supported inside an archive")
+        );
+        assert!(tasks.snapshot().is_empty());
+    }
+
+    #[test]
     fn a_name_that_the_target_holds_asks_for_the_whole_plan() {
         let dir = tempfile::tempdir().expect("the pane directory");
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
@@ -6018,6 +6216,74 @@ mod tests {
         let records = tasks.journal_records().expect("the journal records");
         assert_eq!(records[0].state, JournalState::Done);
         assert!(state.undo.redos.is_empty());
+    }
+
+    /// Run one Create-record undo with the given storage pair (R-128).
+    ///
+    /// The result is the remove call list of the base storage and the elevated
+    /// storage.
+    fn run_elevated_create_undo(elevated: bool) -> (Vec<Location>, Vec<Location>) {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let base = Arc::new(RecordStorage::new());
+        let base_dyn: Arc<dyn Storage> = base.clone();
+        let elevated_storage = Arc::new(RecordStorage::new());
+        let elevated_dyn: Arc<dyn Storage> = elevated_storage.clone();
+        let tasks = engine_with_journal(&base_dyn, home.path());
+        let at = write_file(&*base, dir.path(), "made.txt", 3);
+        let (size, time) = fingerprint(&*base, &at);
+        tasks
+            .with_journal(|journal| {
+                let mut new =
+                    NewRecord::done(JournalKind::Create, vec![wire_item(&at, None, size, time)]);
+                new.elevated = elevated;
+                journal.append(new)
+            })
+            .expect("the engine holds a journal")
+            .expect("the record");
+        let mut state = empty_state(dir.path());
+        state.focus = FocusId::Pane(PaneId(1));
+        let notify = Notifier::new();
+        let preview_rules = preview::PreviewRules::default();
+        let mut cx = CmdCtx {
+            state: &mut state,
+            storage: &base_dyn,
+            tasks: &tasks,
+            notify: &notify,
+            target: FocusId::Pane(PaneId(1)),
+            shell_template: "",
+            terminal_template: "",
+            opener_rules: &[],
+            preview: &preview_rules,
+            answer: None,
+        };
+        assert_eq!(
+            undo_step_with_elevated(&mut cx, false, Some(elevated_dyn)),
+            Outcome::Handled
+        );
+        let id = tasks.snapshot()[0].id;
+        let view = tasks.wait(id, TIMEOUT).expect("the undo task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(base_dyn.stat(&at).is_err(), "the undo removed the entry");
+        (base.removes(), elevated_storage.removes())
+    }
+
+    #[test]
+    fn an_elevated_undo_uses_the_elevated_storage_and_a_normal_undo_uses_the_base() {
+        let (base_removes, elevated_removes) = run_elevated_create_undo(true);
+        assert!(base_removes.is_empty(), "the base storage runs no item");
+        assert_eq!(
+            elevated_removes.len(),
+            1,
+            "the elevated storage runs the plan"
+        );
+
+        let (base_removes, elevated_removes) = run_elevated_create_undo(false);
+        assert_eq!(base_removes.len(), 1, "the base storage runs the plan");
+        assert!(
+            elevated_removes.is_empty(),
+            "the elevated storage runs no item"
+        );
     }
 
     #[test]
@@ -6203,6 +6469,51 @@ mod tests {
             Outcome::Handled
         );
         assert!(dir.path().join("new.txt").is_file());
+    }
+
+    #[test]
+    fn a_create_appends_one_record_and_undo_removes_the_entry() {
+        let dir = tempfile::tempdir().expect("the pane directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = engine_with_journal(&storage, home.path());
+        let mut state = pane_state(dir.path(), &[]);
+        assert_eq!(
+            run_answered_on(
+                &FileCreateFile,
+                &mut state,
+                &storage,
+                &tasks,
+                "New file name",
+                "new.txt"
+            ),
+            Outcome::Handled
+        );
+        let at = Location::new_local(dir.path().join("new.txt"));
+        assert!(storage.stat(&at).is_ok());
+        let records = tasks.journal_records().expect("the journal records");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].kind, JournalKind::Create);
+        assert_eq!(records[0].items.len(), 1);
+        assert_eq!(
+            crate::undo::location_of(&records[0].items[0].from),
+            Some(at.clone())
+        );
+        assert_eq!(records[0].items[0].to, None);
+
+        assert_eq!(
+            run_command(&FileUndo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let id = tasks.snapshot()[0].id;
+        let view = tasks.wait(id, TIMEOUT).expect("the undo task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(
+            storage.stat(&at).is_err(),
+            "the undo removed the created entry"
+        );
+        let records = tasks.journal_records().expect("the journal records");
+        assert_eq!(records[0].state, JournalState::Undone);
     }
 
     #[test]

@@ -67,7 +67,7 @@ impl SidebarState {
 pub struct StatusInfo {
     pub name: String,
     pub kind: String,
-    pub size: u64,
+    pub size: Option<u64>,
     /// The computed size of the cursor directory (R-126).
     pub folder_size: Option<u64>,
     pub mode: Option<String>,
@@ -182,6 +182,14 @@ pub struct AppState {
     pub undo: UndoState,
     /// True while the undo history overlay draws (R-129).
     pub undo_history_open: bool,
+    /// The ordered record ids of the open history walk (R-129).
+    ///
+    /// An empty list means that no history walk runs.
+    pub pending_undo_walk: Vec<u64>,
+    /// True when the open history walk redoes (R-129).
+    pub pending_undo_redo: bool,
+    /// The task of the walk step that runs now (R-129).
+    pub pending_undo_task: Option<TaskId>,
     /// True while the properties overlay draws (R-114).
     pub properties_open: bool,
     /// The entries that the properties overlay shows, at most 20 (R-114).
@@ -218,6 +226,9 @@ impl Default for AppState {
             paste_task: None,
             undo: UndoState::default(),
             undo_history_open: false,
+            pending_undo_walk: Vec::new(),
+            pending_undo_redo: false,
+            pending_undo_task: None,
             properties_open: false,
             properties: Vec::new(),
             properties_rest: 0,
@@ -353,10 +364,23 @@ impl AppState {
     /// The status fields of the drawn pane (R-135).
     ///
     /// The function reads the cursor entry, the mark set, the listing, and
-    /// the pane path. It calls no file system. An empty pane gives `None`.
+    /// the pane path. It calls no file system. A pane without a cursor entry
+    /// keeps its path and its counts, with `-` in the entry fields.
     pub fn status(&self) -> Option<StatusInfo> {
         let pane = self.active_tab().and_then(Tab::focused)?;
-        let entry = pane.listing.get(pane.cursor)?;
+        let Some(entry) = pane.listing.get(pane.cursor) else {
+            return Some(StatusInfo {
+                name: "-".to_string(),
+                kind: "-".to_string(),
+                size: None,
+                folder_size: None,
+                mode: None,
+                changed: None,
+                marks: self.marks.len(),
+                items: 0,
+                path: pane.at.clone(),
+            });
+        };
         // The folder size belongs to the cursor directory, and the map holds
         // only a completed folder-size result (R-126).
         let folder_size = if entry.kind == Kind::Dir {
@@ -367,7 +391,7 @@ impl AppState {
         Some(StatusInfo {
             name: entry.name_lossy().to_string(),
             kind: entry.kind.label().to_string(),
-            size: entry.size,
+            size: Some(entry.size),
             folder_size,
             mode: entry.perms.map(|perms| perms.symbols()),
             changed: entry.modified,
@@ -506,7 +530,7 @@ mod tests {
         let info = state.status().expect("the pane holds two rows");
         assert_eq!(info.name, "notes.txt");
         assert_eq!(info.kind, "file");
-        assert_eq!(info.size, 2048);
+        assert_eq!(info.size, Some(2048));
         assert_eq!(info.mode, Some("rw-r--r--".to_string()));
         assert_eq!(
             info.changed,
@@ -519,14 +543,26 @@ mod tests {
         assert!(state.press(PaneId(1), 0));
         let moved = state.status().expect("the pane holds two rows");
         assert_eq!(moved.name, "alpha");
-        assert_eq!(moved.size, 0);
+        assert_eq!(moved.size, Some(0));
         assert_eq!(moved.mode, None);
     }
 
     #[test]
-    fn an_empty_pane_gives_no_status() {
-        let state = AppState::new(tab());
-        assert!(state.status().is_none());
+    fn an_empty_pane_shows_the_pane_path_and_the_counts() {
+        let empty = tab();
+        let at = empty.focused().expect("the tab holds a pane").at.clone();
+        let mut state = AppState::new(empty);
+        state.marks.insert(at.join("ghost"));
+        let info = state.status().expect("an empty pane shows a status");
+        assert_eq!(info.path, at);
+        assert_eq!(info.items, 0);
+        assert_eq!(info.marks, 1);
+        assert_eq!(info.name, "-");
+        assert_eq!(info.kind, "-");
+        assert_eq!(info.size, None);
+        assert_eq!(info.folder_size, None);
+        assert_eq!(info.mode, None);
+        assert_eq!(info.changed, None);
     }
 
     #[test]

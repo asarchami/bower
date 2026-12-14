@@ -1431,8 +1431,8 @@ impl Root {
     /// Send the action of the cursor row and stop at the first failed step
     /// (R-129, A-24).
     ///
-    /// One step moves one record, so the step of a failure changes nothing.
-    /// The error notice of the engine names the reason.
+    /// The walk waits on the task tick between two plan steps. A failed step
+    /// clears the rest of the walk.
     fn run_history_row(&mut self) {
         let Some(action) = self.history.action() else {
             return;
@@ -1442,10 +1442,14 @@ impl Root {
         } else {
             bower_core::CommandId("file:undo")
         };
-        for _ in 0..action.steps {
-            if !self.run_step(id) {
-                break;
-            }
+        self.state.pending_undo_redo = action.redo;
+        self.state.pending_undo_walk =
+            bower_core::commands::history_walk_ids(&self.state.undo, action.redo, action.steps);
+        self.state.pending_undo_task = None;
+        if !self.run_step(id) {
+            self.state.pending_undo_walk.clear();
+            self.state.pending_undo_redo = false;
+            self.state.pending_undo_task = None;
         }
         self.refresh_overlays();
     }
@@ -2216,9 +2220,51 @@ impl Root {
     }
 
     /// Run one task poll tick and refresh the overlays and status fields
-    /// (R-102, R-126).
+    /// (R-102, R-126, R-129).
     pub fn tick_tasks(&mut self) {
+        self.step_undo_walk();
         self.refresh_overlays();
+    }
+
+    /// Start the next step of the open history walk after its task ends
+    /// (R-129).
+    ///
+    /// A running task keeps the walk. A failed or cancelled task clears the
+    /// walk.
+    fn step_undo_walk(&mut self) {
+        if self.state.pending_undo_walk.is_empty() {
+            self.state.pending_undo_task = None;
+            return;
+        }
+        if let Some(task) = self.state.pending_undo_task {
+            let Some(view) = self
+                .tasks
+                .snapshot()
+                .into_iter()
+                .find(|view| view.id == task)
+            else {
+                self.state.pending_undo_walk.clear();
+                self.state.pending_undo_redo = false;
+                self.state.pending_undo_task = None;
+                return;
+            };
+            match view.state {
+                TaskState::Running => return,
+                TaskState::Done => self.state.pending_undo_task = None,
+                TaskState::Cancelled | TaskState::Failed(_) => {
+                    self.state.pending_undo_walk.clear();
+                    self.state.pending_undo_redo = false;
+                    self.state.pending_undo_task = None;
+                    return;
+                }
+            }
+        }
+        let id = if self.state.pending_undo_redo {
+            bower_core::CommandId("file:redo")
+        } else {
+            bower_core::CommandId("file:undo")
+        };
+        self.run_command(id, None);
     }
 }
 
@@ -3354,6 +3400,138 @@ mod tests {
         let notices = root.notifier.snapshot();
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].kind, NoticeKind::Error);
+    }
+
+    /// The journal item of one done Copy record for the file `at` (R-128).
+    ///
+    /// The `to` path keeps the fingerprint of the file at `at`.
+    fn copy_item(storage: &bower_fs::Local, at: &std::path::Path) -> JournalItem {
+        use std::os::unix::ffi::OsStrExt;
+        let entry = storage
+            .stat(&Location::new_local(at))
+            .expect("the stat of the entry");
+        let wire = |path: &std::path::Path| WireLocation {
+            scheme: SchemeTag::Local,
+            container: None,
+            path: path.as_os_str().as_bytes().to_vec(),
+        };
+        JournalItem {
+            from: wire(&at.with_file_name("source.txt")),
+            to: Some(wire(at)),
+            backup: None,
+            size: entry.size,
+            mtime_ns: entry
+                .modified
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|since| since.as_nanos() as i128)
+                .unwrap_or(0),
+            inode: 0,
+            old: None,
+        }
+    }
+
+    /// One root with a journal of two done Copy records and the history
+    /// overlay open (R-129).
+    fn copy_history_root(dir: &tempfile::TempDir) -> Root {
+        let storage = bower_fs::Local::new();
+        let paths = [dir.path().join("one.txt"), dir.path().join("two.txt")];
+        for at in &paths {
+            storage
+                .write(&Location::new_local(at), b"one")
+                .expect("one file");
+        }
+        let mut journal = Journal::load(Some(dir.path().join("state"))).expect("one journal");
+        for at in &paths {
+            let item = copy_item(&storage, at);
+            journal
+                .append(NewRecord::done(JournalKind::Copy, vec![item]))
+                .expect("one record");
+        }
+        let mut handles = handles();
+        let tasks = handles.tasks.attach_journal(journal);
+        handles.tasks = tasks;
+        let mut root = Root::new(state(), Theme::default(), handles);
+        assert!(root.run_command(bower_core::CommandId("undo:history"), None));
+        root.refresh_overlays();
+        root
+    }
+
+    #[test]
+    fn a_history_walk_runs_two_plan_steps_in_order() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut root = copy_history_root(&dir);
+        assert_eq!(root.history.rows.len(), 2);
+        assert!(root.on_key("j", false, false, false));
+        assert_eq!(root.history.cursor, 1);
+        assert!(root.on_key("Enter", false, false, false));
+        assert_eq!(root.tasks.snapshot().len(), 1);
+        let first = root.tasks.snapshot()[0].id;
+        let view = root
+            .tasks
+            .wait(first, std::time::Duration::from_secs(5))
+            .expect("the first task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(
+            !dir.path().join("two.txt").exists(),
+            "the newer record undoes first"
+        );
+        assert!(
+            dir.path().join("one.txt").exists(),
+            "the older record waits"
+        );
+        assert_eq!(root.state.undo.records[1].state, JournalState::Undone);
+        assert_eq!(root.state.undo.records[0].state, JournalState::Done);
+        assert_eq!(
+            root.state.pending_undo_walk,
+            vec![root.state.undo.records[0].id]
+        );
+
+        root.tick_tasks();
+        assert_eq!(root.tasks.snapshot().len(), 2);
+        let second = root.tasks.snapshot()[1].id;
+        let view = root
+            .tasks
+            .wait(second, std::time::Duration::from_secs(5))
+            .expect("the second task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(
+            !dir.path().join("one.txt").exists(),
+            "the older record undoes next"
+        );
+        assert_eq!(root.state.undo.records[0].state, JournalState::Undone);
+        assert!(root.state.pending_undo_walk.is_empty());
+        assert!(!root.state.pending_undo_redo);
+        assert!(root.state.pending_undo_task.is_none());
+        assert!(root.notifier.is_empty());
+    }
+
+    #[test]
+    fn a_history_walk_stops_and_clears_on_the_first_failure() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut root = copy_history_root(&dir);
+        bower_fs::Local::new()
+            .write(&Location::new_local(dir.path().join("one.txt")), b"changed")
+            .expect("change the older target");
+        assert!(root.on_key("j", false, false, false));
+        assert!(root.on_key("Enter", false, false, false));
+        let first = root.tasks.snapshot()[0].id;
+        let view = root
+            .tasks
+            .wait(first, std::time::Duration::from_secs(5))
+            .expect("the first task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(!dir.path().join("two.txt").exists());
+
+        root.tick_tasks();
+        let notices = root.notifier.snapshot();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Error);
+        assert!(notices[0].text.contains("changed after the operation"));
+        assert_eq!(root.state.undo.records[0].state, JournalState::Done);
+        assert!(root.state.pending_undo_walk.is_empty());
+        assert!(!root.state.pending_undo_redo);
+        assert!(root.state.pending_undo_task.is_none());
+        assert_eq!(root.tasks.snapshot().len(), 1, "no second task starts");
     }
 
     /// The preview rules of one shell script, which runs through `sh`

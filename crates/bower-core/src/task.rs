@@ -154,6 +154,18 @@ impl TaskEngine {
         self.submit_inner(plan, priority, false)
     }
 
+    /// Add one undo or redo plan that runs on `storage` (R-128).
+    ///
+    /// The step moves an existing record, so the plan appends no record.
+    pub fn submit_step_with_storage(
+        &self,
+        plan: Plan,
+        priority: Priority,
+        storage: Arc<dyn Storage>,
+    ) -> TaskId {
+        self.submit_with_storage(plan, priority, false, Some(storage))
+    }
+
     /// Add one plan to the queue and give its id.
     fn submit_inner(&self, plan: Plan, priority: Priority, record: bool) -> TaskId {
         self.submit_with_storage(plan, priority, record, None)
@@ -1262,6 +1274,32 @@ mod tests {
         assert!(!records[1].partial, "the retry record is full");
         assert!(records[1].elevated, "the retry record is elevated");
         assert_eq!(records[1].items.len(), 2);
+    }
+
+    #[test]
+    fn a_step_with_a_storage_runs_there_and_appends_no_record() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let base = Arc::new(RetryStorage::new(None));
+        let base_dyn: Arc<dyn Storage> = base.clone();
+        let engine = engine_with_journal(&base_dyn, home.path());
+        let other = Arc::new(RetryStorage::new(None));
+        let other_dyn: Arc<dyn Storage> = other.clone();
+        let from = Location::new_local(dir.path().join("source.bin"));
+        let to = Location::new_local(dir.path().join("target.bin"));
+        base.write(&from, b"tiny").expect("write the test source");
+
+        let id = engine.submit_step_with_storage(
+            one_item(PlanKind::Copy, from, to),
+            Priority::User,
+            other_dyn,
+        );
+        let view = engine.wait(id, TIMEOUT).expect("the step ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(other.copied(), vec!["source.bin"]);
+        assert!(base.copied().is_empty(), "the base storage stays unused");
+        let records = engine.journal_records().expect("the journal records");
+        assert!(records.is_empty(), "the step appends no record");
     }
 
     #[test]
