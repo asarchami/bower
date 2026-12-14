@@ -83,6 +83,11 @@ and has a test.
 | An `Info` notice stayed forever | R-41 | `Notifier::expire` drops an old info notice and keeps an error | `5fccc0c` |
 | `Esc` did not close a preview that bower owns | R-99 | bower kills its preview child on `Esc` | `5fccc0c` |
 | A palette row named no group | R-131 | each row draws its group name | `f9bbac8` |
+| A marked row broke the row layout | R-25 | the mark is a dot in a fixed column, and the row is one flex row | `a432652` |
+| `Esc` did not clear the mark set | R-25 | `Esc` with no overlay drops the marks | `a432652` |
+| No view flagged a cut or copy entry | R-109 | `RowSource` holds the register flag and the row shows `cut` or `copy` | `a432652` |
+| The palette showed ten rows with no order | R-131 | an empty query lists File first, 16 rows show, and a header gives the count | `a432652` |
+| `q` did not close a preview | R-99 | bower kills its preview child on `q` and on `Esc` | `a432652` |
 
 ## Oxeye bugs
 
