@@ -68,3 +68,27 @@ a test. The commits follow the wave commits.
   `find:recursive`, `sidebar:toggle`, and others) report `is_ready` false, so
   the palette hides them. Every command that this feature adds is ready.
 - N-14, N-18, and the manual rows M-1 to M-8 need a live session.
+
+## Defects found in the live window
+
+The operator ran the window and reported the defects below. Each one is fixed
+and has a test.
+
+| Defect | Requirement | Fix | Commit |
+| --- | --- | --- | --- |
+| `:` opened a palette with no row | R-131 | `palette::rows` drops one leading `:` before the score | `5fccc0c` |
+| A `Space` mark changed the state and no row showed it | R-133 | `Root::pane_list` reads `state.marks` for each row | `5fccc0c` |
+| `y` then `p` replaced the file | R-110 | a copy paste takes `ConflictPolicy::KeepBoth` | `5fccc0c` |
+| A write into another directory stayed invisible | R-110 | the task tick rereads every pane after a done task | `5fccc0c` |
+| An `Info` notice stayed forever | R-41 | `Notifier::expire` drops an old info notice and keeps an error | `5fccc0c` |
+| `Esc` did not close a preview that bower owns | R-99 | bower kills its preview child on `Esc` | `5fccc0c` |
+| A palette row named no group | R-131 | each row draws its group name | `f9bbac8` |
+
+## Oxeye bugs
+
+The operator saw two preview defects. They belong to oxeye, because oxeye owns
+the layer-shell surface and the key handler. The report is in the oxeye tree at
+`docs/bugs.md`:
+
+- B-1: the overlay is transparent until the pointer enters it.
+- B-2: `Esc` does not close the overlay while it holds the focus.
