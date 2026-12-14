@@ -22,7 +22,7 @@ Shared interfaces: the `Storage` metadata calls, `PlanKind::Checksum`, `PlanKind
   - Steps:
     1. Add `nix` with the `user` feature to `bower-core`. Add `file:chmod`, `file:chown`, and `file:touch` with one input row each and the octal or symbolic parse.
     2. Add `file:properties`, `file:checksum`, and `file:folder-size`. Add `PlanKind::Checksum` and `PlanKind::FolderSize`.
-    3. Add `file:copy-path`, `file:copy-name`, `file:copy-uri`, `pane:follow-link`, and `file:execute`.
+    3. Add `file:copy-path`, `file:copy-name`, `file:copy-uri`, `pane:follow-link`, and `file:execute`. A copy-path with many marks writes one path per line, and copy-uri percent-encodes the path.
     4. Add `device:mount`, `device:unmount`, and `device:eject`.
     5. Record the old mode, owner, group, and times in the journal for undo. Add the task labels.
     6. Test a multi-mark properties view, a checksum, a folder size, a link target, and an execute refusal.

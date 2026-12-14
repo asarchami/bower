@@ -9,7 +9,7 @@ Shared interfaces: `Register`, `UndoState`, the `items` rule, and the journal tr
   - Context: design "Register and paste", `AppState`, `Plan`, and the `bower-fs` journal.
   - Steps:
     1. Add `Register { items, cut }` and the item-list read that prefers the mark set.
-    2. Add `wl-copy` and `wl-paste` calls through `ProcessSpec`, with a stub-friendly program lookup.
+    2. Add `wl-copy` and `wl-paste` calls through `ProcessSpec`, with a stub-friendly program lookup and percent-encoded `text/uri-list` paths.
     3. Add the undo and redo plan builders. Read the last record, check the path fingerprint, and append the inverse.
     4. Add the history rows for the overlay: kind, path, time, state.
     5. Cover an empty register, a cut register, a system paste, a bad URI, and a failed fingerprint.

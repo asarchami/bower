@@ -4,7 +4,7 @@ Depends on: none
 Delivers: The shared types, the new storage calls, the journal, the config, the palette interface, and a Wayland-only build.
 Shared interfaces: design sections "Data and interfaces", "Dependencies", and "Wave order". Decisions A-18, D-84, D-99, D-117, D-126, D-129, and D-131.
 
-- [ ] W1-T1 Add `uid`, `gid`, and `Scheme::Archive` | files: `crates/bower-shared/src/{entry,location,lib}.rs`, `crates/bower-fs/src/testing.rs`, and every `Entry {` literal or `Scheme` match outside `crates/bower-fs/src/local.rs` | test: `cargo test -p bower-shared && cargo check --workspace` | commit: `feat(shared): add owner ids and the archive scheme`
+- [ ] W1-T1 Add `uid`, `gid`, and `Scheme::Archive` | files: `crates/bower-shared/src/{entry,location,lib}.rs`, `crates/bower-fs/src/testing.rs`, and every `Entry {` literal or `Scheme` match outside `crates/bower-fs/src/local.rs` | test: `cargo test -p bower-shared && cargo test --workspace --no-run` | commit: `feat(shared): add owner ids and the archive scheme`
   - Why: R-113, R-114, R-121, R-125
   - Context: `Entry` in `crates/bower-shared/src/entry.rs`, `Scheme` and `Location` display in `location.rs`, design "Data and interfaces".
   - Steps:
@@ -15,7 +15,7 @@ Shared interfaces: design sections "Data and interfaces", "Dependencies", and "W
   - Done when: `cargo check --workspace` passes and the two new tests pass.
   - Watch: `Scheme` is `Hash` and `Eq`. `PathBuf` keeps both. Do not add serde yet.
 
-- [ ] W1-T2 Add the storage calls for mode, owner, time, and trash | files: `crates/bower-fs/src/{storage,local}.rs` | test: `cargo test -p bower-fs` | commit: `feat(fs): add metadata and trash calls`
+- [ ] W1-T2 Add the storage calls for mode, owner, time, and trash | files: `crates/bower-fs/src/{storage,local}.rs`, `crates/bower-core/src/{task,commands}.rs` | test: `cargo test -p bower-fs && cargo test --workspace --no-run` | commit: `feat(fs): add metadata and trash calls`
   - Why: R-113, R-115, R-141
   - Context: the `Storage` trait in `storage.rs`, `Local` in `local.rs`, design "Data and interfaces".
   - Steps:
@@ -23,7 +23,8 @@ Shared interfaces: design sections "Data and interfaces", "Dependencies", and "W
     2. Add `set_perms`, `set_owner`, `set_times`, `trash_items`, `restore_trash`, and `empty_trash` with a default `ErrorKind::NotSupported` body.
     3. Implement them in `Local`. Use `std::os::unix::fs::chown`, `lchown` for a symlink, `std::fs::FileTimes` for the times, and the `trash` crate list and restore calls.
     4. Add a `TrashItem { path, original }` type next to `Mount`.
-    5. Cover a mode change, a time change, and a trash round trip on a temp directory.
+    5. Remove `Storage::scheme` and its overrides in `Local`, `task.rs`, and `commands.rs`.
+    6. Cover a mode change, a time change, and a trash round trip on a temp directory.
   - Done when: the new `bower-fs` tests pass and no existing test changes its result.
   - Watch: `chown` on a symlink must use `lchown`. A restore across a mount returns the crate's error unchanged.
 

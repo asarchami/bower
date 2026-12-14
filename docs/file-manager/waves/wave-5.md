@@ -20,7 +20,7 @@ Shared interfaces: `Scheme::Archive`, `ArchiveStorage`, `Router`, and the `archi
   - Why: R-97, R-98, R-121, R-122, R-123, R-124, R-125, R-138, N-22, D-103, D-120
   - Context: `pane:enter`, `pane:parent`, `archive:browse`, `preview:open`, and the plan builder.
   - Steps:
-    1. Add `archive:browse` with `,b`. It enters the cursor archive at its root.
+    1. Add `archive:browse` with `,b`. It enters the cursor archive at its root. Reject a nested archive with a message.
     2. Add the archive branch to `preview:open`. Keep `pane:enter` extracting it. Make `pane:parent` at an archive root return to the container file in its folder.
     3. Build an archive open or preview request with a runtime temp path and the `archive_max_bytes` cap.
     4. Start `app:shell` and `app:terminal` in the container folder.
@@ -29,7 +29,7 @@ Shared interfaces: `Scheme::Archive`, `ArchiveStorage`, `Router`, and the `archi
   - Done when: the archive command tests pass and every write command returns a message.
   - Watch: The archive backend is read only. Do not special-case a write in the view.
 
-- [ ] W5-T3 Show the archive path in the chrome | files: `crates/bower-ui/src/{root,status,tabbar}.rs` | test: `cargo test -p bower-ui archive` | commit: `feat(ui): name the archive path`
+- [ ] W5-T3 Show the archive path in the chrome | files: `crates/bower-ui/src/{root,status,tabbar,dropzone,native_drag}.rs` | test: `cargo test -p bower-ui archive` | commit: `feat(ui): name the archive path`
   - Why: R-124, R-125, R-135
   - Context: the tab title, the pane header, `StatusInfo`, and the status bar.
   - Steps:
@@ -37,7 +37,8 @@ Shared interfaces: `Scheme::Archive`, `ArchiveStorage`, `Router`, and the `archi
     2. Add the same path to the status bar.
     3. Read the path from the pane location, not from a second cache.
     4. Consume the archive preview temp path, remove it when the preview exits, and clean the rest on start.
-    5. Test a tab title, a status row, and the temp cleanup.
+    5. Reject a drop into an archive pane and a native drag out of an archive. An in-window drag copies out.
+    6. Test a tab title, a status row, the temp cleanup, and both drag rejects.
   - Done when: both strings name the archive and the inner path, and the temp is gone after the preview exits.
   - Watch: The path form comes from `Location` display. Do not build a second string in the view.
 

@@ -100,7 +100,8 @@ Long work uses `TaskEngine` (R-112 to R-120, R-126 to R-127, R-130).
 **Add the archive backend.** Add `Scheme::Archive { container }` to `Location`.
 An `ArchiveStorage` implements `Storage` over `zip`, `tar`, and `tar.gz`. A
 `StorageRouter` sends each `Location` to `Local`, `ArchiveStorage`, or the
-elevated backend.
+elevated backend. The router removes `Storage::scheme`, because one router and
+one archive backend have no single scheme (D-134).
 
 A cross-scheme copy streams the entry bytes to the target. The app rejects
 open-with, compress, and copy-uri inside an archive. A shell or a terminal
@@ -547,6 +548,7 @@ unknown-command warning, and the default chord stands.
 | D-123 | A replace backs up the target under `undo/backup/<id>/` | A replace that loses the old file is not a good undo | Overwrite with no copy | R-141 |
 | D-132 | A redo of a replace makes a new backup before the write | The old backup moved back, so the redo needs a fresh one | Reuse the consumed backup | R-141 |
 | D-133 | A native drag out of an archive is rejected | The entry has no real path until an extract | A silent temp extract for every drag | R-122 |
+| D-134 | Remove `Storage::scheme` | A router and an archive backend serve more than one scheme, and no app path calls it | A router that answers `Local` | R-121, R-122 |
 | D-124 | A failed task records its completed items | The done work must be revertible | Record only a full task | R-142 |
 | D-125 | An elevated replace sends a backup path in the request | A root-owned target must reach the undo backup before the write | Refuse every elevated replace | R-141 |
 | D-126 | New crates: `postcard`, `serde`, `sha2`, and `nix` with `user` | Each is small and permissive, and `std::fs::FileTimes` sets the times | A hand-rolled encoder, checksum, time, and passwd parser | R-117, R-137, R-141 |
