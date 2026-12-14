@@ -23,3 +23,4 @@ pub mod sidebar;
 pub mod status;
 pub mod tabbar;
 pub mod tasks;
+pub mod undo;

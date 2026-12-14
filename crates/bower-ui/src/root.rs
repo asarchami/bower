@@ -38,6 +38,7 @@ use crate::shell::STATUS_HEIGHT;
 use crate::sidebar::SidebarView;
 use crate::status::StatusView;
 use crate::tabbar::{TabBar, chips};
+use crate::undo::HistoryPanel;
 
 /// The width share of the sidebar (R-1).
 const SIDEBAR_SHARE: f32 = 0.18;
@@ -146,6 +147,8 @@ pub enum Overlay {
     None,
     Palette,
     Tasks,
+    /// The undo history (R-129).
+    History,
     Hints,
     Input,
 }
@@ -279,11 +282,13 @@ pub struct Root {
     /// The prompt of the bottom bar. A waiting prefix and a command that needs
     /// input set it (design section 18, R-70).
     pub prompt: Option<String>,
-    /// The open overlay and its three models (docs/overlays/design.md).
+    /// The open overlay and its four models (docs/overlays/design.md, R-129).
     pub overlay: Overlay,
     pub palette: Palette,
     pub task_panel: TaskPanel,
     pub hint: HintPanel,
+    /// The undo history rows and the row under its cursor (R-129).
+    pub history: HistoryPanel,
     /// The open input row, its command, and the typed text (R-70).
     input: Option<bower_core::InputSpec>,
     input_origin: Option<bower_core::CommandId>,
@@ -327,6 +332,7 @@ impl Root {
         let palette = Palette::new(&handles.dispatcher.registry, &palette_context);
         let task_panel = TaskPanel::new(handles.tasks.snapshot(), state.task_cursor, theme.clone());
         let hint = HintPanel::new(bower_core::Section::Mgr, Vec::new(), hint_delay);
+        let history = HistoryPanel::new(&state.undo, 0);
         let focused = state.focus == FocusId::Sidebar;
         let sidebar = SidebarView::new(state.sidebar.clone(), focused, theme.clone());
         let tabbar = TabBar::new(chips(&state.tabs, state.active, &[]), theme.clone());
@@ -349,6 +355,7 @@ impl Root {
             palette,
             task_panel,
             hint,
+            history,
             input: None,
             input_origin: None,
             input_text: String::new(),
@@ -427,6 +434,12 @@ impl Root {
         if std::env::var_os("BOWER_KEY_LOG").is_some() {
             eprintln!("bower outcome: {outcome:?}");
         }
+        self.apply_outcome(id, outcome)
+    }
+
+    /// Draw the result of one command run and answer true when it took the key
+    /// (design section 9).
+    fn apply_outcome(&mut self, id: bower_core::CommandId, outcome: Outcome) -> bool {
         match outcome {
             Outcome::Handled => {
                 // The key handler holds no window, so the next render rebuilds
@@ -620,13 +633,20 @@ impl Root {
         if self.state.tasks_open {
             return Overlay::Tasks;
         }
+        if self.state.undo_history_open {
+            return Overlay::History;
+        }
         if !self.dispatcher.pending.is_empty() && self.hint.is_open() {
             return Overlay::Hints;
         }
         Overlay::None
     }
 
-    /// Rebuild the three overlay models from the state (docs/overlays/design.md).
+    /// Rebuild the four overlay models from the state (docs/overlays/design.md,
+    /// R-129).
+    ///
+    /// The call also reports a finished paste task, so a cut register clears
+    /// and one notice tells the user (R-110, R-136).
     pub fn refresh_overlays(&mut self) {
         self.palette.set_query(
             &self.state.palette_query,
@@ -639,11 +659,16 @@ impl Root {
             .min(self.palette.rows.len().saturating_sub(1));
         self.palette.follow();
         self.state.palette_cursor = self.palette.cursor;
-        self.task_panel = TaskPanel::new(
-            self.tasks.snapshot(),
-            self.state.task_cursor,
-            self.theme.clone(),
-        );
+        let views = self.tasks.snapshot();
+        if self.state.finish_paste(&views) {
+            self.notifier.push(Notice {
+                kind: NoticeKind::Info,
+                text: "the paste task ends, so the cut register clears".to_string(),
+                action: None,
+            });
+        }
+        self.task_panel = TaskPanel::new(views, self.state.task_cursor, self.theme.clone());
+        self.history = HistoryPanel::new(&self.state.undo, self.history.cursor);
         if !self.dispatcher.pending.is_empty() {
             self.hint.refresh(
                 &self.dispatcher.bindings,
@@ -665,6 +690,7 @@ impl Root {
             Overlay::None => None,
             Overlay::Palette => self.palette_key(key),
             Overlay::Tasks => self.task_key(key),
+            Overlay::History => self.history_key(key),
             Overlay::Hints => self.hint_key(key),
             Overlay::Input => self.input_key(key),
         }
@@ -744,6 +770,63 @@ impl Root {
         self.dispatcher.reset();
         self.prompt = None;
         Some(true)
+    }
+
+    /// The key path of the open undo history (R-129, A-24).
+    ///
+    /// `Enter` sends the action of the cursor row. `Esc` closes the panel.
+    fn history_key(&mut self, key: &str) -> Option<bool> {
+        match key {
+            "Esc" => {
+                self.state.undo_history_open = false;
+                self.overlay = self.derive_overlay();
+                Some(true)
+            }
+            "j" | "Down" => {
+                self.history.down();
+                Some(true)
+            }
+            "k" | "Up" => {
+                self.history.up();
+                Some(true)
+            }
+            "Enter" => {
+                self.run_history_row();
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Send the action of the cursor row and stop at the first failed step
+    /// (R-129, A-24).
+    ///
+    /// One step moves one record, so the step of a failure changes nothing.
+    /// The error notice of the engine names the reason.
+    fn run_history_row(&mut self) {
+        let Some(action) = self.history.action() else {
+            return;
+        };
+        let id = if action.redo {
+            bower_core::CommandId("file:redo")
+        } else {
+            bower_core::CommandId("file:undo")
+        };
+        for _ in 0..action.steps {
+            if !self.run_step(id) {
+                break;
+            }
+        }
+        self.refresh_overlays();
+    }
+
+    /// Run one undo or redo step and answer true when the step took effect
+    /// (R-129).
+    fn run_step(&mut self, id: bower_core::CommandId) -> bool {
+        let outcome = self.run_outcome(id, None);
+        let took_effect = matches!(outcome, Outcome::Handled);
+        self.apply_outcome(id, outcome);
+        took_effect
     }
 
     /// Run the palette row or the `:` line (R-84).
@@ -837,6 +920,7 @@ impl Root {
             Overlay::Hints => Some(self.hint_element()),
             Overlay::Palette => Some(self.palette_element()),
             Overlay::Tasks => Some(self.task_element()),
+            Overlay::History => Some(self.history_element()),
             Overlay::Input => Some(self.input_element()),
         }
     }
@@ -955,6 +1039,33 @@ impl Root {
             .top(px(24.0))
             .w(relative(0.30))
             .child(self.panel().child(self.task_panel.element()))
+    }
+
+    /// The undo history in the middle of the window (R-129, A-24).
+    ///
+    /// The container stays absolute, so the panel holds no layout space
+    /// (R-82). An empty journal draws its one empty row. The row text comes
+    /// from the journal, so the view holds no drawn literal (N-8, D-28).
+    fn history_element(&self) -> Div {
+        let cursor = self.colour("row", "cursor_bg");
+        let mut column = self.panel();
+        for (index, line) in self.history.lines().iter().enumerate() {
+            let mut row = div().px(px(6.0)).child(line.text.clone());
+            if index == self.history.cursor {
+                row = row.bg(cursor);
+            }
+            column = column.child(row);
+        }
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(column.w(relative(0.55)))
     }
 
     /// The press on one sidebar row (R-8, R-72, D-47).
@@ -1552,6 +1663,10 @@ impl Render for Root {
 mod tests {
     use std::sync::Arc;
 
+    use bower_fs::undo::{
+        Journal, JournalItem, JournalKind, JournalState, NewRecord, OldMeta, SchemeTag,
+        WireLocation,
+    };
     use bower_shared::{Entry, IconId, Listing, Location, PaneId, TabId};
 
     use super::*;
@@ -2070,6 +2185,183 @@ mod tests {
         assert!(root.on_key("Esc", false, false, false));
         assert!(!root.state.tasks_open);
         assert_eq!(root.overlay, Overlay::None);
+    }
+
+    /// Open the undo history through the state, so a test holds no window
+    /// (R-129).
+    fn open_history(root: &mut Root) {
+        root.state.undo_history_open = true;
+        root.refresh_overlays();
+    }
+
+    #[test]
+    fn the_history_overlay_opens_from_the_flag_and_draws_one_empty_row() {
+        let mut root = root();
+        assert_eq!(root.overlay, Overlay::None);
+        open_history(&mut root);
+        assert_eq!(root.overlay, Overlay::History);
+        assert!(root.overlay_element().is_some());
+        assert!(root.history.rows.is_empty());
+        let lines = root.history.lines();
+        assert_eq!(lines.len(), 1, "an empty journal draws one row");
+        assert_eq!(lines[0].text, crate::undo::EMPTY_ROW);
+        assert_eq!(root.history.action(), None);
+    }
+
+    #[test]
+    fn esc_closes_the_history_overlay() {
+        let mut root = root();
+        open_history(&mut root);
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(!root.state.undo_history_open);
+        assert_eq!(root.overlay, Overlay::None);
+        assert!(root.overlay_element().is_none());
+    }
+
+    #[test]
+    fn a_finished_paste_task_clears_the_cut_register_with_one_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = Root::new(entered_state(&dir), Theme::default(), handles());
+        let from = Location::new_local(dir.path().join("top.txt"));
+        let to = Location::new_local(dir.path().join("copy.txt"));
+        let plan = bower_core::Plan {
+            kind: bower_core::PlanKind::Copy,
+            items: vec![bower_core::PlanItem {
+                from: from.clone(),
+                to,
+                policy: bower_core::ConflictPolicy::Replace,
+            }],
+            total_bytes: None,
+        };
+        let id = root.tasks.submit(plan, bower_core::Priority::User);
+        let view = root
+            .tasks
+            .wait(id, std::time::Duration::from_secs(2))
+            .expect("the copy task ends");
+        assert_eq!(view.state, bower_core::TaskState::Done);
+        root.state.register = bower_core::Register {
+            items: vec![from],
+            cut: true,
+        };
+        root.state.paste_task = Some(id);
+        root.refresh_overlays();
+        assert!(root.state.register.is_empty(), "the cut register clears");
+        assert!(!root.state.register.cut);
+        assert_eq!(root.state.paste_task, None);
+        let notices = root.notifier.snapshot();
+        assert_eq!(notices.len(), 1, "the paste shows one notice");
+        assert_eq!(notices[0].kind, NoticeKind::Info);
+        // A later draw reports nothing, so the notice stays one line.
+        root.refresh_overlays();
+        assert_eq!(root.notifier.snapshot().len(), 1);
+    }
+
+    /// The journal item of one local path, with its size and its time (D-99).
+    fn journal_item(storage: &bower_fs::Local, at: &std::path::Path) -> JournalItem {
+        use std::os::unix::ffi::OsStrExt;
+        let entry = storage
+            .stat(&Location::new_local(at))
+            .expect("the stat of the entry");
+        JournalItem {
+            from: WireLocation {
+                scheme: SchemeTag::Local,
+                container: None,
+                path: at.as_os_str().as_bytes().to_vec(),
+            },
+            to: None,
+            backup: None,
+            size: entry.size,
+            mtime_ns: entry
+                .modified
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|since| since.as_nanos() as i128)
+                .unwrap_or(0),
+            inode: 0,
+            old: Some(OldMeta {
+                mode: 0o644,
+                uid: 0,
+                gid: 0,
+                atime_ns: 0,
+                mtime_ns: 0,
+            }),
+        }
+    }
+
+    /// One root over `state()`, with a journal of two mode records for two
+    /// new files, and the history overlay open (R-129).
+    fn history_root(dir: &tempfile::TempDir) -> Root {
+        let storage = bower_fs::Local::new();
+        let paths = [dir.path().join("one.txt"), dir.path().join("two.txt")];
+        for at in &paths {
+            storage
+                .write(&Location::new_local(at), b"one")
+                .expect("one file");
+        }
+        let mut journal = Journal::load(Some(dir.path().join("state"))).expect("one journal");
+        for at in &paths {
+            let item = journal_item(&storage, at);
+            journal
+                .append(NewRecord::done(JournalKind::SetMode, vec![item]))
+                .expect("one record");
+        }
+        let mut handles = handles();
+        let tasks = handles.tasks.attach_journal(journal);
+        handles.tasks = tasks;
+        let mut root = Root::new(state(), Theme::default(), handles);
+        assert!(root.run_command(bower_core::CommandId("undo:history"), None));
+        root.refresh_overlays();
+        root
+    }
+
+    #[test]
+    fn the_history_cursor_moves_and_enter_undoes_the_done_rows_above_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = history_root(&dir);
+        assert_eq!(root.overlay, Overlay::History);
+        assert_eq!(root.history.rows.len(), 2);
+        assert_eq!(root.state.undo.records.len(), 2);
+        // The newer record sits first, so `j` moves toward the older one.
+        assert_eq!(root.history.cursor, 0);
+        assert!(root.on_key("j", false, false, false));
+        assert_eq!(root.history.cursor, 1);
+        assert!(root.on_key("j", false, false, false));
+        assert_eq!(root.history.cursor, 1, "the cursor stops at the last row");
+        assert!(root.on_key("k", false, false, false));
+        assert_eq!(root.history.cursor, 0);
+        assert!(root.on_key("j", false, false, false));
+        // Enter sends one step for each done row above the target (R-129).
+        assert!(root.on_key("Enter", false, false, false));
+        let states: Vec<JournalState> = root
+            .state
+            .undo
+            .records
+            .iter()
+            .map(|record| record.state)
+            .collect();
+        assert_eq!(states, [JournalState::Undone, JournalState::Undone]);
+        assert!(root.notifier.is_empty(), "each step took effect");
+        assert_eq!(root.overlay, Overlay::History, "the panel stays open");
+    }
+
+    #[test]
+    fn enter_on_an_undone_row_stops_at_the_first_failed_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = history_root(&dir);
+        // The first undo leaves the newer record undone.
+        assert!(root.on_key("Enter", false, false, false));
+        assert_eq!(root.state.undo.records[1].state, JournalState::Undone);
+        assert!(root.notifier.is_empty());
+        assert_eq!(root.history.cursor, 0);
+        // A mode record holds no redo value, so the redo refuses (R-129).
+        assert!(root.on_key("Enter", false, false, false));
+        assert_eq!(
+            root.state.undo.records[1].state,
+            JournalState::Undone,
+            "a refused step changes no record"
+        );
+        let notices = root.notifier.snapshot();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Error);
     }
 
     /// The preview rules of one shell script, which runs through `sh`

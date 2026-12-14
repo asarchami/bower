@@ -119,12 +119,17 @@ mod tests {
         assert_eq!(
             ids(&rows),
             vec![
-                "file:copy",
-                "file:move",
+                "file:yank",
+                "file:cut",
+                "file:paste",
+                "clipboard:clear",
+                "file:duplicate",
                 "file:trash",
-                "file:delete",
                 "paste:copy",
                 "paste:move",
+                "file:undo",
+                "file:redo",
+                "undo:history",
             ]
         );
         for row in &rows {
@@ -146,7 +151,17 @@ mod tests {
         let rows = rows(&registry, &context, &PaletteContext::local());
         assert_eq!(
             ids(&rows),
-            vec!["file:copy", "file:move", "file:trash", "file:delete"]
+            vec![
+                "file:yank",
+                "file:cut",
+                "file:paste",
+                "clipboard:clear",
+                "file:duplicate",
+                "file:trash",
+                "file:undo",
+                "file:redo",
+                "undo:history",
+            ]
         );
     }
 
@@ -189,7 +204,7 @@ mod tests {
             assert!(with_ids.contains(&id), "{id} leaves the menu");
         }
         assert!(without_ids.contains(&"sidebar:favorite-add"));
-        assert!(without_ids.contains(&"file:copy"));
+        assert!(without_ids.contains(&"file:yank"));
     }
 
     #[test]
@@ -225,7 +240,14 @@ mod tests {
         };
         assert_eq!(
             ids(&rows(&registry, &without, &PaletteContext::local())),
-            vec!["select:toggle"]
+            vec![
+                "select:all",
+                "select:none",
+                "select:invert",
+                "select:glob",
+                "select:same-ext",
+                "select:toggle",
+            ]
         );
         assert_eq!(
             ids(&rows(
@@ -233,7 +255,16 @@ mod tests {
                 &context(Group::Select),
                 &PaletteContext::local()
             )),
-            vec!["select:toggle", "select:visual", "select:clear"]
+            vec![
+                "select:all",
+                "select:none",
+                "select:invert",
+                "select:glob",
+                "select:same-ext",
+                "select:toggle",
+                "select:visual",
+                "select:clear",
+            ]
         );
     }
 
@@ -247,12 +278,17 @@ mod tests {
         assert_eq!(
             row_ids,
             vec![
+                "undo:history",
+                "file:redo",
+                "file:undo",
                 "paste:move",
                 "paste:copy",
-                "file:delete",
                 "file:trash",
-                "file:move",
-                "file:copy",
+                "file:duplicate",
+                "clipboard:clear",
+                "file:paste",
+                "file:cut",
+                "file:yank",
             ]
         );
         let mut unique = row_ids.clone();
