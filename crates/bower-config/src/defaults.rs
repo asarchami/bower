@@ -140,3 +140,28 @@ pub fn all() -> [(&'static str, &'static str); 3] {
         (THEME_FILE, THEME_TEXT),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::keymap::Keymap;
+
+    /// The default keymap names no command that left the registry (R-96,
+    /// R-130, C-18).
+    #[test]
+    fn the_default_keymap_names_no_removed_command() {
+        let keymap = Keymap::from_text(Path::new(KEYMAP_FILE), KEYMAP_TEXT)
+            .expect("the default keymap text parses");
+        for removed in ["file:copy", "file:move", "file:delete", "preview:toggle"] {
+            let named = keymap
+                .entries()
+                .any(|(_, _, command)| command.split_whitespace().next() == Some(removed));
+            assert!(
+                !named,
+                "the default keymap names the removed command {removed}"
+            );
+        }
+    }
+}

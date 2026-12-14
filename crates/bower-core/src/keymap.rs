@@ -122,6 +122,9 @@ impl std::error::Error for KeymapError {}
 /// One binding key. `Sequence` holds no `Ord`, so the loader keys on chords.
 type ChordKey = Vec<Chord>;
 
+/// The rows of a keymap, keyed by section and then by chord.
+type SectionRows = BTreeMap<Section, BTreeMap<ChordKey, CommandId>>;
+
 /// The bindings of every section, with the warnings of the merge (R-47).
 #[derive(Debug)]
 pub struct Bindings {
@@ -134,7 +137,8 @@ impl Bindings {
         self.sections.get(&section)
     }
 
-    /// The shadow warnings of the merge. Each one names both command ids.
+    /// The warnings of the merge. A shadow warning names both command ids,
+    /// and a removed id warning names the replacement (C-18).
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
@@ -163,9 +167,9 @@ impl Bindings {
 /// Build the bindings: the defaults first, then the user rows (design 9).
 pub fn build(file: &Keymap, commands: &Registry, leader: &str) -> Result<Bindings, KeymapError> {
     let defaults = default_rows(commands, leader)?;
-    let user = user_rows(file, commands, leader)?;
+    let (user, removed) = user_rows(file, commands, leader)?;
 
-    let mut warnings = Vec::new();
+    let mut warnings = removed;
     let mut rows = defaults.clone();
     for (section, section_rows) in user {
         let all = rows.entry(section).or_default();
@@ -201,11 +205,8 @@ pub fn build(file: &Keymap, commands: &Registry, leader: &str) -> Result<Binding
 }
 
 /// The default binding of each command, in the section of design 9.1.
-fn default_rows(
-    commands: &Registry,
-    leader: &str,
-) -> Result<BTreeMap<Section, BTreeMap<ChordKey, CommandId>>, KeymapError> {
-    let mut rows: BTreeMap<Section, BTreeMap<ChordKey, CommandId>> = BTreeMap::new();
+fn default_rows(commands: &Registry, leader: &str) -> Result<SectionRows, KeymapError> {
+    let mut rows: SectionRows = BTreeMap::new();
     for command in commands.iter() {
         let id = command.id();
         for text in command.default_keys() {
@@ -233,16 +234,28 @@ fn default_rows(
     Ok(rows)
 }
 
+/// The command ids that left the registry, with the replacement of each one
+/// (C-18, R-96, R-130, D-96).
+const REMOVED_IDS: &[(&str, &str)] = &[
+    ("file:copy", "file:yank"),
+    ("file:move", "file:cut"),
+    ("file:delete", "file:trash"),
+    ("preview:toggle", "preview:open"),
+];
+
 /// The user rows of the file. A value may hold an argument after the id.
 ///
-/// `Keymap` holds a `BTreeMap`, so the rows read in map order.
+/// `Keymap` holds a `BTreeMap`, so the rows read in map order. The second
+/// value holds one warning for each removed id that the file names (C-18).
 fn user_rows(
     file: &Keymap,
     commands: &Registry,
     leader: &str,
-) -> Result<BTreeMap<Section, BTreeMap<ChordKey, CommandId>>, KeymapError> {
+) -> Result<(SectionRows, Vec<String>), KeymapError> {
     let known = commands.ids();
-    let mut rows: BTreeMap<Section, BTreeMap<ChordKey, CommandId>> = BTreeMap::new();
+    let mut rows: SectionRows = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut warned: Vec<&str> = Vec::new();
     for (name, section_rows) in &file.sections {
         let Some(section) = Section::from_name(name) else {
             return Err(KeymapError::UnknownSection(name.clone()));
@@ -253,6 +266,17 @@ fn user_rows(
         for (text, value) in section_rows {
             // `tab:select 1` names the id `tab:select` and one argument.
             let wanted = value.split_whitespace().next().unwrap_or("");
+            // A removed id warns once and keeps the default chord (C-18).
+            if let Some((_, replacement)) = REMOVED_IDS.iter().find(|(id, _)| *id == wanted) {
+                if !warned.contains(&wanted) {
+                    warned.push(wanted);
+                    warnings.push(format!(
+                        "the chord {text} in [{name}] names the removed command {wanted}, so it keeps the default chord, use {replacement}",
+                        name = section.name(),
+                    ));
+                }
+                continue;
+            }
             let Some(found) = known.iter().find(|id| **id == wanted) else {
                 return Err(KeymapError::UnknownCommand {
                     section,
@@ -275,7 +299,7 @@ fn user_rows(
             section_rows.insert(chord, id);
         }
     }
-    Ok(rows)
+    Ok((rows, warnings))
 }
 
 /// The section that holds the default chords of one command (design 9.1).
@@ -452,6 +476,35 @@ mod tests {
                 chord: "C-x".into(),
                 id: "no:such".into(),
             }
+        );
+    }
+
+    #[test]
+    fn an_old_preview_toggle_row_warns_once() {
+        let text = "[mgr]\n\"C-p\" = \"preview:toggle\"\n";
+        let bindings = build(&keymap("/tmp/keymap.toml", text), &registry(), "\\").unwrap();
+        assert_eq!(bindings.warnings().len(), 1);
+        let warning = &bindings.warnings()[0];
+        assert!(warning.contains("preview:toggle"));
+        assert!(warning.contains("preview:open"));
+        // The old key runs no command, because no default holds it (C-18).
+        assert!(bindings.lookup(Section::Mgr, &sequence("Ctrl+p")).is_none());
+    }
+
+    #[test]
+    fn an_old_file_delete_row_warns_and_keeps_the_default() {
+        let mut registry = registry();
+        registry.add(fake("file:trash", &["d", "D"])).unwrap();
+        let text = "[mgr]\n\"D\" = \"file:delete\"\n";
+        let bindings = build(&keymap("/tmp/keymap.toml", text), &registry, "\\").unwrap();
+        assert_eq!(bindings.warnings().len(), 1);
+        let warning = &bindings.warnings()[0];
+        assert!(warning.contains("file:delete"));
+        assert!(warning.contains("file:trash"));
+        // The default row stays, so `D` runs `file:trash` (R-130, D-96).
+        assert_eq!(
+            bindings.lookup(Section::Mgr, &sequence("D")),
+            Some(CommandId("file:trash"))
         );
     }
 
