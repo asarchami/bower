@@ -108,7 +108,6 @@ pub const KEYMAP_TEXT: &str = r##"# ~/.config/bower/keymap.toml  (R-50)
 ",x"       = "select:same-ext"
 "Ctrl+Shift+C" = "file:copy-path"
 ",N"       = "file:copy-name"
-",L"       = "file:copy-uri"
 "u"        = "file:undo"
 "Ctrl+Shift+Z" = "file:redo"
 ",H"       = "undo:history"
@@ -302,7 +301,6 @@ mod tests {
             (",x", "select:same-ext"),
             ("Ctrl+Shift+C", "file:copy-path"),
             (",N", "file:copy-name"),
-            (",L", "file:copy-uri"),
             ("u", "file:undo"),
             ("Ctrl+Shift+Z", "file:redo"),
             (",H", "undo:history"),

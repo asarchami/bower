@@ -522,14 +522,6 @@ const ROWS: &[CommandRow] = &[
         "R-119",
     ),
     row(
-        "file:copy-uri",
-        "Copy URI",
-        Group::File,
-        "mgr",
-        &[",L"],
-        "R-119, R-138",
-    ),
-    row(
         "file:execute",
         "Execute",
         Group::File,

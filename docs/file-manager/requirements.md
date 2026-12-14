@@ -40,7 +40,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | R-116 | `device:mount`, `device:unmount`, and `device:eject` act on a mount row or a mount point. They use UDisks2 over D-Bus. A missing UDisks2 gives a message. |
 | R-117 | `file:checksum` computes SHA-256 of each item on a task and shows the sums in a copyable overlay. |
 | R-118 | `select:all`, `select:none`, `select:invert`, `select:glob`, and `select:same-ext` change the mark set. `select:glob` asks for a pattern. |
-| R-119 | `file:copy-path`, `file:copy-name`, and `file:copy-uri` put one text on the system clipboard. |
+| R-119 | `file:copy-path` puts the shell-quoted path on the system clipboard, one per line. `file:copy-name` puts the name, one per line. |
 | R-120 | `pane:follow-link` moves the pane to the target of a symlink. A directory target enters the directory, and a file target opens the parent with the cursor on the file. A broken link is rejected with a message. |
 | R-121 | `archive:browse` enters the cursor archive at its root. The pane lists the directories and files inside. |
 | R-122 | An archive location is read only. Copy out, open, preview, checksum, properties, folder size, select, and the current-listing search work inside. Paste, create, rename, delete, trash, cut, chmod, chown, touch, compress, extract, recursive search, and execute are rejected. |
@@ -59,7 +59,7 @@ navigation, a durable undo journal, and a password path for privileged work.
 | R-135 | The status bar shows the name, kind, size, mode, change time, mark count, item count, and focused pane path of the cursor entry. An empty pane shows the path, `0 items`, and `0 marked`. |
 | R-136 | When the register is empty, `file:paste` reads `text/uri-list` from `wl-paste` and copies the listed local entries into the pane. A URI that does not name a local file is skipped with a message. |
 | R-137 | `file:undo` and `file:redo` cover chmod, chown, and touch. The journal records the old mode, owner, group, and times. |
-| R-138 | Inside an archive, `file:open-with` and `file:compress` are rejected, and `file:copy-uri` is rejected. `app:shell` and `app:terminal` start in the directory of the archive file. |
+| R-138 | Inside an archive, `file:open-with` and `file:compress` are rejected. `app:shell` and `app:terminal` start in the directory of the archive file. |
 | R-139 | Root mode lists and reads entries for copy, move, trash, and metadata operations. A preview, checksum, or folder size of an entry that the user cannot read is rejected with a message. A shell, a terminal, or `file:execute` in a root-mode pane is refused. |
 | R-140 | On start the journal drops records older than 30 days or past 100 entries, and sets the next id above the highest kept id. |
 | R-141 | When a plan replaces an existing target, it moves the old target to `$XDG_STATE_HOME/bower/undo/backup/<id>/` before the write. Undo restores that target, and the backup is pruned with its record. |

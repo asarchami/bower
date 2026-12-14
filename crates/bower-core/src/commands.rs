@@ -4845,10 +4845,35 @@ fn copy_paths(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
     }
     let mut text = String::new();
     for item in &items {
-        text.push_str(&item.to_string());
+        text.push_str(&quote_path(&item.to_string()));
         text.push('\n');
     }
     write_clipboard(&text, clipboard)
+}
+
+/// Quote one path for a POSIX shell (R-119).
+///
+/// A path with only safe characters stays plain. Any other path takes single
+/// quotes, and a single quote inside becomes `'\''`.
+fn quote_path(path: &str) -> String {
+    let safe = !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+@,:%=".contains(c));
+    if safe {
+        return path.to_string();
+    }
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('\'');
+    for character in path.chars() {
+        if character == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(character);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// Copy the name of each item, one per line (R-119).
@@ -4871,21 +4896,6 @@ fn copy_names(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
     write_clipboard(&text, clipboard)
 }
 
-/// Copy the `text/uri-list` of the item list (R-119).
-fn copy_uris(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
-    if let Some(outcome) = no_archive(cx) {
-        return outcome;
-    }
-    let items = item_list(cx.state);
-    if items.is_empty() {
-        return Outcome::rejected("the pane holds no entry to act on");
-    }
-    let text = uri_list(&items);
-    if text.is_empty() {
-        return Outcome::rejected("the list holds no local item with a URI");
-    }
-    write_clipboard(&text, clipboard)
-}
 
 /// Copy the path of each item to the system clipboard (R-119).
 ///
@@ -4947,35 +4957,6 @@ impl Command for FileCopyName {
 /// Copy the `text/uri-list` of the item list to the clipboard (R-119).
 ///
 /// The default chord `,L` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct FileCopyUri;
-
-impl Command for FileCopyUri {
-    fn id(&self) -> CommandId {
-        CommandId("file:copy-uri")
-    }
-
-    fn title(&self) -> &'static str {
-        "Copy URI"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",L"]
-    }
-
-    /// An archive rejects a URI copy (R-138, R-132).
-    fn archive_ok(&self) -> bool {
-        false
-    }
-
-    fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        copy_uris(cx, &WaylandClipboard)
-    }
-}
 
 /// Move the pane to the target of the cursor symlink (R-120).
 ///
@@ -5319,7 +5300,6 @@ pub fn metadata_commands() -> Vec<Box<dyn Command>> {
         Box::new(FileFolderSize),
         Box::new(FileCopyPath),
         Box::new(FileCopyName),
-        Box::new(FileCopyUri),
         Box::new(PaneFollowLink),
         Box::new(FileExecute),
         Box::new(DeviceMount),
@@ -9173,7 +9153,7 @@ mod tests {
         assert_eq!(outcome, Outcome::Handled);
         assert_eq!(
             clipboard.written(),
-            vec!["/tmp/a file.txt\n/tmp/b.txt\n".to_string()]
+            vec!["'/tmp/a file.txt'\n/tmp/b.txt\n".to_string()]
         );
         let clipboard = StubClipboard::default();
         let (outcome, _) = run_clipboard(
@@ -9185,25 +9165,12 @@ mod tests {
         );
         assert_eq!(outcome, Outcome::Handled);
         assert_eq!(clipboard.written(), vec!["a file.txt\nb.txt\n".to_string()]);
-        let clipboard = StubClipboard::default();
-        let (outcome, _) = run_clipboard(
-            |cx, clip| copy_uris(cx, clip),
-            &mut state,
-            &storage,
-            &tasks,
-            &clipboard,
-        );
-        assert_eq!(outcome, Outcome::Handled);
-        assert_eq!(
-            clipboard.written(),
-            vec!["file:///tmp/a%20file.txt\nfile:///tmp/b.txt\n".to_string()]
-        );
     }
 
     #[test]
     fn metadata_commands_hold_chords_and_palette_rows() {
         let commands = metadata_commands();
-        assert_eq!(commands.len(), 14);
+        assert_eq!(commands.len(), 13);
         let rows = crate::rows();
         for command in &commands {
             let id = command.id().as_str();

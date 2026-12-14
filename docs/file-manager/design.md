@@ -384,7 +384,6 @@ wayland = ["gpui_platform/wayland"]
 | `select:same-ext` | `,x` |
 | `file:copy-path` | `Ctrl+Shift+C` |
 | `file:copy-name` | `,N` |
-| `file:copy-uri` | `,L` |
 | `pane:follow-link` | `,l` |
 | `file:undo` | `u` |
 | `file:redo` | `Ctrl+Shift+Z` |
@@ -420,7 +419,7 @@ unknown-command warning, and the default chord stands.
 | `l` on an archive file | Enter the archive root, start no preview | R-97, R-121 |
 | `Enter` on an archive file | Build an `Extract` plan from the `[archive]` rule | R-98 |
 | A double click on an archive file | Extract it, like `Enter` | R-98 |
-| `file:open-with`, `compress`, or `copy-uri` inside an archive | Reject with a message | R-138 |
+| `file:open-with` or `compress` inside an archive | Reject with a message | R-138 |
 | `app:shell` or `app:terminal` inside an archive | Start in the folder that holds the archive file | R-138 |
 | An open or a preview inside an archive | Extract one entry to the runtime temp, then start the program | R-124 |
 | Oxeye is missing or not executable | Message in the notification area, no child | R-101 |

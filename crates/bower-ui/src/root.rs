@@ -1959,7 +1959,14 @@ impl Root {
             .panel()
             .child(div().text_color(accent).child(spec.prompt.clone()))
             .child(self.input_field())
-            .child(div().flex().flex_row().gap(px(12.0)).child(ok).child(cancel));
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(12.0))
+                    .child(ok)
+                    .child(cancel),
+            );
         div()
             .absolute()
             .top(px(0.0))

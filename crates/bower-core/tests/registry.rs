@@ -28,6 +28,7 @@ const REMOVED_IDS: &[&str] = &[
     "file:move",
     "file:delete",
     "app:command-line",
+    "file:copy-uri",
 ];
 
 /// The ids that joined the registry after the initial table.
@@ -59,7 +60,6 @@ const ADDED_IDS: &[&str] = &[
     "file:folder-size",
     "file:copy-path",
     "file:copy-name",
-    "file:copy-uri",
     "pane:follow-link",
     "file:execute",
     "device:mount",
