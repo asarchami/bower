@@ -2606,7 +2606,9 @@ impl Render for Root {
                 .clone()
                 .filter(|text| text.chars().count() == 1);
             let (key, shift) = match typed {
-                Some(text) if text == " " => ("Space".to_string(), false),
+                Some(text) if text == " " && !keystroke.modifiers.control && !keystroke.modifiers.alt => {
+                    ("Space".to_string(), false)
+                }
                 Some(text) if !keystroke.modifiers.control && !keystroke.modifiers.alt => {
                     (text, false)
                 }
@@ -3810,6 +3812,24 @@ mod tests {
         // The rejected request starts no process (R-99).
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert_eq!(read_text(&marker).lines().count(), 1);
+    }
+
+    #[test]
+    fn the_y_key_fills_the_register_and_sets_the_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = preview_root(&dir, bower_core::PreviewRules::default());
+        assert!(root.on_key("y", false, false, false), "y is handled");
+        assert_eq!(root.state.register.items.len(), 1);
+        assert!(!root.state.register.cut);
+        let pane = focus_pane(&root.state).unwrap();
+        assert_eq!(clip_rows(&root.state, pane)[0], Some(ClipFlag::Copy));
+    }
+
+    #[test]
+    fn ctrl_shift_p_opens_the_palette() {
+        let mut root = root();
+        assert!(root.on_key("P", true, false, false));
+        assert!(root.state.palette_open, "the palette opens");
     }
 
     #[test]

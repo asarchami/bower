@@ -74,10 +74,8 @@ impl Chord {
         let parts: Vec<&str> = token.split('-').collect();
         if parts.len() == 1 {
             let key = PlatformKey::parse(token).map_err(|error| ChordError(error.0))?;
-            return Ok(Self {
-                mods: Mods::default(),
-                key,
-            });
+            let (mods, key) = canonical_letter(Mods::default(), key);
+            return Ok(Self { mods, key });
         }
         let (mods, key) = parts.split_at(parts.len() - 1);
         let mut set = Mods::default();
@@ -91,8 +89,32 @@ impl Chord {
             }
         }
         let key = PlatformKey::parse(key[0]).map_err(|error| ChordError(error.0))?;
-        Ok(Self { mods: set, key })
+        let (mods, key) = canonical_letter(set, key);
+        Ok(Self { mods, key })
     }
+}
+
+/// Canonicalize a letter chord (design section 3.7).
+///
+/// The window turns a shifted letter into an upper-case key with no shift
+/// flag. An upper-case letter key therefore carries the shift (D-51).
+fn canonical_letter(mut mods: Mods, key: PlatformKey) -> (Mods, PlatformKey) {
+    let text = key.as_str();
+    let letter = text.len() == 1
+        && text
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic());
+    if !letter {
+        return (mods, key);
+    }
+    if mods.shift || text.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        mods.shift = false;
+        let upper = text.to_ascii_uppercase();
+        let key = PlatformKey::parse(&upper).unwrap_or(key);
+        return (mods, key);
+    }
+    (mods, key)
 }
 
 /// One chord sequence, for example `C-w v` or `gg`.
