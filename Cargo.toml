@@ -33,6 +33,9 @@ gpui-kit = "=0.12.0"
 
 notify = "9"
 arc-swap = "1"
+# The journal record and the helper wire (D-84). The `alloc` feature gives
+# `to_allocvec`, and the crate needs no other feature.
+postcard = { version = "1", default-features = false, features = ["alloc"] }
 flate2 = "1"
 fluent-bundle = "0.15"
 serde = { version = "1", features = ["derive"] }

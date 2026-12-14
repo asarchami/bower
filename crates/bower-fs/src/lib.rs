@@ -15,6 +15,7 @@ pub mod storage;
 #[cfg(feature = "stress")]
 pub mod testing;
 pub mod trash;
+pub mod undo;
 pub mod walk;
 
 pub use archive::{ArchiveFormat, compress, extract, format_of, list};
