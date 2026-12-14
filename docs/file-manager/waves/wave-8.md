@@ -4,7 +4,7 @@ Depends on: W7
 Delivers: The shipped keymap and config text, the README, and the CI gate.
 Shared interfaces: the catalog rows and the default chords from design "Data and interfaces".
 
-- [ ] W8-T1 Ship the default keymap, config, and README text | files: `crates/bower-config/src/defaults.rs`, `README.md` | test: `cargo test -p bower-config && cargo test -p bower-core catalog` | commit: `docs(config): ship the new defaults`
+- [x] W8-T1 Ship the default keymap, config, and README text | files: `crates/bower-config/src/defaults.rs`, `README.md` | test: `cargo test -p bower-config && cargo test -p bower-core catalog` | commit: `docs(config): ship the new defaults`
   - Why: R-96, R-100, R-126, R-134, R-135, N-19
   - Context: `defaults.rs`, the catalog rows, and the README config section. Design "Data and interfaces".
   - Steps:
@@ -16,7 +16,7 @@ Shared interfaces: the catalog rows and the default chords from design "Data and
   - Done when: both tests pass and the shipped files name no removed command.
   - Watch: A removed id in a user keymap warns once. The default chord stands.
 
-- [ ] W8-T2 Close the CI gate | files: `.github/workflows/ci.yml`, `deny.toml`, `crates/bower-ui/tests/perf.rs`, `crates/bower-fs/tests/perf.rs` | test: `cargo build -p bower-ui && cargo deny check && cargo test --workspace` | commit: `build: add the new crate and perf gates`
+- [x] W8-T2 Close the CI gate | files: `.github/workflows/ci.yml`, `deny.toml`, `crates/bower-ui/tests/perf.rs`, `crates/bower-fs/tests/perf.rs` | test: `cargo build -p bower-ui && cargo deny check && cargo test --workspace` | commit: `build: add the new crate and perf gates`
   - Why: N-14, N-18, N-20, N-21, N-22, D-126, R-134
   - Context: the CI gate, `deny.toml`, and `tests/perf.rs`. Design "Dependencies" and "Testing".
   - Steps:
@@ -27,3 +27,14 @@ Shared interfaces: the catalog rows and the default chords from design "Data and
   - Done when: the whole gate passes on the Wayland build and the manual rows M-1 to M-8 stay open for a person.
   - Watch: A unit test does not close a manual row. The `feature-implement` skill keeps them open.
 
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W8-T1 | The `THEME_TEXT` keeps `region.preview_bg` with an ignored comment | The theme test resolves every shipped token, and the parser ignores the old key (R-144) |
+| W8-T1 | The shipped keymap holds no `trash:*` chord until the catalog holds the rows | `build_keymap` rejects an unknown id, and a gap test found the missing rows (R-115) |
+| W8-T2 | `deny.toml` stays unchanged | The existing MIT and Apache-2.0 entries cover `postcard`, `sha2`, `nix`, and their transitive crates |
+| W8-T2 | N-22 stays in `crates/bower-core/tests/archive.rs` | The cap refusal needs the core preview rule, and a second copy is noise |
+| W8 gap | Added `trash:browse`, `trash:restore`, and `trash:empty` after W8-T1 found the R-115 gap | The requirement names three commands, and the catalog held no rows for them |
+| W8 gap | `PlanKind::RestoreTrash` and `PlanKind::EmptyTrash` run on the task engine, and the engine holds a one-shot notice queue | A trash call must not run on the UI thread (N-16), and a task cannot return a count |
+| W8 gap | The trash path is `$XDG_DATA_HOME/Trash/files` with a `~/.local/share/Trash/files` fallback | The freedesktop default, and a missing folder gives one message |
