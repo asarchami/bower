@@ -9,11 +9,11 @@ Shared interfaces: `ProcessSpec` with `SpawnMode`, `preview:open`, and the archi
   - Context: `ProcessSpec` and `spawn` in `process.rs`, `pane:enter` in `commands.rs`, the catalog rows, design "Route the open and preview keys".
   - Steps:
     1. Add `SpawnMode { Detached, Wait }` to `ProcessSpec` and default the existing calls to `Detached`.
-    2. Add `preview:open` with `l` and `Right`. A directory enters it, an archive enters it, and another file stores a `Wait` request for `preview.program --preview <path>`.
+    2. Add `preview:open` with `l` and `Right`. A directory enters it, and another file stores a `Wait` request for `preview.program --preview <path>`. The archive branch lands in W5-T2.
     3. Change `pane:enter` to `Enter` only. On an archive file submit an `Extract` plan. On another file keep the opener rule.
     4. Add the catalog rows and remove the `l` chord from `pane:enter`.
-    5. Test a file, a directory, an archive, a disabled preview, and a missing program.
-  - Done when: the command tests return the right plan or request for each kind.
+    5. Test a file, a directory, an archive extract, a disabled preview, and a missing program.
+  - Done when: the command tests return the right plan or request for each kind, and the catalog holds no `preview:toggle`.
   - Watch: `preview.enabled` false gives a message. No archive path reaches oxeye as a file.
 
 - [ ] W3-T2 Keep one preview child | files: `crates/bower-ui/src/root.rs` | test: `cargo test -p bower-ui preview_child` | commit: `feat(ui): keep one preview child`

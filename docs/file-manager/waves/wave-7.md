@@ -24,7 +24,8 @@ Shared interfaces: the `Request` and `Reply` frames, `ElevatedStorage`, `pane:el
     2. Read one request from stdin, run the fixed operation list through `Local`, and write progress and done frames.
     3. Open no window, read no config, and write no state file.
     4. Refuse `file:execute` and an unknown op with a failed frame and exit 1.
-    5. Test a read directory, a refused op, and a malformed frame.
+    5. Construct `Router` with `Some(ElevatedStorage)` in the normal start.
+    6. Test a read directory, a refused op, and a malformed frame.
   - Done when: the helper tests pass and a normal start still opens the window.
   - Watch: The mode runs before any UI init. It must not claim the instance socket.
 
@@ -39,16 +40,17 @@ Shared interfaces: the `Request` and `Reply` frames, `ElevatedStorage`, `pane:el
   - Done when: a retry runs only the remaining items, and the completed items are one journal record.
   - Watch: A full retry would duplicate the earlier items. Do not re-plan from the original sources.
 
-- [ ] W7-T4 Add the root-mode pane and the retry row | files: `crates/bower-ui/src/{root,pane}.rs` | test: `cargo test -p bower-ui root_mode` | commit: `feat(ui): add the root-mode pane`
+- [ ] W7-T4 Add the root-mode pane and the retry row | files: `crates/bower-ui/src/{root,pane}.rs`, `crates/bower-core/src/{commands,catalog}.rs`, `crates/bower/src/session.rs` | test: `cargo test -p bower-ui root_mode && cargo test -p bower session` | commit: `feat(ui): add the root-mode pane`
   - Why: R-103, R-104, R-108, R-139, N-16, AG-12, D-119, D-121
   - Context: `Pane`, the pane header, the focus walk, and the confirm row, design "Add root mode".
   - Steps:
     1. Add the live `Pane.root` flag. Do not add it to the session.
-    2. `pane:elevate` sends a `Probe`. A zero exit sets the flag. `pane:drop-elevation` clears it.
+    2. Add `pane:elevate` and `pane:drop-elevation` to `commands.rs` and the catalog with `Ctrl+w r` and `Ctrl+w R`. `pane:elevate` sends a `Probe`. A zero exit sets the flag. `pane:drop-elevation` clears it. Reject an archive or remote pane.
     3. Draw the marker in the pane header and read a root-mode directory on a worker.
     4. Show one retry confirm row after a failed task. A yes sends the failed items.
     5. Refuse a preview, checksum, folder size, shell, terminal, or execute on a root-only entry.
-    6. Test the flag, a failed probe, the marker, and the retry row.
+    6. Add a session test that a stored pane has no root field.
+    7. Test the flag, a failed probe, the marker, the retry row, an archive reject, and the session round trip.
   - Done when: the root-mode tests pass and a restart starts with every flag false.
   - Watch: The polkit cache can expire. A later read may prompt again, and the pane stays in root mode.
 

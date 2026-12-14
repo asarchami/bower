@@ -16,11 +16,11 @@ Shared interfaces: the `Storage` metadata calls, `PlanKind::Checksum`, `PlanKind
   - Done when: the three test groups pass and a mount point with no service changes nothing.
   - Watch: `eject` unmounts first. Do not add a helper mount path.
 
-- [ ] W6-T2 Add the metadata and operation commands | files: `crates/bower-core/src/{commands,catalog,plan,task,state,undo}.rs` | test: `cargo test -p bower-core metadata` | commit: `feat(core): add metadata and operation commands`
+- [ ] W6-T2 Add the metadata and operation commands | files: `crates/bower-core/src/{commands,catalog,plan,task,state,undo}.rs`, `Cargo.toml`, `crates/bower-core/Cargo.toml` | test: `cargo test -p bower-core metadata` | commit: `feat(core): add metadata and operation commands`
   - Why: R-113, R-114, R-117, R-119, R-120, R-126, R-127, R-137
   - Context: the command table, `PlanKind`, `dir_sizes`, and the journal record.
   - Steps:
-    1. Add `file:chmod`, `file:chown`, and `file:touch` with one input row each and the octal or symbolic parse.
+    1. Add `nix` with the `user` feature to `bower-core`. Add `file:chmod`, `file:chown`, and `file:touch` with one input row each and the octal or symbolic parse.
     2. Add `file:properties`, `file:checksum`, and `file:folder-size`. Add `PlanKind::Checksum` and `PlanKind::FolderSize`.
     3. Add `file:copy-path`, `file:copy-name`, `file:copy-uri`, `pane:follow-link`, and `file:execute`.
     4. Add `device:mount`, `device:unmount`, and `device:eject`.

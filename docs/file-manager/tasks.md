@@ -1,6 +1,6 @@
 # file-manager: tasks
 
-**Progress:** 0/29
+**Progress:** 0/29 tasks across 8 waves
 
 The eight waves run in order. Each wave leaves a buildable state. The
 command table and `crates/bower-core/src/commands.rs` are the shared
@@ -25,7 +25,7 @@ runs them.
 | --- | --- | --- |
 | M-1 | Press `l` on a file in a Hyprland session. The oxeye overlay draws, and its close button returns to bower. | R-97, R-99, N-14 |
 | M-2 | Press `l` on a second file while a preview runs. Bower rejects the request and keeps the first preview. | R-99 |
-| M-3 | Run `pane:elevate`. The polkit agent prompts once, and the root-only directory lists. | R-103, R-104, N-18 |
+| M-3 | Run `pane:elevate`. The polkit agent prompts once, and a 10 000 entry root-only directory lists within 2 s. | R-103, R-104, N-18 |
 | M-4 | Deny a task in a root-owned directory, accept the retry, and see the same items finish. | R-102, N-15 |
 | M-5 | Open a zip with `l`, copy one entry out, press `Enter` on the zip, and see the extract. | R-98, R-121, R-122 |
 | M-6 | Undo a trash after a restart. The file returns to its original path. | R-128, R-130 |

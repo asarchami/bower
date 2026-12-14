@@ -20,22 +20,22 @@ Shared interfaces: `Register`, `UndoState`, the `items` rule, and the journal tr
   - Why: R-109, R-110, R-112, R-118, R-128 to R-130, R-133, R-136, R-141, R-142
   - Context: the command table, `submit_plan`, `Plan`, and the task engine. Design "Add the operations" and "Add the undo journal".
   - Steps:
-    1. Add `file:yank`, `file:cut`, `file:paste`, and `clipboard:clear` with the default chords of the design table.
+    1. Add `file:yank`, `file:cut`, `file:paste`, and `clipboard:clear` with the default chords. Add `file:duplicate` with `,d`.
     2. Make `select:toggle` move the cursor down one row. Add `select:all`, `select:none`, `select:invert`, `select:glob`, and `select:same-ext`.
-    3. Remove `file:delete`. Bind `d` and `D` to `file:trash`. Add `trash:browse`, `trash:restore`, and `trash:empty`.
-    4. Add `file:undo`, `file:redo`, and `undo:history`.
+    3. Remove the `file:copy`, `file:move`, and `file:delete` catalog rows. Bind `y` to `file:yank`, `x` to `file:cut`, and `d` and `D` to `file:trash`. Keep `yc` and `ym` as the `paste:copy` and `paste:move` children of `y`.
+    4. Add `file:undo`, `file:redo`, and `undo:history`. A new completed operation clears the redo entries (D-104).
     5. Record a replace backup, a metadata record, and a partial task record. Add the task labels.
     6. Test two marks, a cut paste, a trash, an undo, a redo, a partial task, and the removed id.
   - Done when: the command tests pass and `file:delete` is absent from the catalog.
   - Watch: `commands.rs` is the shared hot file. Do not add a second item-list path. The `D` chord moves in the same task.
 
 - [ ] W4-T3 Draw the undo history and the paste feedback | files: `crates/bower-ui/src/{root,undo,lib}.rs` | test: `cargo test -p bower-ui undo` | commit: `feat(ui): add the undo history overlay`
-  - Why: R-129, R-136, R-143, N-23
+  - Why: R-129, R-136, R-143
   - Context: the overlay model in `root.rs`, the palette pattern, and design "Add the undo journal".
   - Steps:
     1. Add `undo.rs` with the history rows and the selected row action.
     2. Add `Overlay::History` to the overlay model and the key walk.
-    3. `Enter` on a done row sends undo to that record. `Enter` on an undone row sends redo.
+    3. `Enter` on a done row sends undo for that record and every later done record in order. Stop at the first failure. Cap the list at 20 rows. `Enter` on an undone row sends redo to that row.
     4. Draw one empty row when the journal is empty.
     5. Test the open, the cursor, the Enter action, and the empty row.
   - Done when: the history overlay opens, draws the rows, and sends the right action.

@@ -183,7 +183,7 @@ leaves the flag false (R-103, R-104, R-108, R-139).
 | `crates/bower-config/src/defaults.rs` | New default keys and no `preview:toggle` | changed | R-96, R-100, R-135 |
 | `crates/bower-config/src/theme.rs` | `status_bg` and the ignored `preview_bg` | changed | R-144 |
 | `crates/bower-shared/src/entry.rs` | `uid` and `gid` fields | changed | R-113, R-114 |
-| `crates/bower-fs/Cargo.toml` | `postcard`, `serde`, `sha2`, `filetime`, `nix`, and `zbus` | changed | D-126, R-116 |
+| `crates/bower-fs/Cargo.toml` | `postcard`, `serde`, `sha2`, and `zbus` | changed | D-126, R-116 |
 | `crates/bower-core/Cargo.toml` | `nix` for the user and group lookup | changed | R-113 |
 | `crates/bower-ui/Cargo.toml` | `wayland` default and no `x11` feature | changed | R-134 |
 | `.github/workflows/ci.yml` | One build job and no X11 package | changed | R-134 |
@@ -408,7 +408,6 @@ unknown-command warning, and the default chord stands.
 | `postcard` | The helper request and reply frames | MIT OR Apache-2.0 |
 | `serde` | The journal and wire records | MIT OR Apache-2.0 |
 | `sha2` | SHA-256 for `file:checksum` | MIT OR Apache-2.0 |
-| `filetime` | The atime and mtime writes | MIT OR Apache-2.0 |
 | `nix`, feature `user` | The user and group lookup for chown | MIT |
 | `zbus` | Already a dependency. The UDisks2 call. | MIT |
 
@@ -550,7 +549,7 @@ unknown-command warning, and the default chord stands.
 | D-133 | A native drag out of an archive is rejected | The entry has no real path until an extract | A silent temp extract for every drag | R-122 |
 | D-124 | A failed task records its completed items | The done work must be revertible | Record only a full task | R-142 |
 | D-125 | An elevated replace sends a backup path in the request | A root-owned target must reach the undo backup before the write | Refuse every elevated replace | R-141 |
-| D-126 | New crates: `postcard`, `serde`, `sha2`, `filetime`, and `nix` with `user` | Each is small and permissive | A hand-rolled encoder, checksum, time, and passwd parser | R-117, R-137, R-141 |
+| D-126 | New crates: `postcard`, `serde`, `sha2`, and `nix` with `user` | Each is small and permissive, and `std::fs::FileTimes` sets the times | A hand-rolled encoder, checksum, time, and passwd parser | R-117, R-137, R-141 |
 | D-127 | An elevated trash writes the user trash and `.trashinfo` | The `trash` crate would use root's trash | Trash into root's home | R-130 |
 | D-128 | The helper chowns created entries to the requesting uid and gid | A copy into the user home must not stay root-owned | Leave every new entry as root | R-102 |
 | D-129 | `general.preview_delay` stays as an ignored field | An old file must load, and the hover preview is gone | Drop the field and reject the old key | C-18, R-96 |
@@ -639,27 +638,27 @@ unknown-command warning, and the default chord stands.
 Dependencies: W1 to W2, W2 to W3, W3 to W4, W4 to W5, W5 to W6, W6 to W7,
 and W7 to W8. The shared command table and `commands.rs` force this order.
 
-W1 lands the foundation. It holds the storage calls, the archive scheme, the
-journal types, the wire types, and the config. It also holds the registry rows,
-the palette filter, and the Wayland-only build. No later wave edits the same
-foundation files.
+W1 lands the foundation: the storage calls, the archive scheme, the journal
+types, the wire types, the config, the palette interface, and the Wayland-only
+build. The command rows land with each command wave, and the foundation files
+stay stable.
 
 W2 removes the panel and adds the status bar. It touches the shell, the root,
-the state, the config, and the theme.
+and the state.
 
 W3 adds the preview child. It needs the panel gone.
 
 W4 adds the register, the system paste, the selection, the cursor move, the
-metadata undo, the delete removal, the trash path, and the undo journal.
+journal support for metadata, the delete removal, the trash path, and the undo
+journal.
 
 W5 adds the archive backend and the navigation.
 
 W6 adds the metadata, properties, checksum, folder size, device, and execute
 groups.
 
-W7 adds elevation and the root-mode probe. It needs the root-mode marker from
-W2.
+W7 adds elevation, the root-mode probe, and the pane marker.
 
 W8 is the hardening wave and the manual checks.
 
-The wave files follow after the approval of this design and the requirements.
+The wave files live in `waves/` and the index is in `tasks.md`.

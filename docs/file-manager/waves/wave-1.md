@@ -4,7 +4,7 @@ Depends on: none
 Delivers: The shared types, the new storage calls, the journal, the config, the palette interface, and a Wayland-only build.
 Shared interfaces: design sections "Data and interfaces", "Dependencies", and "Wave order". Decisions A-18, D-84, D-99, D-117, D-126, D-129, and D-131.
 
-- [ ] W1-T1 Add `uid`, `gid`, and `Scheme::Archive` | files: `crates/bower-shared/src/{entry,location,lib}.rs`, `crates/bower-fs/src/testing.rs`, and every `Entry {` literal or `Scheme` match that `cargo check --workspace` names | test: `cargo test -p bower-shared && cargo check --workspace` | commit: `feat(shared): add owner ids and the archive scheme`
+- [ ] W1-T1 Add `uid`, `gid`, and `Scheme::Archive` | files: `crates/bower-shared/src/{entry,location,lib}.rs`, `crates/bower-fs/src/testing.rs`, and every `Entry {` literal or `Scheme` match outside `crates/bower-fs/src/local.rs` | test: `cargo test -p bower-shared && cargo check --workspace` | commit: `feat(shared): add owner ids and the archive scheme`
   - Why: R-113, R-114, R-121, R-125
   - Context: `Entry` in `crates/bower-shared/src/entry.rs`, `Scheme` and `Location` display in `location.rs`, design "Data and interfaces".
   - Steps:
@@ -19,18 +19,19 @@ Shared interfaces: design sections "Data and interfaces", "Dependencies", and "W
   - Why: R-113, R-115, R-141
   - Context: the `Storage` trait in `storage.rs`, `Local` in `local.rs`, design "Data and interfaces".
   - Steps:
-    1. Add `set_perms`, `set_owner`, `set_times`, `trash_items`, `restore_trash`, and `empty_trash` with a default `ErrorKind::NotSupported` body.
-    2. Implement them in `Local`. Use `std::os::unix::fs::chown` and `lchown` for a symlink, and the `trash` crate list and restore calls.
-    3. Add a `TrashItem { path, original }` type next to `Mount`.
-    4. Cover a mode change, a time change, and a trash round trip on a temp directory.
+    1. Set the owner fields in the two `local.rs` `Entry` literals from the metadata.
+    2. Add `set_perms`, `set_owner`, `set_times`, `trash_items`, `restore_trash`, and `empty_trash` with a default `ErrorKind::NotSupported` body.
+    3. Implement them in `Local`. Use `std::os::unix::fs::chown`, `lchown` for a symlink, `std::fs::FileTimes` for the times, and the `trash` crate list and restore calls.
+    4. Add a `TrashItem { path, original }` type next to `Mount`.
+    5. Cover a mode change, a time change, and a trash round trip on a temp directory.
   - Done when: the new `bower-fs` tests pass and no existing test changes its result.
   - Watch: `chown` on a symlink must use `lchown`. A restore across a mount returns the crate's error unchanged.
 
-- [ ] W1-T3 Build the undo journal | files: `crates/bower-fs/src/{undo,lib}.rs`, `crates/bower-fs/Cargo.toml` | test: `cargo test -p bower-fs undo` | commit: `feat(fs): add the undo journal`
+- [ ] W1-T3 Build the undo journal | files: `crates/bower-fs/src/{undo,lib}.rs`, `Cargo.toml`, `crates/bower-fs/Cargo.toml` | test: `cargo test -p bower-fs undo` | commit: `feat(fs): add the undo journal`
   - Why: R-128, R-129, R-137, R-140, R-141, R-142
   - Context: design "Add the undo journal", the `JournalRecord`, `JournalItem`, `WireLocation`, and `OldMeta` types, D-84, D-99, D-100, D-116, D-117.
   - Steps:
-    1. Add `serde` and `postcard` to `bower-fs`.
+    1. Add `postcard` to the workspace and to `bower-fs`. `serde` is already a workspace dependency.
     2. Create `undo.rs` with the record types, the append-only `journal.jsonl`, and the `u32` frame helpers.
     3. Load with one warning per bad line. Drop records older than 30 days or past 100, and set the next id above the highest kept id.
     4. Append one line and `sync_data`. Expose the backup directory `undo/backup/<id>/`.
@@ -64,11 +65,11 @@ Shared interfaces: design sections "Data and interfaces", "Dependencies", and "W
 
 - [ ] W1-T6 Make the build Wayland only | files: `crates/bower-ui/Cargo.toml`, `.github/workflows/{ci,release}.yml`, `README.md` | test: `cargo build -p bower-ui && ! grep -rq 'x11' .github crates/bower-ui/Cargo.toml` | commit: `build: drop the X11 backend`
   - Why: R-134, C-17, Q-12, D-82
-  - Context: `default = ["x11"]`, the `build-x11` CI job, the `libx11-dev` package lines, and `README.md` lines 10 and 33.
+  - Context: `default = ["x11"]`, the `build-x11` CI job, the `libx11-dev` package lines, and `README.md` lines 4, 11, and 28.
   - Steps:
-    1. Set `default = ["wayland"]` and delete the `x11` feature.
+    1. Set `default = ["wayland"]`, delete the `x11` feature, and rewrite the comments that name it.
     2. Delete the `build-x11` job and every `libx11-dev` line in both workflow files.
-    3. Remove the X11 package and the X11 build line from `README.md`.
+    3. Remove X11 from `README.md` line 4, the `libx11-dev` package, and the X11 build line.
     4. Add a comment that initial DR-6 is superseded.
   - Done when: the build succeeds and the grep finds no `x11` in CI or the manifest.
   - Watch: Do not edit `docs/initial/`. The new feature docs record the supersede.

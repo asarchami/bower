@@ -16,13 +16,13 @@ Shared interfaces: the catalog rows and the default chords from design "Data and
   - Done when: both tests pass and the shipped files name no removed command.
   - Watch: A removed id in a user keymap warns once. The default chord stands.
 
-- [ ] W8-T2 Close the CI gate | files: `.github/workflows/ci.yml`, `deny.toml`, `crates/bower-ui/tests/perf.rs` | test: `cargo build -p bower-ui && cargo deny check && cargo test --workspace` | commit: `build: add the new crate and perf gates`
+- [ ] W8-T2 Close the CI gate | files: `.github/workflows/ci.yml`, `deny.toml`, `crates/bower-ui/tests/perf.rs`, `crates/bower-fs/tests/perf.rs` | test: `cargo build -p bower-ui && cargo deny check && cargo test --workspace` | commit: `build: add the new crate and perf gates`
   - Why: N-14, N-18, N-20, N-21, N-22, D-126, R-134
   - Context: the CI gate, `deny.toml`, and `tests/perf.rs`. Design "Dependencies" and "Testing".
   - Steps:
     1. Add the new crates to the licence allow list, or confirm the existing entries cover MIT and Apache-2.0.
     2. Build the default Wayland feature set in the main job. Delete every trace of X11.
-    3. Add the archive, undo, and status gates to the perf test. Keep the 10 000 entry and 500 ms limits.
+    3. Add the archive, undo, status, and 10 000 entry root listing gates to the perf tests. Keep the 500 ms and 2 s limits.
     4. Run the full workspace test and `cargo deny check`.
   - Done when: the whole gate passes on the Wayland build and the manual rows M-1 to M-8 stay open for a person.
   - Watch: A unit test does not close a manual row. The `feature-implement` skill keeps them open.
