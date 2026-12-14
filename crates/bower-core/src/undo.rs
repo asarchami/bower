@@ -1,0 +1,870 @@
+//! The undo and redo plans over the journal (R-128, R-129, R-137).
+//!
+//! The journal is append-only (D-91). A builder reads the last record, checks
+//! the fingerprint of each path (D-99, AG-15), and answers an `UndoAction`.
+//! The command layer submits the action and moves the record state through
+//! `UndoState` (W4-T2).
+//!
+//! The builders change nothing. They read the backends through the `Storage`
+//! seam and start no child.
+
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+use bower_fs::Storage;
+use bower_fs::undo::{
+    Journal, JournalItem, JournalKind, JournalRecord, JournalState, NewRecord, SchemeTag,
+    WireLocation,
+};
+use bower_shared::format::stamp_label;
+use bower_shared::{Entry, Location, Result, Scheme};
+
+use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
+
+/// The row count of the history overlay (R-129).
+pub const HISTORY_ROWS: usize = 20;
+
+/// The journal as the app sees it (R-128, R-129).
+///
+/// `records` runs from the oldest kept record to the newest. `redos` is a
+/// stack of undone record ids: the last id is the next redo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UndoState {
+    pub records: Vec<JournalRecord>,
+    pub redos: Vec<u64>,
+}
+
+impl UndoState {
+    /// Read the journal records (R-128).
+    ///
+    /// The loader skips a bad line and drops the old records. The redo stack
+    /// holds the undone records, with the oldest undone id at its end.
+    pub fn load(state_home: Option<PathBuf>) -> Result<Self> {
+        let journal = Journal::load(state_home)?;
+        let records = journal.records().to_vec();
+        let mut redos: Vec<u64> = records
+            .iter()
+            .filter(|record| record.state == JournalState::Undone)
+            .map(|record| record.id)
+            .collect();
+        redos.reverse();
+        Ok(Self { records, redos })
+    }
+
+    /// Append one completed operation and clear the redo list (D-104, R-128).
+    ///
+    /// A new operation starts a new timeline. The result is the new record
+    /// id.
+    pub fn record(&mut self, journal: &mut Journal, new: NewRecord) -> Result<u64> {
+        let id = journal.append(new)?;
+        self.records = journal.records().to_vec();
+        self.redos.clear();
+        Ok(id)
+    }
+
+    /// Move one record to `Undone` and put it on the redo stack (R-129).
+    pub fn mark_undone(&mut self, journal: &mut Journal, id: u64) -> Result<()> {
+        journal.set_state(id, JournalState::Undone)?;
+        self.records = journal.records().to_vec();
+        self.redos.retain(|entry| *entry != id);
+        self.redos.push(id);
+        Ok(())
+    }
+
+    /// Move one record back to `Done` and take it off the redo stack (R-129).
+    pub fn mark_done(&mut self, journal: &mut Journal, id: u64) -> Result<()> {
+        journal.set_state(id, JournalState::Done)?;
+        self.records = journal.records().to_vec();
+        self.redos.retain(|entry| *entry != id);
+        Ok(())
+    }
+
+    /// The newest history rows, at most `limit` (R-129).
+    ///
+    /// A record with more than one item shows its first path.
+    pub fn history_rows(&self, limit: usize) -> Vec<HistoryRow> {
+        self.records
+            .iter()
+            .rev()
+            .take(limit)
+            .map(|record| HistoryRow {
+                id: record.id,
+                kind: record.kind,
+                path: record
+                    .items
+                    .first()
+                    .map(|item| path_text(&item.from))
+                    .unwrap_or_default(),
+                time: time_text(record.at),
+                state: record.state,
+            })
+            .collect()
+    }
+}
+
+/// One row of the history overlay (R-129).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryRow {
+    pub id: u64,
+    pub kind: JournalKind,
+    pub path: String,
+    pub time: String,
+    pub state: JournalState,
+}
+
+/// One undo or redo step (R-128).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UndoStep {
+    /// The record that the step moves (R-129).
+    pub id: u64,
+    pub action: UndoAction,
+}
+
+/// One old mode (R-137).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeChange {
+    pub at: Location,
+    pub old: u32,
+}
+
+/// One old owner and group (R-137).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerChange {
+    pub at: Location,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// One old access and modification time (R-137).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimesChange {
+    pub at: Location,
+    pub atime_ns: i128,
+    pub mtime_ns: i128,
+}
+
+/// The action that one undo or redo step submits (R-128, R-137).
+///
+/// The command layer runs one variant at a time. `Refused` carries the text
+/// of the message, and the step changes nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UndoAction {
+    /// Restore items from the freedesktop trash (R-130).
+    RestoreTrash { items: Vec<Location> },
+    /// Run a plan on the task engine (R-128).
+    Plan(Plan),
+    /// Write one old mode on each path (R-137).
+    SetMode { items: Vec<ModeChange> },
+    /// Write one old owner and group on each path (R-137).
+    SetOwner { items: Vec<OwnerChange> },
+    /// Write one old access and modification time on each path (R-137).
+    SetTimes { items: Vec<TimesChange> },
+    /// The path changed, or the record holds no value that the step needs.
+    ///
+    /// A path that changed after the operation refuses the step (AG-15).
+    Refused { reason: String },
+    /// The record holds no path that the step can act on.
+    None,
+}
+
+/// The step that reverts the newest done record (R-128, AG-15).
+///
+/// The call checks the fingerprint of each path and changes nothing. A `None`
+/// result means that the journal holds no done record.
+pub fn undo_last(state: &UndoState, storage: &dyn Storage) -> Option<UndoStep> {
+    let record = state
+        .records
+        .iter()
+        .rev()
+        .find(|record| record.state == JournalState::Done)?;
+    let action = match check_fingerprint(storage, record) {
+        Ok(()) => undo_action(record),
+        Err(reason) => UndoAction::Refused { reason },
+    };
+    Some(UndoStep {
+        id: record.id,
+        action,
+    })
+}
+
+/// The step that applies the newest undone record again (R-128).
+///
+/// The redo stack gives the record. The call checks that each source path is
+/// present and changes nothing. A `None` result means that no record waits
+/// for a redo.
+pub fn redo_last(state: &UndoState, storage: &dyn Storage) -> Option<UndoStep> {
+    let id = *state.redos.last()?;
+    let record = state.records.iter().find(|record| record.id == id)?;
+    let action = match check_sources(storage, record) {
+        Ok(()) => redo_action(record),
+        Err(reason) => UndoAction::Refused { reason },
+    };
+    Some(UndoStep {
+        id: record.id,
+        action,
+    })
+}
+
+/// The location of one journal path (D-117).
+///
+/// A local path and an archive path both answer a `Location`. The journal
+/// keeps no ssh alias, so a remote path answers `None`.
+pub fn location_of(wire: &WireLocation) -> Option<Location> {
+    let path = PathBuf::from(OsString::from_vec(wire.path.clone()));
+    match wire.scheme {
+        SchemeTag::Local => Some(Location::new_local(path)),
+        SchemeTag::Archive => {
+            let container = wire.container.as_ref()?;
+            let container = PathBuf::from(OsString::from_vec(container.clone()));
+            Some(Location::from_parts(Scheme::Archive { container }, path))
+        }
+        SchemeTag::Ssh => None,
+    }
+}
+
+/// The text of one journal path, for a message or a history row.
+fn path_text(wire: &WireLocation) -> String {
+    match location_of(wire) {
+        Some(at) => at.to_string(),
+        None => String::from_utf8_lossy(&wire.path).into_owned(),
+    }
+}
+
+/// The time of one record as `YYYY-MM-DD HH:MM` in UTC (R-129).
+fn time_text(at: i64) -> String {
+    let seconds = at.max(0) as u64;
+    stamp_label(Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)))
+}
+
+/// The state of one path after the operation (D-99).
+///
+/// `Entry` answers no inode, so the check reads the size and the mtime only.
+/// The record keeps the inode for a later seam call.
+fn fingerprint_of(entry: &Entry) -> (u64, i128) {
+    (entry.size, mtime_ns(entry))
+}
+
+/// The mtime of one entry in nanoseconds since the Unix epoch (D-99).
+fn mtime_ns(entry: &Entry) -> i128 {
+    entry
+        .modified
+        .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|since| since.as_nanos() as i128)
+        .unwrap_or(0)
+}
+
+/// The path that one record item leaves behind (D-99).
+///
+/// A trash record leaves no path, so it gives no fingerprint check.
+fn checked_path<'a>(record: &JournalRecord, item: &'a JournalItem) -> Option<&'a WireLocation> {
+    match record.kind {
+        JournalKind::Move
+        | JournalKind::Rename
+        | JournalKind::Copy
+        | JournalKind::Extract
+        | JournalKind::Compress => item.to.as_ref(),
+        JournalKind::Create => Some(&item.from),
+        JournalKind::SetMode | JournalKind::SetOwner | JournalKind::SetTimes => Some(&item.from),
+        JournalKind::Trash => None,
+    }
+}
+
+/// True for a record that changes metadata only (R-137).
+fn is_metadata(kind: JournalKind) -> bool {
+    matches!(
+        kind,
+        JournalKind::SetMode | JournalKind::SetOwner | JournalKind::SetTimes
+    )
+}
+
+/// Check each path of one record against its fingerprint (AG-15).
+///
+/// A metadata record compares the size only, because the operation changed
+/// the time or the mode.
+fn check_fingerprint(
+    storage: &dyn Storage,
+    record: &JournalRecord,
+) -> std::result::Result<(), String> {
+    for item in &record.items {
+        let Some(wire) = checked_path(record, item) else {
+            continue;
+        };
+        let Some(at) = location_of(wire) else {
+            return Err(format!(
+                "the journal holds no local form of {}",
+                path_text(wire)
+            ));
+        };
+        let entry = storage
+            .stat(&at)
+            .map_err(|error| format!("{at} does not answer a stat: {error}"))?;
+        let (size, at_mtime) = fingerprint_of(&entry);
+        let size_changed = size != item.size;
+        let time_changed = !is_metadata(record.kind) && at_mtime != item.mtime_ns;
+        if size_changed || time_changed {
+            return Err(format!("{at} changed after the operation"));
+        }
+    }
+    Ok(())
+}
+
+/// Check that each source path of one record is present (R-128).
+fn check_sources(storage: &dyn Storage, record: &JournalRecord) -> std::result::Result<(), String> {
+    for item in &record.items {
+        let Some(at) = location_of(&item.from) else {
+            return Err(format!(
+                "the journal holds no local form of {}",
+                path_text(&item.from)
+            ));
+        };
+        if storage.stat(&at).is_err() {
+            return Err(format!("{at} is gone, so the step cannot run"));
+        }
+    }
+    Ok(())
+}
+
+/// The action that reverts one record (R-128, R-137).
+fn undo_action(record: &JournalRecord) -> UndoAction {
+    match record.kind {
+        JournalKind::Trash => UndoAction::RestoreTrash {
+            items: locations(record, false),
+        },
+        JournalKind::Move | JournalKind::Rename => {
+            plan_action(PlanKind::Move, plan_items(record, true))
+        }
+        JournalKind::Copy | JournalKind::Extract | JournalKind::Compress => {
+            plan_action(PlanKind::Delete, remove_items(locations(record, true)))
+        }
+        JournalKind::Create => {
+            plan_action(PlanKind::Delete, remove_items(locations(record, false)))
+        }
+        JournalKind::SetMode => {
+            let items = mode_changes(record);
+            if items.is_empty() {
+                return UndoAction::None;
+            }
+            UndoAction::SetMode { items }
+        }
+        JournalKind::SetOwner => {
+            let items = owner_changes(record);
+            if items.is_empty() {
+                return UndoAction::None;
+            }
+            UndoAction::SetOwner { items }
+        }
+        JournalKind::SetTimes => {
+            let items = times_changes(record);
+            if items.is_empty() {
+                return UndoAction::None;
+            }
+            UndoAction::SetTimes { items }
+        }
+    }
+}
+
+/// The action that applies one record again (R-128).
+///
+/// A created path and a metadata record answer `Refused`: the journal holds
+/// no new value for either, because an undo moves the old value only.
+fn redo_action(record: &JournalRecord) -> UndoAction {
+    match record.kind {
+        JournalKind::Trash => plan_action(PlanKind::Trash, trash_items(record)),
+        JournalKind::Move | JournalKind::Rename => {
+            plan_action(PlanKind::Move, plan_items(record, false))
+        }
+        JournalKind::Copy => plan_action(PlanKind::Copy, plan_items(record, false)),
+        JournalKind::Extract => plan_action(PlanKind::Extract, plan_items(record, false)),
+        JournalKind::Compress => plan_action(PlanKind::Compress, plan_items(record, false)),
+        JournalKind::Create => UndoAction::Refused {
+            reason: "the journal holds no redo for a created path".to_string(),
+        },
+        JournalKind::SetMode | JournalKind::SetOwner | JournalKind::SetTimes => {
+            UndoAction::Refused {
+                reason: "the journal holds the old metadata only, so the redo has no new value"
+                    .to_string(),
+            }
+        }
+    }
+}
+
+/// One plan action, or `None` when the items are empty.
+fn plan_action(kind: PlanKind, items: Vec<PlanItem>) -> UndoAction {
+    if items.is_empty() {
+        return UndoAction::None;
+    }
+    UndoAction::Plan(Plan {
+        kind,
+        items,
+        total_bytes: None,
+    })
+}
+
+/// The plan items of one record (R-128).
+///
+/// `swap` moves `to` back to `from`. A record item without both paths gives
+/// no plan item.
+fn plan_items(record: &JournalRecord, swap: bool) -> Vec<PlanItem> {
+    let mut items = Vec::new();
+    for item in &record.items {
+        let (from, to) = if swap {
+            (item.to.as_ref(), Some(&item.from))
+        } else {
+            (Some(&item.from), item.to.as_ref())
+        };
+        let (Some(from), Some(to)) = (from, to) else {
+            continue;
+        };
+        let (Some(from), Some(to)) = (location_of(from), location_of(to)) else {
+            continue;
+        };
+        items.push(PlanItem {
+            from,
+            to,
+            policy: ConflictPolicy::Replace,
+        });
+    }
+    items
+}
+
+/// The locations of one record, from the `from` side or the `to` side.
+fn locations(record: &JournalRecord, to_side: bool) -> Vec<Location> {
+    record
+        .items
+        .iter()
+        .filter_map(|item| {
+            let wire = if to_side {
+                item.to.as_ref()
+            } else {
+                Some(&item.from)
+            };
+            wire.and_then(location_of)
+        })
+        .collect()
+}
+
+/// One delete plan item per location (R-128).
+fn remove_items(items: Vec<Location>) -> Vec<PlanItem> {
+    items
+        .into_iter()
+        .map(|at| PlanItem {
+            from: at.clone(),
+            to: at,
+            policy: ConflictPolicy::Replace,
+        })
+        .collect()
+}
+
+/// One trash plan item per source (R-130).
+///
+/// A trash plan reads the `from` path only, so the `to` path repeats it.
+fn trash_items(record: &JournalRecord) -> Vec<PlanItem> {
+    remove_items(locations(record, false))
+}
+
+/// The old modes of one record (R-137).
+fn mode_changes(record: &JournalRecord) -> Vec<ModeChange> {
+    record
+        .items
+        .iter()
+        .filter_map(|item| {
+            let at = location_of(&item.from)?;
+            let old = item.old?;
+            Some(ModeChange { at, old: old.mode })
+        })
+        .collect()
+}
+
+/// The old owners and groups of one record (R-137).
+fn owner_changes(record: &JournalRecord) -> Vec<OwnerChange> {
+    record
+        .items
+        .iter()
+        .filter_map(|item| {
+            let at = location_of(&item.from)?;
+            let old = item.old?;
+            Some(OwnerChange {
+                at,
+                uid: old.uid,
+                gid: old.gid,
+            })
+        })
+        .collect()
+}
+
+/// The old access and modification times of one record (R-137).
+fn times_changes(record: &JournalRecord) -> Vec<TimesChange> {
+    record
+        .items
+        .iter()
+        .filter_map(|item| {
+            let at = location_of(&item.from)?;
+            let old = item.old?;
+            Some(TimesChange {
+                at,
+                atime_ns: old.atime_ns,
+                mtime_ns: old.mtime_ns,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use bower_fs::Local;
+    use bower_fs::undo::OldMeta;
+
+    use super::*;
+
+    /// One local journal path.
+    fn wire(path: &str) -> WireLocation {
+        WireLocation {
+            scheme: SchemeTag::Local,
+            container: None,
+            path: path.as_bytes().to_vec(),
+        }
+    }
+
+    /// One local item with no fingerprint.
+    fn plain_item(from: &str, to: Option<&str>) -> JournalItem {
+        JournalItem {
+            from: wire(from),
+            to: to.map(wire),
+            backup: None,
+            size: 0,
+            mtime_ns: 0,
+            inode: 0,
+            old: None,
+        }
+    }
+
+    /// One item with the fingerprint of the file at `to`.
+    fn moved_item(from: &str, to: &str) -> JournalItem {
+        let entry = Local::new()
+            .stat(&Location::new_local(to))
+            .expect("the stat of the target");
+        JournalItem {
+            from: wire(from),
+            to: Some(wire(to)),
+            backup: None,
+            size: entry.size,
+            mtime_ns: mtime_ns(&entry),
+            inode: 0,
+            old: None,
+        }
+    }
+
+    /// One done record with the given kind and items.
+    fn record(id: u64, kind: JournalKind, items: Vec<JournalItem>) -> JournalRecord {
+        JournalRecord {
+            id,
+            at: 1_709_210_096,
+            kind,
+            state: JournalState::Done,
+            elevated: false,
+            partial: false,
+            items,
+        }
+    }
+
+    /// One state over the given records.
+    fn state_of(records: Vec<JournalRecord>, redos: Vec<u64>) -> UndoState {
+        UndoState { records, redos }
+    }
+
+    /// One temp file with the given bytes, and its path text.
+    fn temp_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> String {
+        let path = dir.join(name);
+        Local::new()
+            .write(&Location::new_local(&path), bytes)
+            .expect("the test file");
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn undo_state_record_clears_the_redos() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = Some(dir.path().to_path_buf());
+        let mut journal = Journal::load(home.clone()).expect("the journal");
+        let mut state = UndoState::load(home).expect("the state");
+        assert!(state.records.is_empty());
+        assert!(state.redos.is_empty());
+
+        let first = state
+            .record(
+                &mut journal,
+                NewRecord::done(
+                    JournalKind::Move,
+                    vec![plain_item("/tmp/a", Some("/tmp/b"))],
+                ),
+            )
+            .expect("the first record");
+        state
+            .mark_undone(&mut journal, first)
+            .expect("the undo state");
+        assert_eq!(state.redos, vec![first]);
+        assert_eq!(state.records[0].state, JournalState::Undone);
+
+        let second = state
+            .record(
+                &mut journal,
+                NewRecord::done(
+                    JournalKind::Copy,
+                    vec![plain_item("/tmp/c", Some("/tmp/d"))],
+                ),
+            )
+            .expect("the second record");
+        assert!(state.redos.is_empty());
+        assert_eq!(state.records.len(), 2);
+        assert_eq!(state.records[1].id, second);
+    }
+
+    #[test]
+    fn undo_state_load_keeps_an_undone_record() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = Some(dir.path().to_path_buf());
+        let mut journal = Journal::load(home.clone()).expect("the journal");
+        let id = journal
+            .append(NewRecord::done(
+                JournalKind::Move,
+                vec![plain_item("/tmp/a", Some("/tmp/b"))],
+            ))
+            .expect("the record");
+        journal
+            .set_state(id, JournalState::Undone)
+            .expect("the state change");
+        drop(journal);
+
+        let state = UndoState::load(home).expect("the state");
+        assert_eq!(state.records.len(), 1);
+        assert_eq!(state.records[0].state, JournalState::Undone);
+        assert_eq!(state.redos, vec![id]);
+    }
+
+    #[test]
+    fn undo_state_marks_a_record_done_again() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = Some(dir.path().to_path_buf());
+        let mut journal = Journal::load(home.clone()).expect("the journal");
+        let mut state = UndoState::load(home).expect("the state");
+        let id = state
+            .record(
+                &mut journal,
+                NewRecord::done(
+                    JournalKind::Move,
+                    vec![plain_item("/tmp/a", Some("/tmp/b"))],
+                ),
+            )
+            .expect("the record");
+        state.mark_undone(&mut journal, id).expect("the undo state");
+        state.mark_done(&mut journal, id).expect("the redo state");
+        assert_eq!(state.records[0].state, JournalState::Done);
+        assert!(state.redos.is_empty());
+    }
+
+    #[test]
+    fn undo_history_rows_limit_the_list() {
+        let records = vec![
+            record(
+                1,
+                JournalKind::Move,
+                vec![plain_item("/tmp/a", Some("/tmp/b"))],
+            ),
+            record(2, JournalKind::Trash, vec![plain_item("/tmp/c", None)]),
+            record(3, JournalKind::SetMode, vec![plain_item("/tmp/d", None)]),
+        ];
+        let state = state_of(records, Vec::new());
+        let rows = state.history_rows(2);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, 3);
+        assert_eq!(rows[0].kind, JournalKind::SetMode);
+        assert_eq!(rows[0].path, "/tmp/d");
+        assert_eq!(rows[0].time, "2024-02-29 12:34");
+        assert_eq!(rows[0].state, JournalState::Done);
+        assert_eq!(rows[1].id, 2);
+        assert_eq!(rows[1].path, "/tmp/c");
+    }
+
+    #[test]
+    fn undo_last_of_an_empty_journal_is_none() {
+        let state = UndoState::default();
+        assert!(undo_last(&state, &Local::new()).is_none());
+        assert!(redo_last(&state, &Local::new()).is_none());
+    }
+
+    #[test]
+    fn undo_last_moves_the_target_back() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let from = dir.path().join("a.txt").to_string_lossy().into_owned();
+        let to = temp_file(dir.path(), "b.txt", b"the bytes");
+        let state = state_of(
+            vec![record(1, JournalKind::Move, vec![moved_item(&from, &to)])],
+            Vec::new(),
+        );
+
+        let step = undo_last(&state, &Local::new()).expect("one step");
+        assert_eq!(step.id, 1);
+        let UndoAction::Plan(plan) = step.action else {
+            panic!("the undo holds no plan");
+        };
+        assert_eq!(plan.kind, PlanKind::Move);
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].from, Location::new_local(&to));
+        assert_eq!(plan.items[0].to, Location::new_local(&from));
+        assert_eq!(plan.items[0].policy, ConflictPolicy::Replace);
+    }
+
+    #[test]
+    fn undo_last_refuses_a_changed_path() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let from = dir.path().join("a.txt").to_string_lossy().into_owned();
+        let to = temp_file(dir.path(), "b.txt", b"the bytes");
+        let mut item = moved_item(&from, &to);
+        item.size += 1;
+        let state = state_of(vec![record(1, JournalKind::Move, vec![item])], Vec::new());
+
+        let step = undo_last(&state, &Local::new()).expect("one step");
+        let UndoAction::Refused { reason } = step.action else {
+            panic!("the undo is no refusal");
+        };
+        assert!(reason.contains("changed after the operation"));
+    }
+
+    #[test]
+    fn undo_last_of_a_trash_record_restores_the_items() {
+        let state = state_of(
+            vec![record(
+                1,
+                JournalKind::Trash,
+                vec![plain_item("/tmp/gone.txt", None)],
+            )],
+            Vec::new(),
+        );
+        let step = undo_last(&state, &Local::new()).expect("one step");
+        assert_eq!(
+            step.action,
+            UndoAction::RestoreTrash {
+                items: vec![Location::new_local("/tmp/gone.txt")],
+            }
+        );
+    }
+
+    #[test]
+    fn undo_last_of_a_copy_deletes_the_target() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let from = dir.path().join("a.txt").to_string_lossy().into_owned();
+        let to = temp_file(dir.path(), "b.txt", b"the bytes");
+        let state = state_of(
+            vec![record(1, JournalKind::Copy, vec![moved_item(&from, &to)])],
+            Vec::new(),
+        );
+
+        let step = undo_last(&state, &Local::new()).expect("one step");
+        let UndoAction::Plan(plan) = step.action else {
+            panic!("the undo holds no plan");
+        };
+        assert_eq!(plan.kind, PlanKind::Delete);
+        assert_eq!(plan.items[0].from, Location::new_local(&to));
+    }
+
+    #[test]
+    fn undo_last_of_a_set_mode_writes_the_old_mode() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let at = temp_file(dir.path(), "a.txt", b"the bytes");
+        let mut item = plain_item(&at, None);
+        let entry = Local::new()
+            .stat(&Location::new_local(&at))
+            .expect("the stat");
+        item.size = entry.size;
+        item.mtime_ns = mtime_ns(&entry);
+        item.old = Some(OldMeta {
+            mode: 0o640,
+            uid: 1000,
+            gid: 1000,
+            atime_ns: 5,
+            mtime_ns: 6,
+        });
+        let state = state_of(
+            vec![record(1, JournalKind::SetMode, vec![item])],
+            Vec::new(),
+        );
+
+        let step = undo_last(&state, &Local::new()).expect("one step");
+        assert_eq!(
+            step.action,
+            UndoAction::SetMode {
+                items: vec![ModeChange {
+                    at: Location::new_local(&at),
+                    old: 0o640,
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn undo_last_of_a_set_time_ignores_a_changed_time() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let at = temp_file(dir.path(), "a.txt", b"the bytes");
+        let mut item = plain_item(&at, None);
+        let entry = Local::new()
+            .stat(&Location::new_local(&at))
+            .expect("the stat");
+        item.size = entry.size;
+        item.mtime_ns = 1;
+        item.old = Some(OldMeta {
+            mode: 0o644,
+            uid: 1000,
+            gid: 1000,
+            atime_ns: 5,
+            mtime_ns: 6,
+        });
+        let state = state_of(
+            vec![record(1, JournalKind::SetTimes, vec![item])],
+            Vec::new(),
+        );
+
+        let step = undo_last(&state, &Local::new()).expect("one step");
+        let UndoAction::SetTimes { items } = step.action else {
+            panic!("the undo holds no time change");
+        };
+        assert_eq!(items[0].atime_ns, 5);
+        assert_eq!(items[0].mtime_ns, 6);
+    }
+
+    #[test]
+    fn undo_redo_last_applies_the_undone_move() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let from = temp_file(dir.path(), "a.txt", b"the bytes");
+        let to = dir.path().join("b.txt").to_string_lossy().into_owned();
+        let mut done = record(1, JournalKind::Move, vec![plain_item(&from, Some(&to))]);
+        done.state = JournalState::Undone;
+        let state = state_of(vec![done], vec![1]);
+
+        let step = redo_last(&state, &Local::new()).expect("one step");
+        assert_eq!(step.id, 1);
+        let UndoAction::Plan(plan) = step.action else {
+            panic!("the redo holds no plan");
+        };
+        assert_eq!(plan.kind, PlanKind::Move);
+        assert_eq!(plan.items[0].from, Location::new_local(&from));
+        assert_eq!(plan.items[0].to, Location::new_local(&to));
+    }
+
+    #[test]
+    fn undo_redo_last_refuses_a_gone_source() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let from = dir.path().join("a.txt").to_string_lossy().into_owned();
+        let to = dir.path().join("b.txt").to_string_lossy().into_owned();
+        let mut done = record(1, JournalKind::Move, vec![plain_item(&from, Some(&to))]);
+        done.state = JournalState::Undone;
+        let state = state_of(vec![done], vec![1]);
+
+        let step = redo_last(&state, &Local::new()).expect("one step");
+        let UndoAction::Refused { reason } = step.action else {
+            panic!("the redo is no refusal");
+        };
+        assert!(reason.contains("is gone"));
+    }
+}

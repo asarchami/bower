@@ -15,12 +15,14 @@ pub mod opener;
 pub mod plan;
 pub mod preview;
 pub mod process;
+pub mod register;
 pub mod registry;
 pub mod search;
 pub mod sidebar;
 pub mod state;
 pub mod tabs;
 pub mod task;
+pub mod undo;
 
 pub use catalog::{CommandRow, full_registry, rows};
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
@@ -46,7 +48,11 @@ pub use notifier::{Notice, NoticeKind, Notifier};
 pub use opener::{OpenAction, resolve};
 pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
 pub use preview::{PreviewOpen, PreviewRules, preview_spec};
-pub use process::{ProcessSpec, SpawnMode, spawn, spec_of};
+pub use process::{ProcessSpec, SpawnMode, run_feed, run_read, spawn, spec_of};
+pub use register::{
+    Clipboard, Register, WaylandClipboard, item_list, parse_uri_list, system_paste, uri_list,
+    wl_copy, wl_paste,
+};
 pub use registry::Registry;
 pub use search::{SearchState, filter_rows, score, search_entries};
 pub use sidebar::{
@@ -56,6 +62,10 @@ pub use sidebar::{
 pub use state::{AppState, MarkSet, Place, PlaceKind, SidebarState};
 pub use tabs::{activate, close, duplicate, next, prev, rename, swap};
 pub use task::{Priority, TaskEngine, TaskId, TaskState, TaskView};
+pub use undo::{
+    HISTORY_ROWS, HistoryRow, ModeChange, OwnerChange, TimesChange, UndoAction, UndoState,
+    UndoStep, location_of, redo_last, undo_last,
+};
 
 /// The navigation commands that wave 9 ships (design section 9.1).
 ///

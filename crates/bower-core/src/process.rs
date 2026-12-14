@@ -65,6 +65,51 @@ pub fn spawn(spec: &ProcessSpec) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Write `input` to the stdin of one program, and wait for its exit (R-111).
+///
+/// The call reads no output. A `wl-copy` child forks and keeps its pipes, so a
+/// read of stdout can wait for a process that never ends (D-93). The
+/// `NotFound` error kind means that the program is absent.
+pub fn run_feed(program: &str, args: &[&str], input: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input)?;
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!(
+            "{program} exits with {status}"
+        )));
+    }
+    Ok(())
+}
+
+/// Read the stdout of one program, with no input (R-136).
+///
+/// The `NotFound` error kind means that the program is absent.
+pub fn run_read(program: &str, args: &[&str]) -> std::io::Result<Vec<u8>> {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(format!(
+            "{program} exits with {}",
+            output.status
+        )));
+    }
+    Ok(output.stdout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

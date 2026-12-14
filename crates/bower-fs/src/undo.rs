@@ -341,6 +341,25 @@ impl Journal {
         Ok(id)
     }
 
+    /// Move one record between `Done` and `Undone` (R-129).
+    ///
+    /// The call updates the record in memory and rewrites the file with one
+    /// atomic rename, so an undone record stays undone after a restart
+    /// (D-91). A record that the journal does not hold gives `NotFound`.
+    pub fn set_state(&mut self, id: u64, state: JournalState) -> Result<()> {
+        let Some(record) = self.records.iter_mut().find(|record| record.id == id) else {
+            return Err(BowerError::new(
+                ErrorKind::NotFound,
+                format!("the journal holds no record {id}"),
+            ));
+        };
+        if record.state == state {
+            return Ok(());
+        }
+        record.state = state;
+        self.rewrite()
+    }
+
     /// Write the kept records and drop the rest of the file (D-116).
     fn rewrite(&self) -> Result<()> {
         let mut bytes = Vec::new();
@@ -592,6 +611,37 @@ mod tests {
         assert_eq!(journal.records()[0].id, 2);
         assert!(!gone.exists());
         assert!(kept.exists());
+        assert!(journal.warnings().is_empty());
+    }
+
+    #[test]
+    fn a_state_change_survives_a_reload() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut journal = load_at(dir.path());
+        let first = journal
+            .append(NewRecord::done(
+                JournalKind::Move,
+                vec![item("/home/ali/a.txt")],
+            ))
+            .expect("the first append");
+        let second = journal
+            .append(NewRecord::done(
+                JournalKind::Trash,
+                vec![item("/home/ali/b.txt")],
+            ))
+            .expect("the second append");
+        journal
+            .set_state(first, JournalState::Undone)
+            .expect("the state change");
+        drop(journal);
+
+        let journal = load_at(dir.path());
+        assert_eq!(journal.records().len(), 2);
+        assert_eq!(journal.records()[0].id, first);
+        assert_eq!(journal.records()[0].state, JournalState::Undone);
+        assert_eq!(journal.records()[1].id, second);
+        assert_eq!(journal.records()[1].state, JournalState::Done);
+        assert_eq!(journal.next_id(), second + 1);
         assert!(journal.warnings().is_empty());
     }
 
