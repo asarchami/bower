@@ -20,7 +20,9 @@ use bower_shared::{BowerError, Entry, ErrorKind, Kind, Listing, Location, Perms,
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::storage::{BoxReader, Mount, Progress, ProgressMsg, Storage, WatchSink, WatcherHandle};
+use crate::storage::{
+    BatchItem, BatchOp, BoxReader, Mount, Progress, ProgressMsg, Storage, WatchSink, WatcherHandle,
+};
 
 /// The hidden argument that selects the helper mode (R-105).
 pub const ELEVATED_ARG: &str = "__elevated";
@@ -46,6 +48,9 @@ const POLL: Duration = Duration::from_millis(10);
 pub struct Request {
     pub op: ElevatedOp,
     pub sources: Vec<Vec<u8>>,
+    /// The items of a batch request (N-15). Each pair holds the source and
+    /// the optional target.
+    pub items: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     pub target: Option<Vec<u8>>,
     pub backup: Option<Vec<u8>>,
     pub trash_dir: Option<Vec<u8>>,
@@ -63,6 +68,7 @@ impl Request {
         Self {
             op,
             sources: Vec::new(),
+            items: Vec::new(),
             target: None,
             backup: None,
             trash_dir: None,
@@ -612,6 +618,34 @@ impl Storage for ElevatedStorage {
         Ok(())
     }
 
+    fn run_batch(&self, op: BatchOp, items: &[BatchItem], watch: Progress) -> Result<u64> {
+        let elevated_op = match op {
+            BatchOp::Copy => ElevatedOp::Copy,
+            BatchOp::Move => ElevatedOp::Move,
+            BatchOp::Trash => ElevatedOp::Trash,
+        };
+        let mut request = self.request(elevated_op);
+        let mut pairs = Vec::with_capacity(items.len());
+        for item in items {
+            ensure_local(&item.from)?;
+            let to = match &item.to {
+                Some(at) => {
+                    ensure_local(at)?;
+                    Some(location_bytes(at))
+                }
+                None => None,
+            };
+            pairs.push((location_bytes(&item.from), to));
+        }
+        request.items = pairs;
+        if matches!(op, BatchOp::Trash) {
+            request.trash_dir = self.trash_dir_bytes();
+        }
+        let replies = self.exchange(&request, Some(&watch))?;
+        watch.send(ProgressMsg::Done);
+        done_count(&replies)
+    }
+
     fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
         ensure_local(target)?;
         ensure_local(at)?;
@@ -743,14 +777,19 @@ fn failure_of_reply(kind: u8, message: String, item: Option<Vec<u8>>) -> BowerEr
 }
 
 /// The count of a `Done` reply.
-fn count_of(replies: &[Reply]) -> Result<usize> {
-    let count = replies
+fn done_count(replies: &[Reply]) -> Result<u64> {
+    replies
         .iter()
         .find_map(|reply| match reply {
             Reply::Done { count } => Some(*count),
             _ => None,
         })
-        .ok_or_else(|| BowerError::new(ErrorKind::Io, "the helper gave no count"))?;
+        .ok_or_else(|| BowerError::new(ErrorKind::Io, "the helper gave no count"))
+}
+
+/// The count of a `Done` reply as a size.
+fn count_of(replies: &[Reply]) -> Result<usize> {
+    let count = done_count(replies)?;
     usize::try_from(count)
         .map_err(|_| BowerError::new(ErrorKind::Io, "the helper count is too large"))
 }
@@ -1124,6 +1163,48 @@ mod tests {
         assert_eq!(request.sources, vec![location_bytes(&at)]);
         assert_eq!(request.data.as_deref(), Some(b"hello".as_slice()));
         assert_eq!(request.owner, current_owner());
+    }
+
+    #[test]
+    fn a_batch_request_starts_one_helper_and_returns_the_count() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let reply_path = dir.path().join("batch-reply.bin");
+        fs::write(&reply_path, frames_of(&[Reply::Done { count: 3 }])).unwrap();
+        let argv = dir.path().join("batch-argv.txt");
+        let request_path = dir.path().join("batch-request.bin");
+        let starts = dir.path().join("batch-starts.txt");
+        let body = format!(
+            "echo start >> '{}'\nprintf '%s\\n' \"$@\" > '{}'\ncat > '{}'\ncat '{}'\nexit 0",
+            starts.display(),
+            argv.display(),
+            request_path.display(),
+            reply_path.display()
+        );
+        let program = script(dir.path(), "pkexec-batch", &body);
+        let storage = ElevatedStorage::with_pkexec(
+            program,
+            PathBuf::from("/bin/bower"),
+            Some(Duration::from_secs(5)),
+        );
+        let mut items = Vec::new();
+        for index in 0..3 {
+            let from = Location::new_local(dir.path().join(format!("from-{index}.txt")));
+            let to = Location::new_local(dir.path().join(format!("to-{index}.txt")));
+            items.push(BatchItem { from, to: Some(to) });
+        }
+
+        let count = storage
+            .run_batch(BatchOp::Copy, &items, Progress::none())
+            .expect("the batch call succeeds");
+        assert_eq!(count, 3);
+        let starts_text = fs::read_to_string(&starts).expect("the start log reads");
+        assert_eq!(starts_text.lines().count(), 1, "one helper starts");
+        let request = saved_request(&request_path);
+        assert_eq!(request.op, ElevatedOp::Copy);
+        assert_eq!(request.items.len(), 3);
+        assert_eq!(request.items[0].0, location_bytes(&items[0].from));
+        assert_eq!(request.items[0].1, items[0].to.as_ref().map(location_bytes));
     }
 
     #[test]

@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use bower_fs::storage::{BatchItem, BatchOp};
 use bower_fs::undo::{
     Journal, JournalItem, JournalKind, JournalRecord, JournalState, NewRecord, SchemeTag,
     WireLocation,
@@ -600,6 +601,50 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
         run_trash_job(shared, id, &plan, &token, &*storage);
         return;
     }
+    if token.is_cancelled() {
+        shared.update(id, |view| view.state = TaskState::Cancelled);
+        return;
+    }
+    if let Some(op) = batch_op(plan.kind)
+        && !plan.items.is_empty()
+        && plan
+            .items
+            .iter()
+            // Only a plan with no conflict answer and no replace runs as one
+            // batch. A replace needs its backup step (R-141, AG-14).
+            .all(|item| item.policy == ConflictPolicy::KeepBoth)
+    {
+        let items: Vec<BatchItem> = plan
+            .items
+            .iter()
+            .map(|item| BatchItem {
+                from: item.from.clone(),
+                to: match op {
+                    BatchOp::Trash => None,
+                    BatchOp::Copy | BatchOp::Move => Some(item.to.clone()),
+                },
+            })
+            .collect();
+        let sink = shared.progress(id, 0);
+        match storage.run_batch(op, &items, sink) {
+            Ok(count) => {
+                shared.update(id, |view| {
+                    view.done = count;
+                    view.total = Some(count);
+                    view.state = TaskState::Done;
+                });
+                return;
+            }
+            Err(error) if error.kind == ErrorKind::NotSupported => {}
+            Err(error) => {
+                if error.kind == ErrorKind::Denied {
+                    shared.set_failed_items(id, plan.items.clone());
+                }
+                shared.update(id, |view| view.state = TaskState::Failed(error.message));
+                return;
+            }
+        }
+    }
     let total = total_of(&*storage, &plan);
     shared.update(id, |view| view.total = Some(total));
     let mut completed = Vec::new();
@@ -881,6 +926,16 @@ fn total_of(storage: &dyn Storage, plan: &Plan) -> u64 {
         .iter()
         .map(|item| storage.stat(&item.from).map_or(0, |entry| entry.size))
         .sum()
+}
+
+/// The batch operation of one plan kind (N-15).
+fn batch_op(kind: PlanKind) -> Option<BatchOp> {
+    match kind {
+        PlanKind::Copy => Some(BatchOp::Copy),
+        PlanKind::Move => Some(BatchOp::Move),
+        PlanKind::Trash => Some(BatchOp::Trash),
+        _ => None,
+    }
 }
 
 /// Run one item through the storage seam.
@@ -1191,6 +1246,9 @@ mod tests {
         inner: Local,
         deny: Option<&'static str>,
         copies: Mutex<Vec<String>>,
+        copy_calls: Mutex<usize>,
+        batches: Mutex<Vec<(BatchOp, usize)>>,
+        support_batch: bool,
     }
 
     impl RetryStorage {
@@ -1199,11 +1257,27 @@ mod tests {
                 inner: Local::new(),
                 deny,
                 copies: Mutex::new(Vec::new()),
+                copy_calls: Mutex::new(0),
+                batches: Mutex::new(Vec::new()),
+                support_batch: false,
             }
+        }
+
+        fn with_batch(mut self) -> Self {
+            self.support_batch = true;
+            self
         }
 
         fn copied(&self) -> Vec<String> {
             lock(&self.copies).clone()
+        }
+
+        fn copy_calls(&self) -> usize {
+            *lock(&self.copy_calls)
+        }
+
+        fn batches(&self) -> Vec<(BatchOp, usize)> {
+            lock(&self.batches).clone()
         }
     }
 
@@ -1256,8 +1330,37 @@ mod tests {
             if self.deny == Some(name.as_str()) {
                 return Err(BowerError::new(ErrorKind::Denied, "the item is denied"));
             }
+            *lock(&self.copy_calls) += 1;
             lock(&self.copies).push(name);
             self.inner.copy(from, to, watch)
+        }
+
+        fn run_batch(&self, op: BatchOp, items: &[BatchItem], _watch: Progress) -> Result<u64> {
+            lock(&self.batches).push((op, items.len()));
+            if !self.support_batch {
+                return Err(BowerError::new(
+                    ErrorKind::NotSupported,
+                    "the storage holds no batch call",
+                ));
+            }
+            for item in items {
+                match op {
+                    BatchOp::Copy => {
+                        let to = item.to.as_ref().ok_or_else(|| {
+                            BowerError::new(ErrorKind::Parse, "the batch copy needs a target")
+                        })?;
+                        self.inner.copy(&item.from, to, Progress::none())?;
+                    }
+                    BatchOp::Move => {
+                        let to = item.to.as_ref().ok_or_else(|| {
+                            BowerError::new(ErrorKind::Parse, "the batch move needs a target")
+                        })?;
+                        self.inner.rename(&item.from, to)?;
+                    }
+                    BatchOp::Trash => self.inner.trash(&item.from)?,
+                }
+            }
+            Ok(items.len() as u64)
         }
 
         fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
@@ -1389,6 +1492,65 @@ mod tests {
         assert!(!records[1].partial, "the retry record is full");
         assert!(records[1].elevated, "the retry record is elevated");
         assert_eq!(records[1].items.len(), 2);
+    }
+
+    #[test]
+    fn a_plan_runs_one_batch_call_when_the_storage_supports_it() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Arc::new(RetryStorage::new(None).with_batch());
+        let storage_dyn: Arc<dyn Storage> = storage.clone();
+        let engine = TaskEngine::new(1, storage_dyn);
+        let mut plan = many_items(dir.path(), 3);
+        for item in &mut plan.items {
+            item.policy = ConflictPolicy::KeepBoth;
+        }
+        let id = engine.submit(plan, Priority::User);
+
+        let view = engine.wait(id, TIMEOUT).expect("the task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(view.done, 3);
+        assert_eq!(storage.batches(), vec![(BatchOp::Copy, 3)]);
+        assert_eq!(storage.copy_calls(), 0);
+        for index in 0..3 {
+            let to = Location::new_local(dir.path().join(format!("target-{index}.bin")));
+            assert!(storage.stat(&to).is_ok(), "target {index} exists");
+        }
+    }
+
+    #[test]
+    fn a_plan_falls_back_to_per_item_calls_when_a_batch_is_not_supported() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Arc::new(RetryStorage::new(None));
+        let storage_dyn: Arc<dyn Storage> = storage.clone();
+        let engine = TaskEngine::new(1, storage_dyn);
+        let mut plan = many_items(dir.path(), 3);
+        for item in &mut plan.items {
+            item.policy = ConflictPolicy::KeepBoth;
+        }
+        let id = engine.submit(plan, Priority::User);
+
+        let view = engine.wait(id, TIMEOUT).expect("the task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(storage.batches(), vec![(BatchOp::Copy, 3)]);
+        assert_eq!(storage.copy_calls(), 3);
+        assert_eq!(
+            storage.copied(),
+            vec!["source-0.bin", "source-1.bin", "source-2.bin"]
+        );
+    }
+
+    #[test]
+    fn a_replace_plan_skips_the_batch_path() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Arc::new(RetryStorage::new(None).with_batch());
+        let storage_dyn: Arc<dyn Storage> = storage.clone();
+        let engine = TaskEngine::new(1, storage_dyn);
+        let id = engine.submit(many_items(dir.path(), 2), Priority::User);
+
+        let view = engine.wait(id, TIMEOUT).expect("the task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(storage.batches().is_empty(), "a replace runs per item");
+        assert_eq!(storage.copy_calls(), 2);
     }
 
     #[test]

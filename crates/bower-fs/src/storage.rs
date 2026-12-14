@@ -77,6 +77,23 @@ pub struct Mount {
     pub free: Option<u64>,
 }
 
+/// One operation of a batch storage call (N-15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchOp {
+    Copy,
+    Move,
+    Trash,
+}
+
+/// One item of a batch storage call (N-15).
+///
+/// A copy or a move item holds a target. A trash item holds no target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchItem {
+    pub from: Location,
+    pub to: Option<Location>,
+}
+
 /// One item of the freedesktop trash (R-115).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrashItem {
@@ -104,6 +121,15 @@ pub trait Storage: Send + Sync {
     fn trash(&self, at: &Location) -> Result<()>;
     fn rename(&self, from: &Location, to: &Location) -> Result<()>;
     fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()>;
+    /// Run one batch operation and answer the item count (N-15).
+    ///
+    /// A backend with no batch call answers `NotSupported`.
+    fn run_batch(&self, _op: BatchOp, _items: &[BatchItem], _watch: Progress) -> Result<u64> {
+        Err(BowerError::new(
+            ErrorKind::NotSupported,
+            "the backend holds no batch call",
+        ))
+    }
     fn symlink(&self, target: &Location, at: &Location) -> Result<()>;
     fn hard_link(&self, from: &Location, to: &Location) -> Result<()>;
     /// Write one mode on the entry (R-113).

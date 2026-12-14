@@ -352,6 +352,9 @@ pub fn run_elevated(input: &mut impl Read, output: &mut impl Write) -> i32 {
 fn run_request(request: &Request, output: &mut impl Write) -> FsResult<u64> {
     check_paths(request)?;
     let local = Local::new();
+    if !request.items.is_empty() {
+        return batch_request(&local, request, output);
+    }
     match request.op {
         ElevatedOp::Probe => Ok(0),
         ElevatedOp::ReadDir => read_dir_request(&local, request, output),
@@ -379,6 +382,12 @@ fn run_request(request: &Request, output: &mut impl Write) -> FsResult<u64> {
 fn check_paths(request: &Request) -> FsResult<()> {
     for bytes in &request.sources {
         absolute_path(bytes)?;
+    }
+    for (from, to) in &request.items {
+        absolute_path(from)?;
+        if let Some(bytes) = to {
+            absolute_path(bytes)?;
+        }
     }
     if let Some(bytes) = &request.target {
         absolute_path(bytes)?;
@@ -482,6 +491,51 @@ fn stat_request(local: &Local, request: &Request, output: &mut impl Write) -> Fs
     let entry = local.stat(&at)?;
     write_reply(output, &Reply::Entry(WireEntry::from_entry(&entry)))?;
     Ok(1)
+}
+
+/// Run every item of one batch request in this process (N-15).
+///
+/// The call reuses the per-item operation for each pair. It writes one
+/// `Progress` frame for each item and answers the item count.
+fn batch_request(local: &Local, request: &Request, output: &mut impl Write) -> FsResult<u64> {
+    if !matches!(
+        request.op,
+        ElevatedOp::Copy | ElevatedOp::Move | ElevatedOp::Trash
+    ) {
+        return Err(BowerError::parse(
+            "the batch request holds an unsupported operation",
+        ));
+    }
+    let total = request.items.len() as u64;
+    let mut count = 0u64;
+    for (from_bytes, to_bytes) in &request.items {
+        let mut one = request.clone();
+        one.items = Vec::new();
+        one.sources = vec![from_bytes.clone()];
+        one.target = to_bytes.clone();
+        one.backup = None;
+        match request.op {
+            ElevatedOp::Copy => {
+                copy_request(local, &one, output)?;
+            }
+            ElevatedOp::Move => {
+                move_request(local, &one)?;
+            }
+            ElevatedOp::Trash => {
+                trash_request(&one)?;
+            }
+            _ => unreachable!("the batch operation is fixed"),
+        }
+        count += 1;
+        write_reply(
+            output,
+            &Reply::Progress {
+                done: count,
+                total: Some(total),
+            },
+        )?;
+    }
+    Ok(count)
 }
 
 /// Run one `Copy` request and stream `Progress` frames (R-106).
@@ -1018,6 +1072,45 @@ mod elevated_tests {
         assert_eq!(std::fs::read(&target).expect("the new file"), b"hello");
         let created = std::fs::metadata(&target).expect("the new file metadata");
         assert_eq!((created.uid(), created.gid()), (meta.uid(), meta.gid()));
+    }
+
+    #[test]
+    fn an_elevated_batch_handles_three_items_and_writes_one_done_frame() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut request = Request::new(ElevatedOp::Copy);
+        for index in 0..3 {
+            let from = dir.path().join(format!("from-{index}.txt"));
+            let to = dir.path().join(format!("to-{index}.txt"));
+            std::fs::write(&from, format!("data-{index}")).expect("the source file");
+            request.items.push((
+                from.as_os_str().as_bytes().to_vec(),
+                Some(to.as_os_str().as_bytes().to_vec()),
+            ));
+        }
+        let mut input = Cursor::new(request_bytes(&request));
+        let mut output = Vec::new();
+        let code = run_elevated(&mut input, &mut output);
+        assert_eq!(code, 0);
+        let replies = replies_of(&output);
+        let done_frames = replies
+            .iter()
+            .filter(|reply| matches!(reply, Reply::Done { .. }))
+            .count();
+        assert_eq!(done_frames, 1, "the batch writes one done frame");
+        assert_eq!(replies.last(), Some(&Reply::Done { count: 3 }));
+        assert!(
+            replies
+                .iter()
+                .any(|reply| matches!(reply, Reply::Progress { .. })),
+            "the batch writes progress frames"
+        );
+        for index in 0..3 {
+            let to = dir.path().join(format!("to-{index}.txt"));
+            assert_eq!(
+                std::fs::read(to).expect("the copied file"),
+                format!("data-{index}").into_bytes()
+            );
+        }
     }
 
     #[test]
