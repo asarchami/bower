@@ -15,6 +15,7 @@ pub mod native_drag;
 pub mod notification;
 pub mod palette;
 pub mod pane;
+pub mod properties;
 pub mod rename;
 pub mod root;
 pub mod search;

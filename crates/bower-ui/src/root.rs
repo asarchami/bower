@@ -16,7 +16,7 @@ use bower_config::{LineMode, Theme};
 use bower_core::command::PaletteContext;
 use bower_core::{
     Answer, AppState, Axis, Chord, CmdCtx, FocusId, Mods, Node, Notice, NoticeKind, Notifier,
-    Outcome, Pane, ProcessSpec, SpawnMode, Tab, TaskEngine,
+    Outcome, Pane, PlanKind, ProcessSpec, SpawnMode, Tab, TaskEngine, TaskState, TaskView,
 };
 use bower_fs::Storage;
 use bower_shared::{Location, PaneId, PlatformKey, Scheme};
@@ -27,6 +27,7 @@ use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 use crate::hints::HintPanel;
 use crate::palette::{self, Palette};
+use crate::properties::{ChecksumPanel, PropertiesPanel};
 use crate::tasks::TaskPanel;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
@@ -150,6 +151,10 @@ pub enum Overlay {
     Tasks,
     /// The undo history (R-129).
     History,
+    /// The properties of the item list (R-114).
+    Properties,
+    /// The checksum rows of the last checksum task (R-117).
+    Checksum,
     Hints,
     Input,
 }
@@ -348,6 +353,10 @@ pub struct Root {
     pub hint: HintPanel,
     /// The undo history rows and the row under its cursor (R-129).
     pub history: HistoryPanel,
+    /// The properties rows of the item list (R-114).
+    pub properties: PropertiesPanel,
+    /// The checksum rows of the last checksum task (R-117).
+    pub checksum: ChecksumPanel,
     /// The open input row, its command, and the typed text (R-70).
     input: Option<bower_core::InputSpec>,
     input_origin: Option<bower_core::CommandId>,
@@ -395,6 +404,8 @@ impl Root {
         let task_panel = TaskPanel::new(handles.tasks.snapshot(), state.task_cursor, theme.clone());
         let hint = HintPanel::new(bower_core::Section::Mgr, Vec::new(), hint_delay);
         let history = HistoryPanel::new(&state.undo, 0);
+        let properties = PropertiesPanel::new(&state);
+        let checksum = ChecksumPanel::new(&state, None);
         let focused = state.focus == FocusId::Sidebar;
         let sidebar = SidebarView::new(state.sidebar.clone(), focused, theme.clone());
         let tabbar = TabBar::new(chips(&state.tabs, state.active, &[]), theme.clone());
@@ -418,6 +429,8 @@ impl Root {
             task_panel,
             hint,
             history,
+            properties,
+            checksum,
             input: None,
             input_origin: None,
             input_text: String::new(),
@@ -699,6 +712,12 @@ impl Root {
         if self.state.undo_history_open {
             return Overlay::History;
         }
+        if self.state.properties_open {
+            return Overlay::Properties;
+        }
+        if !self.state.checksums.is_empty() {
+            return Overlay::Checksum;
+        }
         if !self.dispatcher.pending.is_empty() && self.hint.is_open() {
             return Overlay::Hints;
         }
@@ -723,6 +742,7 @@ impl Root {
         self.palette.follow();
         self.state.palette_cursor = self.palette.cursor;
         let views = self.tasks.snapshot();
+        self.state.sync_task_results(&self.tasks);
         if self.state.finish_paste(&views) {
             self.notifier.push(Notice {
                 kind: NoticeKind::Info,
@@ -730,8 +750,11 @@ impl Root {
                 action: None,
             });
         }
-        self.task_panel = TaskPanel::new(views, self.state.task_cursor, self.theme.clone());
+        self.task_panel = TaskPanel::new(views.clone(), self.state.task_cursor, self.theme.clone());
         self.history = HistoryPanel::new(&self.state.undo, self.history.cursor);
+        self.properties = PropertiesPanel::new(&self.state);
+        let failure = checksum_failure(&views);
+        self.checksum = ChecksumPanel::new(&self.state, failure.as_deref());
         if !self.dispatcher.pending.is_empty() {
             self.hint.refresh(
                 &self.dispatcher.bindings,
@@ -754,6 +777,8 @@ impl Root {
             Overlay::Palette => self.palette_key(key),
             Overlay::Tasks => self.task_key(key),
             Overlay::History => self.history_key(key),
+            Overlay::Properties => self.properties_key(key),
+            Overlay::Checksum => self.checksum_key(key),
             Overlay::Hints => self.hint_key(key),
             Overlay::Input => self.input_key(key),
         }
@@ -858,6 +883,59 @@ impl Root {
                 Some(true)
             }
             _ => None,
+        }
+    }
+
+    /// The key path of the open properties panel (R-114).
+    ///
+    /// `Esc` closes the panel and clears the core flag.
+    fn properties_key(&mut self, key: &str) -> Option<bool> {
+        if key != "Esc" {
+            return None;
+        }
+        self.state.properties_open = false;
+        self.properties = PropertiesPanel::new(&self.state);
+        self.overlay = self.derive_overlay();
+        Some(true)
+    }
+
+    /// The key path of the open checksum panel (R-117).
+    ///
+    /// `Esc` closes the panel and clears the checksum rows. `y` sends the
+    /// whole list to the system clipboard.
+    fn checksum_key(&mut self, key: &str) -> Option<bool> {
+        match key {
+            "Esc" => {
+                self.state.checksums.clear();
+                self.checksum = ChecksumPanel::default();
+                self.overlay = self.derive_overlay();
+                Some(true)
+            }
+            "y" => {
+                self.copy_checksums();
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Send the checksum list through the clipboard seam (R-117).
+    ///
+    /// A missing `wl-copy` program shows one error notice.
+    fn copy_checksums(&mut self) {
+        let clipboard = bower_core::register::WaylandClipboard;
+        match self.checksum.copy(&clipboard) {
+            Ok(Some(())) => {}
+            Ok(None) => self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: "the desktop holds no wl-copy program".to_string(),
+                action: None,
+            }),
+            Err(error) => self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: error.to_string(),
+                action: None,
+            }),
         }
     }
 
@@ -984,6 +1062,8 @@ impl Root {
             Overlay::Palette => Some(self.palette_element()),
             Overlay::Tasks => Some(self.task_element()),
             Overlay::History => Some(self.history_element()),
+            Overlay::Properties => Some(self.properties_element()),
+            Overlay::Checksum => Some(self.checksum_element()),
             Overlay::Input => Some(self.input_element()),
         }
     }
@@ -1118,6 +1198,51 @@ impl Root {
                 row = row.bg(cursor);
             }
             column = column.child(row);
+        }
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(column.w(relative(0.55)))
+    }
+
+    /// The properties panel in the middle of the window (R-114).
+    ///
+    /// The container stays absolute, so the panel holds no layout space
+    /// (R-82). The row text comes from the model.
+    fn properties_element(&self) -> Div {
+        let mut column = self.panel();
+        for row in &self.properties.rows {
+            column = column.child(div().px(px(6.0)).child(row.line()));
+        }
+        if let Some(rest) = self.properties.rest_line() {
+            column = column.child(div().px(px(6.0)).child(rest));
+        }
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(column.w(relative(0.55)))
+    }
+
+    /// The checksum panel in the middle of the window (R-117).
+    ///
+    /// The container stays absolute, so the panel holds no layout space
+    /// (R-82). The row text comes from the model.
+    fn checksum_element(&self) -> Div {
+        let mut column = self.panel();
+        for line in self.checksum.lines() {
+            column = column.child(div().px(px(6.0)).child(line));
         }
         div()
             .absolute()
@@ -1506,6 +1631,21 @@ impl Root {
     fn status_bar(&self) -> Div {
         StatusView::new(self.state.status()).element(&self.theme, STATUS_HEIGHT)
     }
+}
+
+/// The failure message of the last checksum task (R-117).
+///
+/// A checksum task that fails keeps its message. A row with no digest shows
+/// this message.
+fn checksum_failure(views: &[TaskView]) -> Option<String> {
+    views
+        .iter()
+        .rev()
+        .find(|view| view.kind == PlanKind::Checksum)
+        .and_then(|view| match &view.state {
+            TaskState::Failed(message) => Some(message.clone()),
+            _ => None,
+        })
 }
 
 /// Add one frame step to the hint timer, and ask for the next frame while the
@@ -2315,6 +2455,37 @@ mod tests {
         open_history(&mut root);
         assert!(root.on_key("Esc", false, false, false));
         assert!(!root.state.undo_history_open);
+        assert_eq!(root.overlay, Overlay::None);
+        assert!(root.overlay_element().is_none());
+    }
+
+    #[test]
+    fn properties_and_checksum_overlays_draw_and_close_on_esc() {
+        let mut root = root();
+        root.state.properties = vec![Location::new_local("/tmp/one/alpha.txt")];
+        root.state.properties_open = true;
+        root.refresh_overlays();
+        assert_eq!(root.overlay, Overlay::Properties);
+        assert!(root.overlay_element().is_some());
+        assert_eq!(root.properties.rows.len(), 1);
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(!root.state.properties_open);
+        assert_eq!(root.overlay, Overlay::None);
+        assert!(root.overlay_element().is_none());
+
+        root.state.checksums = vec![bower_core::state::ChecksumRow {
+            at: Location::new_local("/tmp/one/alpha.txt"),
+            digest: "abcd".to_string(),
+        }];
+        root.refresh_overlays();
+        assert_eq!(root.overlay, Overlay::Checksum);
+        assert!(root.overlay_element().is_some());
+        assert_eq!(
+            root.checksum.lines(),
+            vec!["/tmp/one/alpha.txt  abcd".to_string()]
+        );
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(root.state.checksums.is_empty());
         assert_eq!(root.overlay, Overlay::None);
         assert!(root.overlay_element().is_none());
     }
