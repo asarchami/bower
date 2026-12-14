@@ -16,9 +16,11 @@ bower-shared.workspace = true
 flate2.workspace = true
 postcard.workspace = true
 serde.workspace = true
+sha2.workspace = true
 tar.workspace = true
 trash.workspace = true
 walkdir.workspace = true
+zbus.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
