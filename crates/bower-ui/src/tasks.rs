@@ -46,6 +46,8 @@ fn kind_label(kind: PlanKind) -> &'static str {
         PlanKind::Compress => "compress",
         PlanKind::Checksum => "checksum",
         PlanKind::FolderSize => "folder size",
+        PlanKind::RestoreTrash => "restore trash",
+        PlanKind::EmptyTrash => "empty trash",
     }
 }
 

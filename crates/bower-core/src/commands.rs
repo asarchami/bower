@@ -2,6 +2,7 @@
 //!
 //! A command holds no state. It changes the app state through `CmdCtx`.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -400,6 +401,146 @@ impl Command for FileTrash {
             return outcome;
         }
         submit_plan(cx, PlanKind::Trash, false)
+    }
+}
+
+/// Open the user trash folder in the focused pane (R-115).
+///
+/// The default chord `,T` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TrashBrowse;
+
+impl Command for TrashBrowse {
+    fn id(&self) -> CommandId {
+        CommandId("trash:browse")
+    }
+
+    fn title(&self) -> &'static str {
+        "Browse the trash"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",T"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some(at) = trash_files_dir() else {
+            return Outcome::rejected("the trash folder does not exist");
+        };
+        let listing = match cx.storage.read_dir(&at) {
+            Ok(listing) => listing,
+            Err(error) if error.kind == ErrorKind::NotFound => {
+                return Outcome::rejected("the trash folder does not exist");
+            }
+            Err(error) => return Outcome::rejected(error.to_string()),
+        };
+        let Some(pane) = focused_pane(cx.state) else {
+            return Outcome::rejected("the pane is gone");
+        };
+        pane.move_to(at, listing);
+        Outcome::Handled
+    }
+}
+
+/// The trash `files` folder of the user (R-115).
+///
+/// `$XDG_DATA_HOME/Trash/files` wins when it has a value. The fallback is
+/// `~/.local/share/Trash/files`.
+fn trash_files_dir() -> Option<Location> {
+    let xdg = std::env::var_os("XDG_DATA_HOME");
+    let home = std::env::var_os("HOME");
+    trash_files_dir_of(xdg.as_deref(), home.as_deref())
+}
+
+/// Build the trash `files` location from two environment values (R-115).
+fn trash_files_dir_of(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<Location> {
+    let base = match xdg.filter(|value| !value.is_empty()) {
+        Some(value) => PathBuf::from(value).join("Trash"),
+        None => PathBuf::from(home.filter(|value| !value.is_empty())?)
+            .join(".local")
+            .join("share")
+            .join("Trash"),
+    };
+    Some(Location::new_local(base.join("files")))
+}
+
+/// Restore the marked trash items (R-115).
+///
+/// The default chord `,u` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TrashRestore;
+
+impl Command for TrashRestore {
+    fn id(&self) -> CommandId {
+        CommandId("trash:restore")
+    }
+
+    fn title(&self) -> &'static str {
+        "Restore from trash"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",u"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let items = item_list(cx.state);
+        if items.is_empty() {
+            return Outcome::rejected("the pane holds no trash item to restore");
+        }
+        let plan = item_plan(PlanKind::RestoreTrash, items);
+        cx.tasks.submit(plan, Priority::User);
+        Outcome::Handled
+    }
+}
+
+/// Remove every trash item after one confirm row (R-115, R-130).
+///
+/// The default chord `,E` lives in `keymap.toml` and in design section 9.1.
+/// The call appends no journal record, because undo cannot revert it (NG-16).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TrashEmpty;
+
+impl Command for TrashEmpty {
+    fn id(&self) -> CommandId {
+        CommandId("trash:empty")
+    }
+
+    fn title(&self) -> &'static str {
+        "Empty the trash"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",E"]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let answer = match cx.ask("empty the trash?", "no") {
+            Ok(answer) => answer,
+            Err(outcome) => return outcome,
+        };
+        if !answer.trim().eq_ignore_ascii_case("yes") {
+            return Outcome::Handled;
+        }
+        let plan = Plan {
+            kind: PlanKind::EmptyTrash,
+            items: Vec::new(),
+            total_bytes: None,
+        };
+        cx.tasks.submit(plan, Priority::User);
+        Outcome::Handled
     }
 }
 
@@ -4677,6 +4818,18 @@ impl Command for DeviceEject {
     }
 }
 
+/// The trash commands that wave 4 ships (R-115, R-130).
+///
+/// The list stays apart from `file_commands`, so the wave 4 list keeps its
+/// size.
+pub fn trash_commands() -> Vec<Box<dyn Command>> {
+    vec![
+        Box::new(TrashBrowse),
+        Box::new(TrashRestore),
+        Box::new(TrashEmpty),
+    ]
+}
+
 /// The metadata and operation commands that wave 6 ships (R-113 to R-127).
 ///
 /// The list stays apart from `file_commands`, so each earlier list keeps its
@@ -5228,12 +5381,15 @@ mod tests {
         ))
     }
 
-    /// One storage that records each copy pair and each trash restore, then
+    /// One storage that records each copy pair and each trash call, then
     /// passes the call to `Local`.
     struct RecordStorage {
         inner: Local,
         copies: Mutex<Vec<(Location, Location)>>,
         restores: Mutex<Vec<Vec<Location>>>,
+        restore_error: Mutex<Option<String>>,
+        empties: Mutex<usize>,
+        read_dir_override: Mutex<Option<Result<Listing>>>,
     }
 
     impl RecordStorage {
@@ -5242,6 +5398,9 @@ mod tests {
                 inner: Local::new(),
                 copies: Mutex::new(Vec::new()),
                 restores: Mutex::new(Vec::new()),
+                restore_error: Mutex::new(None),
+                empties: Mutex::new(0),
+                read_dir_override: Mutex::new(None),
             }
         }
 
@@ -5254,10 +5413,43 @@ mod tests {
         fn restores(&self) -> Vec<Vec<Location>> {
             self.restores.lock().expect("the restores lock").clone()
         }
+
+        /// Make each later trash restore fail with `message`.
+        fn fail_restores(&self, message: &str) {
+            *self.restore_error.lock().expect("the restore error lock") = Some(message.to_string());
+        }
+
+        /// The number of trash empty calls.
+        fn empties(&self) -> usize {
+            *self.empties.lock().expect("the empties lock")
+        }
+
+        /// Make each later directory read fail with `NotFound`.
+        fn missing_read_dir(&self, at: &Location) {
+            *self.read_dir_override.lock().expect("the read dir lock") = Some(Err(BowerError::at(
+                ErrorKind::NotFound,
+                "no folder",
+                at.clone(),
+            )));
+        }
+
+        /// Make each later directory read return an empty listing.
+        fn empty_read_dir(&self, at: &Location) {
+            *self.read_dir_override.lock().expect("the read dir lock") =
+                Some(Ok(Listing::empty(at.clone(), 0)));
+        }
     }
 
     impl Storage for RecordStorage {
         fn read_dir(&self, at: &Location) -> Result<Listing> {
+            if let Some(result) = self
+                .read_dir_override
+                .lock()
+                .expect("the read dir lock")
+                .clone()
+            {
+                return result;
+            }
             self.inner.read_dir(at)
         }
 
@@ -5330,7 +5522,24 @@ mod tests {
                 .lock()
                 .expect("the restores lock")
                 .push(items.to_vec());
+            if let Some(message) = self
+                .restore_error
+                .lock()
+                .expect("the restore error lock")
+                .clone()
+            {
+                let at = items
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| Location::new_local("/tmp"));
+                return Err(BowerError::at(ErrorKind::NotFound, message, at));
+            }
             Ok(items.len())
+        }
+
+        fn empty_trash(&self) -> Result<usize> {
+            *self.empties.lock().expect("the empties lock") += 1;
+            Ok(2)
         }
     }
 
@@ -8204,5 +8413,234 @@ mod tests {
         assert!(matches!(outcome, Outcome::Rejected(ref reason) if reason.contains("root mode")));
         assert!(state.dir_sizes.is_empty());
         assert!(tasks.snapshot().is_empty());
+    }
+
+    #[test]
+    fn trash_commands_hold_their_ids_groups_and_chords() {
+        let commands = trash_commands();
+        let rows = [
+            ("trash:browse", "Browse the trash", ",T"),
+            ("trash:restore", "Restore from trash", ",u"),
+            ("trash:empty", "Empty the trash", ",E"),
+        ];
+        assert_eq!(commands.len(), rows.len());
+        for (command, (id, title, chord)) in commands.iter().zip(rows) {
+            assert_eq!(command.id().as_str(), id);
+            assert_eq!(command.title(), title);
+            assert_eq!(command.group(), Group::File);
+            assert_eq!(command.default_keys(), &[chord]);
+        }
+    }
+
+    #[test]
+    fn trash_commands_browse_path_uses_xdg_data_home_then_home() {
+        let xdg = std::ffi::OsStr::new("/data");
+        let home = std::ffi::OsStr::new("/home/ada");
+        let empty = std::ffi::OsStr::new("");
+        assert_eq!(
+            trash_files_dir_of(Some(xdg), Some(home)),
+            Some(Location::new_local("/data/Trash/files"))
+        );
+        assert_eq!(
+            trash_files_dir_of(Some(empty), Some(home)),
+            Some(Location::new_local("/home/ada/.local/share/Trash/files"))
+        );
+        assert_eq!(
+            trash_files_dir_of(None, Some(home)),
+            Some(Location::new_local("/home/ada/.local/share/Trash/files"))
+        );
+        assert_eq!(trash_files_dir_of(None, Some(empty)), None);
+        assert_eq!(trash_files_dir_of(None, None), None);
+    }
+
+    #[test]
+    fn trash_commands_browse_rejects_a_missing_folder() {
+        let record = Arc::new(RecordStorage::new());
+        if let Some(at) = trash_files_dir() {
+            record.missing_read_dir(&at);
+        }
+        let storage: Arc<dyn Storage> = record;
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = state();
+        assert_eq!(
+            run_command(&TrashBrowse, &mut state, &storage, &tasks),
+            Outcome::rejected("the trash folder does not exist")
+        );
+        let pane = state
+            .active_tab()
+            .expect("the tab")
+            .focused()
+            .expect("the pane");
+        assert_eq!(pane.at, Location::new_local("/tmp"));
+    }
+
+    #[test]
+    fn trash_commands_browse_moves_the_pane_to_the_trash() {
+        let Some(expected) = trash_files_dir() else {
+            return;
+        };
+        let record = Arc::new(RecordStorage::new());
+        record.empty_read_dir(&expected);
+        let storage: Arc<dyn Storage> = record;
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = state();
+        assert_eq!(
+            run_command(&TrashBrowse, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let pane = state
+            .active_tab()
+            .expect("the tab")
+            .focused()
+            .expect("the pane");
+        assert_eq!(pane.at, expected);
+    }
+
+    #[test]
+    fn trash_commands_restore_refuses_an_empty_item_list() {
+        let record = Arc::new(RecordStorage::new());
+        let storage: Arc<dyn Storage> = record.clone();
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = state();
+        assert!(matches!(
+            run_command(&TrashRestore, &mut state, &storage, &tasks),
+            Outcome::Rejected(_)
+        ));
+        assert!(record.restores().is_empty());
+        assert!(tasks.snapshot().is_empty());
+    }
+
+    #[test]
+    fn trash_commands_restore_yes_calls_storage_and_notes_the_count() {
+        let record = Arc::new(RecordStorage::new());
+        let storage: Arc<dyn Storage> = record.clone();
+        let home = tempfile::tempdir().expect("the state home");
+        let tasks = engine_with_journal(&storage, home.path());
+        let mut state = state();
+        let first = Location::new_local("/tmp/trash/files/one.txt");
+        let second = Location::new_local("/tmp/trash/files/two.txt");
+        state.marks.insert(first.clone());
+        state.marks.insert(second.clone());
+        assert_eq!(
+            run_command(&TrashRestore, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].kind, PlanKind::RestoreTrash);
+        let view = tasks
+            .wait(views[0].id, TIMEOUT)
+            .expect("the restore task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(view.done, 2);
+        assert_eq!(view.total, Some(2));
+        assert_eq!(record.restores(), vec![vec![first, second]]);
+        assert!(
+            tasks
+                .journal_records()
+                .expect("the journal records")
+                .is_empty()
+        );
+        let notices = tasks.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Info);
+        assert!(notices[0].text.contains('2'), "{}", notices[0].text);
+        assert!(tasks.take_notices().is_empty());
+    }
+
+    #[test]
+    fn trash_commands_restore_unknown_mark_gives_the_message() {
+        let record = Arc::new(RecordStorage::new());
+        record.fail_restores("the mark names no trash item");
+        let storage: Arc<dyn Storage> = record;
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut state = pane_state(dir.path(), &["one.txt"]);
+        assert_eq!(
+            run_command(&TrashRestore, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        let view = tasks
+            .wait(views[0].id, TIMEOUT)
+            .expect("the restore task ends");
+        assert_eq!(
+            view.state,
+            TaskState::Failed("the mark names no trash item".to_string())
+        );
+        let notices = tasks.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Error);
+        assert_eq!(notices[0].text, "the mark names no trash item");
+        assert!(tasks.take_notices().is_empty());
+    }
+
+    #[test]
+    fn trash_commands_empty_no_runs_nothing() {
+        let record = Arc::new(RecordStorage::new());
+        let storage: Arc<dyn Storage> = record.clone();
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let mut state = state();
+        assert_eq!(
+            run_answered_on(
+                &TrashEmpty,
+                &mut state,
+                &storage,
+                &tasks,
+                "empty the trash?",
+                "no"
+            ),
+            Outcome::Handled
+        );
+        assert_eq!(record.empties(), 0);
+        assert!(tasks.snapshot().is_empty());
+        assert!(tasks.take_notices().is_empty());
+    }
+
+    #[test]
+    fn trash_commands_empty_yes_calls_storage_and_notes_the_count() {
+        let record = Arc::new(RecordStorage::new());
+        let storage: Arc<dyn Storage> = record.clone();
+        let home = tempfile::tempdir().expect("the state home");
+        let tasks = engine_with_journal(&storage, home.path());
+        let mut state = state();
+        assert_eq!(
+            run_command(&TrashEmpty, &mut state, &storage, &tasks),
+            Outcome::NeedsInput(InputSpec::with_initial("empty the trash?", "no"))
+        );
+        assert_eq!(record.empties(), 0);
+        assert_eq!(
+            run_answered_on(
+                &TrashEmpty,
+                &mut state,
+                &storage,
+                &tasks,
+                "empty the trash?",
+                "yes"
+            ),
+            Outcome::Handled
+        );
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].kind, PlanKind::EmptyTrash);
+        let view = tasks
+            .wait(views[0].id, TIMEOUT)
+            .expect("the empty task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(view.done, 2);
+        assert_eq!(view.total, Some(2));
+        assert_eq!(record.empties(), 1);
+        assert!(
+            tasks
+                .journal_records()
+                .expect("the journal records")
+                .is_empty()
+        );
+        let notices = tasks.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Info);
+        assert!(notices[0].text.contains('2'), "{}", notices[0].text);
+        assert!(tasks.take_notices().is_empty());
     }
 }

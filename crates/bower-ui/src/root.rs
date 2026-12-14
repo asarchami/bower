@@ -1136,6 +1136,9 @@ impl Root {
                 action: None,
             });
         }
+        for notice in self.tasks.take_notices() {
+            self.notifier.push(notice);
+        }
         self.task_panel = TaskPanel::new(views.clone(), self.state.task_cursor, self.theme.clone());
         self.history = HistoryPanel::new(&self.state.undo, self.history.cursor);
         self.properties = PropertiesPanel::new(&self.state);

@@ -21,6 +21,7 @@ use bower_shared::{
     BowerError, CancelToken, Entry as SharedEntry, ErrorKind, Location, Result, Scheme,
 };
 
+use crate::notifier::{Notice, NoticeKind};
 use crate::plan::{self, ConflictPolicy, Plan, PlanItem, PlanKind};
 
 /// The id of one task. The engine gives each new task the next number.
@@ -96,6 +97,8 @@ struct Shared {
     checksums: Mutex<HashMap<Location, String>>,
     /// The last folder size of each location (R-126).
     folder_sizes: Mutex<HashMap<Location, u64>>,
+    /// One-shot notices of completed trash tasks (R-115).
+    notices: Mutex<Vec<Notice>>,
 }
 
 /// The engine that runs the plans (design section 3.5, R-30).
@@ -119,6 +122,7 @@ impl TaskEngine {
             reserved: Mutex::new(0),
             checksums: Mutex::new(HashMap::new()),
             folder_sizes: Mutex::new(HashMap::new()),
+            notices: Mutex::new(Vec::new()),
         });
         for _ in 0..workers.max(1) {
             let worker = Arc::clone(&shared);
@@ -239,6 +243,14 @@ impl TaskEngine {
         lock(&self.shared.folder_sizes).clone()
     }
 
+    /// Drain the one-shot notices of finished trash tasks (R-115).
+    ///
+    /// The view calls this on each draw, so one notice shows one time.
+    pub fn take_notices(&self) -> Vec<Notice> {
+        let mut notices = lock(&self.shared.notices);
+        std::mem::take(&mut *notices)
+    }
+
     /// Set the cancel token of task `id`.
     ///
     /// A task that already left `TaskState::Running` keeps its final state. An
@@ -340,6 +352,15 @@ impl Shared {
     /// Store one folder size (R-126).
     fn set_folder_size(&self, at: &Location, size: u64) {
         lock(&self.folder_sizes).insert(at.clone(), size);
+    }
+
+    /// Add one notice for the view to drain (R-115).
+    fn push_notice(&self, kind: NoticeKind, text: String) {
+        lock(&self.notices).push(Notice {
+            kind,
+            text,
+            action: None,
+        });
     }
 
     /// Set `done` for task `id`. The count comes from one progress message.
@@ -489,6 +510,10 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
         Some(storage) => storage,
         None => Arc::clone(&shared.storage),
     };
+    if matches!(plan.kind, PlanKind::RestoreTrash | PlanKind::EmptyTrash) {
+        run_trash_job(shared, id, &plan, &token, &*storage);
+        return;
+    }
     let total = total_of(&*storage, &plan);
     shared.update(id, |view| view.total = Some(total));
     let mut completed = Vec::new();
@@ -551,6 +576,54 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
     shared.update(id, |view| view.state = TaskState::Done);
 }
 
+/// Run one trash restore or empty plan in one storage call (R-115).
+///
+/// The call names every mark in one `restore_trash` call, so a bad mark
+/// keeps the whole set in the trash. A completed call pushes one notice with
+/// the count. A failed call pushes one error notice. Neither call appends a
+/// journal record (R-130, NG-16).
+fn run_trash_job(
+    shared: &Arc<Shared>,
+    id: TaskId,
+    plan: &Plan,
+    token: &CancelToken,
+    storage: &dyn Storage,
+) {
+    if token.is_cancelled() {
+        shared.update(id, |view| view.state = TaskState::Cancelled);
+        return;
+    }
+    let result = match plan.kind {
+        PlanKind::RestoreTrash => {
+            let marks: Vec<Location> = plan.items.iter().map(|item| item.from.clone()).collect();
+            storage.restore_trash(&marks)
+        }
+        PlanKind::EmptyTrash => storage.empty_trash(),
+        _ => return,
+    };
+    match result {
+        Ok(count) => {
+            let done = count as u64;
+            shared.update(id, |view| {
+                view.done = done;
+                view.total = Some(done);
+                view.state = TaskState::Done;
+            });
+            let text = match plan.kind {
+                PlanKind::RestoreTrash => format!("restored {count} trash items"),
+                _ => format!("removed {count} trash items"),
+            };
+            shared.push_notice(NoticeKind::Info, text);
+        }
+        Err(error) => {
+            shared.update(id, |view| {
+                view.state = TaskState::Failed(error.message.clone());
+            });
+            shared.push_notice(NoticeKind::Error, error.message);
+        }
+    }
+}
+
 /// The backup of one replaced target (R-141).
 ///
 /// The plan makes its backup directory on the first target that the plan
@@ -596,7 +669,10 @@ fn journal_item(
     item: &PlanItem,
     backup: Option<&Location>,
 ) -> Option<JournalItem> {
-    if matches!(kind, PlanKind::Checksum | PlanKind::FolderSize) {
+    if matches!(
+        kind,
+        PlanKind::Checksum | PlanKind::FolderSize | PlanKind::RestoreTrash | PlanKind::EmptyTrash
+    ) {
         return None;
     }
     let from = wire_of(&item.from)?;
@@ -656,7 +732,11 @@ fn journal_kind(kind: PlanKind) -> Option<JournalKind> {
         PlanKind::Trash => Some(JournalKind::Trash),
         PlanKind::Extract => Some(JournalKind::Extract),
         PlanKind::Compress => Some(JournalKind::Compress),
-        PlanKind::Delete | PlanKind::Checksum | PlanKind::FolderSize => None,
+        PlanKind::Delete
+        | PlanKind::Checksum
+        | PlanKind::FolderSize
+        | PlanKind::RestoreTrash
+        | PlanKind::EmptyTrash => None,
     }
 }
 
@@ -705,6 +785,10 @@ fn run_item(
             shared.set_folder_size(&item.from, size);
             Ok(())
         }
+        PlanKind::RestoreTrash | PlanKind::EmptyTrash => Err(BowerError::new(
+            ErrorKind::NotSupported,
+            "the trash call runs one time for the whole plan",
+        )),
     }
 }
 

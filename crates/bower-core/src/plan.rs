@@ -23,6 +23,10 @@ pub enum PlanKind {
     Checksum,
     /// Compute the total size of each item (R-126).
     FolderSize,
+    /// Restore the trash items named by the plan (R-115).
+    RestoreTrash,
+    /// Remove every trash item (R-115, R-130).
+    EmptyTrash,
 }
 
 impl PlanKind {
@@ -37,6 +41,8 @@ impl PlanKind {
             PlanKind::Compress => "compress",
             PlanKind::Checksum => "checksum",
             PlanKind::FolderSize => "folder size",
+            PlanKind::RestoreTrash => "restore trash",
+            PlanKind::EmptyTrash => "empty trash",
         }
     }
 }

@@ -579,12 +579,13 @@ mod tests {
             assert!(ids.contains(&id), "{id} holds no row");
         }
         // `preview:open` joins the view rows in wave 3 (R-97, D-80). The
-        // wave 4 rows join the file and select groups (R-109, R-118).
+        // wave 4 file, select, and trash rows join the file and select groups
+        // (R-109, R-115, R-118).
         // `archive:browse` joins the file group in wave 5 (R-121). The wave 6
         // metadata, copy-text, and device rows join the file group (R-113,
         // R-119, R-116). `pane:follow-link` stays in Navigate. The wave 7
         // root-mode rows join the view group (R-103, R-104).
-        assert_eq!(palette.rows.len(), 74);
+        assert_eq!(palette.rows.len(), 77);
     }
 
     /// One file command that an archive allows and one that it rejects.

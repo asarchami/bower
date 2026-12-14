@@ -569,6 +569,30 @@ const ROWS: &[CommandRow] = &[
         &["d", "D"],
         "R-130",
     ),
+    row(
+        "trash:browse",
+        "Browse the trash",
+        Group::File,
+        "mgr",
+        &[",T"],
+        "R-115",
+    ),
+    row(
+        "trash:restore",
+        "Restore from trash",
+        Group::File,
+        "mgr",
+        &[",u"],
+        "R-115",
+    ),
+    row(
+        "trash:empty",
+        "Empty the trash",
+        Group::File,
+        "mgr",
+        &[",E"],
+        "R-115",
+    ),
     row("file:undo", "Undo", Group::File, "mgr", &["u"], "R-128"),
     row(
         "file:redo",
@@ -881,6 +905,7 @@ pub fn full_registry() -> Registry {
         .chain(preview::archive_commands())
         .chain(commands::create_commands())
         .chain(commands::metadata_commands())
+        .chain(commands::trash_commands())
         .chain(commands::app_commands())
         .chain(commands::root_commands())
         .chain(crate::nav_commands());
