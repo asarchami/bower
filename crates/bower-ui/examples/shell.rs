@@ -1,4 +1,5 @@
-//! A window with the three regions, for a manual look (W2-T5).
+//! A window with the two regions and the status row, for a manual look
+//! (W2-T5).
 
 use std::path::Path;
 
@@ -12,7 +13,7 @@ use bower_ui::shell::{Shell, ShellLayout};
 fn main() {
     let theme = Theme::from_text(Path::new("theme.toml"), defaults::THEME_TEXT)
         .unwrap_or_else(|_| Theme::default());
-    let layout = ShellLayout::new([0.18, 0.62, 0.20]);
+    let layout = ShellLayout::new(&[0.18, 0.82]);
     application().run(|cx| {
         init(cx);
         let options = WindowOptions {

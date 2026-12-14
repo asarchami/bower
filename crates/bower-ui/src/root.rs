@@ -33,7 +33,9 @@ use crate::gpui_prelude::{
     Window, div, px, relative,
 };
 use crate::pane::{PaneDelegate, PaneView, RowSource};
+use crate::shell::STATUS_HEIGHT;
 use crate::sidebar::SidebarView;
+use crate::status::StatusView;
 use crate::tabbar::{TabBar, chips};
 
 /// The width share of the sidebar (R-1).
@@ -132,7 +134,7 @@ pub struct WindowHandles {
     pub hint_delay: u64,
 }
 
-/// The one overlay above the three regions (docs/overlays/design.md, D-59).
+/// The one overlay above the two regions and the status row (docs/overlays/design.md, D-59).
 ///
 /// `Root` derives the value from the state flags on each rebuild, so a command
 /// writes a flag and no view field.
@@ -710,8 +712,9 @@ impl Root {
                     .child(row.title.clone()),
             );
         }
-        // The layer draws in the middle of the window, over the three regions
-        // (design section 18; the user asked for the middle).
+        // The layer draws in the middle of the window, over the two regions
+        // and the status row. Design section 18 records the middle position
+        // that the user asked for.
         div()
             .absolute()
             .top(px(0.0))
@@ -1128,6 +1131,14 @@ impl Root {
         }
         column
     }
+
+    /// The status bar of the cursor entry (R-135, N-24).
+    ///
+    /// The bar reads `AppState::status` on each draw, so a cursor move and a
+    /// mark change reach the same frame.
+    fn status_bar(&self) -> Div {
+        StatusView::new(self.state.status()).element(&self.theme, STATUS_HEIGHT)
+    }
 }
 
 /// Add one frame step to the hint timer, and ask for the next frame while the
@@ -1342,15 +1353,23 @@ impl Render for Root {
         let regions = div()
             .flex()
             .flex_row()
-            .size_full()
+            .flex_1()
+            .w_full()
             .bg(surface)
             .child(region(SIDEBAR_SHARE, sidebar_bg, border, false, sidebar))
             .child(main);
+        // The status bar is the bottom row of the window (R-135, D-110).
+        let window = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(regions)
+            .child(self.status_bar());
         let mut root = div().relative().size_full();
         if let Some(handle) = &self.root_focus {
             root = root.track_focus(handle);
         }
-        root = root.child(regions);
+        root = root.child(window);
         // The overlay sits above the regions and holds no layout space (R-82).
         if let Some(overlay) = self.overlay_element() {
             root = root.child(overlay);

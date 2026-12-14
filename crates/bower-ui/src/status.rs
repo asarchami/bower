@@ -1,0 +1,252 @@
+//! The status bar: one line of fields from the cursor entry and the pane
+//! (R-135, N-24, D-110).
+//!
+//! The bar reads one `StatusInfo` from memory. It makes no file system call,
+//! and it takes no focus (R-135).
+
+use bower_config::Theme;
+use bower_core::state::StatusInfo;
+use bower_shared::format::{size_label, stamp_label};
+
+use crate::colour::token;
+use crate::gpui_prelude::{Div, ParentElement, Styled, div, px};
+
+/// The text of a field that the entry does not hold (R-135).
+pub const UNKNOWN: &str = "-";
+
+/// The most characters that the name field keeps (R-135).
+const NAME_CHARS: usize = 32;
+
+/// The separator between two fields.
+const SEPARATOR: &str = " · ";
+
+/// The eight fields of the bar (R-135).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusFields {
+    pub name: String,
+    pub kind: String,
+    pub size: String,
+    pub mode: String,
+    pub changed: String,
+    pub marks: String,
+    pub items: String,
+    pub path: String,
+}
+
+impl StatusFields {
+    /// The fields of a pane that holds no entry (R-135).
+    ///
+    /// The path is unknown, so the bar names no path. The counts are zero.
+    pub fn empty() -> Self {
+        Self {
+            name: UNKNOWN.to_string(),
+            kind: UNKNOWN.to_string(),
+            size: UNKNOWN.to_string(),
+            mode: UNKNOWN.to_string(),
+            changed: UNKNOWN.to_string(),
+            marks: marked_label(0),
+            items: item_label(0),
+            path: UNKNOWN.to_string(),
+        }
+    }
+
+    /// The fields of one status value (R-135).
+    ///
+    /// A field that the value lacks reads `-`.
+    pub fn new(info: &StatusInfo) -> Self {
+        Self {
+            name: short_name(&info.name),
+            kind: info.kind.clone(),
+            size: size_label(info.size),
+            mode: info.mode.clone().unwrap_or_else(|| UNKNOWN.to_string()),
+            changed: info
+                .changed
+                .map_or_else(|| UNKNOWN.to_string(), |at| stamp_label(Some(at))),
+            marks: marked_label(info.marks),
+            items: item_label(info.items),
+            path: info.path.to_string(),
+        }
+    }
+
+    /// The one text line of the bar, from the name to the path.
+    pub fn line(&self) -> String {
+        [
+            self.name.as_str(),
+            self.kind.as_str(),
+            self.size.as_str(),
+            self.mode.as_str(),
+            self.changed.as_str(),
+            self.marks.as_str(),
+            self.items.as_str(),
+            self.path.as_str(),
+        ]
+        .join(SEPARATOR)
+    }
+}
+
+/// The status bar view (R-135).
+pub struct StatusView {
+    pub fields: StatusFields,
+}
+
+impl StatusView {
+    /// The bar of one status value (R-135).
+    ///
+    /// A `None` value draws the unknown path and the zero counts.
+    pub fn new(info: Option<StatusInfo>) -> Self {
+        Self {
+            fields: info
+                .as_ref()
+                .map_or_else(StatusFields::empty, StatusFields::new),
+        }
+    }
+
+    /// The bar of a pane that holds no entry (R-135).
+    pub fn empty() -> Self {
+        Self {
+            fields: StatusFields::empty(),
+        }
+    }
+
+    /// The one text line of the bar.
+    pub fn text(&self) -> String {
+        self.fields.line()
+    }
+
+    /// The bar element.
+    ///
+    /// `height` comes from the shell layout, because the row is fixed.
+    pub fn element(&self, theme: &Theme, height: f32) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .h(px(height))
+            .w_full()
+            .items_center()
+            .px(px(8.0))
+            .bg(token(theme, "region", "status_bg"))
+            .border_t_1()
+            .border_color(token(theme, "region", "border"))
+            .text_size(px(theme.text.size))
+            .text_color(token(theme, "row", "meta"))
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(self.text())
+    }
+}
+
+/// Shorten a long name with `…` at the end (R-135).
+fn short_name(name: &str) -> String {
+    if name.chars().count() <= NAME_CHARS {
+        return name.to_string();
+    }
+    let mut short: String = name.chars().take(NAME_CHARS - 1).collect();
+    short.push('…');
+    short
+}
+
+/// The mark count field.
+fn marked_label(marks: usize) -> String {
+    format!("{marks} marked")
+}
+
+/// The item count field.
+fn item_label(items: usize) -> String {
+    format!("{items} items")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+
+    use bower_core::{AppState, Pane, Tab};
+    use bower_shared::{Entry, Listing, Location, PaneId, Perms, TabId};
+
+    use super::*;
+
+    /// One tab with two entries. The cursor sits on the first one.
+    fn state() -> AppState {
+        let at = Location::new_local("/tmp/one");
+        let mut alpha = Entry::file("alpha.txt");
+        alpha.size = 1536;
+        alpha.perms = Some(Perms::new(0o644));
+        alpha.modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_709_210_096));
+        let mut beta = Entry::file("beta.txt");
+        beta.size = 10;
+        let listing = Listing {
+            at,
+            entries: Arc::from(vec![alpha, beta]),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        };
+        AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)))
+    }
+
+    #[test]
+    fn the_bar_names_the_eight_fields_of_the_cursor_entry() {
+        let view = StatusView::new(state().status());
+        assert_eq!(view.fields.name, "alpha.txt");
+        assert_eq!(view.fields.kind, "file");
+        assert_eq!(view.fields.size, "1.5 KiB");
+        assert_eq!(view.fields.mode, "rw-r--r--");
+        assert_eq!(view.fields.changed, "2024-02-29 12:34");
+        assert_eq!(view.fields.marks, "0 marked");
+        assert_eq!(view.fields.items, "2 items");
+        assert_eq!(view.fields.path, "/tmp/one");
+        assert_eq!(view.text().split(SEPARATOR).count(), 8);
+        assert!(view.text().contains("alpha.txt"));
+    }
+
+    #[test]
+    fn an_empty_pane_shows_an_unknown_path_and_zero_counts() {
+        let view = StatusView::empty();
+        assert_eq!(view.fields.name, UNKNOWN);
+        assert_eq!(view.fields.path, UNKNOWN);
+        assert_eq!(view.fields.items, "0 items");
+        assert_eq!(view.fields.marks, "0 marked");
+        assert!(view.text().contains("0 items"));
+        assert!(view.text().contains("0 marked"));
+    }
+
+    #[test]
+    fn a_missing_status_draws_the_empty_bar() {
+        assert_eq!(StatusView::new(None).text(), StatusView::empty().text());
+    }
+
+    #[test]
+    fn the_bar_reads_zero_marked_before_a_mark() {
+        let view = StatusView::new(state().status());
+        assert_eq!(view.fields.marks, "0 marked");
+    }
+
+    #[test]
+    fn the_bar_follows_a_cursor_move() {
+        let mut state = state();
+        let before = StatusView::new(state.status()).text();
+        assert!(state.press(PaneId(1), 1));
+        let after = StatusView::new(state.status()).text();
+        assert_ne!(before, after);
+        assert!(after.contains("beta.txt"));
+        assert!(!after.contains("alpha.txt"));
+    }
+
+    #[test]
+    fn the_bar_follows_a_mark_change() {
+        let mut state = state();
+        assert_eq!(StatusView::new(state.status()).fields.marks, "0 marked");
+        state.marks.toggle(Location::new_local("/tmp/one/beta.txt"));
+        assert_eq!(StatusView::new(state.status()).fields.marks, "1 marked");
+    }
+
+    #[test]
+    fn a_long_name_shortens_with_one_ellipsis() {
+        let long = "a".repeat(40);
+        let short = short_name(&long);
+        assert_eq!(short.chars().count(), NAME_CHARS);
+        assert!(short.ends_with('…'));
+        assert_eq!(short_name("alpha.txt"), "alpha.txt");
+    }
+}

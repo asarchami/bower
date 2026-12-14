@@ -20,5 +20,6 @@ pub mod root;
 pub mod search;
 pub mod shell;
 pub mod sidebar;
+pub mod status;
 pub mod tabbar;
 pub mod tasks;

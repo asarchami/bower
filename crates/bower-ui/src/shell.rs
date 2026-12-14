@@ -1,4 +1,4 @@
-//! The window shell: sidebar and main pane (R-1, R-71).
+//! The window shell: sidebar, main pane, and status row (R-1, R-71, R-135).
 
 use bower_config::Theme;
 
@@ -8,12 +8,28 @@ use crate::colour::hex;
 use crate::gpui_prelude::{
     Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px, relative,
 };
+use crate::status::StatusView;
 
-/// The two regions of the window.
+/// The height of the status row, in logical pixels (R-135).
+///
+/// The row holds one text line.
+pub const STATUS_HEIGHT: f32 = 22.0;
+
+/// The default share of the sidebar (R-1).
+const DEFAULT_SIDEBAR_SHARE: f32 = 0.18;
+
+/// The default share of the main pane (R-1).
+const DEFAULT_MAIN_SHARE: f32 = 0.82;
+
+/// The regions of the window.
+///
+/// `Status` is the fixed bottom row. It holds no width share, so `regions`
+/// never answers it (R-135).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionId {
     Sidebar,
     Main,
+    Status,
 }
 
 impl RegionId {
@@ -22,6 +38,7 @@ impl RegionId {
         match self {
             RegionId::Sidebar => "Sidebar",
             RegionId::Main => "Files pane",
+            RegionId::Status => "Status bar",
         }
     }
 }
@@ -42,13 +59,24 @@ pub struct ShellLayout {
 }
 
 impl ShellLayout {
-    /// Read the two shares of the config. The third part joins the main pane.
-    pub fn new(ratio: [f32; 3]) -> Self {
+    /// Read the two shares of the config (R-1).
+    ///
+    /// A slice with fewer parts uses the default share for a missing part.
+    /// A longer slice drops the extra parts.
+    pub fn new(ratio: &[f32]) -> Self {
         Self {
-            sidebar: ratio[0],
-            main: ratio[1] + ratio[2],
+            sidebar: ratio.first().copied().unwrap_or(DEFAULT_SIDEBAR_SHARE),
+            main: ratio.get(1).copied().unwrap_or(DEFAULT_MAIN_SHARE),
             sidebar_open: true,
         }
+    }
+
+    /// The height of the status row (R-135).
+    ///
+    /// The row sits below the sidebar and the main pane, and it holds a fixed
+    /// height.
+    pub fn status_height(&self) -> f32 {
+        STATUS_HEIGHT
     }
 
     /// The visible regions, left to right.
@@ -121,7 +149,7 @@ impl Render for Shell {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let background = self.colour("region", "pane_bg", "#1b1b1f");
         let border = self.colour("region", "border", "#8a8a8a");
-        let mut row = div().flex().flex_row().size_full().bg(background);
+        let mut row = div().flex().flex_row().flex_1().w_full().bg(background);
         for region in self.layout.regions() {
             let body = div()
                 .px(px(8.0))
@@ -130,7 +158,15 @@ impl Render for Shell {
                 .child(region.id.label());
             row = row.child(region_box(region, background, border, body));
         }
-        row
+        // The status row is the bottom row of the window (R-135, D-110).
+        let status = StatusView::empty().element(&self.theme, self.layout.status_height());
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(background)
+            .child(row)
+            .child(status)
     }
 }
 
@@ -139,17 +175,50 @@ mod tests {
     use super::*;
 
     fn layout() -> ShellLayout {
-        ShellLayout::new([0.18, 0.62, 0.20])
+        ShellLayout::new(&[0.18, 0.82])
     }
 
     #[test]
-    fn two_regions_hold_the_config_shares() {
+    fn two_width_regions_hold_the_config_shares() {
         let layout = layout();
         let regions = layout.regions();
         assert_eq!(regions.len(), 2);
         assert_eq!(regions[0].id, RegionId::Sidebar);
         assert_eq!(regions[1].id, RegionId::Main);
         assert!((layout.fraction(RegionId::Main) - 0.82).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_status_row_is_one_fixed_line_with_no_width_share() {
+        let layout = layout();
+        assert!(
+            layout
+                .regions()
+                .iter()
+                .all(|row| row.id != RegionId::Status)
+        );
+        assert_eq!(layout.fraction(RegionId::Status), 0.0);
+        assert_eq!(layout.status_height(), STATUS_HEIGHT);
+        assert_eq!(RegionId::Status.label(), "Status bar");
+    }
+
+    #[test]
+    fn a_missing_ratio_part_uses_the_default_share() {
+        let empty = ShellLayout::new(&[]);
+        let regions = empty.regions();
+        assert!((regions[0].share - 0.18).abs() < 0.001);
+        assert!((regions[1].share - 0.82).abs() < 0.001);
+        let one = ShellLayout::new(&[0.25]);
+        let regions = one.regions();
+        assert!((regions[0].share - 0.25).abs() < 0.001);
+        assert!((regions[1].share - 0.82).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_three_part_ratio_drops_the_last_part() {
+        let layout = ShellLayout::new(&[0.18, 0.62, 0.20]);
+        let regions = layout.regions();
+        assert!((regions[1].share - 0.62).abs() < 0.001);
     }
 
     #[test]
