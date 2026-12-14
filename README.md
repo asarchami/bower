@@ -1,7 +1,8 @@
 # bower
 
 Bower is a file manager. It shows one window with a sidebar, one or two panes,
-and a preview panel. It runs on Linux in a Wayland session.
+and a one-line status bar at the bottom. It runs on Linux in a Wayland
+session.
 
 ## Requirements
 
@@ -12,6 +13,10 @@ and a preview panel. It runs on Linux in a Wayland session.
   `libasound2-dev`, `libssl-dev`, `libdbus-1-dev`, and `pkg-config`.
 - `desktop-file-utils`, because `install.sh --check` runs
   `desktop-file-validate`.
+- `oxeye` on `PATH` for `preview:open`. A missing program gives a message.
+- `wl-copy` and `wl-paste` on `PATH` for the system clipboard. The internal
+  register works without them.
+- `pkexec` and a polkit agent for root mode.
 - A session bus. The app uses `zbus` to answer the file manager and portal
   calls on that bus.
 
@@ -62,9 +67,11 @@ A running window keeps the old code in memory. Close every bower window before
 the next start. The first process holds the socket `@bower-<uid>`, and a later
 call sends its path to that window and exits.
 
-The app writes in four places only (C-5, D-26): `~/.config/bower/`, the trash
-directory, `$XDG_DATA_HOME/applications/`, and `$XDG_STATE_HOME/bower/`. The
-last directory holds the session file and the crash log.
+The app writes in five places only (C-5, C-21, C-23): `~/.config/bower/`, the
+trash directory, `$XDG_DATA_HOME/applications/`, `$XDG_STATE_HOME/bower/`, and
+`$XDG_RUNTIME_DIR/bower/`. The state directory holds the session file, the
+crash log, and the undo journal. The runtime directory holds preview temporary
+files.
 
 ## Config files
 
@@ -77,7 +84,29 @@ not read a `~/.bower` directory.
 ```toml
 [general]
 leader = "\\"
+ratio = [0.18, 0.82]
 ```
+
+The preview, elevation, and undo keys:
+
+```toml
+[preview]
+program = "oxeye"
+enabled = true
+overlay_args = ["--preview"]
+archive_max_bytes = 268435456
+
+[elevation]
+enabled = true
+timeout_seconds = 120
+
+[operations]
+undo_limit = 100
+undo_max_age_days = 30
+```
+
+Bower accepts and ignores the old preview panel keys and `general.preview_delay`
+(C-18).
 
 `keymap.toml` holds the chords. One line:
 
@@ -93,10 +122,96 @@ leader = "\\"
 bg = "#14161a"
 ```
 
+The status bar uses `region.status_bg`. Bower accepts and ignores the old
+`region.preview_bg` key (R-144).
+
+## Status bar
+
+The window holds a sidebar, one or two panes, and a one-line status bar at the
+bottom (R-96). The bar shows the name, kind, size, mode, change time, mark
+count, item count, and path of the focused pane cursor entry (R-135). An empty
+pane shows the path, `0 items`, and `0 marked`. The bar updates on the same
+frame as a cursor move or a mark change (N-24). `region.status_bg` sets the bar
+colour (R-144).
+
+## Preview
+
+`preview:open` (`l` or `Right`) starts `oxeye --preview <path>` as one overlay
+(R-97, R-100). On a directory the key enters the directory. On an archive file
+the key enters the archive root. `preview.program` in `config.toml` names
+another program.
+
+When `preview.enabled` is false, bower shows a message and starts no process.
+A missing program shows a message and starts no process. Bower rejects a second
+request while a preview runs, and the open preview stays (R-99). `pane:enter`
+(`Enter`) opens a file in its default program, enters a directory, or extracts
+an archive file (R-98). Bower kills the preview child on exit (AG-13).
+
+An open or preview inside an archive extracts one entry to
+`$XDG_RUNTIME_DIR/bower/` before the program starts (R-124). A preview removes
+the temporary file when the preview exits. An open keeps the file until the
+next bower start.
+
+## Archive navigation
+
+Bower browses `zip`, `tar`, and `tar.gz` files through a read-only archive
+backend (R-121). `l` or `Right` on an archive file enters the archive root
+(R-97). `archive:browse` (`,b`) enters the cursor archive. `pane:parent` at the
+archive root returns to the archive file in its local folder (R-123). The tab
+and pane header show the archive name and the path inside the archive (R-125).
+
+A copy out to a local folder streams the entry bytes through the router (R-122).
+Writes inside an archive fail with `not supported`, and no file changes.
+`file:open-with`, `file:compress`, and `file:copy-uri` fail inside an archive
+(R-138). `app:shell` and `app:terminal` start in the folder that holds the
+archive file. A damaged archive gives a message and an empty listing.
+
+## Undo journal
+
+Each completed operation appends one record to
+`$XDG_STATE_HOME/bower/undo/journal.jsonl` (R-128). The journal survives a
+restart. `file:undo` (`u`) reverts the last completed operation. `file:redo`
+(`Ctrl+Shift+Z`) applies it again. `undo:history` (`,H`) lists the last 20
+records with the operation, path, time, and state (R-129).
+
+On start bower drops records older than 30 days or past 100 entries (R-140). A
+replace moves the old target to `$XDG_STATE_HOME/bower/undo/backup/<id>/` before
+the write (R-141). A failed task records the items that completed (R-142).
+`file:undo` refuses a path that changed after the operation (AG-15).
+
+## Root mode
+
+`pane:elevate` (`Ctrl+w r`) sends one `pkexec` probe for the focused pane
+(R-103). A successful probe sets root mode and draws a marker in the pane
+header. `pane:drop-elevation` (`Ctrl+w R`) clears root mode. Root mode lists and
+reads entries for copy, move, trash, and metadata operations (R-104).
+
+`pkexec` starts the same binary in the hidden `bower __elevated` mode, and the
+window process holds no password (R-105, N-17). The helper accepts one `postcard`
+request, uses a fixed operation list, and runs no shell or program (R-106,
+R-107). The session file holds no root mode (R-108). Bower refuses a shell, a
+terminal, or `file:execute` in a root-mode pane (R-139).
+
+## Devices
+
+`device:mount` (`,M`), `device:unmount` (`,U`), and `device:eject` (`,X`) act on
+a mount row or a mount point (R-116). They use UDisks2 over D-Bus. A missing
+UDisks2 gives a message. `device:eject` unmounts a mounted file system before
+the eject.
+
+## File operations
+
+`file:yank` (`y`) and `file:cut` (`x`) fill the register with the mark set or the
+cursor entry (R-109). `file:paste` (`p`) copies or moves the register into the
+focused pane directory (R-110). When the register is empty, `file:paste` reads
+`text/uri-list` from `wl-paste` (R-136). `wl-copy` writes the system clipboard
+when it is present, and the internal register works without it (R-111).
+`clipboard:clear` (`,k`) empties the register and clears `wl-copy`.
+
 ## Look and feel
 
-- The sidebar takes a darker surface than the pane, so the three regions read
-  as one window with three panels.
+- The sidebar and the status bar take a darker surface than the pane, so the
+  three regions read as one window.
 - The cursor row of the focused pane takes a warm tint and a 2 px accent bar.
   The cursor row of a pane without the focus takes a quiet tint and no bar.
   Focus another window and both regions take the quiet tint (R-13).
@@ -116,7 +231,7 @@ The `<leader>` value is `\` by default.
 
 | Command | Default chord |
 | --- | --- |
-| `pane:enter` | `l`, `Enter` |
+| `pane:enter` | `Enter` |
 | `pane:parent` | `h` |
 | `pane:history-back` | `H` |
 | `pane:history-forward` | `L` |
@@ -136,24 +251,28 @@ The `<leader>` value is `\` by default.
 
 | Command | Default chord |
 | --- | --- |
-| `pane:close` | `Ctrl+w c` |
+| `pane:close` | `Ctrl+w p q` |
 | `focus:next` | `Ctrl+w f` |
 | `focus:left` | `Ctrl+w h`, `Ctrl+h` |
 | `focus:down` | `Ctrl+w j`, `Ctrl+j` |
 | `focus:up` | `Ctrl+w k`, `Ctrl+k` |
 | `focus:right` | `Ctrl+w l`, `Ctrl+l` |
-| `view:split-v` | `Ctrl+w v` |
-| `view:split-h` | `Ctrl+w s` |
-| `view:sort-name` | `,n` |
-| `view:sort-size` | `,s` |
-| `view:sort-mtime` | `,m` |
-| `view:sort-ext` | `,e` |
-| `view:sort-reverse` | `,r` |
+| `view:split-v` | `Ctrl+w p v` |
+| `pane:swap` | `Ctrl+w p x` |
+| `view:split-h` | `Ctrl+w p s` |
+| `view:sort-name` | `, n` |
+| `view:sort-size` | `, s` |
+| `view:sort-mtime` | `, m` |
+| `view:sort-ext` | `, e` |
+| `view:sort-reverse` | `, r` |
 | `view:filter` | `f` |
 | `view:toggle-hidden` | `.`, `, h` |
-| `view:cycle-linemode` | `,c` |
+| `view:cycle-linemode` | `, c` |
 | `sidebar:toggle` | `Ctrl+b` |
-| `preview:toggle` | `Ctrl+p` |
+| `preview:open` | `l`, `Right` |
+| `pane:follow-link` | `,l` |
+| `pane:elevate` | `Ctrl+w r` |
+| `pane:drop-elevation` | `Ctrl+w R` |
 
 ### Select
 
@@ -162,6 +281,11 @@ The `<leader>` value is `\` by default.
 | `select:toggle` | `Space` |
 | `select:visual` | `v` |
 | `select:clear` | `Ctrl+Shift+Space` |
+| `select:all` | `Ctrl+a` |
+| `select:none` | `Ctrl+n` |
+| `select:invert` | `,v` |
+| `select:glob` | `,g` |
+| `select:same-ext` | `,x` |
 
 ### File
 
@@ -174,10 +298,29 @@ The `<leader>` value is `\` by default.
 | `sidebar:favorite-move-down` | `J` |
 | `paste:copy` | `yc` |
 | `paste:move` | `ym` |
-| `file:copy` | `y` |
-| `file:move` | `x` |
-| `file:trash` | `d` |
-| `file:delete` | `D` |
+| `file:yank` | `y` |
+| `file:cut` | `x` |
+| `file:paste` | `p` |
+| `clipboard:clear` | `,k` |
+| `file:duplicate` | `,d` |
+| `file:chmod` | `,p` |
+| `file:chown` | `,o` |
+| `file:touch` | `,t` |
+| `file:properties` | `Ctrl+i` |
+| `file:checksum` | `,C` |
+| `file:folder-size` | `,z` |
+| `file:copy-path` | `Ctrl+Shift+C` |
+| `file:copy-name` | `,N` |
+| `file:copy-uri` | `,L` |
+| `file:execute` | `,R` |
+| `device:mount` | `,M` |
+| `device:unmount` | `,U` |
+| `device:eject` | `,X` |
+| `file:trash` | `d`, `D` |
+| `file:undo` | `u` |
+| `file:redo` | `Ctrl+Shift+Z` |
+| `undo:history` | `,H` |
+| `archive:browse` | `,b` |
 | `file:rename` | `Ctrl+r` |
 | `file:create-dir` | `md` |
 | `file:create-file` | `mf` |
@@ -192,9 +335,10 @@ The `<leader>` value is `\` by default.
 
 | Command | Default chord |
 | --- | --- |
-| `tab:new` | `t` |
-| `tab:close` | `q`, `Ctrl+w q` |
-| `tab:rename` | `r`, `Ctrl+w r` |
+| `tab:new` | `t`, `Ctrl+w t n` |
+| `tab:close` | `q`, `Ctrl+w t q` |
+| `tab:close-others` | `Ctrl+w t Q` |
+| `tab:rename` | `r` |
 | `tab:swap` | `x`, `Ctrl+w x` |
 | `tab:next` | `]` |
 | `tab:prev` | `[` |
@@ -211,6 +355,7 @@ The `<leader>` value is `\` by default.
 | `input:cancel` | `Esc` |
 | `input:context-menu` | `Ctrl+Shift+M` |
 | `app:palette` | `Ctrl+Shift+P` |
+| `app:command-line` | `:` |
 | `app:shell` | `!` |
 | `app:terminal` | `Ctrl+w t` |
 | `app:keymap-editor` | `<leader>e` |
@@ -225,12 +370,11 @@ The picture shows an early shell.
 
 ## Not in this release
 
-- The preview content providers: text with syntax highlight (R-18), image
-  (R-19), directory list (R-20), and archive list (R-21).
-- Video, PDF, and office files through an external tool (R-22).
-- The preview scroll without a cursor move (R-24).
-- The external preview application (R-78, R-79), its rules in `config.toml`
-  (R-80), and its failure message (R-81).
+- Network backends such as SFTP and SMB (NG-13).
+- Writes inside an archive. The archive backend accepts no writes (NG-14).
+- Nested archives. One archive level opens (NG-15).
+- A long-lived root daemon or a setuid helper (NG-18).
+- A preview of a root-only file in root mode (NG-19).
 
 ## Tests
 

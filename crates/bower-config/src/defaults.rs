@@ -10,7 +10,7 @@ pub const THEME_FILE: &str = "theme.toml";
 pub const CONFIG_TEXT: &str = r##"# ~/.config/bower/config.toml
 [general]
 show_hidden     = false
-preview_delay   = 120          # accepted and ignored (C-18, D-129)
+# preview_delay is accepted and ignored (C-18, D-129)
 sort            = "name"       # name | size | mtime | ext  (R-32)
 reverse         = false
 ratio           = [0.18, 0.82] # sidebar, main; a third part joins main  (R-1)
@@ -25,7 +25,7 @@ program           = "oxeye"    # the overlay program (R-97, R-100)
 enabled           = true       # R-100
 overlay_args      = ["--preview"]
 archive_max_bytes = 268435456  # 256 MB (R-124, N-22)
-# The old panel keys load and do nothing (C-18).
+# old keys (collapsed, width, scroll_step, text_max_*) parse and do nothing
 
 [elevation]
 enabled         = true         # R-102, R-105, R-107
@@ -83,6 +83,41 @@ pub const KEYMAP_TEXT: &str = r##"# ~/.config/bower/keymap.toml  (R-50)
 "<leader>f" = "find:current"
 "<leader>/" = "find:recursive"
 "<leader>e" = "app:keymap-editor"
+"Enter"    = "pane:enter"
+"l"        = "preview:open"
+"Right"    = "preview:open"
+"Ctrl+w r" = "pane:elevate"
+"Ctrl+w R" = "pane:drop-elevation"
+",l"       = "pane:follow-link"
+"y"        = "file:yank"
+"x"        = "file:cut"
+"p"        = "file:paste"
+",k"       = "clipboard:clear"
+",d"       = "file:duplicate"
+",p"       = "file:chmod"
+",o"       = "file:chown"
+",t"       = "file:touch"
+"Ctrl+i"   = "file:properties"
+",C"       = "file:checksum"
+",z"       = "file:folder-size"
+",R"       = "file:execute"
+"Ctrl+a"   = "select:all"
+"Ctrl+n"   = "select:none"
+",v"       = "select:invert"
+",g"       = "select:glob"
+",x"       = "select:same-ext"
+"Ctrl+Shift+C" = "file:copy-path"
+",N"       = "file:copy-name"
+",L"       = "file:copy-uri"
+"u"        = "file:undo"
+"Ctrl+Shift+Z" = "file:redo"
+",H"       = "undo:history"
+",b"       = "archive:browse"
+"d"        = "file:trash"
+"D"        = "file:trash"
+",M"       = "device:mount"
+",U"       = "device:unmount"
+",X"       = "device:eject"
 
 [tab]
 "1"      = "tab:select 1"
@@ -162,6 +197,157 @@ mod tests {
                 !named,
                 "the default keymap names the removed command {removed}"
             );
+        }
+    }
+
+    /// The default config and theme texts parse to valid values (R-100,
+    /// R-144).
+    #[test]
+    fn the_default_config_and_theme_parse() {
+        crate::Config::from_text(Path::new(CONFIG_FILE), CONFIG_TEXT)
+            .expect("the default config text parses");
+        crate::Theme::from_text(Path::new(THEME_FILE), THEME_TEXT)
+            .expect("the default theme text parses");
+    }
+
+    /// One chord text in a form that ignores the modifier aliases (D-19).
+    fn chord_key(text: &str) -> String {
+        text.split_whitespace()
+            .map(|token| {
+                let token = token.replace('+', "-");
+                let parts: Vec<&str> = token.split('-').collect();
+                if parts.len() == 1 {
+                    return token;
+                }
+                let (mods, key) = parts.split_at(parts.len() - 1);
+                let mut ctrl = false;
+                let mut shift = false;
+                let mut alt = false;
+                let mut sup = false;
+                for part in mods {
+                    match part.to_ascii_lowercase().as_str() {
+                        "c" | "ctrl" | "control" => ctrl = true,
+                        "s" | "shift" => shift = true,
+                        "a" | "alt" | "m" | "meta" => alt = true,
+                        "d" | "super" | "cmd" | "win" => sup = true,
+                        _ => {}
+                    }
+                }
+                let mut out = Vec::new();
+                if ctrl {
+                    out.push("C".to_string());
+                }
+                if shift {
+                    out.push("S".to_string());
+                }
+                if alt {
+                    out.push("A".to_string());
+                }
+                if sup {
+                    out.push("D".to_string());
+                }
+                out.push(key[0].to_string());
+                out.join("-")
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// No section of the default keymap binds one chord twice (N-19).
+    #[test]
+    fn the_default_keymap_holds_no_duplicate_chord() {
+        let keymap = Keymap::from_text(Path::new(KEYMAP_FILE), KEYMAP_TEXT)
+            .expect("the default keymap text parses");
+        let mut seen = std::collections::BTreeMap::new();
+        for (section, chord, command) in keymap.entries() {
+            let key = (section.to_string(), chord_key(chord));
+            if let Some(first) = seen.insert(key, command) {
+                panic!("section {section} binds {chord} to {first} and {command}");
+            }
+        }
+    }
+
+    /// The default keymap holds every new chord of the design table that the
+    /// catalog holds (N-19).
+    #[test]
+    fn the_default_keymap_holds_every_new_chord() {
+        let keymap = Keymap::from_text(Path::new(KEYMAP_FILE), KEYMAP_TEXT)
+            .expect("the default keymap text parses");
+        let mgr = keymap
+            .section("mgr")
+            .expect("the keymap holds the mgr table");
+        let cases = [
+            ("Enter", "pane:enter"),
+            ("l", "preview:open"),
+            ("Right", "preview:open"),
+            ("Ctrl+w r", "pane:elevate"),
+            ("Ctrl+w R", "pane:drop-elevation"),
+            (",l", "pane:follow-link"),
+            ("y", "file:yank"),
+            ("x", "file:cut"),
+            ("p", "file:paste"),
+            (",k", "clipboard:clear"),
+            (",d", "file:duplicate"),
+            (",p", "file:chmod"),
+            (",o", "file:chown"),
+            (",t", "file:touch"),
+            ("Ctrl+i", "file:properties"),
+            (",C", "file:checksum"),
+            (",z", "file:folder-size"),
+            (",R", "file:execute"),
+            ("Ctrl+a", "select:all"),
+            ("Ctrl+n", "select:none"),
+            (",v", "select:invert"),
+            (",g", "select:glob"),
+            (",x", "select:same-ext"),
+            ("Ctrl+Shift+C", "file:copy-path"),
+            (",N", "file:copy-name"),
+            (",L", "file:copy-uri"),
+            ("u", "file:undo"),
+            ("Ctrl+Shift+Z", "file:redo"),
+            (",H", "undo:history"),
+            (",b", "archive:browse"),
+            ("d", "file:trash"),
+            ("D", "file:trash"),
+            (",M", "device:mount"),
+            (",U", "device:unmount"),
+            (",X", "device:eject"),
+        ];
+        for (chord, id) in cases {
+            assert_eq!(
+                mgr.get(chord).map(String::as_str),
+                Some(id),
+                "the chord {chord}"
+            );
+        }
+    }
+
+    /// True when the text holds the command id as one token.
+    fn names_command(text: &str, id: &str) -> bool {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_')))
+            .any(|token| token == id)
+    }
+
+    /// The shipped files name no command that left the registry (R-96,
+    /// R-130, C-18).
+    #[test]
+    fn the_shipped_files_name_no_removed_command() {
+        let readme =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+                .expect("the README file");
+        let shipped = [
+            (CONFIG_FILE, CONFIG_TEXT),
+            (KEYMAP_FILE, KEYMAP_TEXT),
+            (THEME_FILE, THEME_TEXT),
+            ("README.md", readme.as_str()),
+        ];
+        for (file, text) in shipped {
+            for removed in ["file:copy", "file:move", "file:delete", "preview:toggle"] {
+                assert!(
+                    !names_command(text, removed),
+                    "{file} names the removed command {removed}"
+                );
+            }
         }
     }
 }
