@@ -7,14 +7,15 @@
 //! dispatch, so one chord runs one command and the next frame shows the result
 //! (design section 3.3, R-42).
 
-use std::sync::Arc;
-use std::time::Instant;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use bower_config::{LineMode, Theme};
 use bower_core::command::PaletteContext;
 use bower_core::{
     Answer, AppState, Axis, Chord, CmdCtx, FocusId, Mods, Node, Notice, NoticeKind, Notifier,
-    Outcome, Pane, Tab, TaskEngine,
+    Outcome, Pane, ProcessSpec, SpawnMode, Tab, TaskEngine,
 };
 use bower_fs::Storage;
 use bower_shared::{PaneId, PlatformKey, Scheme};
@@ -156,6 +157,104 @@ impl Overlay {
     }
 }
 
+/// The time between two exit checks of the preview worker (R-99).
+const PREVIEW_POLL: Duration = Duration::from_millis(10);
+
+/// The one waiting preview child (R-99, D-81, AG-13).
+///
+/// The slot holds the child, so the window can kill it at exit. One worker
+/// thread waits for the exit and clears the slot (N-16).
+pub struct PreviewChild {
+    /// The running child. The worker clears the slot after the exit.
+    slot: Arc<Mutex<Option<Child>>>,
+}
+
+impl PreviewChild {
+    /// Start one waiting child and one worker thread (R-99, R-101, N-16).
+    ///
+    /// A missing program gives the error of the start, and the caller shows
+    /// one notice (R-101).
+    fn start(spec: &ProcessSpec) -> std::io::Result<Self> {
+        // The child keeps no pipe to the app, so the window never waits on a
+        // pipe (R-37).
+        let child = Command::new(&spec.program)
+            .args(&spec.args)
+            .current_dir(&spec.cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let slot = Arc::new(Mutex::new(Some(child)));
+        let worker_slot = Arc::clone(&slot);
+        let built = std::thread::Builder::new()
+            .name("bower-preview".to_string())
+            .spawn(move || wait_for_exit(worker_slot));
+        if let Err(error) = built {
+            // A child with no worker would fill the slot for ever, so the
+            // error path kills it (R-99, AG-13).
+            kill_in(&slot);
+            return Err(error);
+        }
+        Ok(Self { slot })
+    }
+
+    /// True while the child runs (R-99).
+    fn is_open(&self) -> bool {
+        lock_slot(&self.slot).is_some()
+    }
+}
+
+impl Drop for PreviewChild {
+    /// Kill a child that still runs, then collect it (AG-13).
+    fn drop(&mut self) {
+        kill_in(&self.slot);
+    }
+}
+
+/// Take the child of the slot, kill it, and collect it (AG-13).
+fn kill_in(slot: &Mutex<Option<Child>>) {
+    let child = lock_slot(slot).take();
+    if let Some(mut child) = child {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Wait for the child and clear the slot after the exit (R-99, N-16).
+///
+/// The worker holds the lock for one short call, so the window can take the
+/// child and kill it (AG-13). A blocking `wait` holds the lock and stops the
+/// kill, so the worker uses `try_wait` with a short sleep.
+fn wait_for_exit(slot: Arc<Mutex<Option<Child>>>) {
+    loop {
+        let exited = {
+            let mut guard = lock_slot(&slot);
+            match guard.as_mut() {
+                Some(child) => matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
+                None => true,
+            }
+        };
+        if exited {
+            lock_slot(&slot).take();
+            return;
+        }
+        std::thread::sleep(PREVIEW_POLL);
+    }
+}
+
+/// Lock the preview slot. A poisoned lock gives its inner value.
+fn lock_slot(slot: &Mutex<Option<Child>>) -> MutexGuard<'_, Option<Child>> {
+    slot.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// The name of the entry of one request: the last argument, or the folder.
+fn request_name(spec: &ProcessSpec) -> String {
+    spec.args
+        .last()
+        .cloned()
+        .unwrap_or_else(|| spec.cwd.display().to_string())
+}
+
 /// The view tree of one window (design section 1).
 pub struct Root {
     pub state: AppState,
@@ -199,6 +298,11 @@ pub struct Root {
     opener_rules: Vec<bower_config::config::OpenerRule>,
     /// The `[preview]` values of `config.toml` (R-100, R-124).
     preview: bower_core::PreviewRules,
+    /// The one waiting preview child (R-99, D-81).
+    ///
+    /// The worker of the child clears the inner slot after the exit, and
+    /// `sync_preview_child` drops the field (R-99).
+    preview_child: Option<PreviewChild>,
     /// The list facts that the drawn list shows (R-4).
     revision: (usize, usize, usize),
     /// The row count of the drawn list.
@@ -255,6 +359,7 @@ impl Root {
             terminal_template: handles.terminal_template,
             opener_rules: handles.opener_rules,
             preview: handles.preview,
+            preview_child: None,
             revision,
             rows,
             stale: false,
@@ -327,30 +432,13 @@ impl Root {
                 // The key handler holds no window, so the next render rebuilds
                 // the list and the other views from the state (R-4).
                 self.stale = true;
+                // A child that exited frees the slot, so the next request
+                // works (R-99).
+                self.sync_preview_child();
                 // D-43: a command never starts a child. The frame starts the
                 // request and clears the field.
                 if let Some(spec) = self.state.open_request.take() {
-                    // A started child reports one line, so the user sees that
-                    // the opener took the entry. A terminal handler shows no
-                    // window of its own (R-36, D-44).
-                    match bower_core::process::spawn(&spec) {
-                        Ok(()) => self.notifier.push(Notice {
-                            kind: NoticeKind::Info,
-                            text: format!(
-                                "the opener starts: {}",
-                                spec.args.last().map_or_else(
-                                    || spec.cwd.display().to_string(),
-                                    |arg| arg.clone()
-                                )
-                            ),
-                            action: None,
-                        }),
-                        Err(error) => self.notifier.push(Notice {
-                            kind: NoticeKind::Error,
-                            text: error.to_string(),
-                            action: None,
-                        }),
-                    }
+                    self.start_request(spec);
                 }
                 true
             }
@@ -372,6 +460,77 @@ impl Root {
                 self.overlay = self.derive_overlay();
                 true
             }
+        }
+    }
+
+    /// Start the child of one request, in its spawn mode (R-37, R-99, D-81).
+    fn start_request(&mut self, spec: ProcessSpec) {
+        match spec.mode {
+            SpawnMode::Detached => self.start_detached(&spec),
+            SpawnMode::Wait => self.start_preview(&spec),
+        }
+    }
+
+    /// Start one detached child and report it (R-36, R-37, D-44).
+    ///
+    /// A started child reports one line, so the user sees that the opener took
+    /// the entry. A terminal handler shows no window of its own.
+    fn start_detached(&mut self, spec: &ProcessSpec) {
+        match bower_core::process::spawn(spec) {
+            Ok(()) => self.notifier.push(Notice {
+                kind: NoticeKind::Info,
+                text: format!("the opener starts: {}", request_name(spec)),
+                action: None,
+            }),
+            Err(error) => self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: error.to_string(),
+                action: None,
+            }),
+        }
+    }
+
+    /// Start the one preview child, or reject the request (R-99, R-101, D-81).
+    ///
+    /// A running child rejects the request with one notice, and a missing
+    /// program gives one error notice with no handle (R-99, R-101).
+    fn start_preview(&mut self, spec: &ProcessSpec) {
+        if self.preview_child.is_some() {
+            self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: "a preview is open".to_string(),
+                action: None,
+            });
+            return;
+        }
+        match PreviewChild::start(spec) {
+            Ok(child) => {
+                self.preview_child = Some(child);
+                self.notifier.push(Notice {
+                    kind: NoticeKind::Info,
+                    text: format!("the preview opens: {}", request_name(spec)),
+                    action: None,
+                });
+            }
+            Err(error) => self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: format!(
+                    "the preview program starts no child: {}: {error}",
+                    spec.program
+                ),
+                action: None,
+            }),
+        }
+    }
+
+    /// Drop the handle of a preview child that exited (R-99).
+    fn sync_preview_child(&mut self) {
+        if self
+            .preview_child
+            .as_ref()
+            .is_some_and(|child| !child.is_open())
+        {
+            self.preview_child = None;
         }
     }
 
@@ -1911,5 +2070,159 @@ mod tests {
         assert!(root.on_key("Esc", false, false, false));
         assert!(!root.state.tasks_open);
         assert_eq!(root.overlay, Overlay::None);
+    }
+
+    /// The preview rules of one shell script, which runs through `sh`
+    /// (R-100, R-101).
+    fn shell_preview(script: &str) -> bower_core::PreviewRules {
+        bower_core::PreviewRules {
+            program: "/bin/sh".to_string(),
+            overlay_args: vec![
+                "-c".to_string(),
+                script.to_string(),
+                "bower-preview-stub".to_string(),
+            ],
+            ..bower_core::PreviewRules::default()
+        }
+    }
+
+    /// One root over a folder with one file, and `rules` as the preview rules
+    /// (R-100).
+    fn preview_root(dir: &tempfile::TempDir, rules: bower_core::PreviewRules) -> Root {
+        let storage = bower_fs::Local::new();
+        let at = Location::new_local(dir.path());
+        storage.write(&at.join("alpha.txt"), b"one").unwrap();
+        let listing = storage.read_dir(&at).unwrap();
+        let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        let mut handles = handles();
+        handles.preview = rules;
+        Root::new(state, Theme::default(), handles)
+    }
+
+    /// The text of one small file, through the local storage (R-101).
+    fn read_text(path: &std::path::Path) -> String {
+        let storage = bower_fs::Local::new();
+        let at = Location::new_local(path);
+        let bytes = storage.read_prefix(&at, 4096).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// Wait until `done` answers true, for up to two seconds (R-99).
+    fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(2) {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        done()
+    }
+
+    #[test]
+    fn one_preview_child_starts_and_clears_the_handle_after_the_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("runs");
+        let script = format!("printf '%s\\n' \"$1\" >> \"{}\"", marker.display());
+        let mut root = preview_root(&dir, shell_preview(&script));
+        let id = bower_core::CommandId("preview:open");
+        assert!(root.run_command(id, None));
+        assert!(
+            root.preview_child.is_some(),
+            "the first request keeps one child"
+        );
+        let notices = root.notifier.snapshot();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Info);
+        assert!(notices[0].text.contains("alpha.txt"));
+        // The stub writes its one argument, then exits (R-100, R-101).
+        let shown = Location::new_local(dir.path().join("alpha.txt")).to_string();
+        assert!(
+            wait_until(|| read_text(&marker) == format!("{shown}\n")),
+            "the stub writes the one argument"
+        );
+        assert!(
+            wait_until(|| {
+                root.sync_preview_child();
+                root.preview_child.is_none()
+            }),
+            "the handle clears after the exit"
+        );
+        // The next request works after the exit (R-99).
+        assert!(root.run_command(id, None));
+        assert!(root.preview_child.is_some());
+    }
+
+    #[test]
+    fn a_second_preview_child_while_one_runs_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("runs");
+        let script = format!("printf '%s\\n' \"$1\" >> \"{}\"\nsleep 5", marker.display());
+        let mut root = preview_root(&dir, shell_preview(&script));
+        let id = bower_core::CommandId("preview:open");
+        assert!(root.run_command(id, None));
+        assert!(root.preview_child.is_some());
+        assert!(
+            wait_until(|| read_text(&marker).lines().count() == 1),
+            "the first child starts"
+        );
+        assert!(root.run_command(id, None));
+        assert!(
+            root.preview_child.is_some(),
+            "the first child keeps the slot"
+        );
+        let notices = root.notifier.snapshot();
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[1].kind, NoticeKind::Error);
+        assert_eq!(notices[1].text, "a preview is open");
+        // The rejected request starts no process (R-99).
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(read_text(&marker).lines().count(), 1);
+    }
+
+    #[test]
+    fn a_missing_preview_child_program_gives_one_error_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = bower_core::PreviewRules {
+            program: "bower-no-such-preview-program".to_string(),
+            ..bower_core::PreviewRules::default()
+        };
+        let mut root = preview_root(&dir, rules);
+        assert!(root.run_command(bower_core::CommandId("preview:open"), None));
+        assert!(
+            root.preview_child.is_none(),
+            "a missing program starts no child"
+        );
+        let notices = root.notifier.snapshot();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Error);
+        assert!(notices[0].text.contains("bower-no-such-preview-program"));
+    }
+
+    #[test]
+    fn a_preview_child_dies_with_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("runs");
+        let release = dir.path().join("release");
+        let script = format!(
+            "printf 'start\\n' >> \"{marker}\"\nwhile [ ! -e \"{release}\" ]; do sleep 0.02; done\nprintf 'end\\n' >> \"{marker}\"",
+            marker = marker.display(),
+            release = release.display(),
+        );
+        let mut root = preview_root(&dir, shell_preview(&script));
+        assert!(root.run_command(bower_core::CommandId("preview:open"), None));
+        assert!(
+            wait_until(|| read_text(&marker) == "start\n"),
+            "the child starts"
+        );
+        drop(root);
+        let storage = bower_fs::Local::new();
+        storage.create_file(&Location::new_local(&release)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(
+            read_text(&marker),
+            "start\n",
+            "the drop kills the child (AG-13)"
+        );
     }
 }
