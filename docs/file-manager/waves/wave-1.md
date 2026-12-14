@@ -4,7 +4,7 @@ Depends on: none
 Delivers: The shared types, the new storage calls, the journal, the config, the palette interface, and a Wayland-only build.
 Shared interfaces: design sections "Data and interfaces", "Dependencies", and "Wave order". Decisions A-18, D-84, D-99, D-117, D-126, D-129, and D-131.
 
-- [ ] W1-T1 Add `uid`, `gid`, and `Scheme::Archive` | files: `crates/bower-shared/src/{entry,location,lib}.rs`, `crates/bower-fs/src/testing.rs`, and every `Entry {` literal or `Scheme` match outside `crates/bower-fs/src/local.rs` | test: `cargo test -p bower-shared && cargo test --workspace --no-run` | commit: `feat(shared): add owner ids and the archive scheme`
+- [x] W1-T1 Add `uid`, `gid`, and `Scheme::Archive` | files: `crates/bower-shared/src/{entry,location,lib}.rs`, `crates/bower-fs/src/testing.rs`, and every `Entry {` literal or `Scheme` match outside `crates/bower-fs/src/local.rs` | test: `cargo test -p bower-shared && cargo test --workspace --no-run` | commit: `feat(shared): add owner ids and the archive scheme`
   - Why: R-113, R-114, R-121, R-125
   - Context: `Entry` in `crates/bower-shared/src/entry.rs`, `Scheme` and `Location` display in `location.rs`, design "Data and interfaces".
   - Steps:
@@ -15,7 +15,7 @@ Shared interfaces: design sections "Data and interfaces", "Dependencies", and "W
   - Done when: `cargo check --workspace` passes and the two new tests pass.
   - Watch: `Scheme` is `Hash` and `Eq`. `PathBuf` keeps both. Do not add serde yet.
 
-- [ ] W1-T2 Add the storage calls for mode, owner, time, and trash | files: `crates/bower-fs/src/{storage,local}.rs`, `crates/bower-core/src/{task,commands}.rs` | test: `cargo test -p bower-fs && cargo test --workspace --no-run` | commit: `feat(fs): add metadata and trash calls`
+- [x] W1-T2 Add the storage calls for mode, owner, time, and trash | files: `crates/bower-fs/src/{storage,local}.rs`, `crates/bower-core/src/{task,commands}.rs` | test: `cargo test -p bower-fs && cargo test --workspace --no-run` | commit: `feat(fs): add metadata and trash calls`
   - Why: R-113, R-115, R-141
   - Context: the `Storage` trait in `storage.rs`, `Local` in `local.rs`, design "Data and interfaces".
   - Steps:
@@ -28,7 +28,7 @@ Shared interfaces: design sections "Data and interfaces", "Dependencies", and "W
   - Done when: the new `bower-fs` tests pass and no existing test changes its result.
   - Watch: `chown` on a symlink must use `lchown`. A restore across a mount returns the crate's error unchanged.
 
-- [ ] W1-T3 Build the undo journal | files: `crates/bower-fs/src/{undo,lib}.rs`, `Cargo.toml`, `crates/bower-fs/Cargo.toml` | test: `cargo test -p bower-fs undo` | commit: `feat(fs): add the undo journal`
+- [x] W1-T3 Build the undo journal | files: `crates/bower-fs/src/{undo,lib}.rs`, `Cargo.toml`, `crates/bower-fs/Cargo.toml` | test: `cargo test -p bower-fs undo` | commit: `feat(fs): add the undo journal`
   - Why: R-128, R-129, R-137, R-140, R-141, R-142
   - Context: design "Add the undo journal", the `JournalRecord`, `JournalItem`, `WireLocation`, and `OldMeta` types, D-84, D-99, D-100, D-116, D-117.
   - Steps:
@@ -40,7 +40,7 @@ Shared interfaces: design sections "Data and interfaces", "Dependencies", and "W
   - Done when: `cargo test -p bower-fs undo` passes and no journal call runs on the UI thread in a test.
   - Watch: Paths are bytes. A record holds the scheme and the archive container. The helper never writes this file.
 
-- [ ] W1-T4 Add the config and theme keys | files: `crates/bower-config/src/{config,defaults,theme}.rs` | test: `cargo test -p bower-config` | commit: `feat(config): add preview, elevation, and undo keys`
+- [x] W1-T4 Add the config and theme keys | files: `crates/bower-config/src/{config,defaults,theme}.rs` | test: `cargo test -p bower-config` | commit: `feat(config): add preview, elevation, and undo keys`
   - Why: C-18, R-96, R-100, R-140, R-144, A-18, A-23, D-129, D-131
   - Context: `General`, `Preview`, `Theme`, and `defaults.rs`, design "Data and interfaces".
   - Steps:
@@ -52,7 +52,7 @@ Shared interfaces: design sections "Data and interfaces", "Dependencies", and "W
   - Done when: the config and theme tests pass, and one test loads an old three-part ratio and an old `[preview]` table.
   - Watch: `deny_unknown_fields` stays. Every old key is a field, not an exception.
 
-- [ ] W1-T5 Add the palette availability interface | files: `crates/bower-core/src/command.rs` | test: `cargo test -p bower-core palette` | commit: `feat(core): add the palette context`
+- [x] W1-T5 Add the palette availability interface | files: `crates/bower-core/src/command.rs` | test: `cargo test -p bower-core palette` | commit: `feat(core): add the palette context`
   - Why: R-131, R-132, D-105, D-106, D-107
   - Context: `Command`, `Group`, and `in_palette` in `command.rs`, design "Cover the palette".
   - Steps:
@@ -64,7 +64,7 @@ Shared interfaces: design sections "Data and interfaces", "Dependencies", and "W
   - Done when: the four tests pass and no existing command changes its default chord.
   - Watch: `palette.rs` still calls `is_ready` until W2-T3. That is fine, and the build must stay green.
 
-- [ ] W1-T6 Make the build Wayland only | files: `crates/bower-ui/Cargo.toml`, `.github/workflows/{ci,release}.yml`, `README.md` | test: `cargo build -p bower-ui && ! grep -rq 'x11' .github crates/bower-ui/Cargo.toml` | commit: `build: drop the X11 backend`
+- [x] W1-T6 Make the build Wayland only | files: `crates/bower-ui/Cargo.toml`, `.github/workflows/{ci,release}.yml`, `README.md` | test: `cargo build -p bower-ui && ! grep -rq 'x11' .github crates/bower-ui/Cargo.toml` | commit: `build: drop the X11 backend`
   - Why: R-134, C-17, Q-12, D-82
   - Context: `default = ["x11"]`, the `build-x11` CI job, the `libx11-dev` package lines, and `README.md` lines 4, 11, and 28.
   - Steps:
@@ -75,3 +75,14 @@ Shared interfaces: design sections "Data and interfaces", "Dependencies", and "W
   - Done when: the build succeeds and the grep finds no `x11` in CI or the manifest.
   - Watch: Do not edit `docs/initial/`. The new feature docs record the supersede.
 
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W1-T1 | Added `uid` and `gid` in `crates/bower-fs/src/local.rs` inside T1, though the file set excluded it | The trait literals must compile, and T1's gate is `cargo test --workspace --no-run` |
+| W1-T3 | One journal line is one framed `postcard` record, not JSON text | Non-UTF-8 paths stay exact, and `postcard` is the named dependency (D-84) |
+| W1-T2 | `TrashItem::path` is the item inside `<trash>/files/` | W4-T4 matches a mark under `files/` to its item |
+| W1-T4 | A three-part ratio folds every part after the second into the main pane instead of dropping them | The existing sum check stays, and an old file loads (C-18, A-18) |
+| W1-T4 | `region.status_bg` resolves to the `palette.sidebar` token | The theme test resolves every default token, and R-144 names no token |
+| W1-T5 | Updated the `bower-ui` palette test `the_palette_hides_a_motion_command`: Select rows are visible and the count is 47 | R-131 shows Select and hides Navigate only, and the workspace test must pass |
+| W1-T6 | Removed the explicit `--no-default-features --features wayland` README build line | Wayland is the default now, so the flag adds nothing |

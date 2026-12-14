@@ -90,12 +90,9 @@ impl fmt::Display for Location {
         match &self.scheme {
             Scheme::Local => write!(f, "{}", self.path.display()),
             Scheme::Ssh { alias } => write!(f, "ssh://{alias}{}", self.path.display()),
-            Scheme::Archive { container } => write!(
-                f,
-                "archive:{}:{}",
-                container.display(),
-                self.path.display()
-            ),
+            Scheme::Archive { container } => {
+                write!(f, "archive:{}:{}", container.display(), self.path.display())
+            }
         }
     }
 }

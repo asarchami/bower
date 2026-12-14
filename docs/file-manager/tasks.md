@@ -1,12 +1,12 @@
 # file-manager: tasks
 
-**Progress:** 0/29 tasks across 8 waves
+**Progress:** 6/29 tasks across 8 waves
 
 The eight waves run in order. Each wave leaves a buildable state. The
 command table and `crates/bower-core/src/commands.rs` are the shared
 files, so the operation waves follow one another.
 
-- [ ] W1 0/6 [wave-1.md](waves/wave-1.md) Foundation: shared types, storage calls, journal, config, palette interface, Wayland build
+- [x] W1 6/6 [wave-1.md](waves/wave-1.md) Foundation: shared types, storage calls, journal, config, palette interface, Wayland build
 - [ ] W2 0/3 [wave-2.md](waves/wave-2.md) The status bar replaces the preview panel, and the palette reads the focused pane
 - [ ] W3 0/3 [wave-3.md](waves/wave-3.md) `l` and `Right` launch oxeye, and `Enter` extracts an archive
 - [ ] W4 0/4 [wave-4.md](waves/wave-4.md) The register, selection, trash, and the durable undo journal
