@@ -1027,10 +1027,28 @@ fn one_undo_step(
             );
             Outcome::Handled
         }
-        UndoAction::RestoreTrash { items } => match cx.storage.restore_trash(items) {
-            Ok(_count) => Outcome::Handled,
-            Err(error) => Outcome::rejected(error.to_string()),
-        },
+        UndoAction::RestoreTrash { items } => {
+            // The restore runs on a task, so the pane reload and the notice
+            // follow the task path (R-128, N-16).
+            let plan = Plan {
+                kind: PlanKind::RestoreTrash,
+                items: items
+                    .iter()
+                    .map(|at| PlanItem {
+                        from: at.clone(),
+                        to: at.clone(),
+                        policy: ConflictPolicy::Replace,
+                    })
+                    .collect(),
+                total_bytes: None,
+            };
+            let storage = undo_step_storage(cx, elevated_storage, step.id);
+            task = Some(
+                cx.tasks
+                    .submit_step_with_storage(plan, Priority::User, storage),
+            );
+            Outcome::Handled
+        }
         UndoAction::SetMode { items } => {
             let storage = undo_step_storage(cx, elevated_storage, step.id);
             write_modes(cx, label, items, storage);

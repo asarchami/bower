@@ -716,6 +716,17 @@ impl Root {
                 if id.as_str() == "pane:drop-elevation" {
                     self.cancel_root_background();
                 }
+                // A create writes on the command thread, so the pane reads
+                // its directory again here (R-29, N-16).
+                if matches!(
+                    id.as_str(),
+                    "file:create-dir"
+                        | "file:create-file"
+                        | "file:create-symlink"
+                        | "file:create-hardlink"
+                ) {
+                    self.reload_panes();
+                }
                 // A child that exited frees the slot, so the next request
                 // works (R-99).
                 self.sync_preview_child();
