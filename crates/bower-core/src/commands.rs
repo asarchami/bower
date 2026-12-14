@@ -434,7 +434,29 @@ impl Command for FileTrash {
         if let Some(outcome) = no_archive(cx) {
             return outcome;
         }
+        let count = item_list(cx.state).len();
+        if count == 0 {
+            return Outcome::rejected("the pane holds no entry to act on");
+        }
+        // A delete asks one centered yes/no question (R-130).
+        let prompt = trash_prompt(count);
+        let answer = match cx.confirm(&prompt, false) {
+            Ok(answer) => answer,
+            Err(outcome) => return outcome,
+        };
+        if !answer {
+            return Outcome::Handled;
+        }
         submit_plan(cx, PlanKind::Trash, false)
+    }
+}
+
+/// The question of one trash confirm row (R-130).
+fn trash_prompt(count: usize) -> String {
+    if count == 1 {
+        "Move 1 item to the trash? [y/N]".to_string()
+    } else {
+        format!("Move {count} items to the trash? [y/N]")
     }
 }
 
@@ -5999,7 +6021,14 @@ mod tests {
             .marks
             .insert(write_file(&*storage, sources.path(), "b.txt", 5));
         assert_eq!(
-            run_command(&FileTrash, &mut state, &storage, &tasks),
+            run_answered_on(
+                &FileTrash,
+                &mut state,
+                &storage,
+                &tasks,
+                "Move 2 items to the trash? [y/N]",
+                "yes",
+            ),
             Outcome::Handled
         );
         assert!(state.marks.is_empty());
@@ -6009,17 +6038,27 @@ mod tests {
     }
 
     #[test]
-    fn a_trash_asks_no_conflict_question() {
+    fn a_trash_asks_one_confirm_and_no_cancels() {
         let dir = tempfile::tempdir().expect("the directory");
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
         let tasks = TaskEngine::new(1, Arc::clone(&storage));
         let file = write_file(&*storage, dir.path(), "notes.txt", 4);
         let mut state = pane_state(dir.path(), &["notes.txt"]);
         state.marks.insert(file.clone());
+        let prompt = "Move 1 item to the trash? [y/N]";
         assert_eq!(
             run_command(&FileTrash, &mut state, &storage, &tasks),
-            Outcome::Handled,
-            "a trash submits the plan without a question"
+            Outcome::NeedsInput(InputSpec::confirm(prompt, false))
+        );
+        assert!(tasks.snapshot().is_empty(), "the confirm starts no task");
+        assert_eq!(
+            run_answered_on(&FileTrash, &mut state, &storage, &tasks, prompt, "no"),
+            Outcome::Handled
+        );
+        assert!(tasks.snapshot().is_empty(), "no cancels the delete");
+        assert_eq!(
+            run_answered_on(&FileTrash, &mut state, &storage, &tasks, prompt, "yes"),
+            Outcome::Handled
         );
         let views = tasks.snapshot();
         assert_eq!(views.len(), 1);
@@ -6048,7 +6087,14 @@ mod tests {
         assert_eq!(outcome, Outcome::Handled);
 
         assert_eq!(
-            run_command(&FileTrash, &mut state, &storage, &tasks),
+            run_answered_on(
+                &FileTrash,
+                &mut state,
+                &storage,
+                &tasks,
+                "Move 2 items to the trash? [y/N]",
+                "yes",
+            ),
             Outcome::Handled
         );
         assert_eq!(state.register.items, vec![first, second]);
