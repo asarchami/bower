@@ -636,8 +636,8 @@ unknown-command warning, and the default chord stands.
 
 ## Wave order
 
-Dependencies: W1 to W2, W1 to W4, W1 to W5, W1 to W6, W2 to W7, W3 to W8,
-and W5 to W8.
+Dependencies: W1 to W2, W2 to W3, W3 to W4, W4 to W5, W5 to W6, W6 to W7,
+and W7 to W8. The shared command table and `commands.rs` force this order.
 
 W1 lands the foundation. It holds the storage calls, the archive scheme, the
 journal types, the wire types, and the config. It also holds the registry rows,
