@@ -3322,6 +3322,7 @@ mod tests {
                 atime_ns: 0,
                 mtime_ns: 0,
             }),
+            new: None,
         }
     }
 
@@ -3427,6 +3428,7 @@ mod tests {
                 .unwrap_or(0),
             inode: 0,
             old: None,
+            new: None,
         }
     }
 

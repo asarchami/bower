@@ -55,10 +55,22 @@ pub struct TaskView {
     pub state: TaskState,
 }
 
+/// The work of one task job (N-16).
+enum Work {
+    /// One plan over items.
+    Plan(Plan),
+    /// One blocking call that answers one notice text (N-16).
+    Blocking {
+        /// The stable name of the call for a failed worker message.
+        label: &'static str,
+        work: Box<dyn FnOnce() -> bower_shared::Result<String> + Send>,
+    },
+}
+
 /// One item list for a worker.
 struct Job {
     id: TaskId,
-    plan: Plan,
+    work: Work,
     token: CancelToken,
     /// True when the plan appends a journal record (R-128).
     record: bool,
@@ -104,10 +116,12 @@ struct Shared {
 /// The engine that runs the plans (design section 3.5, R-30).
 ///
 /// The engine holds `workers.max(1)` threads. Each thread takes one job from
-/// the queue and runs it.
+/// the queue and runs it. A clone shares the workers, the queue, and the
+/// journal.
+#[derive(Clone)]
 pub struct TaskEngine {
     shared: Arc<Shared>,
-    next: AtomicU64,
+    next: Arc<AtomicU64>,
 }
 
 impl TaskEngine {
@@ -133,7 +147,7 @@ impl TaskEngine {
         }
         Self {
             shared,
-            next: AtomicU64::new(1),
+            next: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -164,6 +178,59 @@ impl TaskEngine {
         storage: Arc<dyn Storage>,
     ) -> TaskId {
         self.submit_with_storage(plan, priority, false, Some(storage))
+    }
+
+    /// Add one blocking call to the queue and return its id (N-16).
+    ///
+    /// An existing worker runs `work`. A done call sets the task to `Done`
+    /// and pushes the returned text as an info notice. A failed call sets the
+    /// task to `Failed` and pushes the error text as an error notice. The
+    /// call returns at once, so the caller waits for nothing.
+    pub fn submit_blocking(
+        &self,
+        label: &'static str,
+        priority: Priority,
+        work: Box<dyn FnOnce() -> bower_shared::Result<String> + Send>,
+    ) -> TaskId {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let token = CancelToken::new();
+        // A TaskView names a PlanKind. A blocking call runs no plan, so the
+        // row takes the first kind and tells its state through the notice.
+        let view = TaskView {
+            id,
+            kind: PlanKind::Copy,
+            done: 0,
+            total: None,
+            state: TaskState::Running,
+        };
+        {
+            let mut tasks = lock(&self.shared.tasks);
+            tasks.insert(
+                id,
+                Entry {
+                    view,
+                    token: token.clone(),
+                    record: false,
+                    failed_items: Vec::new(),
+                },
+            );
+        }
+        let job = Job {
+            id,
+            token,
+            work: Work::Blocking { label, work },
+            record: false,
+            storage: None,
+        };
+        {
+            let mut queue = lock(&self.shared.queue);
+            match priority {
+                Priority::User => queue.user.push_back(job),
+                Priority::Background => queue.background.push_back(job),
+            }
+        }
+        self.shared.wake.notify_one();
+        id
     }
 
     /// Add one plan to the queue and give its id.
@@ -203,7 +270,7 @@ impl TaskEngine {
         self.shared.clear_results(&plan);
         let job = Job {
             id,
-            plan,
+            work: Work::Plan(plan),
             token,
             record,
             storage,
@@ -512,11 +579,18 @@ const WORKER_PANIC: &str = "the worker panicked";
 fn run_job(shared: &Arc<Shared>, job: Job) {
     let Job {
         id,
-        plan,
+        work,
         token,
         record,
         storage: job_storage,
     } = job;
+    let plan = match work {
+        Work::Plan(plan) => plan,
+        Work::Blocking { label, work } => {
+            run_blocking_job(shared, id, &token, label, work);
+            return;
+        }
+    };
     let elevated = job_storage.is_some();
     let storage: Arc<dyn Storage> = match job_storage {
         Some(storage) => storage,
@@ -586,6 +660,46 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
         shared.record(&plan, completed, false, elevated);
     }
     shared.update(id, |view| view.state = TaskState::Done);
+}
+
+/// Run one blocking call and push its text as a notice (N-16).
+///
+/// A done call sets the task to `Done` and pushes an info notice. A failed
+/// call sets the task to `Failed` and pushes an error notice. A panic fails
+/// the task and leaves the worker alive.
+fn run_blocking_job(
+    shared: &Arc<Shared>,
+    id: TaskId,
+    token: &CancelToken,
+    label: &'static str,
+    work: Box<dyn FnOnce() -> bower_shared::Result<String> + Send>,
+) {
+    if token.is_cancelled() {
+        shared.update(id, |view| view.state = TaskState::Cancelled);
+        return;
+    }
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    match outcome {
+        Ok(Ok(text)) => {
+            shared.update(id, |view| view.state = TaskState::Done);
+            if !text.is_empty() {
+                shared.push_notice(NoticeKind::Info, text);
+            }
+        }
+        Ok(Err(error)) => {
+            shared.update(id, |view| {
+                view.state = TaskState::Failed(error.message.clone());
+            });
+            shared.push_notice(NoticeKind::Error, error.message);
+        }
+        Err(_payload) => {
+            let text = format!("{label}: {WORKER_PANIC}");
+            shared.update(id, |view| {
+                view.state = TaskState::Failed(text.clone());
+            });
+            shared.push_notice(NoticeKind::Error, text);
+        }
+    }
 }
 
 /// Run one trash restore or empty plan in one storage call (R-115).
@@ -704,6 +818,7 @@ fn journal_item(
         mtime_ns,
         inode: 0,
         old: None,
+        new: None,
     })
 }
 
@@ -1409,6 +1524,65 @@ mod tests {
         fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
             self.inner.watch(at, sink)
         }
+    }
+
+    #[test]
+    fn a_blocking_job_returns_at_once_and_pushes_its_notice() {
+        let engine = TaskEngine::new(1, local_storage());
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let worker_entered = Arc::clone(&entered);
+        let worker_release = Arc::clone(&release);
+        let id = engine.submit_blocking(
+            "test",
+            Priority::User,
+            Box::new(move || {
+                *lock(&worker_entered.0) = true;
+                worker_entered.1.notify_all();
+                let mut done = lock(&worker_release.0);
+                while !*done {
+                    done = worker_release
+                        .1
+                        .wait(done)
+                        .unwrap_or_else(|error| error.into_inner());
+                }
+                Ok("the call completes".to_string())
+            }),
+        );
+        {
+            let mut started = lock(&entered.0);
+            while !*started {
+                started = entered
+                    .1
+                    .wait(started)
+                    .unwrap_or_else(|error| error.into_inner());
+            }
+        }
+        assert_eq!(engine.snapshot()[0].state, TaskState::Running);
+        *lock(&release.0) = true;
+        release.1.notify_all();
+        let view = engine.wait(id, TIMEOUT).expect("the call ends");
+        assert_eq!(view.state, TaskState::Done);
+        let notices = engine.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Info);
+        assert_eq!(notices[0].text, "the call completes");
+    }
+
+    #[test]
+    fn a_failed_blocking_job_pushes_an_error_notice() {
+        let engine = TaskEngine::new(1, local_storage());
+        let id = engine.submit_blocking(
+            "test",
+            Priority::User,
+            Box::new(|| Err(BowerError::new(ErrorKind::Denied, "no rights"))),
+        );
+        let view = engine.wait(id, TIMEOUT).expect("the call ends");
+        assert_eq!(view.state, TaskState::Failed("no rights".to_string()));
+        let notices = engine.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Error);
+        assert_eq!(notices[0].text, "no rights");
     }
 
     #[test]

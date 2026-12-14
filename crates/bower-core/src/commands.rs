@@ -25,7 +25,7 @@ use crate::register::{Clipboard, WaylandClipboard, item_list, system_paste, uri_
 use crate::sidebar;
 use crate::state::{AppState, ChecksumRow, PROPERTIES_CAP, PlaceKind};
 use crate::tabs;
-use crate::task::{Priority, TaskId, TaskState, mtime_ns, wire_of};
+use crate::task::{Priority, TaskEngine, TaskId, TaskState, mtime_ns, wire_of};
 use crate::undo::{
     ModeChange, OwnerChange, TimesChange, UndoAction, UndoState, redo_last, undo_last,
 };
@@ -965,23 +965,10 @@ fn one_undo_step(
         );
     }
     let mut task = None;
+    let label = if redo { "file:redo" } else { "file:undo" };
     let outcome = match &step.action {
         UndoAction::Plan(plan) => {
-            let elevated = cx
-                .state
-                .undo
-                .records
-                .iter()
-                .find(|record| record.id == step.id)
-                .is_some_and(|record| record.elevated);
-            let storage: Arc<dyn Storage> = if elevated {
-                match elevated_storage {
-                    Some(storage) => Arc::clone(storage),
-                    None => Arc::new(ElevatedStorage::new()),
-                }
-            } else {
-                Arc::clone(cx.storage)
-            };
+            let storage = undo_step_storage(cx, elevated_storage, step.id);
             task = Some(
                 cx.tasks
                     .submit_step_with_storage(plan.clone(), Priority::User, storage),
@@ -992,9 +979,21 @@ fn one_undo_step(
             Ok(_count) => Outcome::Handled,
             Err(error) => Outcome::rejected(error.to_string()),
         },
-        UndoAction::SetMode { items } => write_modes(cx, items),
-        UndoAction::SetOwner { items } => write_owners(cx, items),
-        UndoAction::SetTimes { items } => write_times(cx, items),
+        UndoAction::SetMode { items } => {
+            let storage = undo_step_storage(cx, elevated_storage, step.id);
+            write_modes(cx, label, items, storage);
+            Outcome::Handled
+        }
+        UndoAction::SetOwner { items } => {
+            let storage = undo_step_storage(cx, elevated_storage, step.id);
+            write_owners(cx, label, items, storage);
+            Outcome::Handled
+        }
+        UndoAction::SetTimes { items } => {
+            let storage = undo_step_storage(cx, elevated_storage, step.id);
+            write_times(cx, label, items, storage);
+            Outcome::Handled
+        }
         UndoAction::Refused { reason } => Outcome::rejected(reason.clone()),
         UndoAction::None => Outcome::rejected("the record holds no path that the step can act on"),
     };
@@ -1015,6 +1014,32 @@ fn one_undo_step(
         Some(Err(error)) => Outcome::rejected(error.to_string()),
     };
     (outcome, task)
+}
+
+/// The storage of one undo or redo step (R-128, R-139).
+///
+/// An elevated record uses the elevated storage. A normal record uses the
+/// user storage.
+fn undo_step_storage(
+    cx: &CmdCtx,
+    elevated_storage: Option<&Arc<dyn Storage>>,
+    id: u64,
+) -> Arc<dyn Storage> {
+    let elevated = cx
+        .state
+        .undo
+        .records
+        .iter()
+        .find(|record| record.id == id)
+        .is_some_and(|record| record.elevated);
+    if elevated {
+        match elevated_storage {
+            Some(storage) => Arc::clone(storage),
+            None => Arc::new(ElevatedStorage::new()),
+        }
+    } else {
+        Arc::clone(cx.storage)
+    }
 }
 
 /// Refresh the undo view from the engine journal (R-128).
@@ -1040,36 +1065,62 @@ fn refresh_undo(cx: &mut CmdCtx) -> bool {
     true
 }
 
-/// Write the old modes of one record (R-137).
-fn write_modes(cx: &mut CmdCtx, items: &[ModeChange]) -> Outcome {
-    for item in items {
-        if let Err(error) = cx.storage.set_perms(&item.at, item.old) {
-            return Outcome::rejected(error.to_string());
-        }
-    }
-    Outcome::Handled
+/// Write the modes of one record on a worker (R-137).
+///
+/// The write runs on a worker, so the UI thread waits for no file call.
+fn write_modes(cx: &CmdCtx, label: &'static str, items: &[ModeChange], storage: Arc<dyn Storage>) {
+    let items = items.to_vec();
+    cx.tasks.submit_blocking(
+        label,
+        Priority::User,
+        Box::new(move || {
+            for item in &items {
+                storage.set_perms(&item.at, item.old)?;
+            }
+            Ok(String::new())
+        }),
+    );
 }
 
-/// Write the old owners and groups of one record (R-137).
-fn write_owners(cx: &mut CmdCtx, items: &[OwnerChange]) -> Outcome {
-    for item in items {
-        if let Err(error) = cx.storage.set_owner(&item.at, item.uid, item.gid) {
-            return Outcome::rejected(error.to_string());
-        }
-    }
-    Outcome::Handled
+/// Write the owners and groups of one record on a worker (R-137).
+///
+/// The write runs on a worker, so the UI thread waits for no file call.
+fn write_owners(
+    cx: &CmdCtx,
+    label: &'static str,
+    items: &[OwnerChange],
+    storage: Arc<dyn Storage>,
+) {
+    let items = items.to_vec();
+    cx.tasks.submit_blocking(
+        label,
+        Priority::User,
+        Box::new(move || {
+            for item in &items {
+                storage.set_owner(&item.at, item.uid, item.gid)?;
+            }
+            Ok(String::new())
+        }),
+    );
 }
 
-/// Write the old times of one record (R-137).
-fn write_times(cx: &mut CmdCtx, items: &[TimesChange]) -> Outcome {
-    for item in items {
-        let atime = time_of(item.atime_ns);
-        let mtime = time_of(item.mtime_ns);
-        if let Err(error) = cx.storage.set_times(&item.at, atime, mtime) {
-            return Outcome::rejected(error.to_string());
-        }
-    }
-    Outcome::Handled
+/// Write the times of one record on a worker (R-137).
+///
+/// The write runs on a worker, so the UI thread waits for no file call.
+fn write_times(cx: &CmdCtx, label: &'static str, items: &[TimesChange], storage: Arc<dyn Storage>) {
+    let items = items.to_vec();
+    cx.tasks.submit_blocking(
+        label,
+        Priority::User,
+        Box::new(move || {
+            for item in &items {
+                let atime = time_of(item.atime_ns);
+                let mtime = time_of(item.mtime_ns);
+                storage.set_times(&item.at, atime, mtime)?;
+            }
+            Ok(String::new())
+        }),
+    );
 }
 
 /// The time of one journal value (R-137).
@@ -1236,6 +1287,7 @@ fn append_create(cx: &mut CmdCtx, at: &Location) -> std::result::Result<(), Stri
             mtime_ns: mtime_ns(&entry),
             inode: 0,
             old: None,
+            new: None,
         }],
     };
     match cx.tasks.with_journal(|journal| journal.append(new)) {
@@ -4121,56 +4173,77 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
     Some(era * 146_097 + day_of_era - 719_468)
 }
 
-/// The journal item of one old metadata value (R-137, D-115).
+/// The nanoseconds of one time since the Unix epoch (R-137).
+fn time_ns(at: SystemTime) -> i128 {
+    match at.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since) => since.as_nanos() as i128,
+        Err(error) => -(error.duration().as_nanos() as i128),
+    }
+}
+
+/// The access time of one entry in nanoseconds since the Unix epoch (R-137).
 ///
-/// `Entry` holds the modified time only, so the old access time takes the
-/// same value.
-fn metadata_item(at: &Location, entry: &Entry) -> Option<JournalItem> {
+/// The call keeps the modified time when the entry holds no access time.
+fn atime_ns(entry: &Entry) -> i128 {
+    match entry.atime {
+        Some(at) => time_ns(at),
+        None => mtime_ns(entry),
+    }
+}
+
+/// The metadata of one entry as the journal keeps it (R-137, D-115).
+fn meta_of(entry: &Entry) -> OldMeta {
+    OldMeta {
+        mode: entry.perms.map(|perms| perms.mode).unwrap_or(0),
+        uid: entry.uid,
+        gid: entry.gid,
+        atime_ns: atime_ns(entry),
+        mtime_ns: mtime_ns(entry),
+    }
+}
+
+/// The journal item of one metadata change (R-137, D-115).
+///
+/// `entry` gives the old metadata. `new` gives the metadata that the
+/// operation writes.
+fn metadata_item(at: &Location, entry: &Entry, new: OldMeta) -> Option<JournalItem> {
     let from = wire_of(at)?;
-    let mtime_ns = mtime_ns(entry);
+    let old = meta_of(entry);
     Some(JournalItem {
         from,
         to: None,
         backup: None,
         size: entry.size,
-        mtime_ns,
+        mtime_ns: old.mtime_ns,
         inode: 0,
-        old: Some(OldMeta {
-            mode: entry.perms.map(|perms| perms.mode).unwrap_or(0),
-            uid: entry.uid,
-            gid: entry.gid,
-            atime_ns: mtime_ns,
-            mtime_ns,
-        }),
+        old: Some(old),
+        new: Some(new),
     })
 }
 
 /// Append one metadata journal record (R-137, D-115).
 ///
-/// The call updates the undo view after the append. A missing journal leaves
-/// the write in place with no record.
+/// The call runs on a worker, so the UI thread writes no journal file. A
+/// missing journal leaves the write in place with no record.
 fn append_metadata(
-    cx: &mut CmdCtx,
+    tasks: &TaskEngine,
     kind: JournalKind,
     items: Vec<JournalItem>,
     partial: bool,
-) -> std::result::Result<(), String> {
+    elevated: bool,
+) -> bower_shared::Result<()> {
     if items.is_empty() {
         return Ok(());
     }
     let new = NewRecord {
         kind,
         state: bower_fs::undo::JournalState::Done,
-        elevated: false,
+        elevated,
         partial,
         items,
     };
-    match cx.tasks.with_journal(|journal| journal.append(new)) {
-        Some(Err(error)) => Err(error.to_string()),
-        Some(Ok(_)) => {
-            refresh_undo(cx);
-            Ok(())
-        }
+    match tasks.with_journal(|journal| journal.append(new)) {
+        Some(result) => result.map(|_| ()),
         None => Ok(()),
     }
 }
@@ -4211,6 +4284,19 @@ impl Command for FileChmod {
     }
 }
 
+/// The storage of one metadata command (R-139).
+///
+/// A root-mode pane stats and writes through the elevated storage, so it can
+/// act on an entry that the user cannot reach. A normal pane uses the user
+/// storage.
+fn metadata_storage(cx: &CmdCtx) -> Arc<dyn Storage> {
+    if root_mode_pane(cx.state) {
+        Arc::new(ElevatedStorage::new())
+    } else {
+        Arc::clone(cx.storage)
+    }
+}
+
 /// Apply one chmod value to the item list (R-113).
 fn change_mode(cx: &mut CmdCtx) -> Outcome {
     let sources = item_list(cx.state);
@@ -4221,38 +4307,45 @@ fn change_mode(cx: &mut CmdCtx) -> Outcome {
         Ok(value) => value,
         Err(need) => return need,
     };
-    let text = value.trim();
-    if parse_mode(text, 0).is_none() {
+    let text = value.trim().to_string();
+    if parse_mode(&text, 0).is_none() {
         return Outcome::rejected(MODE_FORMS);
     }
-    let mut planned = Vec::with_capacity(sources.len());
-    for at in sources {
-        let entry = match cx.storage.stat(&at) {
-            Ok(entry) => entry,
-            Err(error) => return Outcome::rejected(error.to_string()),
-        };
-        let current = entry.perms.map(|perms| perms.mode).unwrap_or(0);
-        let Some(mode) = parse_mode(text, current) else {
-            return Outcome::rejected(MODE_FORMS);
-        };
-        planned.push((at, entry, mode));
-    }
-    let mut recorded = Vec::new();
-    for (at, entry, mode) in &planned {
-        if let Err(error) = cx.storage.set_perms(at, *mode) {
-            if let Err(record) = append_metadata(cx, JournalKind::SetMode, recorded, true) {
-                return Outcome::rejected(record);
+    let storage = metadata_storage(cx);
+    let elevated = root_mode_pane(cx.state);
+    let tasks = cx.tasks.clone();
+    cx.tasks.submit_blocking(
+        "file:chmod",
+        Priority::User,
+        Box::new(move || {
+            let mut planned = Vec::with_capacity(sources.len());
+            for at in &sources {
+                let entry = storage.stat(at)?;
+                let current = entry.perms.map(|perms| perms.mode).unwrap_or(0);
+                let Some(mode) = parse_mode(&text, current) else {
+                    return Err(BowerError::new(ErrorKind::Parse, MODE_FORMS));
+                };
+                let new = OldMeta {
+                    mode,
+                    ..meta_of(&entry)
+                };
+                planned.push((at.clone(), entry, new));
             }
-            return Outcome::rejected(error.to_string());
-        }
-        if let Some(item) = metadata_item(at, entry) {
-            recorded.push(item);
-        }
-    }
-    match append_metadata(cx, JournalKind::SetMode, recorded, false) {
-        Ok(()) => Outcome::Handled,
-        Err(message) => Outcome::rejected(message),
-    }
+            let mut recorded = Vec::new();
+            for (at, entry, new) in &planned {
+                if let Err(error) = storage.set_perms(at, new.mode) {
+                    append_metadata(&tasks, JournalKind::SetMode, recorded, true, elevated)?;
+                    return Err(error);
+                }
+                if let Some(item) = metadata_item(at, entry, *new) {
+                    recorded.push(item);
+                }
+            }
+            append_metadata(&tasks, JournalKind::SetMode, recorded, false, elevated)?;
+            Ok("the mode changes".to_string())
+        }),
+    );
+    Outcome::Handled
 }
 
 /// Change the owner and group of the item list (R-113, D-92).
@@ -4301,35 +4394,42 @@ fn change_owner(cx: &mut CmdCtx) -> Outcome {
         Ok(value) => value,
         Err(need) => return need,
     };
-    let Some((uid, gid)) = parse_owner_spec(&value) else {
-        return Outcome::rejected(OWNER_FORMS);
+    let (uid, gid) = match parse_owner_spec(&value) {
+        Some((uid, gid)) => (uid.map(|id| id.as_raw()), gid.map(|id| id.as_raw())),
+        None => return Outcome::rejected(OWNER_FORMS),
     };
-    let mut planned = Vec::with_capacity(sources.len());
-    for at in sources {
-        let entry = match cx.storage.stat(&at) {
-            Ok(entry) => entry,
-            Err(error) => return Outcome::rejected(error.to_string()),
-        };
-        let uid = uid.map(|id| id.as_raw()).unwrap_or(entry.uid);
-        let gid = gid.map(|id| id.as_raw()).unwrap_or(entry.gid);
-        planned.push((at, entry, uid, gid));
-    }
-    let mut recorded = Vec::new();
-    for (at, entry, uid, gid) in &planned {
-        if let Err(error) = cx.storage.set_owner(at, *uid, *gid) {
-            if let Err(record) = append_metadata(cx, JournalKind::SetOwner, recorded, true) {
-                return Outcome::rejected(record);
+    let storage = metadata_storage(cx);
+    let elevated = root_mode_pane(cx.state);
+    let tasks = cx.tasks.clone();
+    cx.tasks.submit_blocking(
+        "file:chown",
+        Priority::User,
+        Box::new(move || {
+            let mut planned = Vec::with_capacity(sources.len());
+            for at in &sources {
+                let entry = storage.stat(at)?;
+                let new = OldMeta {
+                    uid: uid.unwrap_or(entry.uid),
+                    gid: gid.unwrap_or(entry.gid),
+                    ..meta_of(&entry)
+                };
+                planned.push((at.clone(), entry, new));
             }
-            return Outcome::rejected(error.to_string());
-        }
-        if let Some(item) = metadata_item(at, entry) {
-            recorded.push(item);
-        }
-    }
-    match append_metadata(cx, JournalKind::SetOwner, recorded, false) {
-        Ok(()) => Outcome::Handled,
-        Err(message) => Outcome::rejected(message),
-    }
+            let mut recorded = Vec::new();
+            for (at, entry, new) in &planned {
+                if let Err(error) = storage.set_owner(at, new.uid, new.gid) {
+                    append_metadata(&tasks, JournalKind::SetOwner, recorded, true, elevated)?;
+                    return Err(error);
+                }
+                if let Some(item) = metadata_item(at, entry, *new) {
+                    recorded.push(item);
+                }
+            }
+            append_metadata(&tasks, JournalKind::SetOwner, recorded, false, elevated)?;
+            Ok("the owner changes".to_string())
+        }),
+    );
+    Outcome::Handled
 }
 
 /// Set both times of the item list (R-113).
@@ -4381,30 +4481,39 @@ fn touch_times(cx: &mut CmdCtx) -> Outcome {
     let Some(when) = parse_touch_time(&value, SystemTime::now()) else {
         return Outcome::rejected(TIME_FORMS);
     };
-    let mut planned = Vec::with_capacity(sources.len());
-    for at in sources {
-        let entry = match cx.storage.stat(&at) {
-            Ok(entry) => entry,
-            Err(error) => return Outcome::rejected(error.to_string()),
-        };
-        planned.push((at, entry));
-    }
-    let mut recorded = Vec::new();
-    for (at, entry) in &planned {
-        if let Err(error) = cx.storage.set_times(at, Some(when), Some(when)) {
-            if let Err(record) = append_metadata(cx, JournalKind::SetTimes, recorded, true) {
-                return Outcome::rejected(record);
+    let when_ns = time_ns(when);
+    let storage = metadata_storage(cx);
+    let elevated = root_mode_pane(cx.state);
+    let tasks = cx.tasks.clone();
+    cx.tasks.submit_blocking(
+        "file:touch",
+        Priority::User,
+        Box::new(move || {
+            let mut planned = Vec::with_capacity(sources.len());
+            for at in &sources {
+                let entry = storage.stat(at)?;
+                let new = OldMeta {
+                    atime_ns: when_ns,
+                    mtime_ns: when_ns,
+                    ..meta_of(&entry)
+                };
+                planned.push((at.clone(), entry, new));
             }
-            return Outcome::rejected(error.to_string());
-        }
-        if let Some(item) = metadata_item(at, entry) {
-            recorded.push(item);
-        }
-    }
-    match append_metadata(cx, JournalKind::SetTimes, recorded, false) {
-        Ok(()) => Outcome::Handled,
-        Err(message) => Outcome::rejected(message),
-    }
+            let mut recorded = Vec::new();
+            for (at, entry, new) in &planned {
+                if let Err(error) = storage.set_times(at, Some(when), Some(when)) {
+                    append_metadata(&tasks, JournalKind::SetTimes, recorded, true, elevated)?;
+                    return Err(error);
+                }
+                if let Some(item) = metadata_item(at, entry, *new) {
+                    recorded.push(item);
+                }
+            }
+            append_metadata(&tasks, JournalKind::SetTimes, recorded, false, elevated)?;
+            Ok("the times change".to_string())
+        }),
+    );
+    Outcome::Handled
 }
 
 /// Open the properties overlay for the item list (R-114).
@@ -4935,10 +5044,15 @@ impl Command for DeviceMount {
             Ok(at) => at,
             Err(outcome) => return outcome,
         };
-        match bower_fs::device::mount(&at) {
-            Ok(()) => Outcome::Handled,
-            Err(error) => Outcome::rejected(error.to_string()),
-        }
+        cx.tasks.submit_blocking(
+            "device:mount",
+            Priority::User,
+            Box::new(move || {
+                bower_fs::device::mount(&at)?;
+                Ok("the file system mounts".to_string())
+            }),
+        );
+        Outcome::Handled
     }
 }
 
@@ -4970,10 +5084,15 @@ impl Command for DeviceUnmount {
             Ok(at) => at,
             Err(outcome) => return outcome,
         };
-        match bower_fs::device::unmount(&at) {
-            Ok(()) => Outcome::Handled,
-            Err(error) => Outcome::rejected(error.to_string()),
-        }
+        cx.tasks.submit_blocking(
+            "device:unmount",
+            Priority::User,
+            Box::new(move || {
+                bower_fs::device::unmount(&at)?;
+                Ok("the file system unmounts".to_string())
+            }),
+        );
+        Outcome::Handled
     }
 }
 
@@ -5005,10 +5124,15 @@ impl Command for DeviceEject {
             Ok(at) => at,
             Err(outcome) => return outcome,
         };
-        match bower_fs::device::eject(&at) {
-            Ok(()) => Outcome::Handled,
-            Err(error) => Outcome::rejected(error.to_string()),
-        }
+        cx.tasks.submit_blocking(
+            "device:eject",
+            Priority::User,
+            Box::new(move || {
+                bower_fs::device::eject(&at)?;
+                Ok("the drive ejects".to_string())
+            }),
+        );
+        Outcome::Handled
     }
 }
 
@@ -5533,6 +5657,15 @@ mod tests {
         TaskEngine::new(1, Arc::clone(storage)).attach_journal(journal)
     }
 
+    /// Wait for the newest task and assert that it ends `Done` (N-16).
+    fn wait_last_done(tasks: &TaskEngine) -> TaskView {
+        let views = tasks.snapshot();
+        let id = views.last().expect("one task").id;
+        let view = tasks.wait(id, TIMEOUT).expect("the task ends");
+        assert_eq!(view.state, TaskState::Done);
+        view
+    }
+
     /// The journal form of one local location (D-117).
     fn wire(at: &Location) -> WireLocation {
         WireLocation {
@@ -5552,6 +5685,7 @@ mod tests {
             mtime_ns: at,
             inode: 0,
             old: None,
+            new: None,
         }
     }
 
@@ -8453,6 +8587,7 @@ mod tests {
             run_answered_on(&FileChmod, &mut state, &storage, &tasks, "Mode", "755"),
             Outcome::Handled
         );
+        wait_last_done(&tasks);
         assert_eq!(
             storage.stat(&at).expect("the stat").perms.map(|p| p.mode),
             Some(0o755)
@@ -8463,9 +8598,14 @@ mod tests {
         let old = records[0].items[0].old.expect("the old metadata");
         assert_eq!(old.mode, 0o644);
         assert_eq!(
+            records[0].items[0].new.expect("the new metadata").mode,
+            0o755
+        );
+        assert_eq!(
             run_command(&FileUndo, &mut state, &storage, &tasks),
             Outcome::Handled
         );
+        wait_last_done(&tasks);
         assert_eq!(
             storage.stat(&at).expect("the stat").perms.map(|p| p.mode),
             Some(0o644)
@@ -8495,11 +8635,14 @@ mod tests {
             run_answered_on(&FileChown, &mut state, &storage, &tasks, "Owner", &pair),
             Outcome::Handled
         );
+        wait_last_done(&tasks);
         let records = tasks.journal_records().expect("the journal records");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind, JournalKind::SetOwner);
         let old = records[0].items[0].old.expect("the old metadata");
         assert_eq!((old.uid, old.gid), (before.uid, before.gid));
+        let new = records[0].items[0].new.expect("the new metadata");
+        assert_eq!((new.uid, new.gid), (uid.as_raw(), gid.as_raw()));
     }
 
     #[test]
@@ -8519,20 +8662,181 @@ mod tests {
             run_answered_on(&FileTouch, &mut state, &storage, &tasks, "Time", "now"),
             Outcome::Handled
         );
+        wait_last_done(&tasks);
         let records = tasks.journal_records().expect("the journal records");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind, JournalKind::SetTimes);
         let old = records[0].items[0].old.expect("the old metadata");
         assert_eq!(old.mtime_ns, 1_600_000_000_000_000_000);
         assert_eq!(old.atime_ns, old.mtime_ns);
+        assert!(
+            records[0].items[0].new.is_some(),
+            "the record holds the new times"
+        );
         assert_eq!(
             run_command(&FileUndo, &mut state, &storage, &tasks),
             Outcome::Handled
         );
+        wait_last_done(&tasks);
         assert_eq!(
             storage.stat(&at).expect("the stat").modified,
             Some(old_time)
         );
+    }
+
+    #[test]
+    fn metadata_chmod_undo_then_redo_applies_the_new_mode() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = engine_with_journal(&storage, home.path());
+        let at = write_file(&*storage, dir.path(), "a.txt", 3);
+        storage.set_perms(&at, 0o644).expect("the old mode");
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "a.txt");
+        assert_eq!(
+            run_answered_on(&FileChmod, &mut state, &storage, &tasks, "Mode", "755"),
+            Outcome::Handled
+        );
+        wait_last_done(&tasks);
+        assert_eq!(
+            run_command(&FileUndo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        wait_last_done(&tasks);
+        assert_eq!(
+            storage.stat(&at).expect("the stat").perms.map(|p| p.mode),
+            Some(0o644)
+        );
+        assert_eq!(
+            run_command(&FileRedo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        wait_last_done(&tasks);
+        assert_eq!(
+            storage.stat(&at).expect("the stat").perms.map(|p| p.mode),
+            Some(0o755)
+        );
+        let records = tasks.journal_records().expect("the journal records");
+        assert_eq!(records[0].state, JournalState::Done);
+    }
+
+    #[test]
+    fn metadata_chown_undo_then_redo_applies_the_new_owner() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = engine_with_journal(&storage, home.path());
+        let at = write_file(&*storage, dir.path(), "a.txt", 3);
+        let before = storage.stat(&at).expect("the stat");
+        let uid = nix::unistd::getuid();
+        let gid = nix::unistd::getgid();
+        let user = nix::unistd::User::from_uid(uid)
+            .expect("the user lookup")
+            .expect("the current user");
+        let other_gid = nix::unistd::getgroups()
+            .expect("the group list")
+            .into_iter()
+            .find(|group| *group != gid);
+        let target = other_gid
+            .and_then(|group| UnixGroup::from_gid(group).ok().flatten())
+            .or_else(|| UnixGroup::from_gid(gid).ok().flatten())
+            .expect("a group name");
+        let pair = format!("{}:{}", user.name, target.name);
+        let new_gid = target.gid.as_raw();
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "a.txt");
+        assert_eq!(
+            run_answered_on(&FileChown, &mut state, &storage, &tasks, "Owner", &pair),
+            Outcome::Handled
+        );
+        wait_last_done(&tasks);
+        assert_eq!(
+            run_command(&FileUndo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        wait_last_done(&tasks);
+        let undone = storage.stat(&at).expect("the stat");
+        assert_eq!((undone.uid, undone.gid), (before.uid, before.gid));
+        assert_eq!(
+            run_command(&FileRedo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        wait_last_done(&tasks);
+        let redone = storage.stat(&at).expect("the stat");
+        assert_eq!((redone.uid, redone.gid), (uid.as_raw(), new_gid));
+    }
+
+    #[test]
+    fn metadata_touch_undo_then_redo_applies_the_new_time() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = engine_with_journal(&storage, home.path());
+        let at = write_file(&*storage, dir.path(), "a.txt", 3);
+        let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        let new_time =
+            parse_touch_time("2024-02-29 12:34", SystemTime::now()).expect("the touch time parses");
+        storage
+            .set_times(&at, Some(old_time), Some(old_time))
+            .expect("the old time");
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "a.txt");
+        assert_eq!(
+            run_answered_on(
+                &FileTouch,
+                &mut state,
+                &storage,
+                &tasks,
+                "Time",
+                "2024-02-29 12:34"
+            ),
+            Outcome::Handled
+        );
+        wait_last_done(&tasks);
+        assert_eq!(
+            run_command(&FileUndo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        wait_last_done(&tasks);
+        assert_eq!(
+            storage.stat(&at).expect("the stat").modified,
+            Some(old_time)
+        );
+        assert_eq!(
+            run_command(&FileRedo, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        wait_last_done(&tasks);
+        assert_eq!(
+            storage.stat(&at).expect("the stat").modified,
+            Some(new_time)
+        );
+    }
+
+    #[test]
+    fn metadata_item_reads_the_entry_access_time() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = engine_with_journal(&storage, home.path());
+        let at = write_file(&*storage, dir.path(), "a.txt", 3);
+        let atime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        storage
+            .set_times(&at, Some(atime), Some(mtime))
+            .expect("the two times");
+        let mut state = local_state(dir.path(), &storage);
+        put_cursor_on(&mut state, "a.txt");
+        assert_eq!(
+            run_answered_on(&FileChmod, &mut state, &storage, &tasks, "Mode", "755"),
+            Outcome::Handled
+        );
+        wait_last_done(&tasks);
+        let records = tasks.journal_records().expect("the journal records");
+        let old = records[0].items[0].old.expect("the old metadata");
+        assert_eq!(old.atime_ns, 1_500_000_000_000_000_000);
+        assert_eq!(old.mtime_ns, 1_600_000_000_000_000_000);
     }
 
     #[test]

@@ -122,14 +122,18 @@ pub struct UndoStep {
     pub action: UndoAction,
 }
 
-/// One old mode (R-137).
+/// One mode that a step writes (R-137).
+///
+/// `old` holds the old mode for an undo and the new mode for a redo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModeChange {
     pub at: Location,
     pub old: u32,
 }
 
-/// One old owner and group (R-137).
+/// One owner and group that a step writes (R-137).
+///
+/// `uid` and `gid` hold the old pair for an undo and the new pair for a redo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnerChange {
     pub at: Location,
@@ -137,7 +141,9 @@ pub struct OwnerChange {
     pub gid: u32,
 }
 
-/// One old access and modification time (R-137).
+/// One access and modification time that a step writes (R-137).
+///
+/// The times are the old pair for an undo and the new pair for a redo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimesChange {
     pub at: Location,
@@ -370,10 +376,11 @@ fn undo_action(record: &JournalRecord) -> UndoAction {
     }
 }
 
-/// The action that applies one record again (R-128).
+/// The action that applies one record again (R-128, R-137).
 ///
-/// A created path and a metadata record answer `Refused`: the journal holds
-/// no new value for either, because an undo moves the old value only.
+/// A created path answers `Refused`, because the journal holds no new value.
+/// A metadata record uses its `new` value and answers `Refused` when the
+/// record holds none.
 fn redo_action(record: &JournalRecord) -> UndoAction {
     match record.kind {
         JournalKind::Trash => plan_action(PlanKind::Trash, trash_items(record)),
@@ -386,12 +393,24 @@ fn redo_action(record: &JournalRecord) -> UndoAction {
         JournalKind::Create => UndoAction::Refused {
             reason: "the journal holds no redo for a created path".to_string(),
         },
-        JournalKind::SetMode | JournalKind::SetOwner | JournalKind::SetTimes => {
-            UndoAction::Refused {
-                reason: "the journal holds the old metadata only, so the redo has no new value"
-                    .to_string(),
-            }
-        }
+        JournalKind::SetMode => match redo_mode_changes(record) {
+            Some(items) => UndoAction::SetMode { items },
+            None => UndoAction::Refused {
+                reason: "the journal holds no new metadata for the redo".to_string(),
+            },
+        },
+        JournalKind::SetOwner => match redo_owner_changes(record) {
+            Some(items) => UndoAction::SetOwner { items },
+            None => UndoAction::Refused {
+                reason: "the journal holds no new metadata for the redo".to_string(),
+            },
+        },
+        JournalKind::SetTimes => match redo_times_changes(record) {
+            Some(items) => UndoAction::SetTimes { items },
+            None => UndoAction::Refused {
+                reason: "the journal holds no new metadata for the redo".to_string(),
+            },
+        },
     }
 }
 
@@ -598,6 +617,59 @@ fn times_changes(record: &JournalRecord) -> Vec<TimesChange> {
         .collect()
 }
 
+/// The new modes of one record (R-137).
+///
+/// A record without a new value for one local item gives `None`.
+fn redo_mode_changes(record: &JournalRecord) -> Option<Vec<ModeChange>> {
+    let mut items = Vec::new();
+    for item in &record.items {
+        let Some(at) = location_of(&item.from) else {
+            continue;
+        };
+        let new = item.new?;
+        items.push(ModeChange { at, old: new.mode });
+    }
+    (!items.is_empty()).then_some(items)
+}
+
+/// The new owners and groups of one record (R-137).
+///
+/// A record without a new value for one local item gives `None`.
+fn redo_owner_changes(record: &JournalRecord) -> Option<Vec<OwnerChange>> {
+    let mut items = Vec::new();
+    for item in &record.items {
+        let Some(at) = location_of(&item.from) else {
+            continue;
+        };
+        let new = item.new?;
+        items.push(OwnerChange {
+            at,
+            uid: new.uid,
+            gid: new.gid,
+        });
+    }
+    (!items.is_empty()).then_some(items)
+}
+
+/// The new access and modification times of one record (R-137).
+///
+/// A record without a new value for one local item gives `None`.
+fn redo_times_changes(record: &JournalRecord) -> Option<Vec<TimesChange>> {
+    let mut items = Vec::new();
+    for item in &record.items {
+        let Some(at) = location_of(&item.from) else {
+            continue;
+        };
+        let new = item.new?;
+        items.push(TimesChange {
+            at,
+            atime_ns: new.atime_ns,
+            mtime_ns: new.mtime_ns,
+        });
+    }
+    (!items.is_empty()).then_some(items)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -629,6 +701,7 @@ mod tests {
             mtime_ns: 0,
             inode: 0,
             old: None,
+            new: None,
         }
     }
 
@@ -645,6 +718,7 @@ mod tests {
             mtime_ns: mtime_ns(&entry),
             inode: 0,
             old: None,
+            new: None,
         }
     }
 

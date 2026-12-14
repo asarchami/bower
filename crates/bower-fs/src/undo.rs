@@ -101,6 +101,11 @@ pub struct JournalItem {
     pub inode: u64,
     /// The old metadata of a metadata operation (R-137).
     pub old: Option<OldMeta>,
+    /// The new metadata of a metadata operation (R-137).
+    ///
+    /// A redo writes this value. A record from an older build has no value,
+    /// so its line fails to decode and the loader skips it.
+    pub new: Option<OldMeta>,
 }
 
 /// The metadata before a metadata operation (R-137, D-115).
@@ -452,6 +457,7 @@ mod tests {
                 atime_ns: 5,
                 mtime_ns: 6,
             }),
+            new: None,
         }
     }
 

@@ -77,6 +77,7 @@ fn journal_item(prefix: &str, index: usize) -> JournalItem {
         mtime_ns: 1,
         inode: index as u64,
         old: None,
+        new: None,
     }
 }
 
