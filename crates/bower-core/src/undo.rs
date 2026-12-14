@@ -333,10 +333,15 @@ fn undo_action(record: &JournalRecord) -> UndoAction {
             items: locations(record, false),
         },
         JournalKind::Move | JournalKind::Rename => {
-            plan_action(PlanKind::Move, plan_items(record, true))
+            plan_action(PlanKind::Move, move_undo_items(record))
         }
         JournalKind::Copy | JournalKind::Extract | JournalKind::Compress => {
-            plan_action(PlanKind::Delete, remove_items(locations(record, true)))
+            let restore = restore_items(record);
+            if restore.is_empty() {
+                plan_action(PlanKind::Delete, remove_items(locations(record, true)))
+            } else {
+                plan_action(PlanKind::Move, restore)
+            }
         }
         JournalKind::Create => {
             plan_action(PlanKind::Delete, remove_items(locations(record, false)))
@@ -373,9 +378,9 @@ fn redo_action(record: &JournalRecord) -> UndoAction {
     match record.kind {
         JournalKind::Trash => plan_action(PlanKind::Trash, trash_items(record)),
         JournalKind::Move | JournalKind::Rename => {
-            plan_action(PlanKind::Move, plan_items(record, false))
+            plan_action(PlanKind::Move, redo_items(record, PlanKind::Move))
         }
-        JournalKind::Copy => plan_action(PlanKind::Copy, plan_items(record, false)),
+        JournalKind::Copy => plan_action(PlanKind::Copy, redo_items(record, PlanKind::Copy)),
         JournalKind::Extract => plan_action(PlanKind::Extract, plan_items(record, false)),
         JournalKind::Compress => plan_action(PlanKind::Compress, plan_items(record, false)),
         JournalKind::Create => UndoAction::Refused {
@@ -420,6 +425,88 @@ fn plan_items(record: &JournalRecord, swap: bool) -> Vec<PlanItem> {
         let (Some(from), Some(to)) = (location_of(from), location_of(to)) else {
             continue;
         };
+        items.push(PlanItem {
+            from,
+            to,
+            policy: ConflictPolicy::Replace,
+        });
+    }
+    items
+}
+
+/// The undo items of a move record (R-128, R-141).
+///
+/// The target moves back to the source. An item with a backup moves the
+/// backup over the target after that.
+fn move_undo_items(record: &JournalRecord) -> Vec<PlanItem> {
+    let mut items = Vec::new();
+    for item in &record.items {
+        let Some(to) = item.to.as_ref().and_then(location_of) else {
+            continue;
+        };
+        let Some(from) = location_of(&item.from) else {
+            continue;
+        };
+        items.push(PlanItem {
+            from: to.clone(),
+            to: from,
+            policy: ConflictPolicy::Replace,
+        });
+        if let Some(backup) = item.backup.as_ref().and_then(location_of) {
+            items.push(PlanItem {
+                from: backup,
+                to,
+                policy: ConflictPolicy::Replace,
+            });
+        }
+    }
+    items
+}
+
+/// The backup restore items of one record (R-141).
+///
+/// Each backup path moves back over the target that the plan wrote.
+fn restore_items(record: &JournalRecord) -> Vec<PlanItem> {
+    record
+        .items
+        .iter()
+        .filter_map(|item| {
+            let backup = item.backup.as_ref().and_then(location_of)?;
+            let to = item.to.as_ref().and_then(location_of)?;
+            Some(PlanItem {
+                from: backup,
+                to,
+                policy: ConflictPolicy::Replace,
+            })
+        })
+        .collect()
+}
+
+/// The redo items of one record (R-128, D-132).
+///
+/// A copy or move item with a backup first writes the current target back to
+/// the backup path. The later item then writes the new bytes over the target.
+fn redo_items(record: &JournalRecord, kind: PlanKind) -> Vec<PlanItem> {
+    let mut items = Vec::new();
+    for item in &record.items {
+        let Some(from) = location_of(&item.from) else {
+            continue;
+        };
+        let Some(to) = item.to.as_ref().and_then(location_of) else {
+            continue;
+        };
+        let backup = if matches!(kind, PlanKind::Copy | PlanKind::Move) {
+            item.backup.as_ref().and_then(location_of)
+        } else {
+            None
+        };
+        if let Some(backup) = backup {
+            items.push(PlanItem {
+                from: to.clone(),
+                to: backup,
+                policy: ConflictPolicy::Replace,
+            });
+        }
         items.push(PlanItem {
             from,
             to,
@@ -513,8 +600,13 @@ fn times_changes(record: &JournalRecord) -> Vec<TimesChange> {
 
 #[cfg(test)]
 mod tests {
-    use bower_fs::Local;
+    use std::sync::Arc;
+    use std::time::Duration;
+
     use bower_fs::undo::OldMeta;
+    use bower_fs::{Local, Storage};
+
+    use crate::task::{Priority, TaskEngine, TaskState};
 
     use super::*;
 
@@ -767,6 +859,97 @@ mod tests {
         };
         assert_eq!(plan.kind, PlanKind::Delete);
         assert_eq!(plan.items[0].from, Location::new_local(&to));
+    }
+
+    #[test]
+    fn undo_replace_restores_the_old_bytes_and_redo_makes_a_new_backup() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let journal = Journal::load(Some(home.path().to_path_buf())).expect("the journal");
+        let engine = TaskEngine::new(1, Arc::clone(&storage)).attach_journal(journal);
+        let from = Location::new_local(dir.path().join("source.txt"));
+        let to = Location::new_local(dir.path().join("target.txt"));
+        storage.write(&from, b"new").expect("write the source");
+        storage.write(&to, b"old").expect("write the target");
+
+        let copy = Plan {
+            kind: PlanKind::Copy,
+            items: vec![PlanItem {
+                from: from.clone(),
+                to: to.clone(),
+                policy: ConflictPolicy::Replace,
+            }],
+            total_bytes: None,
+        };
+        let id = engine.submit(copy, Priority::User);
+        let view = engine
+            .wait(id, Duration::from_secs(30))
+            .expect("the copy ends");
+        assert_eq!(view.state, TaskState::Done);
+        let records = engine.journal_records().expect("the journal records");
+        let backup_wire = records[0].items[0]
+            .backup
+            .clone()
+            .expect("the record holds a backup path");
+        let backup = location_of(&backup_wire).expect("the local backup path");
+        assert_eq!(
+            storage.read_prefix(&backup, 64).expect("the backup bytes"),
+            b"old"
+        );
+
+        let mut state = UndoState {
+            records,
+            redos: Vec::new(),
+        };
+        let step = undo_last(&state, &*storage).expect("one undo step");
+        let UndoAction::Plan(plan) = step.action else {
+            panic!("the undo holds no plan");
+        };
+        assert_eq!(plan.kind, PlanKind::Move, "the undo moves the backup back");
+        let undo_id = engine.submit_step(plan, Priority::User);
+        let view = engine
+            .wait(undo_id, Duration::from_secs(30))
+            .expect("the undo task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(
+            storage.read_prefix(&to, 64).expect("the restored bytes"),
+            b"old",
+            "the old bytes return"
+        );
+        assert!(storage.stat(&backup).is_err(), "the backup left its path");
+
+        engine
+            .with_journal(|journal| state.mark_undone(journal, step.id))
+            .expect("the engine holds a journal")
+            .expect("the undo state change");
+        let redo = redo_last(&state, &*storage).expect("one redo step");
+        let UndoAction::Plan(plan) = redo.action else {
+            panic!("the redo holds no plan");
+        };
+        assert_eq!(plan.kind, PlanKind::Copy);
+        let redo_id = engine.submit_step(plan, Priority::User);
+        let view = engine
+            .wait(redo_id, Duration::from_secs(30))
+            .expect("the redo task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(
+            storage.read_prefix(&to, 64).expect("the redo bytes"),
+            b"new",
+            "the redo writes the new bytes"
+        );
+        assert_eq!(
+            storage
+                .read_prefix(&backup, 64)
+                .expect("the new backup bytes"),
+            b"old",
+            "the redo makes a new backup"
+        );
+        assert_eq!(
+            storage.read_prefix(&from, 64).expect("the source bytes"),
+            b"new",
+            "the source stays"
+        );
     }
 
     #[test]

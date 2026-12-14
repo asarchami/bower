@@ -128,7 +128,7 @@ impl Storage for Local {
     }
 
     fn trash(&self, at: &Location) -> Result<()> {
-        // The task list reports the remove substitution in W4-T4 (D-6).
+        // A failed trash call keeps the entry in place (R-130).
         crate::trash::send(at).map(|_outcome| ())
     }
 

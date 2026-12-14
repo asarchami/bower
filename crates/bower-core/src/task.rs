@@ -769,10 +769,16 @@ fn run_item(
         PlanKind::Move => move_item(storage, item, sink),
         PlanKind::Trash => storage.trash(&item.from),
         PlanKind::Delete => storage.remove(&item.from),
-        PlanKind::Extract | PlanKind::Compress => Err(BowerError::new(
-            ErrorKind::NotSupported,
-            "the archive engine lands in W8",
-        )),
+        PlanKind::Extract => {
+            let count = bower_fs::archive::extract(&item.from, &item.to)?;
+            report_archive(sink, count);
+            Ok(())
+        }
+        PlanKind::Compress => {
+            let count = bower_fs::archive::compress(&item.to, &[item.from.clone()])?;
+            report_archive(sink, count);
+            Ok(())
+        }
         PlanKind::Checksum => {
             let digest = sha256_stream(storage, &item.from, |done| {
                 sink.send(ProgressMsg::Bytes(done));
@@ -790,6 +796,12 @@ fn run_item(
             "the trash call runs one time for the whole plan",
         )),
     }
+}
+
+/// Report the entry count of one archive step and its end.
+fn report_archive(sink: Progress, count: usize) {
+    sink.send(ProgressMsg::Bytes(count as u64));
+    sink.send(ProgressMsg::Done);
 }
 
 /// Move one item, and copy it across a device boundary.
@@ -979,6 +991,63 @@ mod tests {
         let view = engine.wait(id, TIMEOUT).expect("the task ends");
         match view.state {
             TaskState::Failed(message) => assert!(!message.is_empty(), "the message is empty"),
+            other => panic!("the task reached {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_extract_plan_writes_the_archive_entries() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = local_storage();
+        let engine = TaskEngine::new(1, Arc::clone(&storage));
+        let archive = Location::new_local(dir.path().join("one.zip"));
+        let mut sources = Vec::new();
+        for (name, bytes) in [("one.txt", b"alpha".as_slice()), ("two.txt", b"beta")] {
+            let path = dir.path().join(name);
+            storage
+                .write(&Location::new_local(&path), bytes)
+                .expect("write the fixture file");
+            sources.push(Location::new_local(path));
+        }
+        bower_fs::archive::compress(&archive, &sources).expect("make the zip fixture");
+        let target = Location::new_local(dir.path().join("out"));
+        let id = engine.submit(
+            one_item(PlanKind::Extract, archive, target.clone()),
+            Priority::User,
+        );
+        let view = engine.wait(id, TIMEOUT).expect("the task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(view.done, 2, "the task reports the entry count");
+        assert_eq!(
+            storage
+                .read_prefix(&target.join("one.txt"), 64)
+                .expect("the first entry"),
+            b"alpha"
+        );
+        assert_eq!(
+            storage
+                .read_prefix(&target.join("two.txt"), 64)
+                .expect("the second entry"),
+            b"beta"
+        );
+    }
+
+    #[test]
+    fn a_damaged_archive_extract_fails_with_the_parse_message() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = local_storage();
+        let archive = Location::new_local(dir.path().join("bad.zip"));
+        storage
+            .write(&archive, b"not a zip")
+            .expect("write the damaged archive");
+        let expected = bower_fs::archive::list(&archive).expect_err("the list call fails");
+        assert_eq!(expected.kind, ErrorKind::Parse);
+        let target = Location::new_local(dir.path().join("out"));
+        let engine = TaskEngine::new(1, Arc::clone(&storage));
+        let id = engine.submit(one_item(PlanKind::Extract, archive, target), Priority::User);
+        let view = engine.wait(id, TIMEOUT).expect("the task ends");
+        match view.state {
+            TaskState::Failed(message) => assert_eq!(message, expected.message),
             other => panic!("the task reached {other:?}"),
         }
     }

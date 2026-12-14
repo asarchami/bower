@@ -1,8 +1,8 @@
-//! The trash call and its `remove` fallback (D-6, design section 3.2).
+//! The trash call and the `send_with` helper (D-6, design section 3.2, R-130).
 //!
 //! The freedesktop trash takes a file through the `trash` crate. A backend
-//! that holds no trash fails the call, and this module runs `remove` in place
-//! of the trash. The task list reports the substitution in W4-T4 (R-30).
+//! that holds no trash fails the call, and the entry stays in place (R-130).
+//! `send_with` keeps the old fallback for its tests only.
 //!
 //! The root-path helpers below read one trash folder and match the marks of a
 //! restore (R-115, R-130). The `trash` crate holds no call that takes a trash
@@ -59,23 +59,25 @@ pub fn send_with(
     }
 }
 
-/// Send one local entry to the freedesktop trash.
+/// Send one local entry to the freedesktop trash (R-130).
+///
+/// A failed trash call returns its error and leaves the entry in place.
 pub fn send(at: &Location) -> Result<TrashOutcome> {
-    send_with(at, &FreedesktopTrash, remove_entry)
+    send_required(at, &FreedesktopTrash)
 }
 
-/// Delete one entry through `std::fs`. A directory goes with its tree.
-fn remove_entry(at: &Location) -> Result<()> {
-    let meta = std::fs::symlink_metadata(&at.path).map_err(|error| remove_fail(at, error))?;
-    if meta.is_dir() {
-        std::fs::remove_dir_all(&at.path).map_err(|error| remove_fail(at, error))
-    } else {
-        std::fs::remove_file(&at.path).map_err(|error| remove_fail(at, error))
+/// Send one entry to the trash through `backend`, with no fallback (R-130).
+///
+/// The error keeps the message and the `ErrorKind` of the backend failure.
+fn send_required(at: &Location, backend: &dyn TrashBackend) -> Result<TrashOutcome> {
+    match backend.delete(&at.path) {
+        Ok(()) => Ok(TrashOutcome::Trashed),
+        Err(error) => {
+            let mut mapped = BowerError::from(error);
+            mapped.at = Some(at.clone());
+            Err(mapped)
+        }
     }
-}
-
-fn remove_fail(at: &Location, error: std::io::Error) -> BowerError {
-    BowerError::at(ErrorKind::Io, error.to_string(), at.clone())
 }
 
 /// List every item of one trash folder (R-115).
@@ -313,7 +315,9 @@ mod tests {
 
     use bower_shared::{BowerError, ErrorKind, Location};
 
-    use super::{TrashBackend, TrashOutcome, empty_at, list_at, restore_at, send_with};
+    use super::{
+        TrashBackend, TrashOutcome, empty_at, list_at, restore_at, send_required, send_with,
+    };
     use crate::local::Local;
     use crate::storage::Storage;
 
@@ -374,6 +378,36 @@ mod tests {
         .expect_err("the remove failure comes back");
         assert_eq!(error.kind, ErrorKind::Denied);
         assert_eq!(error.at, Some(at));
+    }
+
+    /// A backend whose trash call is denied.
+    struct Denied;
+
+    impl TrashBackend for Denied {
+        fn delete(&self, _path: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the trash backend refused the entry",
+            ))
+        }
+    }
+
+    #[test]
+    fn a_failed_trash_keeps_the_entry_in_place() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let at = Location::new_local(dir.path().join("entry.txt"));
+        local.write(&at, b"data").expect("the write call succeeds");
+        let error = send_required(&at, &Denied).expect_err("the trash failure comes back");
+        assert_eq!(error.kind, ErrorKind::Denied);
+        assert_eq!(error.message, "the trash backend refused the entry");
+        assert_eq!(error.at, Some(at.clone()));
+        assert!(at.path.exists(), "the entry stays at its path");
+        assert_eq!(
+            std::fs::read(&at.path).expect("the entry bytes"),
+            b"data",
+            "the entry keeps its bytes"
+        );
     }
 
     #[test]
