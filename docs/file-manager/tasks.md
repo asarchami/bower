@@ -1,6 +1,6 @@
 # file-manager: tasks
 
-**Progress:** 23/29 tasks across 8 waves
+**Progress:** 27/29 tasks across 8 waves
 
 The eight waves run in order. Each wave leaves a buildable state. The
 command table and `crates/bower-core/src/commands.rs` are the shared
@@ -12,7 +12,7 @@ files, so the operation waves follow one another.
 - [x] W4 4/4 [wave-4.md](waves/wave-4.md) The register, selection, trash, and the durable undo journal
 - [x] W5 4/4 [wave-5.md](waves/wave-5.md) The read-only archive backend and navigation
 - [x] W6 3/3 [wave-6.md](waves/wave-6.md) Metadata, properties, checksums, folder size, devices, and execute
-- [ ] W7 0/4 [wave-7.md](waves/wave-7.md) `pkexec` elevation, root mode, and the failed-item retry
+- [x] W7 4/4 [wave-7.md](waves/wave-7.md) `pkexec` elevation, root mode, and the failed-item retry
 - [ ] W8 0/2 [wave-8.md](waves/wave-8.md) Default keymap, README, and the CI gate
 
 ## Manual checks
