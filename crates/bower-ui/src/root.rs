@@ -1674,10 +1674,7 @@ impl Root {
             Overlay::Checksum => Some(self.checksum_element()),
             Overlay::Menu => Some(self.menu_element()),
             Overlay::Input => {
-                let confirm = self
-                    .input
-                    .as_ref()
-                    .is_some_and(|spec| spec.confirm);
+                let confirm = self.input.as_ref().is_some_and(|spec| spec.confirm);
                 match (confirm, cx) {
                     (true, Some(cx)) => Some(self.confirm_element(cx)),
                     _ => Some(self.input_element()),
@@ -1860,14 +1857,7 @@ impl Root {
         let panel = self
             .panel()
             .child(div().text_color(text).child(spec.prompt.clone()))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(12.0))
-                    .child(yes)
-                    .child(no),
-            );
+            .child(div().flex().flex_row().gap(px(12.0)).child(yes).child(no));
         div()
             .absolute()
             .top(px(0.0))
@@ -2731,7 +2721,9 @@ impl Render for Root {
                 .clone()
                 .filter(|text| text.chars().count() == 1);
             let (key, shift) = match typed {
-                Some(text) if text == " " && !keystroke.modifiers.control && !keystroke.modifiers.alt => {
+                Some(text)
+                    if text == " " && !keystroke.modifiers.control && !keystroke.modifiers.alt =>
+                {
                     ("Space".to_string(), false)
                 }
                 Some(text) if !keystroke.modifiers.control && !keystroke.modifiers.alt => {
@@ -3968,20 +3960,29 @@ mod tests {
     fn a_confirm_row_takes_y_and_any_other_key_cancels() {
         let id = bower_core::CommandId("trash:empty");
         let mut root = root();
-        root.input = Some(bower_core::InputSpec::confirm("Empty the trash? [y/N]", false));
+        root.input = Some(bower_core::InputSpec::confirm(
+            "Empty the trash? [y/N]",
+            false,
+        ));
         root.input_origin = Some(id.clone());
         root.overlay = Overlay::Input;
         assert!(root.on_key("n", false, false, false));
         assert!(root.input.is_none());
         assert!(root.tasks.snapshot().is_empty(), "n cancels");
 
-        root.input = Some(bower_core::InputSpec::confirm("Empty the trash? [y/N]", false));
+        root.input = Some(bower_core::InputSpec::confirm(
+            "Empty the trash? [y/N]",
+            false,
+        ));
         root.input_origin = Some(id.clone());
         root.overlay = Overlay::Input;
         assert!(root.on_key("x", false, false, false));
         assert!(root.tasks.snapshot().is_empty(), "any other key cancels");
 
-        root.input = Some(bower_core::InputSpec::confirm("Empty the trash? [y/N]", false));
+        root.input = Some(bower_core::InputSpec::confirm(
+            "Empty the trash? [y/N]",
+            false,
+        ));
         root.input_origin = Some(id);
         root.overlay = Overlay::Input;
         assert!(root.on_key("Y", false, false, false));
@@ -3989,12 +3990,9 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_p_and_colon_open_the_palette() {
+    fn the_colon_opens_the_palette() {
         let mut root = root();
-        assert!(root.on_key("p", true, false, false));
-        assert!(root.state.palette_open, "Ctrl+p opens the palette");
-        root.refresh_overlays();
-        assert!(root.on_key("Esc", false, false, false));
+        assert!(!root.on_key("p", true, false, false), "Ctrl+p is not bound");
         assert!(!root.state.palette_open);
         assert!(root.on_key(":", false, false, false));
         assert!(root.state.palette_open, "the colon opens the palette");
@@ -4009,7 +4007,11 @@ mod tests {
         assert!(root.on_key("Esc", false, false, false));
         assert!(root.state.register.is_empty(), "Esc clears the register");
         let pane = focus_pane(&root.state).unwrap();
-        assert!(clip_rows(&root.state, pane).iter().all(|flag| flag.is_none()));
+        assert!(
+            clip_rows(&root.state, pane)
+                .iter()
+                .all(|flag| flag.is_none())
+        );
     }
 
     #[test]
@@ -4023,23 +4025,43 @@ mod tests {
             bower_shared::TabId(1),
             bower_core::Pane::new(
                 bower_shared::PaneId(1),
-                root.storage.read_dir(&Location::new_local(dir.path())).unwrap(),
+                root.storage
+                    .read_dir(&Location::new_local(dir.path()))
+                    .unwrap(),
             ),
         ));
         assert!(root.run_command(bower_core::CommandId("file:yank"), None));
         let saved = root.state.register.items.clone();
         let other = Location::new_local(dir.path().join("inner"));
         let listing = root.storage.read_dir(&other).unwrap();
-        if let Some(pane) = root.state.active_tab_mut().and_then(|tab| tab.panes.get_mut(&bower_shared::PaneId(1))) {
+        if let Some(pane) = root
+            .state
+            .active_tab_mut()
+            .and_then(|tab| tab.panes.get_mut(&bower_shared::PaneId(1)))
+        {
             pane.move_to(other.clone(), listing);
         }
-        assert_eq!(root.state.register.items, saved, "a directory change keeps the register");
-        let listing = root.storage.read_dir(&Location::new_local(dir.path())).unwrap();
-        if let Some(pane) = root.state.active_tab_mut().and_then(|tab| tab.panes.get_mut(&bower_shared::PaneId(1))) {
+        assert_eq!(
+            root.state.register.items, saved,
+            "a directory change keeps the register"
+        );
+        let listing = root
+            .storage
+            .read_dir(&Location::new_local(dir.path()))
+            .unwrap();
+        if let Some(pane) = root
+            .state
+            .active_tab_mut()
+            .and_then(|tab| tab.panes.get_mut(&bower_shared::PaneId(1)))
+        {
             pane.move_to(Location::new_local(dir.path()), listing);
         }
         let pane = focus_pane(&root.state).unwrap();
-        assert!(clip_rows(&root.state, pane).iter().any(|flag| *flag == Some(ClipFlag::Copy)));
+        assert!(
+            clip_rows(&root.state, pane)
+                .iter()
+                .any(|flag| *flag == Some(ClipFlag::Copy))
+        );
     }
 
     #[test]
@@ -4065,10 +4087,7 @@ mod tests {
             "the child starts"
         );
         assert!(root.on_key("q", false, false, false));
-        assert!(
-            root.preview_child.is_none(),
-            "q clears the preview handle"
-        );
+        assert!(root.preview_child.is_none(), "q clears the preview handle");
     }
 
     #[test]
@@ -4090,7 +4109,9 @@ mod tests {
         let flags = clip_rows(&state, pane);
         assert_eq!(flags[0], Some(ClipFlag::Copy));
         assert_eq!(flags[1], None);
-        state.register.set_cut(vec![focus_pane(&state).unwrap().at.join("beta.txt")]);
+        state
+            .register
+            .set_cut(vec![focus_pane(&state).unwrap().at.join("beta.txt")]);
         let pane = focus_pane(&state).unwrap();
         let flags = clip_rows(&state, pane);
         assert_eq!(flags[1], Some(ClipFlag::Cut));

@@ -2078,7 +2078,7 @@ impl Command for AppPalette {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+p", ":"]
+        &[":"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -6441,6 +6441,11 @@ mod tests {
             run_command(&FileUndo, &mut state, &storage, &tasks),
             Outcome::Handled
         );
+        // The restore runs on a task, so the test waits for its end (R-128).
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        let view = tasks.wait(views[0].id, TIMEOUT).expect("the restore ends");
+        assert_eq!(view.state, TaskState::Done);
         assert_eq!(record.restores(), vec![vec![at]]);
         let records = tasks.journal_records().expect("the journal records");
         assert_eq!(records.len(), 1);
@@ -7204,7 +7209,7 @@ mod tests {
         let rows = [
             ("app:shell", "Shell command", &[][..]),
             ("app:terminal", "Terminal", &[][..]),
-            ("app:palette", "Command palette", &["Ctrl+p", ":"][..]),
+            ("app:palette", "Command palette", &[":"][..]),
             ("input:context-menu", "Context menu", &["Ctrl+Shift+M"][..]),
         ];
         assert_eq!(commands.len(), rows.len());
