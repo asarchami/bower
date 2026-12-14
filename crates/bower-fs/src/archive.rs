@@ -5,12 +5,17 @@
 //! `ErrorKind::Parse`, and an entry that leaves the target returns
 //! `ErrorKind::Denied`.
 
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::Write;
+use std::io::{Cursor, Read, Write};
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
-use bower_shared::{BowerError, ErrorKind, Location, Result};
+use bower_shared::{BowerError, ErrorKind, Kind, Listing, Location, Perms, Result, Scheme};
 
+use crate::storage::{BoxReader, Mount, Progress, Storage, WatchSink, WatcherHandle};
 use crate::{WalkOptions, walk};
 
 /// The archive formats of the engine.
@@ -324,6 +329,417 @@ fn parse_error(archive: &Location, error: impl std::fmt::Display) -> BowerError 
     BowerError::new(ErrorKind::Parse, format!("{archive}: {error}"))
 }
 
+// The read-only backend (R-121 to R-125, R-138, C-22, D-90, D-102).
+
+/// The read-only archive backend (R-121, C-22).
+///
+/// One call parses the container into a tree, so one call costs one parse and
+/// the backend holds no state between calls. The container is a snapshot, so
+/// every write call answers `NotSupported` and changes no file (R-122).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ArchiveStorage;
+
+impl ArchiveStorage {
+    /// The container path and its format (R-123).
+    ///
+    /// A location of another scheme and a container with no known suffix
+    /// answer an error.
+    fn container(at: &Location) -> Result<(PathBuf, ArchiveFormat)> {
+        let Scheme::Archive { container } = &at.scheme else {
+            return Err(unsupported(
+                at,
+                "the archive backend reads archive locations only",
+            ));
+        };
+        let format = format_of(container).ok_or_else(|| {
+            BowerError::at(
+                ErrorKind::Parse,
+                format!(
+                    "the suffix of {} names no archive format",
+                    container.display()
+                ),
+                at.clone(),
+            )
+        })?;
+        Ok((container.clone(), format))
+    }
+
+    /// The entry tree of the container (D-90).
+    fn tree(at: &Location) -> Result<Node> {
+        let (container, format) = Self::container(at)?;
+        match format {
+            ArchiveFormat::Zip => read_zip(&container, at),
+            ArchiveFormat::Tar | ArchiveFormat::TarGz => read_tar(&container, format, at),
+        }
+    }
+}
+
+impl Storage for ArchiveStorage {
+    fn read_dir(&self, at: &Location) -> Result<Listing> {
+        let root = Self::tree(at)?;
+        let node = find(&root, at).ok_or_else(|| not_found(at))?;
+        if node.kind != Kind::Dir {
+            return Err(BowerError::at(
+                ErrorKind::Io,
+                "the entry is not a folder",
+                at.clone(),
+            ));
+        }
+        let entries: Vec<bower_shared::Entry> = node
+            .children
+            .iter()
+            .map(|(name, child)| plain_entry(name.clone(), child.kind, child.size))
+            .collect();
+        Ok(Listing {
+            at: at.clone(),
+            entries: Arc::from(entries),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        })
+    }
+
+    fn stat(&self, at: &Location) -> Result<bower_shared::Entry> {
+        let (container, _format) = Self::container(at)?;
+        let root = Self::tree(at)?;
+        let node = find(&root, at).ok_or_else(|| not_found(at))?;
+        let name = at
+            .file_name()
+            .map(|name| name.to_os_string())
+            .or_else(|| container.file_name().map(|name| name.to_os_string()))
+            .unwrap_or_default();
+        Ok(plain_entry(name, node.kind, node.size))
+    }
+
+    fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
+        read_entry(at, max)
+    }
+
+    fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
+        let bytes = read_entry(at, range.end)?;
+        let start = usize::try_from(range.start)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        Ok(Box::new(Cursor::new(bytes[start..].to_vec())))
+    }
+
+    fn write(&self, at: &Location, _data: &[u8]) -> Result<()> {
+        Err(unsupported(at, "an archive holds no write call"))
+    }
+
+    fn create_dir(&self, at: &Location) -> Result<()> {
+        Err(unsupported(at, "an archive holds no folder call"))
+    }
+
+    fn create_file(&self, at: &Location) -> Result<()> {
+        Err(unsupported(at, "an archive holds no file call"))
+    }
+
+    fn remove(&self, at: &Location) -> Result<()> {
+        Err(unsupported(at, "an archive holds no remove call"))
+    }
+
+    fn trash(&self, at: &Location) -> Result<()> {
+        Err(unsupported(at, "an archive holds no trash call"))
+    }
+
+    fn rename(&self, from: &Location, _to: &Location) -> Result<()> {
+        Err(unsupported(from, "an archive holds no rename call"))
+    }
+
+    fn copy(&self, from: &Location, _to: &Location, _watch: Progress) -> Result<()> {
+        Err(unsupported(from, "an archive holds no copy call"))
+    }
+
+    fn symlink(&self, _target: &Location, at: &Location) -> Result<()> {
+        Err(unsupported(at, "an archive holds no link call"))
+    }
+
+    fn hard_link(&self, from: &Location, _to: &Location) -> Result<()> {
+        Err(unsupported(from, "an archive holds no link call"))
+    }
+
+    fn free_space(&self, _at: &Location) -> Result<Option<u64>> {
+        // An archive holds no space of its own, and the container file lives
+        // in a local folder (R-122).
+        Ok(None)
+    }
+
+    fn mounts(&self) -> Result<Vec<Mount>> {
+        Ok(Vec::new())
+    }
+
+    fn watch(&self, at: &Location, _sink: WatchSink) -> Result<WatcherHandle> {
+        Err(unsupported(at, "an archive holds no watch call"))
+    }
+}
+
+/// One node of the entry tree.
+///
+/// A folder holds its children by name, and the root node holds the archive
+/// root. The node keeps no name, because the parent keys it (D-90).
+struct Node {
+    kind: Kind,
+    size: u64,
+    children: BTreeMap<OsString, Node>,
+}
+
+impl Node {
+    fn dir() -> Self {
+        Self {
+            kind: Kind::Dir,
+            size: 0,
+            children: BTreeMap::new(),
+        }
+    }
+
+    fn entry(kind: Kind, size: u64) -> Self {
+        Self {
+            kind,
+            size,
+            children: BTreeMap::new(),
+        }
+    }
+}
+
+/// Add one entry to the tree (AG-16).
+///
+/// A name that holds `..` or starts with `/` drops out, and the other entries
+/// stay in the listing (AG-16). A path that holds a folder adds the folder
+/// nodes, so a listing of one level needs no second parse.
+fn insert(root: &mut Node, name: &str, kind: Kind, size: u64) {
+    let Some(parts) = parts_of(name) else {
+        return;
+    };
+    let mut node = root;
+    for part in &parts[..parts.len() - 1] {
+        node = node
+            .children
+            .entry(OsString::from(*part))
+            .or_insert_with(Node::dir);
+        // A path that holds a file of the same name makes it a folder.
+        node.kind = Kind::Dir;
+    }
+    let last = OsString::from(parts[parts.len() - 1]);
+    let child = node
+        .children
+        .entry(last)
+        .or_insert_with(|| Node::entry(kind, size));
+    if kind == Kind::Dir {
+        child.kind = Kind::Dir;
+    } else {
+        child.size = size;
+    }
+}
+
+/// Split one entry name into path parts (AG-16).
+///
+/// An empty part and `.` drop out. A name that is absolute or holds `..`
+/// answers `None`.
+fn parts_of(name: &str) -> Option<Vec<&str>> {
+    if name.starts_with('/') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() { None } else { Some(parts) }
+}
+
+/// Walk to the node of one location. The archive root answers the root node.
+fn find<'a>(root: &'a Node, at: &Location) -> Option<&'a Node> {
+    let mut node = root;
+    for part in at.path.components() {
+        let Component::Normal(name) = part else {
+            continue;
+        };
+        node = node.children.get(name)?;
+    }
+    Some(node)
+}
+
+/// The path parts inside the archive (R-125).
+fn inner_parts(at: &Location) -> Vec<OsString> {
+    at.path
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(name.to_os_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// True when the stored name of an entry names the wanted path.
+fn names_match(stored: &str, parts: &[OsString]) -> bool {
+    let Some(found) = parts_of(stored) else {
+        return false;
+    };
+    found.len() == parts.len()
+        && found
+            .iter()
+            .zip(parts)
+            .all(|(name, want)| OsStr::new(*name) == want.as_os_str())
+}
+
+/// Read the bytes of one entry, and stop at `limit` (R-124).
+fn read_entry(at: &Location, limit: u64) -> Result<Vec<u8>> {
+    let (container, format) = ArchiveStorage::container(at)?;
+    let parts = inner_parts(at);
+    if parts.is_empty() {
+        return Err(not_found(at));
+    }
+    match format {
+        ArchiveFormat::Zip => read_zip_entry(&container, &parts, at, limit),
+        ArchiveFormat::Tar | ArchiveFormat::TarGz => {
+            read_tar_entry(&container, format, &parts, at, limit)
+        }
+    }
+}
+
+fn read_zip_entry(
+    container: &Path,
+    parts: &[OsString],
+    at: &Location,
+    limit: u64,
+) -> Result<Vec<u8>> {
+    let file = File::open(container).map_err(|error| io_error(at, error))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|error| parse_error(at, error))?;
+    for index in 0..zip.len() {
+        let entry = zip
+            .by_index(index)
+            .map_err(|error| parse_error(at, error))?;
+        let name = entry
+            .name()
+            .map_err(|error| parse_error(at, error))?
+            .to_string();
+        if !names_match(&name, parts) {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        entry
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(|error| parse_error(at, error))?;
+        return Ok(bytes);
+    }
+    Err(not_found(at))
+}
+
+fn read_tar_entry(
+    container: &Path,
+    format: ArchiveFormat,
+    parts: &[OsString],
+    at: &Location,
+    limit: u64,
+) -> Result<Vec<u8>> {
+    let file = File::open(container).map_err(|error| io_error(at, error))?;
+    let mut tar = tar::Archive::new(tar_reader(file, format));
+    let entries = tar.entries().map_err(|error| parse_error(at, error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| parse_error(at, error))?;
+        let name = entry
+            .path()
+            .map_err(|error| parse_error(at, error))?
+            .to_string_lossy()
+            .into_owned();
+        if !names_match(&name, parts) {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        entry
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(|error| parse_error(at, error))?;
+        return Ok(bytes);
+    }
+    Err(not_found(at))
+}
+
+fn read_zip(container: &Path, at: &Location) -> Result<Node> {
+    let file = File::open(container).map_err(|error| io_error(at, error))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|error| parse_error(at, error))?;
+    let mut root = Node::dir();
+    for index in 0..zip.len() {
+        let entry = zip
+            .by_index(index)
+            .map_err(|error| parse_error(at, error))?;
+        let name = entry
+            .name()
+            .map_err(|error| parse_error(at, error))?
+            .to_string();
+        let kind = if entry.is_dir() {
+            Kind::Dir
+        } else {
+            Kind::File
+        };
+        insert(&mut root, &name, kind, entry.size());
+    }
+    Ok(root)
+}
+
+fn read_tar(container: &Path, format: ArchiveFormat, at: &Location) -> Result<Node> {
+    let file = File::open(container).map_err(|error| io_error(at, error))?;
+    let mut tar = tar::Archive::new(tar_reader(file, format));
+    let entries = tar.entries().map_err(|error| parse_error(at, error))?;
+    let mut root = Node::dir();
+    for entry in entries {
+        let entry = entry.map_err(|error| parse_error(at, error))?;
+        let path = entry.path().map_err(|error| parse_error(at, error))?;
+        let name = path.to_string_lossy();
+        let kind = kind_of_tar(entry.header().entry_type());
+        insert(&mut root, &name, kind, entry.size());
+    }
+    Ok(root)
+}
+
+/// The kind of one tar header type.
+///
+/// A symlink and a hard link show as a plain file, so the pane never follows
+/// one (design table row for R-121).
+fn kind_of_tar(kind: tar::EntryType) -> Kind {
+    match kind {
+        tar::EntryType::Directory => Kind::Dir,
+        tar::EntryType::Fifo => Kind::Fifo,
+        tar::EntryType::Char => Kind::Char,
+        tar::EntryType::Block => Kind::Block,
+        _ => Kind::File,
+    }
+}
+
+/// One entry with mode 0 and owner 0, because an archive holds no owner
+/// (R-121, R-113).
+fn plain_entry(name: OsString, kind: Kind, size: u64) -> bower_shared::Entry {
+    let hidden = name.as_encoded_bytes().first() == Some(&b'.');
+    bower_shared::Entry {
+        name,
+        kind,
+        size,
+        modified: None,
+        perms: Some(Perms::new(0)),
+        uid: 0,
+        gid: 0,
+        link_to: None,
+        hidden,
+    }
+}
+
+fn unsupported(at: &Location, what: &str) -> BowerError {
+    BowerError::at(ErrorKind::NotSupported, what, at.clone())
+}
+
+fn not_found(at: &Location) -> BowerError {
+    BowerError::at(
+        ErrorKind::NotFound,
+        "the archive holds no such entry",
+        at.clone(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -480,5 +896,259 @@ mod tests {
         let error = extract(&Location::new_local(&path), &target).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Denied);
         assert!(error.message.contains("../escape.txt"));
+    }
+
+    // The read-only backend (R-121 to R-125, R-138).
+
+    /// One file inside a nested folder of the sample archive.
+    const NESTED: &[u8] = b"the nested file";
+
+    /// Build one archive with a nested folder and a hidden file.
+    fn nested(dir: &Path, format: ArchiveFormat) -> PathBuf {
+        let path = match format {
+            ArchiveFormat::Zip => dir.join("nested.zip"),
+            ArchiveFormat::Tar => dir.join("nested.tar"),
+            ArchiveFormat::TarGz => dir.join("nested.tar.gz"),
+        };
+        let data = [
+            ("dir/one.txt", FIRST),
+            ("dir/sub/two.txt", NESTED),
+            ("top.txt", SECOND),
+            (".dot", FIRST),
+        ];
+        match format {
+            ArchiveFormat::Zip => {
+                let file = File::create(&path).unwrap();
+                let mut zip = zip::ZipWriter::new(file);
+                for (name, bytes) in data {
+                    zip.start_file(name, SimpleFileOptions::default()).unwrap();
+                    zip.write_all(bytes).unwrap();
+                }
+                zip.finish().unwrap();
+            }
+            ArchiveFormat::Tar => std::fs::write(&path, tar_bytes(&data)).unwrap(),
+            ArchiveFormat::TarGz => {
+                let file = File::create(&path).unwrap();
+                let mut encoder =
+                    flate2::write::GzEncoder::new(file, flate2::Compression::default());
+                encoder.write_all(&tar_bytes(&data)).unwrap();
+                encoder.finish().unwrap();
+            }
+        }
+        path
+    }
+
+    /// One location inside the archive at `container`.
+    fn archive_at(container: &Path, inner: &str) -> Location {
+        Location::from_parts(
+            Scheme::Archive {
+                container: container.to_path_buf(),
+            },
+            PathBuf::from(inner),
+        )
+    }
+
+    fn names_of(listing: &Listing) -> Vec<String> {
+        listing
+            .entries
+            .iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_backend_lists_one_level_of_each_format() {
+        let dir = tempdir().unwrap();
+        for format in [ArchiveFormat::Zip, ArchiveFormat::Tar, ArchiveFormat::TarGz] {
+            let archive = nested(dir.path(), format);
+            let root = ArchiveStorage.read_dir(&archive_at(&archive, "/")).unwrap();
+            assert_eq!(names_of(&root), vec![".dot", "dir", "top.txt"]);
+            assert!(root.entries[0].hidden);
+            assert_eq!(root.entries[1].kind, Kind::Dir);
+
+            let inner = ArchiveStorage
+                .read_dir(&archive_at(&archive, "/dir"))
+                .unwrap();
+            assert_eq!(names_of(&inner), vec!["one.txt", "sub"]);
+            assert_eq!(inner.entries[1].kind, Kind::Dir);
+
+            let deep = ArchiveStorage
+                .read_dir(&archive_at(&archive, "/dir/sub"))
+                .unwrap();
+            assert_eq!(names_of(&deep), vec!["two.txt"]);
+            assert_eq!(deep.entries[0].kind, Kind::File);
+        }
+    }
+
+    #[test]
+    fn the_backend_reads_one_entry_and_its_range() {
+        let dir = tempdir().unwrap();
+        for format in [ArchiveFormat::Zip, ArchiveFormat::Tar, ArchiveFormat::TarGz] {
+            let archive = nested(dir.path(), format);
+            let at = archive_at(&archive, "/dir/sub/two.txt");
+
+            let mut reader = ArchiveStorage.read(&at, 0..u64::MAX).unwrap();
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, NESTED);
+
+            let mut reader = ArchiveStorage.read(&at, 4..10).unwrap();
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, &NESTED[4..10]);
+
+            assert_eq!(ArchiveStorage.read_prefix(&at, 3).unwrap(), &NESTED[..3]);
+        }
+    }
+
+    #[test]
+    fn a_name_that_leaves_the_archive_drops_out() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("escape.zip");
+        let file = File::create(&path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        for name in [
+            "../escape.txt",
+            "/absolute.txt",
+            "dir/../../up.txt",
+            "ok.txt",
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"no").unwrap();
+        }
+        zip.finish().unwrap();
+
+        let root = ArchiveStorage.read_dir(&archive_at(&path, "/")).unwrap();
+        assert_eq!(names_of(&root), vec!["ok.txt"]);
+        let error = ArchiveStorage
+            .read_prefix(&archive_at(&path, "/../escape.txt"), 8)
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_damaged_container_gives_a_parse_error() {
+        let dir = tempdir().unwrap();
+        let noise = [0x9eu8, 0x37, 0x4b, 0x00, 0xd1, 0x62, 0x8c, 0x75];
+        for name in ["bad.zip", "bad.tar", "bad.tar.gz", "bad.rar"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, noise).unwrap();
+            let error = ArchiveStorage
+                .read_dir(&archive_at(&path, "/"))
+                .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Parse, "{name}");
+            let error = ArchiveStorage.stat(&archive_at(&path, "/x")).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Parse, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_stat_answers_mode_zero_and_the_owner_zero() {
+        let dir = tempdir().unwrap();
+        let archive = nested(dir.path(), ArchiveFormat::Zip);
+
+        let entry = ArchiveStorage
+            .stat(&archive_at(&archive, "/top.txt"))
+            .unwrap();
+        assert_eq!(entry.kind, Kind::File);
+        assert_eq!(entry.size, SECOND.len() as u64);
+        assert_eq!(entry.perms, Some(Perms::new(0)));
+        assert_eq!((entry.uid, entry.gid), (0, 0));
+        assert!(!entry.hidden);
+
+        let root = ArchiveStorage.stat(&archive_at(&archive, "/")).unwrap();
+        assert_eq!(root.kind, Kind::Dir);
+        assert_eq!(root.name.to_string_lossy(), "nested.zip");
+
+        let error = ArchiveStorage
+            .stat(&archive_at(&archive, "/gone.txt"))
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_symlink_entry_shows_as_a_file_and_no_link() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("link.tar");
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        header.set_mode(0o777);
+        header.set_cksum();
+        builder
+            .append_link(&mut header, "link", "/etc/passwd")
+            .unwrap();
+        std::fs::write(&path, builder.into_inner().unwrap()).unwrap();
+
+        let listing = ArchiveStorage.read_dir(&archive_at(&path, "/")).unwrap();
+        assert_eq!(names_of(&listing), vec!["link"]);
+        assert_eq!(listing.entries[0].kind, Kind::File);
+        assert_eq!(listing.entries[0].link_to, None);
+    }
+
+    #[test]
+    fn every_write_call_answers_not_supported() {
+        let dir = tempdir().unwrap();
+        let archive = nested(dir.path(), ArchiveFormat::Zip);
+        let before = std::fs::read(&archive).unwrap();
+        let at = archive_at(&archive, "/top.txt");
+        let new = archive_at(&archive, "/new.txt");
+        let local = Location::new_local(dir.path().join("out.txt"));
+        let backend = ArchiveStorage;
+
+        assert_eq!(
+            backend.write(&at, b"no").unwrap_err().kind,
+            ErrorKind::NotSupported
+        );
+        assert_eq!(
+            backend.create_dir(&new).unwrap_err().kind,
+            ErrorKind::NotSupported
+        );
+        assert_eq!(
+            backend.create_file(&new).unwrap_err().kind,
+            ErrorKind::NotSupported
+        );
+        assert_eq!(
+            backend.remove(&at).unwrap_err().kind,
+            ErrorKind::NotSupported
+        );
+        assert_eq!(
+            backend.trash(&at).unwrap_err().kind,
+            ErrorKind::NotSupported
+        );
+        assert_eq!(
+            backend.rename(&at, &new).unwrap_err().kind,
+            ErrorKind::NotSupported
+        );
+        assert_eq!(
+            backend
+                .copy(&at, &local, Progress::none())
+                .unwrap_err()
+                .kind,
+            ErrorKind::NotSupported
+        );
+        assert_eq!(
+            backend.symlink(&at, &new).unwrap_err().kind,
+            ErrorKind::NotSupported
+        );
+        assert_eq!(
+            backend.hard_link(&at, &new).unwrap_err().kind,
+            ErrorKind::NotSupported
+        );
+        assert_eq!(
+            backend.set_perms(&at, 0o644).unwrap_err().kind,
+            ErrorKind::NotSupported
+        );
+        assert_eq!(
+            backend.set_owner(&at, 0, 0).unwrap_err().kind,
+            ErrorKind::NotSupported
+        );
+        assert_eq!(
+            backend.set_times(&at, None, None).unwrap_err().kind,
+            ErrorKind::NotSupported
+        );
+
+        assert_eq!(std::fs::read(&archive).unwrap(), before);
     }
 }

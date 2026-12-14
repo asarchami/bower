@@ -10,6 +10,7 @@ pub mod copy_stream;
 pub mod filter;
 pub mod find;
 pub mod local;
+pub mod router;
 pub mod sort;
 pub mod storage;
 #[cfg(feature = "stress")]
@@ -18,11 +19,12 @@ pub mod trash;
 pub mod undo;
 pub mod walk;
 
-pub use archive::{ArchiveFormat, compress, extract, format_of, list};
+pub use archive::{ArchiveFormat, ArchiveStorage, compress, extract, format_of, list};
 pub use copy_stream::{CHUNK, copy_chunked, move_chunked};
 pub use filter::Glob;
 pub use find::{Engine, RowStream, choose, from_setting};
 pub use local::Local;
+pub use router::Router;
 pub use sort::{SortKey, sort_entries};
 pub use storage::{
     BoxReader, Mount, Progress, ProgressMsg, Storage, WatchEvent, WatchSink, WatcherHandle,

@@ -17,7 +17,7 @@ use bower_config::{Config, Keymap, Theme, defaults};
 use bower_core::{
     AppState, Bindings, Notifier, Pane, Registry, Tab, TaskEngine, build_keymap, full_registry,
 };
-use bower_fs::{Local, Storage};
+use bower_fs::{Router, Storage};
 use bower_shared::{Listing, Location, PaneId, TabId};
 use bower_ui::dispatch::Dispatcher;
 use bower_ui::gpui_prelude::{
@@ -111,8 +111,9 @@ fn main() -> ExitCode {
         std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
     });
     // The boot reads the first tab directory (R-77, D-24). A failed read keeps
-    // the window with an empty listing.
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    // the window with an empty listing. The router sends a local path to the
+    // local backend and an archive path to the archive backend (D-134).
+    let storage: Arc<dyn Storage> = Arc::new(Router::new());
     let listing = match storage.read_dir(&at) {
         Ok(listing) => listing,
         Err(error) => {
