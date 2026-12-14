@@ -1882,12 +1882,17 @@ impl Root {
         if !spec.confirm {
             panel = panel.child(div().text_color(text).child(self.input_text.clone()));
         }
+        // Every input row is centered in the window (R-70).
         div()
             .absolute()
-            .left(px(24.0))
-            .bottom(px(24.0))
-            .w(relative(0.55))
-            .child(panel)
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(panel.w(relative(0.45)))
     }
 
     /// The task list on the right (R-30).

@@ -493,15 +493,21 @@ impl Command for FileRename {
             return outcome;
         }
         let items = item_list(cx.state);
-        if items.len() != 1 {
-            return Outcome::rejected("rename handles one entry at a time");
+        if items.is_empty() {
+            return Outcome::rejected("the pane holds no entry to act on");
         }
-        let from = items[0].clone();
-        let Some(name) = from.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+        let Some(first_name) = items[0]
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
             return Outcome::rejected("the entry holds no name");
         };
-        let prompt = format!("Rename {name} to:");
-        let value = match cx.ask(&prompt, &name) {
+        let prompt = if items.len() == 1 {
+            format!("Rename {first_name} to:")
+        } else {
+            format!("Rename {} items to:", items.len())
+        };
+        let value = match cx.ask(&prompt, &first_name) {
             Ok(value) => value,
             Err(outcome) => return outcome,
         };
@@ -513,27 +519,65 @@ impl Command for FileRename {
         {
             return Outcome::rejected("the new name must be one path part");
         }
-        let Some(parent) = from.parent() else {
-            return Outcome::rejected("the entry has no folder");
-        };
-        let to = parent.join(new_name);
-        if to == from {
-            return Outcome::Handled;
-        }
-        if cx.storage.stat(&to).is_ok() {
-            return Outcome::rejected("the target holds an entry with this name");
-        }
-        let plan = Plan {
-            kind: PlanKind::Move,
-            items: vec![PlanItem {
+        let mut plan_items = Vec::new();
+        if items.len() == 1 {
+            let from = items[0].clone();
+            let Some(parent) = from.parent() else {
+                return Outcome::rejected("the entry has no folder");
+            };
+            let to = parent.join(new_name);
+            if to == from {
+                return Outcome::Handled;
+            }
+            if cx.storage.stat(&to).is_ok() {
+                return Outcome::rejected("the target holds an entry with this name");
+            }
+            plan_items.push(PlanItem {
                 from,
                 to,
                 policy: ConflictPolicy::Replace,
-            }],
+            });
+        } else {
+            // A mark set renames with numbered names in item order (R-29).
+            for (index, from) in items.iter().enumerate() {
+                let Some(parent) = from.parent() else {
+                    return Outcome::rejected("the entry has no folder");
+                };
+                let numbered = numbered_name(new_name, index + 1);
+                let mut to = parent.join(&numbered);
+                let mut number = index + 1;
+                while cx.storage.stat(&to).is_ok() {
+                    number += 1;
+                    to = parent.join(numbered_name(new_name, number));
+                }
+                plan_items.push(PlanItem {
+                    from: from.clone(),
+                    to,
+                    policy: ConflictPolicy::Replace,
+                });
+            }
+        }
+        let plan = Plan {
+            kind: PlanKind::Move,
+            items: plan_items,
             total_bytes: None,
         };
+        cx.state.marks.clear();
         cx.tasks.submit(plan, Priority::User);
         Outcome::Handled
+    }
+}
+
+/// The numbered name of one bulk rename: `base (n).ext` (R-29).
+fn numbered_name(name: &str, number: usize) -> String {
+    let path = std::path::Path::new(name);
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string());
+    match path.extension() {
+        Some(extension) => format!("{stem} ({number}).{}", extension.to_string_lossy()),
+        None => format!("{stem} ({number})"),
     }
 }
 
@@ -6161,6 +6205,35 @@ mod tests {
             run_answered_on(&FileRename, &mut state, &storage, &tasks, prompt, "bad/name"),
             Outcome::Rejected("the new name must be one path part".to_string())
         );
+    }
+
+    #[test]
+    fn a_multi_rename_asks_once_and_numbers_the_names() {
+        let dir = tempfile::tempdir().expect("the directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let first = write_file(&*storage, dir.path(), "a.txt", 1);
+        let second = write_file(&*storage, dir.path(), "b.txt", 2);
+        let mut state = pane_state(dir.path(), &["a.txt", "b.txt"]);
+        state.marks.insert(first.clone());
+        state.marks.insert(second.clone());
+        let prompt = "Rename 2 items to:";
+        assert_eq!(
+            run_command(&FileRename, &mut state, &storage, &tasks),
+            Outcome::NeedsInput(InputSpec::with_initial(prompt, "a.txt"))
+        );
+        assert_eq!(
+            run_answered_on(&FileRename, &mut state, &storage, &tasks, prompt, "note.txt"),
+            Outcome::Handled
+        );
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        let view = tasks.wait(views[0].id, TIMEOUT).expect("the rename ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert!(storage.stat(&Location::new_local(dir.path().join("note (1).txt"))).is_ok());
+        assert!(storage.stat(&Location::new_local(dir.path().join("note (2).txt"))).is_ok());
+        assert!(storage.stat(&first).is_err());
+        assert!(storage.stat(&second).is_err());
     }
 
     #[test]
