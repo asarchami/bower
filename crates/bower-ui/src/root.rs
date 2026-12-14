@@ -2005,7 +2005,6 @@ impl Root {
             return div();
         };
         let accent = self.colour("palette", "accent");
-        let text = self.colour("row", "name");
         let mut panel = self
             .panel()
             .child(div().text_color(accent).child(spec.prompt.clone()));
