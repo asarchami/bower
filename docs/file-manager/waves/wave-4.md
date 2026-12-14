@@ -1,0 +1,54 @@
+# file-manager: wave 4
+
+Depends on: W3
+Delivers: The register, `Space` selection, one trash command, the durable undo and redo journal, the history overlay, and system clipboard paste.
+Shared interfaces: `Register`, `UndoState`, the `items` rule, and the journal transport from design "Register and paste" and "Add the undo journal".
+
+- [ ] W4-T1 Add the register and undo modules | files: `crates/bower-core/src/{register,undo,lib}.rs` | test: `cargo test -p bower-core register` | commit: `feat(core): add the register and undo plans`
+  - Why: R-109, R-110, R-111, R-112, R-128, R-129, R-136, R-137
+  - Context: design "Register and paste", `AppState`, `Plan`, and the `bower-fs` journal.
+  - Steps:
+    1. Add `Register { items, cut }` and the item-list read that prefers the mark set.
+    2. Add `wl-copy` and `wl-paste` calls through `ProcessSpec`, with a stub-friendly program lookup.
+    3. Add the undo and redo plan builders. Read the last record, check the path fingerprint, and append the inverse.
+    4. Add the history rows for the overlay: kind, path, time, state.
+    5. Cover an empty register, a cut register, a system paste, a bad URI, and a failed fingerprint.
+  - Done when: the register and undo unit tests pass and no child runs in a test.
+  - Watch: A move clears a cut register only after the task reports done. A remote URI is skipped with one message.
+
+- [ ] W4-T2 Add the file commands and remove `file:delete` | files: `crates/bower-core/src/{commands,catalog,state,plan,task}.rs` | test: `cargo test -p bower-core` | commit: `feat(core): add the file operation commands`
+  - Why: R-109, R-110, R-112, R-118, R-128 to R-130, R-133, R-136, R-141, R-142
+  - Context: the command table, `submit_plan`, `Plan`, and the task engine. Design "Add the operations" and "Add the undo journal".
+  - Steps:
+    1. Add `file:yank`, `file:cut`, `file:paste`, and `clipboard:clear` with the default chords of the design table.
+    2. Make `select:toggle` move the cursor down one row. Add `select:all`, `select:none`, `select:invert`, `select:glob`, and `select:same-ext`.
+    3. Remove `file:delete`. Bind `d` and `D` to `file:trash`. Add `trash:browse`, `trash:restore`, and `trash:empty`.
+    4. Add `file:undo`, `file:redo`, and `undo:history`.
+    5. Record a replace backup, a metadata record, and a partial task record. Add the task labels.
+    6. Test two marks, a cut paste, a trash, an undo, a redo, a partial task, and the removed id.
+  - Done when: the command tests pass and `file:delete` is absent from the catalog.
+  - Watch: `commands.rs` is the shared hot file. Do not add a second item-list path. The `D` chord moves in the same task.
+
+- [ ] W4-T3 Draw the undo history and the paste feedback | files: `crates/bower-ui/src/{root,undo,lib}.rs` | test: `cargo test -p bower-ui undo` | commit: `feat(ui): add the undo history overlay`
+  - Why: R-129, R-136, R-143, N-23
+  - Context: the overlay model in `root.rs`, the palette pattern, and design "Add the undo journal".
+  - Steps:
+    1. Add `undo.rs` with the history rows and the selected row action.
+    2. Add `Overlay::History` to the overlay model and the key walk.
+    3. `Enter` on a done row sends undo to that record. `Enter` on an undone row sends redo.
+    4. Draw one empty row when the journal is empty.
+    5. Test the open, the cursor, the Enter action, and the empty row.
+  - Done when: the history overlay opens, draws the rows, and sends the right action.
+  - Watch: The overlay takes no layout space. The journal stays in `bower-fs`.
+
+- [ ] W4-T4 Match trash marks to the freedesktop trash | files: `crates/bower-fs/src/trash.rs` | test: `cargo test -p bower-fs trash` | commit: `feat(fs): match trash marks`
+  - Why: R-115, R-130, D-127
+  - Context: `trash.rs`, the `Storage` trash calls from W1-T2, and the sidebar Trash place.
+  - Steps:
+    1. List the trash items and match a marked path under `files/` to its item.
+    2. Restore the matched items, and return an error for a mark with no match.
+    3. Empty every item and answer the count.
+    4. Cover a matched restore, an unknown mark, and an empty trash on a temp trash directory.
+  - Done when: the three tests pass and an unknown mark changes no file.
+  - Watch: The `.trashinfo` original path is the source of truth. Do not restore a path that the info file does not name.
+

@@ -1,0 +1,54 @@
+# file-manager: wave 7
+
+Depends on: W6
+Delivers: `pkexec` elevation, the hidden helper mode, one retry for the failed items, root mode on a pane, and the root-mode limits.
+Shared interfaces: the `Request` and `Reply` frames, `ElevatedStorage`, `pane:elevate`, and the failed-item list from design "Add elevation" and "Add root mode".
+
+- [ ] W7-T1 Build the elevated storage | files: `crates/bower-fs/src/{elevated,lib}.rs`, `crates/bower-fs/Cargo.toml` | test: `cargo test -p bower-fs elevated` | commit: `feat(fs): add the elevated storage`
+  - Why: R-105 to R-108, R-139, D-84, D-85, D-87, D-121, D-125, D-127, D-128
+  - Context: design "Add elevation", the `Request`, `ElevatedOp`, `Reply`, and `WireEntry` types, and D-126.
+  - Steps:
+    1. Add the frame writer and reader with `postcard` and the `u32` length.
+    2. Add `ElevatedStorage`. Start `pkexec <current-exe> __elevated` and pass one request. Kill on the timeout. Add the elevated branch to `Router`.
+    3. Add `Probe`, and the `trash_dir`, `backup`, and `owner` fields to the request.
+    4. Add a fake `pkexec` on `PATH` that logs its argv and returns a fixed reply.
+    5. Test a listing, a probe, a timeout, a refusal, a trash path, and the byte paths.
+  - Done when: the fake driver passes and no password or config reaches the helper.
+  - Watch: The helper writes the user trash and chowns new entries. It never writes the journal.
+
+- [ ] W7-T2 Add the hidden helper mode | files: `crates/bower/src/{main,cli}.rs` | test: `cargo test -p bower elevated` | commit: `feat(bin): add the hidden elevated mode`
+  - Why: R-105, R-106, R-107, N-17, C-15
+  - Context: `main` and `cli::parse`, design "Add elevation".
+  - Steps:
+    1. Match `__elevated` before the normal `cli::parse`.
+    2. Read one request from stdin, run the fixed operation list through `Local`, and write progress and done frames.
+    3. Open no window, read no config, and write no state file.
+    4. Refuse `file:execute` and an unknown op with a failed frame and exit 1.
+    5. Test a read directory, a refused op, and a malformed frame.
+  - Done when: the helper tests pass and a normal start still opens the window.
+  - Watch: The mode runs before any UI init. It must not claim the instance socket.
+
+- [ ] W7-T3 Retry only the failed items | files: `crates/bower-core/src/{plan,task}.rs` | test: `cargo test -p bower-core retry` | commit: `feat(core): retry the failed items`
+  - Why: R-102, R-142, N-15, D-85, D-111, D-124
+  - Context: the task worker, `TaskState::Failed`, and the journal partial record.
+  - Steps:
+    1. Keep the failed and unstarted items when an item returns `ErrorKind::Denied`.
+    2. Stop the plan, mark the task failed, and record the completed items.
+    3. Add a retry entry point that submits only the kept items with the elevated storage.
+    4. Test one denied item, a retry of two remaining items, and a partial journal record.
+  - Done when: a retry runs only the remaining items, and the completed items are one journal record.
+  - Watch: A full retry would duplicate the earlier items. Do not re-plan from the original sources.
+
+- [ ] W7-T4 Add the root-mode pane and the retry row | files: `crates/bower-ui/src/{root,pane}.rs` | test: `cargo test -p bower-ui root_mode` | commit: `feat(ui): add the root-mode pane`
+  - Why: R-103, R-104, R-108, R-139, N-16, AG-12, D-119, D-121
+  - Context: `Pane`, the pane header, the focus walk, and the confirm row, design "Add root mode".
+  - Steps:
+    1. Add the live `Pane.root` flag. Do not add it to the session.
+    2. `pane:elevate` sends a `Probe`. A zero exit sets the flag. `pane:drop-elevation` clears it.
+    3. Draw the marker in the pane header and read a root-mode directory on a worker.
+    4. Show one retry confirm row after a failed task. A yes sends the failed items.
+    5. Refuse a preview, checksum, folder size, shell, terminal, or execute on a root-only entry.
+    6. Test the flag, a failed probe, the marker, and the retry row.
+  - Done when: the root-mode tests pass and a restart starts with every flag false.
+  - Watch: The polkit cache can expire. A later read may prompt again, and the pane stays in root mode.
+

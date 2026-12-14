@@ -1,6 +1,6 @@
 # file-manager: requirements
 
-**Status:** draft
+**Status:** planned
 **Feature:** file-manager
 **Builds on:** [initial](../initial/requirements.md), [overlays](../overlays/requirements.md)
 
