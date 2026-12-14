@@ -84,6 +84,8 @@ impl Answer {
 pub struct InputSpec {
     pub prompt: String,
     pub initial: String,
+    /// True for a yes/no confirm row. The view takes `y` and `n` without Enter.
+    pub confirm: bool,
 }
 
 impl InputSpec {
@@ -91,6 +93,7 @@ impl InputSpec {
         Self {
             prompt: prompt.into(),
             initial: String::new(),
+            confirm: false,
         }
     }
 
@@ -98,6 +101,16 @@ impl InputSpec {
         Self {
             prompt: prompt.into(),
             initial: initial.into(),
+            confirm: false,
+        }
+    }
+
+    /// A yes/no confirm row (R-70). The view answers on the first `y` or `n`.
+    pub fn confirm(prompt: impl Into<String>, default_yes: bool) -> Self {
+        Self {
+            prompt: prompt.into(),
+            initial: if default_yes { "yes" } else { "no" }.to_string(),
+            confirm: true,
         }
     }
 }
@@ -181,6 +194,20 @@ impl CmdCtx<'_> {
         Err(Outcome::NeedsInput(InputSpec::with_initial(
             prompt, initial,
         )))
+    }
+
+    /// Ask one yes/no question (R-70, R-115).
+    ///
+    /// A `y` or `Y` gives true. Any other answer gives false. The view reads a
+    /// single key for a confirm row, so the user types no Enter.
+    pub fn confirm(&self, prompt: &str, default_yes: bool) -> Result<bool, Outcome> {
+        if let Some(answer) = self.answer
+            && answer.prompt == prompt
+        {
+            let text = answer.text.trim();
+            return Ok(text.eq_ignore_ascii_case("yes") || text.eq_ignore_ascii_case("y"));
+        }
+        Err(Outcome::NeedsInput(InputSpec::confirm(prompt, default_yes)))
     }
 }
 

@@ -542,11 +542,11 @@ impl Command for TrashEmpty {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let answer = match cx.ask("empty the trash?", "no") {
+        let answer = match cx.confirm("Empty the trash? [y/N]", false) {
             Ok(answer) => answer,
             Err(outcome) => return outcome,
         };
-        if !answer.trim().eq_ignore_ascii_case("yes") {
+        if !answer {
             return Outcome::Handled;
         }
         let plan = Plan {
@@ -4955,11 +4955,11 @@ fn execute_file(cx: &mut CmdCtx) -> Outcome {
     if perms.mode & 0o111 == 0 {
         return Outcome::rejected("the file has no execute bit");
     }
-    let answer = match cx.ask("Execute this file?", "yes") {
+    let answer = match cx.confirm("Execute this file? [Y/n]", true) {
         Ok(answer) => answer,
         Err(need) => return need,
     };
-    if answer.trim() != "yes" {
+    if !answer {
         return Outcome::Handled;
     }
     let cwd = at.parent().unwrap_or_else(|| at.clone()).path;
@@ -8584,7 +8584,7 @@ mod tests {
         put_cursor_on(&mut state, "script.sh");
         assert_eq!(
             run_command(&FileExecute, &mut state, &storage, &tasks),
-            Outcome::NeedsInput(InputSpec::with_initial("Execute this file?", "yes"))
+            Outcome::NeedsInput(InputSpec::confirm("Execute this file? [Y/n]", true))
         );
         assert!(state.open_request.is_none());
         assert_eq!(
@@ -8593,7 +8593,7 @@ mod tests {
                 &mut state,
                 &storage,
                 &tasks,
-                "Execute this file?",
+                "Execute this file? [Y/n]",
                 "yes"
             ),
             Outcome::Handled
@@ -9279,7 +9279,7 @@ mod tests {
                 &mut state,
                 &storage,
                 &tasks,
-                "empty the trash?",
+                "Empty the trash? [y/N]",
                 "no"
             ),
             Outcome::Handled
@@ -9298,7 +9298,7 @@ mod tests {
         let mut state = state();
         assert_eq!(
             run_command(&TrashEmpty, &mut state, &storage, &tasks),
-            Outcome::NeedsInput(InputSpec::with_initial("empty the trash?", "no"))
+            Outcome::NeedsInput(InputSpec::confirm("Empty the trash? [y/N]", false))
         );
         assert_eq!(record.empties(), 0);
         assert_eq!(
@@ -9307,7 +9307,7 @@ mod tests {
                 &mut state,
                 &storage,
                 &tasks,
-                "empty the trash?",
+                "Empty the trash? [y/N]",
                 "yes"
             ),
             Outcome::Handled

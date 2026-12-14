@@ -535,6 +535,8 @@ pub struct Root {
     retry_task: Option<TaskId>,
     /// True while the task poll loop runs (R-102).
     task_poll_active: bool,
+    /// True after a task tick, so the next frame rebuilds the views.
+    task_walk: bool,
 }
 
 impl Root {
@@ -608,6 +610,7 @@ impl Root {
             reloaded_tasks: HashSet::new(),
             retry_task: None,
             task_poll_active: false,
+            task_walk: false,
         }
     }
 
@@ -1019,7 +1022,7 @@ impl Root {
         };
         self.retry_seen.insert(task_id);
         self.retry_task = Some(task_id);
-        self.input = Some(bower_core::InputSpec::with_initial(RETRY_PROMPT, "no"));
+        self.input = Some(bower_core::InputSpec::confirm(RETRY_PROMPT, false));
         self.input_text = "no".to_string();
         self.input_origin = Some(RETRY_COMMAND);
         self.overlay = self.derive_overlay();
@@ -1568,6 +1571,7 @@ impl Root {
 
     /// The key path of the open input row (R-70, R-83).
     fn input_key(&mut self, key: &str) -> Option<bool> {
+        let confirm = self.input.as_ref().is_some_and(|spec| spec.confirm);
         match key {
             "Esc" => {
                 self.input = None;
@@ -1580,28 +1584,46 @@ impl Root {
                 Some(true)
             }
             "Enter" => {
-                let Some(spec) = self.input.take() else {
-                    return Some(true);
-                };
-                let Some(id) = self.input_origin.take() else {
-                    return Some(true);
-                };
                 let text = std::mem::take(&mut self.input_text);
-                self.overlay = self.derive_overlay();
-                let answer = Answer::new(spec.prompt, text);
-                self.run_command(id, Some(&answer));
+                let text = if confirm && text.is_empty() {
+                    "no".to_string()
+                } else {
+                    text
+                };
+                self.submit_input(text);
                 Some(true)
             }
-            "Backspace" => {
+            other if confirm && other.chars().count() == 1 => {
+                // A confirm row takes the first key: y or Y gives yes, and any
+                // other key cancels (R-70, R-115).
+                let yes = other.eq_ignore_ascii_case("y");
+                self.submit_input(if yes { "yes" } else { "no" }.to_string());
+                Some(true)
+            }
+            "Backspace" if !confirm => {
                 self.input_text.pop();
                 Some(true)
             }
-            other if other.chars().count() == 1 => {
+            other if !confirm && other.chars().count() == 1 => {
                 self.input_text.push_str(other);
                 Some(true)
             }
             _ => None,
         }
+    }
+
+    /// Send one input answer to the command that asked (R-70).
+    fn submit_input(&mut self, text: String) {
+        let Some(spec) = self.input.take() else {
+            return;
+        };
+        let Some(id) = self.input_origin.take() else {
+            return;
+        };
+        self.input_text.clear();
+        self.overlay = self.derive_overlay();
+        let answer = Answer::new(spec.prompt, text);
+        self.run_command(id, Some(&answer));
     }
 
     /// The registry id of one command name (R-84).
@@ -1768,16 +1790,18 @@ impl Root {
         };
         let accent = self.colour("palette", "accent");
         let text = self.colour("row", "name");
+        let mut panel = self
+            .panel()
+            .child(div().text_color(accent).child(spec.prompt.clone()));
+        if !spec.confirm {
+            panel = panel.child(div().text_color(text).child(self.input_text.clone()));
+        }
         div()
             .absolute()
             .left(px(24.0))
             .bottom(px(24.0))
             .w(relative(0.55))
-            .child(
-                self.panel()
-                    .child(div().text_color(accent).child(spec.prompt.clone()))
-                    .child(div().text_color(text).child(self.input_text.clone())),
-            )
+            .child(panel)
     }
 
     /// The task list on the right (R-30).
@@ -2319,7 +2343,11 @@ impl Root {
     /// A running task needs a poll, and a notice needs a check for the end of
     /// its time.
     fn task_tick_active(&self) -> bool {
-        self.tasks_running() || !self.notifier.is_empty()
+        self.tasks_running()
+            || !self.notifier.is_empty()
+            || self.tasks.snapshot().iter().any(|view| {
+                view.state == TaskState::Done && !self.reloaded_tasks.contains(&view.id)
+            })
     }
 
     /// Run one task poll tick and refresh the overlays and status fields
@@ -2329,6 +2357,7 @@ impl Root {
         self.reload_done_panes();
         self.refresh_overlays();
         self.notifier.expire(NOTICE_TTL);
+        self.task_walk = true;
     }
 
     /// Read the panes of the active tab again when a task reaches `Done`
@@ -2682,6 +2711,20 @@ impl Render for Root {
         // The overlay sits above the regions and holds no layout space (R-82).
         if let Some(overlay) = self.overlay_element() {
             root = root.child(overlay);
+        }
+        // A task tick changes the rows and the notices, and a rebuild needs
+        // the window, so the next frame applies it (R-27, R-110).
+        if self.task_walk {
+            self.task_walk = false;
+            let entity = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                entity.update(cx, |root, cx| {
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    cx.notify();
+                });
+            });
         }
         // A probe or a root-mode read waits on a worker, so the frame loop
         // polls its result without a block (N-16).
@@ -3823,6 +3866,30 @@ mod tests {
         assert!(!root.state.register.cut);
         let pane = focus_pane(&root.state).unwrap();
         assert_eq!(clip_rows(&root.state, pane)[0], Some(ClipFlag::Copy));
+    }
+
+    #[test]
+    fn a_confirm_row_takes_y_and_any_other_key_cancels() {
+        let id = bower_core::CommandId("trash:empty");
+        let mut root = root();
+        root.input = Some(bower_core::InputSpec::confirm("Empty the trash? [y/N]", false));
+        root.input_origin = Some(id.clone());
+        root.overlay = Overlay::Input;
+        assert!(root.on_key("n", false, false, false));
+        assert!(root.input.is_none());
+        assert!(root.tasks.snapshot().is_empty(), "n cancels");
+
+        root.input = Some(bower_core::InputSpec::confirm("Empty the trash? [y/N]", false));
+        root.input_origin = Some(id.clone());
+        root.overlay = Overlay::Input;
+        assert!(root.on_key("x", false, false, false));
+        assert!(root.tasks.snapshot().is_empty(), "any other key cancels");
+
+        root.input = Some(bower_core::InputSpec::confirm("Empty the trash? [y/N]", false));
+        root.input_origin = Some(id);
+        root.overlay = Overlay::Input;
+        assert!(root.on_key("Y", false, false, false));
+        assert_eq!(root.tasks.snapshot().len(), 1, "Y runs the confirm");
     }
 
     #[test]

@@ -229,13 +229,11 @@ impl ListDelegate for PaneDelegate {
                     )
                     // A cut or copy item shows one short tag right after the
                     // icon, so the tag stays visible (R-109).
-                    .child(
-                        div().text_color(accent).child(match clip {
-                            Some(ClipFlag::Cut) => "cut",
-                            Some(ClipFlag::Copy) => "copy",
-                            None => "",
-                        }),
-                    )
+                    .child(div().text_color(accent).child(match clip {
+                        Some(ClipFlag::Cut) => "cut",
+                        Some(ClipFlag::Copy) => "copy",
+                        None => "",
+                    }))
                     .child(div().flex_1().overflow_hidden().child(if entry.hidden {
                         div()
                             .text_color(token(theme, "row", "hidden"))
