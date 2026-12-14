@@ -33,7 +33,6 @@ jobs:
             libvulkan-dev \
             libfontconfig1-dev \
             libfreetype-dev \
-            libx11-dev \
             libasound2-dev \
             libssl-dev \
             libdbus-1-dev \

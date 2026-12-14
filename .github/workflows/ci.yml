@@ -34,7 +34,6 @@ jobs:
             libvulkan-dev \
             libfontconfig1-dev \
             libfreetype-dev \
-            libx11-dev \
             libasound2-dev \
             libssl-dev \
             libdbus-1-dev \
@@ -76,7 +75,6 @@ jobs:
             libvulkan-dev \
             libfontconfig1-dev \
             libfreetype-dev \
-            libx11-dev \
             libasound2-dev \
             libssl-dev \
             libdbus-1-dev \
@@ -118,7 +116,6 @@ jobs:
             libvulkan-dev \
             libfontconfig1-dev \
             libfreetype-dev \
-            libx11-dev \
             libasound2-dev \
             libssl-dev \
             libdbus-1-dev \
@@ -146,7 +143,7 @@ jobs:
       - name: Run the portal tests
         run: cargo test -p bower --features portal
 
-  # DR-6: the two window feature sets build from one manifest (R-54).
+  # R-134: the manifest holds one window backend, Wayland.
   build-wayland:
     runs-on: ubuntu-24.04
     steps:
@@ -188,48 +185,6 @@ jobs:
       - name: Build with the wayland backend only
         run: cargo build -p bower-ui --no-default-features --features wayland
 
-  build-x11:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Clone the repository
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install the system packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libvulkan-dev \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libx11-dev \
-            libasound2-dev \
-            libssl-dev \
-            libdbus-1-dev \
-            pkg-config
-      - name: Read the toolchain from rust-toolchain.toml
-        uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          cache: false
-      - name: Show the toolchain
-        run: rustup show
-      - name: Cache the cargo registry and the target directory
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-x11-${{ hashFiles('Cargo.lock',
-            'rust-toolchain.toml') }}
-          restore-keys: |
-            cargo-x11-
-            cargo-
-      - name: Build with the x11 backend
-        run: cargo build -p bower-ui
-
   deny:
     runs-on: ubuntu-24.04
     steps:
@@ -246,7 +201,6 @@ jobs:
             libvulkan-dev \
             libfontconfig1-dev \
             libfreetype-dev \
-            libx11-dev \
             libasound2-dev \
             libssl-dev \
             libdbus-1-dev \
@@ -292,7 +246,6 @@ jobs:
             libvulkan-dev \
             libfontconfig1-dev \
             libfreetype-dev \
-            libx11-dev \
             libasound2-dev \
             libssl-dev \
             libdbus-1-dev \

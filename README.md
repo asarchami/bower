@@ -1,14 +1,14 @@
 # bower
 
 Bower is a file manager. It shows one window with a sidebar, one or two panes,
-and a preview panel. It runs on Linux, on Wayland and on X11.
+and a preview panel. It runs on Linux in a Wayland session.
 
 ## Requirements
 
 - The pinned nightly Rust channel in `rust-toolchain.toml`. `rustup` reads
   that file, so the build needs no separate toolchain step.
 - The system packages for the build: `libwayland-dev`, `libxkbcommon-dev`,
-  `libvulkan-dev`, `libfontconfig1-dev`, `libfreetype-dev`, `libx11-dev`,
+  `libvulkan-dev`, `libfontconfig1-dev`, `libfreetype-dev`,
   `libasound2-dev`, `libssl-dev`, `libdbus-1-dev`, and `pkg-config`.
 - `desktop-file-utils`, because `install.sh --check` runs
   `desktop-file-validate`.
@@ -25,15 +25,13 @@ cargo run -- <your-path>
 A run with no path opens the current directory. A file path opens the parent
 directory and puts the cursor on the file.
 
-The first line builds the X11 backend and the second line builds the Wayland
-backend. Both lines build one crate:
+One line builds the crate with the Wayland backend:
 
 ```sh
 cargo build -p bower-ui
-cargo build -p bower-ui --no-default-features --features wayland
 ```
 
-CI builds both feature sets (DR-6).
+CI builds the same feature set (R-134).
 
 ## Install
 
