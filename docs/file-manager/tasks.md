@@ -88,6 +88,10 @@ and has a test.
 | No view flagged a cut or copy entry | R-109 | `RowSource` holds the register flag and the row shows `cut` or `copy` | `a432652` |
 | The palette showed ten rows with no order | R-131 | an empty query lists File first, 16 rows show, and a header gives the count | `a432652` |
 | `q` did not close a preview | R-99 | bower kills its preview child on `q` and on `Esc` | `a432652` |
+| The cut or copy tag stayed hidden | R-109 | the tag sits next to the icon, the row takes the mark tint, and a new list carries the flag | `7210868` |
+| `Esc` left the cut or copy state on | R-109 | `Esc` clears the register with the marks | `7210868` |
+| A finished copy paste kept the register | R-110 | a done paste clears the register for copy and cut | `7210868` |
+| The cut or copy state survives a directory change | R-109 | the register holds Locations, and a test covers back-and-forth navigation | `7210868` |
 
 ## Oxeye bugs
 
