@@ -39,7 +39,7 @@ use crate::gpui_prelude::{
     KeyDownEvent, ParentElement, Render, Rgba, ScrollStrategy, StatefulInteractiveElement, Styled,
     Window, div, px, relative,
 };
-use crate::pane::{PaneDelegate, PaneView, RowSource};
+use crate::pane::{ClipFlag, PaneDelegate, PaneView, RowSource};
 use crate::shell::STATUS_HEIGHT;
 use crate::sidebar::SidebarView;
 use crate::status::StatusView;
@@ -74,7 +74,8 @@ pub fn boot_rows(state: &AppState) -> Vec<String> {
         marked,
         state.dir_sizes.clone(),
         pane.at.clone(),
-    );
+    )
+    .with_clip(clip_rows(state, pane));
     (0..rows.count()).map(|index| rows.label(index)).collect()
 }
 
@@ -84,6 +85,28 @@ fn marked_rows(state: &AppState, pane: &Pane) -> Vec<bool> {
         .entries
         .iter()
         .map(|entry| state.marks.contains(&pane.at.join(&entry.name)))
+        .collect()
+}
+
+/// The cut or copy flag of each row of one pane (R-109).
+///
+/// A row that the register holds shows its flag. Another row shows none.
+fn clip_rows(state: &AppState, pane: &Pane) -> Vec<Option<ClipFlag>> {
+    if state.register.is_empty() {
+        return Vec::new();
+    }
+    let flag = if state.register.cut {
+        ClipFlag::Cut
+    } else {
+        ClipFlag::Copy
+    };
+    pane.listing
+        .entries
+        .iter()
+        .map(|entry| {
+            let at = pane.at.join(&entry.name);
+            state.register.items.contains(&at).then_some(flag)
+        })
         .collect()
 }
 
@@ -593,9 +616,11 @@ impl Root {
     /// The answer is true when the key reached a command or a waiting prefix.
     /// The caller redraws the frame either way (design section 9, R-42).
     pub fn on_key(&mut self, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
-        // A waiting preview closes on `Esc` while the bower window holds the
-        // keyboard (R-99).
-        if key == "Esc"
+        // A waiting preview closes on `Esc` or `q` while the bower window
+        // holds the keyboard (R-99).
+        if matches!(key, "Esc" | "q")
+            && !ctrl
+            && !alt
             && let Some(child) = self.preview_child.take()
         {
             child.close();
@@ -605,6 +630,12 @@ impl Root {
         // the keymap (R-83, docs/overlays/design.md).
         if let Some(taken) = self.overlay_key(key, ctrl, alt) {
             return taken;
+        }
+        // `Esc` with no overlay drops the mark set (R-25).
+        if key == "Esc" && !ctrl && !alt && !self.state.marks.is_empty() {
+            self.state.marks.clear();
+            self.stale = true;
+            return true;
         }
         let Ok(key) = PlatformKey::parse(key) else {
             return false;
@@ -1656,6 +1687,21 @@ impl Root {
                 .text_color(accent)
                 .child(self.state.palette_query.clone()),
         );
+        // The header states the row count and the keys (R-131).
+        column = column.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .text_color(self.colour("row", "meta"))
+                .child(format!("{} commands", self.palette.rows.len()))
+                .child(format!(
+                    "rows {}-{} of {}",
+                    self.palette.first + 1,
+                    (self.palette.first + self.palette.window().len()).min(self.palette.rows.len()),
+                    self.palette.rows.len()
+                )),
+        );
         for (index, row) in self.palette.window().iter().enumerate() {
             // The group name tells the reader what the app can do (R-131).
             let meta = self.colour("row", "meta");
@@ -1975,6 +2021,7 @@ impl Root {
             &focus,
             linemode,
             marked_rows(&self.state, &focus),
+            clip_rows(&self.state, &focus),
             self.state.dir_sizes.clone(),
             focused,
             &theme,
@@ -1999,6 +2046,7 @@ impl Root {
                     &pane,
                     linemode,
                     marked_rows(&self.state, &pane),
+                    clip_rows(&self.state, &pane),
                     self.state.dir_sizes.clone(),
                     false,
                     &theme,
@@ -2021,6 +2069,7 @@ impl Root {
         pane: &Pane,
         linemode: LineMode,
         marked: Vec<bool>,
+        clip: Vec<Option<ClipFlag>>,
         sizes: HashMap<Location, u64>,
         focused: bool,
         theme: &Theme,
@@ -2034,7 +2083,8 @@ impl Root {
             marked.clone(),
             sizes.clone(),
             pane.at.clone(),
-        );
+        )
+        .with_clip(clip);
         if let Some(list) = existing {
             list.update(cx, |state, cx| {
                 state.delegate_mut().source = source;
@@ -3753,6 +3803,50 @@ mod tests {
         // The rejected request starts no process (R-99).
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert_eq!(read_text(&marker).lines().count(), 1);
+    }
+
+    #[test]
+    fn q_kills_the_preview_child_and_clears_the_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("runs");
+        let script = format!("printf 'start\\n' >> \"{}\"\nsleep 5", marker.display());
+        let mut root = preview_root(&dir, shell_preview(&script));
+        assert!(root.run_command(bower_core::CommandId("preview:open"), None));
+        assert!(root.preview_child.is_some());
+        assert!(
+            wait_until(|| read_text(&marker) == "start\n"),
+            "the child starts"
+        );
+        assert!(root.on_key("q", false, false, false));
+        assert!(
+            root.preview_child.is_none(),
+            "q clears the preview handle"
+        );
+    }
+
+    #[test]
+    fn esc_with_no_overlay_clears_the_mark_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = preview_root(&dir, bower_core::PreviewRules::default());
+        let at = focus_pane(&root.state).unwrap().at.join("alpha.txt");
+        root.state.marks.insert(at);
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(root.state.marks.is_empty(), "Esc clears the marks");
+    }
+
+    #[test]
+    fn a_register_item_sets_its_row_clip_flag() {
+        let mut state = state();
+        let at = focus_pane(&state).unwrap().at.join("alpha.txt");
+        state.register.set_yank(vec![at]);
+        let pane = focus_pane(&state).unwrap();
+        let flags = clip_rows(&state, pane);
+        assert_eq!(flags[0], Some(ClipFlag::Copy));
+        assert_eq!(flags[1], None);
+        state.register.set_cut(vec![focus_pane(&state).unwrap().at.join("beta.txt")]);
+        let pane = focus_pane(&state).unwrap();
+        let flags = clip_rows(&state, pane);
+        assert_eq!(flags[1], Some(ClipFlag::Cut));
     }
 
     #[test]

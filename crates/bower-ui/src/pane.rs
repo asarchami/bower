@@ -49,6 +49,13 @@ pub fn visible_rows(scroll: f32, height: f32, row_height: f32, len: usize) -> Ra
 // keeps the wave 2 path.
 pub use bower_shared::format::{age_label, size_label};
 
+/// The cut or copy flag of one row (R-109).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipFlag {
+    Cut,
+    Copy,
+}
+
 /// The text of one row, for the current column mode (R-35).
 pub struct RowSource {
     pub entries: Arc<[Entry]>,
@@ -59,6 +66,8 @@ pub struct RowSource {
     pub sizes: HashMap<Location, u64>,
     /// The location of the pane, for the row path (R-126).
     pub at: Location,
+    /// The cut or copy flag of each row (R-109).
+    pub clip: Vec<Option<ClipFlag>>,
 }
 
 impl RowSource {
@@ -76,7 +85,19 @@ impl RowSource {
             marked,
             sizes,
             at,
+            clip: Vec::new(),
         }
+    }
+
+    /// Add the cut or copy flag of each row (R-109).
+    pub fn with_clip(mut self, clip: Vec<Option<ClipFlag>>) -> Self {
+        self.clip = clip;
+        self
+    }
+
+    /// The cut or copy flag of one row (R-109).
+    pub fn clip_at(&self, index: usize) -> Option<ClipFlag> {
+        self.clip.get(index).copied().flatten()
     }
 
     pub fn count(&self) -> usize {
@@ -156,6 +177,7 @@ impl ListDelegate for PaneDelegate {
         let index = ix.row;
         let entry = self.source.entry(index)?;
         let marked = self.source.is_marked(index);
+        let clip = self.source.clip_at(index);
         // The app cursor names the current row. The kit selection is separate,
         // because an unfocused pane holds no kit selection (D-57).
         let current = index == self.source.cursor;
@@ -174,7 +196,7 @@ impl ListDelegate for PaneDelegate {
         } else {
             token(theme, "region", "pane_bg")
         };
-        let mut row = ListItem::new(("row", index))
+        let row = ListItem::new(("row", index))
             .accessibility_label(label)
             .h(px(row_height(theme)))
             .text_size(px(theme.text.size))
@@ -191,8 +213,18 @@ impl ListDelegate for PaneDelegate {
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap(px(6.0))
+                    .w_full()
                     .text_color(text)
+                    // A mark shows as a dot in a fixed column, so the text
+                    // layout stays stable (R-25).
+                    .child(
+                        div()
+                            .w(px(10.0))
+                            .text_color(accent)
+                            .child(if marked { "●" } else { "" }),
+                    )
                     .child(
                         div()
                             .w(px(14.0))
@@ -203,20 +235,29 @@ impl ListDelegate for PaneDelegate {
                             ))
                             .child(crate::icons::entry_icon(entry)),
                     )
-                    .child(if entry.hidden {
+                    .child(div().flex_1().overflow_hidden().child(if entry.hidden {
                         div()
                             .text_color(token(theme, "row", "hidden"))
                             .child(entry.name_lossy().into_owned())
                     } else {
                         div().child(entry.name_lossy().into_owned())
+                    }))
+                    // A cut or copy item shows one short tag (R-109).
+                    .child(
+                        div()
+                            .w(px(30.0))
+                            .text_color(accent)
+                            .child(match clip {
+                                Some(ClipFlag::Cut) => "cut",
+                                Some(ClipFlag::Copy) => "copy",
+                                None => "",
+                            }),
+                    )
+                    .child(match self.source.columns(index) {
+                        Some(columns) => div().text_color(meta).child(columns),
+                        None => div(),
                     }),
             );
-        if marked {
-            row = row.child(div().text_color(meta).child(accessibility::ROW_MARKED));
-        }
-        if let Some(columns) = self.source.columns(index) {
-            row = row.child(div().text_color(meta).child(columns));
-        }
         Some(row)
     }
 
@@ -305,6 +346,7 @@ mod tests {
             marked: Vec::new(),
             sizes: HashMap::new(),
             at,
+            clip: Vec::new(),
         }
     }
 

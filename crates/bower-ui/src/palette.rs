@@ -95,12 +95,31 @@ pub fn rows(commands: &Registry, query: &str, ctx: &PaletteContext) -> Vec<Palet
         })
         .collect();
     rows.sort_by(|left, right| {
+        // An empty query lists the groups in their order, with File first, so
+        // the reader sees what the app can do (R-131).
+        if query.is_empty() {
+            return group_rank(left.group)
+                .cmp(&group_rank(right.group))
+                .then_with(|| left.title.cmp(&right.title));
+        }
         right
             .score
             .cmp(&left.score)
             .then_with(|| left.title.cmp(&right.title))
     });
     rows
+}
+
+/// The order of one group in an empty palette (R-131).
+fn group_rank(group: bower_core::Group) -> u8 {
+    match group {
+        bower_core::Group::File => 0,
+        bower_core::Group::Select => 1,
+        bower_core::Group::View => 2,
+        bower_core::Group::Tab => 3,
+        bower_core::Group::App => 4,
+        bower_core::Group::Navigate => 5,
+    }
 }
 
 /// The command name and the arguments of one `:` line.
@@ -135,7 +154,7 @@ pub fn parse_line(text: &str) -> Option<(String, Vec<String>)> {
 }
 
 /// The number of rows the palette shows at once.
-pub const PALETTE_ROWS: usize = 10;
+pub const PALETTE_ROWS: usize = 16;
 
 /// The palette of the window: the query, the cursor, and the listed rows.
 ///
@@ -465,20 +484,34 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_query_lists_file_rows_before_view_rows() {
+        let registry = bower_core::catalog::full_registry();
+        let palette = Palette::new(&registry, &PaletteContext::local());
+        let first_file = palette.rows.iter().position(|row| row.group == bower_core::Group::File);
+        let first_view = palette.rows.iter().position(|row| row.group == bower_core::Group::View);
+        assert!(first_file.is_some(), "the palette lists file rows");
+        assert!(first_view.is_some(), "the palette lists view rows");
+        assert!(first_file < first_view, "file rows stand first");
+    }
+
+    #[test]
     fn the_window_follows_the_cursor_down() {
         let mut palette = palette_of(75);
-        for _ in 0..11 {
+        for _ in 0..(PALETTE_ROWS + 1) {
             palette.down();
         }
-        assert_eq!(palette.cursor, 11);
+        assert_eq!(palette.cursor, PALETTE_ROWS + 1);
         assert_eq!(palette.first, 2);
         assert_eq!(palette.window().len(), PALETTE_ROWS);
         assert_eq!(
             palette.window().last().map(|row| row.id),
-            Some("cmd:11"),
+            Some("cmd:17"),
             "the cursor row is the last row of the window"
         );
-        assert_eq!(palette.selected().map(|row| row.id), Some("cmd:11"));
+        assert_eq!(
+            palette.selected().map(|row| row.id),
+            Some("cmd:17")
+        );
     }
 
     #[test]
@@ -488,7 +521,7 @@ mod tests {
             palette.down();
         }
         assert_eq!(palette.cursor, 74);
-        assert_eq!(palette.first, 65);
+        assert_eq!(palette.first, 75 - PALETTE_ROWS);
         palette.down();
         assert_eq!(palette.cursor, 0);
         assert_eq!(palette.first, 0);
