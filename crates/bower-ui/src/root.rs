@@ -56,6 +56,12 @@ pub const ROOT_MARKER: &str = "root";
 const RETRY_PROMPT: &str =
     "The task failed on a denied item. Retry the failed items with elevated rights?";
 
+/// The label of the yes button of a confirm row (R-70).
+const YES_LABEL: &str = "Yes";
+
+/// The label of the cancel button of a confirm row (R-70).
+const NO_LABEL: &str = "Cancel";
+
 /// The internal command id of the retry confirm row (R-102).
 const RETRY_COMMAND: bower_core::CommandId = bower_core::CommandId("task:retry-failed");
 
@@ -1637,6 +1643,16 @@ impl Root {
 
     /// The open overlay as one absolute element (R-82, D-62).
     pub fn overlay_element(&self) -> Option<Div> {
+        self.overlay_element_of(None)
+    }
+
+    /// The open overlay with the window context, so a confirm row holds
+    /// clickable buttons (R-70).
+    fn overlay_element_for(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.overlay_element_of(Some(cx))
+    }
+
+    fn overlay_element_of(&self, cx: Option<&mut Context<Self>>) -> Option<Div> {
         match self.overlay {
             Overlay::None => None,
             Overlay::Hints => Some(self.hint_element()),
@@ -1646,7 +1662,16 @@ impl Root {
             Overlay::Properties => Some(self.properties_element()),
             Overlay::Checksum => Some(self.checksum_element()),
             Overlay::Menu => Some(self.menu_element()),
-            Overlay::Input => Some(self.input_element()),
+            Overlay::Input => {
+                let confirm = self
+                    .input
+                    .as_ref()
+                    .is_some_and(|spec| spec.confirm);
+                match (confirm, cx) {
+                    (true, Some(cx)) => Some(self.confirm_element(cx)),
+                    _ => Some(self.input_element()),
+                }
+            }
         }
     }
 
@@ -1784,6 +1809,66 @@ impl Root {
     }
 
     /// The input row at the bottom of the pane column (R-70).
+    /// The centered yes/no confirm row with two buttons and the `y`/`n` keys
+    /// (R-70, R-115).
+    fn confirm_element(&self, cx: &mut Context<Self>) -> Div {
+        let Some(spec) = &self.input else {
+            return div();
+        };
+        let accent = self.colour("palette", "accent");
+        let cursor = self.colour("row", "cursor_bg");
+        let text = self.colour("row", "name");
+        let yes = div()
+            .px(px(12.0))
+            .py(px(4.0))
+            .bg(cursor)
+            .text_color(accent)
+            .child(YES_LABEL)
+            .id("confirm-yes")
+            .on_click(cx.listener(|root, _: &ClickEvent, window, cx| {
+                root.input_key("y");
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }));
+        let no = div()
+            .px(px(12.0))
+            .py(px(4.0))
+            .bg(cursor)
+            .text_color(text)
+            .child(NO_LABEL)
+            .id("confirm-no")
+            .on_click(cx.listener(|root, _: &ClickEvent, window, cx| {
+                root.input_key("n");
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }));
+        let panel = self
+            .panel()
+            .child(div().text_color(text).child(spec.prompt.clone()))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(12.0))
+                    .child(yes)
+                    .child(no),
+            );
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(panel.w(relative(0.45)))
+    }
+
     fn input_element(&self) -> Div {
         let Some(spec) = &self.input else {
             return div();
@@ -2709,7 +2794,7 @@ impl Render for Root {
             root = root.child(notices);
         }
         // The overlay sits above the regions and holds no layout space (R-82).
-        if let Some(overlay) = self.overlay_element() {
+        if let Some(overlay) = self.overlay_element_for(cx) {
             root = root.child(overlay);
         }
         // A task tick changes the rows and the notices, and a rebuild needs

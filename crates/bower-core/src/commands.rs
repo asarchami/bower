@@ -203,6 +203,25 @@ fn submit_plan(cx: &mut CmdCtx, kind: PlanKind, other_target: bool) -> Outcome {
     if sources.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
+    // A trash or a delete reads no target name, so it asks no conflict
+    // question (R-130). The item itself is the only path.
+    if matches!(kind, PlanKind::Trash | PlanKind::Delete) {
+        let items = sources
+            .into_iter()
+            .map(|from| PlanItem {
+                to: from.clone(),
+                from,
+                policy: ConflictPolicy::Replace,
+            })
+            .collect();
+        let plan = Plan {
+            kind,
+            items,
+            total_bytes: None,
+        };
+        submit_and_drop(cx, plan);
+        return Outcome::Handled;
+    }
     let Some(target) = target_dir(cx.state, other_target) else {
         return Outcome::rejected("the tab holds no second pane");
     };
@@ -5987,6 +6006,24 @@ mod tests {
         let id = tasks.snapshot()[0].id;
         let view = tasks.wait(id, TIMEOUT).expect("the trash task ends");
         assert_eq!(view.total, Some(8));
+    }
+
+    #[test]
+    fn a_trash_asks_no_conflict_question() {
+        let dir = tempfile::tempdir().expect("the directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let file = write_file(&*storage, dir.path(), "notes.txt", 4);
+        let mut state = pane_state(dir.path(), &["notes.txt"]);
+        state.marks.insert(file.clone());
+        assert_eq!(
+            run_command(&FileTrash, &mut state, &storage, &tasks),
+            Outcome::Handled,
+            "a trash submits the plan without a question"
+        );
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].kind, PlanKind::Trash);
     }
 
     #[test]
