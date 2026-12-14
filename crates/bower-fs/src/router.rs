@@ -6,6 +6,7 @@
 
 use std::io::Read;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use bower_shared::{BowerError, Entry, ErrorKind, Kind, Listing, Location, Result, Scheme};
@@ -21,11 +22,9 @@ pub struct Router {
     local: Local,
     archive: ArchiveStorage,
     /// The root-mode backend (R-103, R-104).
-    ///
-    /// W7 fills this slot with the elevated backend, so the router type
-    /// changes no more (D-134).
-    #[allow(dead_code)]
     elevated: Option<Box<dyn Storage>>,
+    /// True when `read_dir` and `stat` use the elevated backend (D-88).
+    use_elevated: bool,
 }
 
 impl Router {
@@ -34,7 +33,30 @@ impl Router {
             local: Local::new(),
             archive: ArchiveStorage,
             elevated: None,
+            use_elevated: false,
         }
+    }
+
+    /// Build a router that holds the elevated backend for root mode (R-104).
+    ///
+    /// The flag starts false, so normal browsing stays local.
+    pub fn with_elevated(elevated: Option<Box<dyn Storage>>) -> Self {
+        Self {
+            local: Local::new(),
+            archive: ArchiveStorage,
+            elevated,
+            use_elevated: false,
+        }
+    }
+
+    /// Send `read_dir` and `stat` to the elevated backend after this call.
+    pub fn set_use_elevated(&mut self, on: bool) {
+        self.use_elevated = on;
+    }
+
+    /// True when `read_dir` and `stat` use the elevated backend.
+    pub fn use_elevated(&self) -> bool {
+        self.use_elevated
     }
 
     /// The backend that holds one scheme.
@@ -48,21 +70,159 @@ impl Router {
             )),
         }
     }
+
+    /// The backend for a browse read (D-88).
+    fn read_backend(&self, at: &Location) -> Result<&dyn Storage> {
+        if !self.use_elevated {
+            return self.backend(&at.scheme);
+        }
+        if !matches!(at.scheme, Scheme::Local) {
+            return Err(BowerError::at(
+                ErrorKind::NotSupported,
+                "root mode is local only",
+                at.clone(),
+            ));
+        }
+        self.elevated.as_deref().ok_or_else(|| {
+            BowerError::at(
+                ErrorKind::NotSupported,
+                "the elevated backend is absent",
+                at.clone(),
+            )
+        })
+    }
 }
 
-impl Default for Router {
-    fn default() -> Self {
-        Self::new()
+/// The storage wrapper of a root-mode pane (R-104, D-88).
+///
+/// The wrapper sends `read_dir` and `stat` to the elevated backend. Every
+/// other call goes to the base router.
+pub struct ElevatedRouter {
+    base: Arc<dyn Storage>,
+    elevated: Arc<dyn Storage>,
+}
+
+impl ElevatedRouter {
+    /// Build the wrapper over one base router and one elevated backend.
+    pub fn new(base: Arc<dyn Storage>, elevated: Arc<dyn Storage>) -> Self {
+        Self { base, elevated }
+    }
+
+    /// The elevated backend for one local location.
+    fn read_backend(&self, at: &Location) -> Result<&dyn Storage> {
+        if !matches!(at.scheme, Scheme::Local) {
+            return Err(BowerError::at(
+                ErrorKind::NotSupported,
+                "root mode is local only",
+                at.clone(),
+            ));
+        }
+        Ok(self.elevated.as_ref())
+    }
+}
+
+impl Storage for ElevatedRouter {
+    fn read_dir(&self, at: &Location) -> Result<Listing> {
+        self.read_backend(at)?.read_dir(at)
+    }
+
+    fn stat(&self, at: &Location) -> Result<Entry> {
+        self.read_backend(at)?.stat(at)
+    }
+
+    fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
+        self.base.read_prefix(at, max)
+    }
+
+    fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
+        self.base.read(at, range)
+    }
+
+    fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
+        self.base.write(at, data)
+    }
+
+    fn create_dir(&self, at: &Location) -> Result<()> {
+        self.base.create_dir(at)
+    }
+
+    fn create_file(&self, at: &Location) -> Result<()> {
+        self.base.create_file(at)
+    }
+
+    fn remove(&self, at: &Location) -> Result<()> {
+        self.base.remove(at)
+    }
+
+    fn trash(&self, at: &Location) -> Result<()> {
+        self.base.trash(at)
+    }
+
+    fn trash_items(&self) -> Result<Vec<TrashItem>> {
+        self.base.trash_items()
+    }
+
+    fn restore_trash(&self, items: &[Location]) -> Result<usize> {
+        self.base.restore_trash(items)
+    }
+
+    fn empty_trash(&self) -> Result<usize> {
+        self.base.empty_trash()
+    }
+
+    fn rename(&self, from: &Location, to: &Location) -> Result<()> {
+        self.base.rename(from, to)
+    }
+
+    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+        self.base.copy(from, to, watch)
+    }
+
+    fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
+        self.base.symlink(target, at)
+    }
+
+    fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
+        self.base.hard_link(from, to)
+    }
+
+    fn set_perms(&self, at: &Location, mode: u32) -> Result<()> {
+        self.base.set_perms(at, mode)
+    }
+
+    fn set_owner(&self, at: &Location, uid: u32, gid: u32) -> Result<()> {
+        self.base.set_owner(at, uid, gid)
+    }
+
+    fn set_times(
+        &self,
+        at: &Location,
+        atime: Option<SystemTime>,
+        mtime: Option<SystemTime>,
+    ) -> Result<()> {
+        self.base.set_times(at, atime, mtime)
+    }
+
+    fn free_space(&self, at: &Location) -> Result<Option<u64>> {
+        self.base.free_space(at)
+    }
+
+    fn mounts(&self) -> Result<Vec<Mount>> {
+        self.base.mounts()
+    }
+
+    fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
+        self.base.watch(at, sink)
     }
 }
 
 impl Storage for Router {
     fn read_dir(&self, at: &Location) -> Result<Listing> {
-        self.backend(&at.scheme)?.read_dir(at)
+        self.read_backend(at)?.read_dir(at)
     }
 
     fn stat(&self, at: &Location) -> Result<Entry> {
-        self.backend(&at.scheme)?.stat(at)
+        self.read_backend(at)?.stat(at)
     }
 
     fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
@@ -155,6 +315,12 @@ impl Storage for Router {
 
     fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
         self.backend(&at.scheme)?.watch(at, sink)
+    }
+}
+
+impl Default for Router {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -287,6 +453,131 @@ mod tests {
             PathBuf::from("/x"),
         );
         let error = router.read_dir(&at).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotSupported);
+    }
+
+    /// One backend that answers a fixed listing and entry for browse reads.
+    struct Marker;
+
+    impl Storage for Marker {
+        fn read_dir(&self, at: &Location) -> Result<Listing> {
+            Ok(Listing {
+                at: at.clone(),
+                entries: Arc::from(vec![Entry::file("root-only.txt")]),
+                generation: 0,
+                readable: true,
+                truncated: false,
+            })
+        }
+
+        fn stat(&self, _at: &Location) -> Result<Entry> {
+            Ok(Entry::file("root-only.txt"))
+        }
+
+        fn read_prefix(&self, _at: &Location, _max: u64) -> Result<Vec<u8>> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn read(&self, _at: &Location, _range: Range<u64>) -> Result<BoxReader> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn write(&self, _at: &Location, _data: &[u8]) -> Result<()> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn create_dir(&self, _at: &Location) -> Result<()> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn create_file(&self, _at: &Location) -> Result<()> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn remove(&self, _at: &Location) -> Result<()> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn trash(&self, _at: &Location) -> Result<()> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn rename(&self, _from: &Location, _to: &Location) -> Result<()> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn copy(&self, _from: &Location, _to: &Location, _watch: Progress) -> Result<()> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn symlink(&self, _target: &Location, _at: &Location) -> Result<()> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn hard_link(&self, _from: &Location, _to: &Location) -> Result<()> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn free_space(&self, _at: &Location) -> Result<Option<u64>> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn mounts(&self) -> Result<Vec<Mount>> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+
+        fn watch(&self, _at: &Location, _sink: WatchSink) -> Result<WatcherHandle> {
+            Err(BowerError::new(ErrorKind::NotSupported, "test"))
+        }
+    }
+
+    #[test]
+    fn a_root_mode_router_sends_read_dir_and_stat_to_the_elevated_backend() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("local.txt"), FIRST).unwrap();
+        let mut router = Router::with_elevated(Some(Box::new(Marker)));
+        let at = Location::new_local(dir.path());
+        let plain = router.read_dir(&at).unwrap();
+        assert_eq!(plain.entries[0].name_lossy(), "local.txt");
+        router.set_use_elevated(true);
+        let listing = router.read_dir(&at).unwrap();
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].name_lossy(), "root-only.txt");
+        let entry = router.stat(&at).unwrap();
+        assert_eq!(entry.name_lossy(), "root-only.txt");
+    }
+
+    #[test]
+    fn an_elevated_router_rejects_an_archive_read() {
+        let dir = tempdir().unwrap();
+        let container = zip_at(dir.path());
+        let mut router = Router::with_elevated(Some(Box::new(Marker)));
+        router.set_use_elevated(true);
+        let error = router
+            .read_dir(&archive_at(&container, "/one.txt"))
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotSupported);
+    }
+
+    #[test]
+    fn an_elevated_router_wrapper_sends_reads_to_elevated_and_writes_to_base() {
+        let dir = tempdir().unwrap();
+        let base: Arc<dyn Storage> = Arc::new(Local::new());
+        let wrapper = ElevatedRouter::new(Arc::clone(&base), Arc::new(Marker));
+        let at = Location::new_local(dir.path());
+        let listing = wrapper.read_dir(&at).unwrap();
+        assert_eq!(listing.entries[0].name_lossy(), "root-only.txt");
+        let written = Location::new_local(dir.path().join("base.txt"));
+        wrapper.write(&written, FIRST).unwrap();
+        assert_eq!(std::fs::read(&written.path).unwrap(), FIRST);
+        let error = wrapper
+            .read_dir(&Location::from_parts(
+                Scheme::Archive {
+                    container: dir.path().join("a.zip"),
+                },
+                PathBuf::from("/x"),
+            ))
+            .unwrap_err();
         assert_eq!(error.kind, ErrorKind::NotSupported);
     }
 }

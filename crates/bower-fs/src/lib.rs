@@ -9,6 +9,7 @@ pub mod archive;
 pub mod checksum;
 pub mod copy_stream;
 pub mod device;
+pub mod elevated;
 pub mod filter;
 pub mod find;
 pub mod local;
@@ -26,10 +27,14 @@ pub use archive::{ArchiveFormat, ArchiveStorage, compress, extract, format_of, l
 pub use checksum::sha256_stream;
 pub use copy_stream::{CHUNK, copy_chunked, move_chunked};
 pub use device::{eject, mount, unmount};
+pub use elevated::{
+    ELEVATED_ARG, ElevatedOp, ElevatedStorage, Reply, Request, WireEntry, decode, encode,
+    error_kind_from_u8, error_kind_to_u8, frame, kind_from_u8, kind_to_u8, read_frame,
+};
 pub use filter::Glob;
 pub use find::{Engine, RowStream, choose, from_setting};
 pub use local::Local;
-pub use router::Router;
+pub use router::{ElevatedRouter, Router};
 pub use size::folder_size;
 pub use sort::{SortKey, sort_entries};
 pub use storage::{

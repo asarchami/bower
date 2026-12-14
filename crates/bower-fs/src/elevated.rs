@@ -1,0 +1,1153 @@
+//! The elevated storage over `pkexec` (R-102, R-105 to R-108, R-139).
+//!
+//! One call starts `pkexec <current-exe> __elevated` and sends one framed
+//! request (D-84, D-85). The helper reads the request from stdin and writes
+//! `Reply` frames to stdout. The helper receives no program and no config
+//! value (AG-10, D-87).
+
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::ops::Range;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use bower_shared::{BowerError, Entry, ErrorKind, Kind, Listing, Location, Perms, Result, Scheme};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::storage::{BoxReader, Mount, Progress, ProgressMsg, Storage, WatchSink, WatcherHandle};
+
+/// The hidden argument that selects the helper mode (R-105).
+pub const ELEVATED_ARG: &str = "__elevated";
+
+/// The program that starts the helper (C-15).
+const PKEXEC: &str = "pkexec";
+
+/// The default wait limit in seconds (design section "Data and interfaces").
+const DEFAULT_TIMEOUT_SECS: u64 = 120;
+
+/// The bytes of one frame header (D-84).
+const FRAME_HEADER: usize = 4;
+
+/// The poll step of a child wait.
+const POLL: Duration = Duration::from_millis(10);
+
+/// One request to the helper (D-84).
+///
+/// Paths travel as bytes, so a non-UTF-8 path stays exact (R-106). The
+/// optional fields carry the arguments of one operation. No field carries a
+/// password or a config value (AG-10).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub op: ElevatedOp,
+    pub sources: Vec<Vec<u8>>,
+    pub target: Option<Vec<u8>>,
+    pub backup: Option<Vec<u8>>,
+    pub trash_dir: Option<Vec<u8>>,
+    pub owner: Option<(u32, u32)>,
+    pub policy: u8,
+    pub mode: Option<u32>,
+    pub atime: Option<(i64, u32)>,
+    pub mtime: Option<(i64, u32)>,
+    pub data: Option<Vec<u8>>,
+}
+
+impl Request {
+    /// A request for one operation with empty fields.
+    pub fn new(op: ElevatedOp) -> Self {
+        Self {
+            op,
+            sources: Vec::new(),
+            target: None,
+            backup: None,
+            trash_dir: None,
+            owner: None,
+            policy: 0,
+            mode: None,
+            atime: None,
+            mtime: None,
+            data: None,
+        }
+    }
+}
+
+/// The fixed operation list of the helper (R-107, D-87).
+///
+/// The list holds no shell and no program call. `file:execute` has no
+/// operation (D-95).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ElevatedOp {
+    Probe,
+    ReadDir,
+    Stat,
+    Copy,
+    Move,
+    Trash,
+    Delete,
+    CreateDir,
+    CreateFile,
+    Symlink,
+    HardLink,
+    SetPerms,
+    SetOwner,
+    SetTimes,
+    RestoreTrash,
+    EmptyTrash,
+    Extract,
+    Compress,
+    /// Write `data` into one file.
+    Write,
+}
+
+/// One frame from the helper.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reply {
+    Listing {
+        at: Vec<u8>,
+        entries: Vec<WireEntry>,
+    },
+    Entry(WireEntry),
+    Progress {
+        done: u64,
+        total: Option<u64>,
+    },
+    Done {
+        count: u64,
+    },
+    Failed {
+        kind: u8,
+        message: String,
+        item: Option<Vec<u8>>,
+    },
+}
+
+/// One directory entry on the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireEntry {
+    pub name: Vec<u8>,
+    pub kind: u8,
+    pub size: u64,
+    pub modified: Option<(i64, u32)>,
+    pub mode: Option<u32>,
+    pub uid: u32,
+    pub gid: u32,
+    pub link_to: Option<Vec<u8>>,
+    pub hidden: bool,
+}
+
+impl WireEntry {
+    /// Build one wire entry from a local entry.
+    pub fn from_entry(entry: &Entry) -> Self {
+        Self {
+            name: entry.name.as_bytes().to_vec(),
+            kind: kind_to_u8(entry.kind),
+            size: entry.size,
+            modified: entry.modified.and_then(time_to_wire),
+            mode: entry.perms.map(|perms| perms.mode),
+            uid: entry.uid,
+            gid: entry.gid,
+            link_to: entry
+                .link_to
+                .as_ref()
+                .map(|at| at.path.as_os_str().as_bytes().to_vec()),
+            hidden: entry.hidden,
+        }
+    }
+
+    /// Build one local entry from a wire entry.
+    pub fn into_entry(self) -> Entry {
+        Entry {
+            name: OsString::from_vec(self.name),
+            kind: kind_from_u8(self.kind),
+            size: self.size,
+            modified: self.modified.and_then(wire_to_time),
+            perms: self.mode.map(Perms::new),
+            uid: self.uid,
+            gid: self.gid,
+            link_to: self.link_to.map(|bytes| location_from_bytes(&bytes)),
+            hidden: self.hidden,
+        }
+    }
+}
+
+/// Encode one entry kind as a wire byte.
+pub fn kind_to_u8(kind: Kind) -> u8 {
+    match kind {
+        Kind::Dir => 0,
+        Kind::File => 1,
+        Kind::Symlink => 2,
+        Kind::Fifo => 3,
+        Kind::Socket => 4,
+        Kind::Char => 5,
+        Kind::Block => 6,
+    }
+}
+
+/// Decode one entry kind from a wire byte.
+pub fn kind_from_u8(value: u8) -> Kind {
+    match value {
+        0 => Kind::Dir,
+        1 => Kind::File,
+        2 => Kind::Symlink,
+        3 => Kind::Fifo,
+        4 => Kind::Socket,
+        5 => Kind::Char,
+        6 => Kind::Block,
+        _ => Kind::File,
+    }
+}
+
+/// Encode one error class as a wire byte.
+pub fn error_kind_to_u8(kind: ErrorKind) -> u8 {
+    match kind {
+        ErrorKind::NotFound => 0,
+        ErrorKind::Denied => 1,
+        ErrorKind::NotSupported => 2,
+        ErrorKind::Io => 3,
+        ErrorKind::Conflict => 4,
+        ErrorKind::Parse => 5,
+        ErrorKind::Cancelled => 6,
+    }
+}
+
+/// Decode one error class from a wire byte.
+pub fn error_kind_from_u8(value: u8) -> ErrorKind {
+    match value {
+        0 => ErrorKind::NotFound,
+        1 => ErrorKind::Denied,
+        2 => ErrorKind::NotSupported,
+        3 => ErrorKind::Io,
+        4 => ErrorKind::Conflict,
+        5 => ErrorKind::Parse,
+        6 => ErrorKind::Cancelled,
+        _ => ErrorKind::Io,
+    }
+}
+
+/// Encode one value as `postcard` bytes.
+pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    postcard::to_allocvec(value)
+        .map_err(|error| BowerError::parse(format!("the value does not encode: {error}")))
+}
+
+/// Decode one value from `postcard` bytes.
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    postcard::from_bytes(bytes)
+        .map_err(|error| BowerError::parse(format!("the value does not decode: {error}")))
+}
+
+/// Add one `u32` little-endian length header before `bytes` (D-84).
+pub fn frame(bytes: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(bytes.len()).expect("the frame length fits in 4 GiB");
+    let mut out = Vec::with_capacity(FRAME_HEADER + bytes.len());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// Read one frame from `reader`.
+///
+/// The call answers `None` at a clean end of input. A short header or a short
+/// body gives `ErrorKind::Parse`.
+pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>> {
+    let mut header = [0u8; FRAME_HEADER];
+    let mut filled = 0;
+    while filled < FRAME_HEADER {
+        match reader.read(&mut header[filled..]) {
+            Ok(0) if filled == 0 => return Ok(None),
+            Ok(0) => {
+                return Err(BowerError::new(
+                    ErrorKind::Parse,
+                    "the frame header is incomplete",
+                ));
+            }
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(BowerError::from(error)),
+        }
+    }
+    let len = u32::from_le_bytes(header) as usize;
+    let mut body = vec![0u8; len];
+    match reader.read_exact(&mut body) {
+        Ok(()) => Ok(Some(body)),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Err(BowerError::new(
+            ErrorKind::Parse,
+            "the frame body is incomplete",
+        )),
+        Err(error) => Err(BowerError::from(error)),
+    }
+}
+
+/// The storage that reaches the helper through `pkexec` (R-105, D-85).
+#[derive(Clone, Debug)]
+pub struct ElevatedStorage {
+    program: PathBuf,
+    exe: PathBuf,
+    timeout: Option<Duration>,
+    owner: Option<(u32, u32)>,
+    trash_dir: Option<PathBuf>,
+}
+
+impl ElevatedStorage {
+    /// Build the storage with `pkexec`, the current executable, and the
+    /// default wait limit.
+    pub fn new() -> Self {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("bower"));
+        Self::with_pkexec(
+            PathBuf::from(PKEXEC),
+            exe,
+            Some(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
+        )
+    }
+
+    /// Build the storage with one program, one helper path, and one wait limit.
+    ///
+    /// A test gives a fake `pkexec` here. A `None` timeout has no limit.
+    pub fn with_pkexec(program: PathBuf, exe: PathBuf, timeout: Option<Duration>) -> Self {
+        Self {
+            program,
+            exe,
+            timeout,
+            owner: current_owner(),
+            trash_dir: user_trash_dir(),
+        }
+    }
+
+    /// Prove that the helper starts and authenticates (R-103, D-112).
+    ///
+    /// A zero exit is success.
+    pub fn probe(&self) -> Result<()> {
+        let request = self.request(ElevatedOp::Probe);
+        self.exchange(&request, None).map(|_| ())
+    }
+
+    /// One request with the requester owner of this process.
+    fn request(&self, op: ElevatedOp) -> Request {
+        let mut request = Request::new(op);
+        request.owner = self.owner;
+        request
+    }
+
+    /// The trash root of the requesting user as bytes (D-127).
+    fn trash_dir_bytes(&self) -> Option<Vec<u8>> {
+        self.trash_dir
+            .as_ref()
+            .map(|path| path.as_os_str().as_bytes().to_vec())
+    }
+
+    /// Start one helper, pass one request, and collect the reply frames.
+    ///
+    /// The timeout kills the child. The call waits on the caller thread, which
+    /// is a worker (N-16). A helper error reply gives the mapped error.
+    fn exchange(&self, request: &Request, watch: Option<&Progress>) -> Result<Vec<Reply>> {
+        let payload = encode(request)?;
+        let framed = frame(&payload);
+        let mut command = Command::new(&self.program);
+        command
+            .arg(&self.exe)
+            .arg(ELEVATED_ARG)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command.spawn().map_err(|error| {
+            let kind = match error.kind() {
+                std::io::ErrorKind::NotFound => ErrorKind::NotFound,
+                std::io::ErrorKind::PermissionDenied => ErrorKind::Denied,
+                _ => ErrorKind::Io,
+            };
+            BowerError::new(
+                kind,
+                format!("{} starts no helper: {error}", self.program.display()),
+            )
+        })?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(BowerError::new(ErrorKind::Io, "the helper holds no pipes"));
+        };
+        let deadline = self.timeout.map(|limit| Instant::now() + limit);
+        let (sender, receiver) = mpsc::channel::<Result<Reply>>();
+        let mut replies = Vec::new();
+        let mut failure: Option<BowerError> = None;
+        let mut timed_out = false;
+        let mut status: Option<ExitStatus> = None;
+
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut stdin = stdin;
+                let _ = stdin.write_all(&framed);
+                let _ = stdin.flush();
+            });
+            scope.spawn(move || {
+                let mut stdout = stdout;
+                loop {
+                    match read_frame(&mut stdout) {
+                        Ok(Some(bytes)) => match decode::<Reply>(&bytes) {
+                            Ok(reply) => {
+                                if sender.send(Ok(reply)).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(error) => {
+                                let _ = sender.send(Err(error));
+                                return;
+                            }
+                        },
+                        Ok(None) => return,
+                        Err(error) => {
+                            let _ = sender.send(Err(error));
+                            return;
+                        }
+                    }
+                }
+            });
+
+            loop {
+                let received = match deadline {
+                    Some(_) => {
+                        let left = deadline
+                            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+                            .unwrap_or(Duration::ZERO);
+                        match receiver.recv_timeout(left) {
+                            Ok(value) => value,
+                            Err(RecvTimeoutError::Timeout) => {
+                                timed_out = true;
+                                break;
+                            }
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    None => match receiver.recv() {
+                        Ok(value) => value,
+                        Err(_) => break,
+                    },
+                };
+                match received {
+                    Ok(Reply::Progress { done, .. }) => {
+                        if let Some(watch) = watch {
+                            watch.send(ProgressMsg::Bytes(done));
+                        }
+                    }
+                    Ok(Reply::Failed {
+                        kind,
+                        message,
+                        item,
+                    }) => {
+                        failure = Some(failure_of_reply(kind, message, item));
+                        break;
+                    }
+                    Ok(reply) => {
+                        let done = matches!(reply, Reply::Done { .. });
+                        replies.push(reply);
+                        if done {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+
+            match wait_child(&mut child, deadline) {
+                Some(exit) => status = Some(exit),
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    timed_out = true;
+                }
+            }
+        });
+
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        if timed_out {
+            return Err(BowerError::new(ErrorKind::Io, "the helper wait timed out"));
+        }
+        let Some(status) = status else {
+            return Err(BowerError::new(
+                ErrorKind::Io,
+                "the helper gave no exit status",
+            ));
+        };
+        if !status.success() {
+            return Err(BowerError::new(
+                ErrorKind::Denied,
+                format!("the helper exits with {status}"),
+            ));
+        }
+        Ok(replies)
+    }
+}
+
+impl Default for ElevatedStorage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Storage for ElevatedStorage {
+    fn read_dir(&self, at: &Location) -> Result<Listing> {
+        ensure_local(at)?;
+        let mut request = self.request(ElevatedOp::ReadDir);
+        request.sources = vec![location_bytes(at)];
+        let replies = self.exchange(&request, None)?;
+        let (listing_at, entries) = replies
+            .into_iter()
+            .find_map(|reply| match reply {
+                Reply::Listing { at, entries } => Some((at, entries)),
+                _ => None,
+            })
+            .ok_or_else(|| BowerError::new(ErrorKind::Io, "the helper gave no listing"))?;
+        let entries: Vec<Entry> = entries.into_iter().map(WireEntry::into_entry).collect();
+        Ok(Listing {
+            at: location_from_bytes(&listing_at),
+            entries: Arc::from(entries),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        })
+    }
+
+    fn stat(&self, at: &Location) -> Result<Entry> {
+        ensure_local(at)?;
+        let mut request = self.request(ElevatedOp::Stat);
+        request.sources = vec![location_bytes(at)];
+        let replies = self.exchange(&request, None)?;
+        let entry = replies
+            .into_iter()
+            .find_map(|reply| match reply {
+                Reply::Entry(entry) => Some(entry),
+                _ => None,
+            })
+            .ok_or_else(|| BowerError::new(ErrorKind::Io, "the helper gave no entry"))?;
+        Ok(entry.into_entry())
+    }
+
+    fn read_prefix(&self, at: &Location, _max: u64) -> Result<Vec<u8>> {
+        Err(BowerError::at(
+            ErrorKind::NotSupported,
+            "the elevated storage holds no read call",
+            at.clone(),
+        ))
+    }
+
+    fn read(&self, at: &Location, _range: Range<u64>) -> Result<BoxReader> {
+        Err(BowerError::at(
+            ErrorKind::NotSupported,
+            "the elevated storage holds no stream call",
+            at.clone(),
+        ))
+    }
+
+    fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
+        ensure_local(at)?;
+        let mut request = self.request(ElevatedOp::Write);
+        request.sources = vec![location_bytes(at)];
+        request.data = Some(data.to_vec());
+        self.exchange(&request, None)?;
+        Ok(())
+    }
+
+    fn create_dir(&self, at: &Location) -> Result<()> {
+        ensure_local(at)?;
+        let mut request = self.request(ElevatedOp::CreateDir);
+        request.sources = vec![location_bytes(at)];
+        self.exchange(&request, None)?;
+        Ok(())
+    }
+
+    fn create_file(&self, at: &Location) -> Result<()> {
+        ensure_local(at)?;
+        let mut request = self.request(ElevatedOp::CreateFile);
+        request.sources = vec![location_bytes(at)];
+        self.exchange(&request, None)?;
+        Ok(())
+    }
+
+    fn remove(&self, at: &Location) -> Result<()> {
+        ensure_local(at)?;
+        let mut request = self.request(ElevatedOp::Delete);
+        request.sources = vec![location_bytes(at)];
+        self.exchange(&request, None)?;
+        Ok(())
+    }
+
+    fn trash(&self, at: &Location) -> Result<()> {
+        ensure_local(at)?;
+        let mut request = self.request(ElevatedOp::Trash);
+        request.sources = vec![location_bytes(at)];
+        request.trash_dir = self.trash_dir_bytes();
+        self.exchange(&request, None)?;
+        Ok(())
+    }
+
+    fn rename(&self, from: &Location, to: &Location) -> Result<()> {
+        ensure_local(from)?;
+        ensure_local(to)?;
+        let mut request = self.request(ElevatedOp::Move);
+        request.sources = vec![location_bytes(from)];
+        request.target = Some(location_bytes(to));
+        self.exchange(&request, None)?;
+        Ok(())
+    }
+
+    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+        ensure_local(from)?;
+        ensure_local(to)?;
+        let mut request = self.request(ElevatedOp::Copy);
+        request.sources = vec![location_bytes(from)];
+        request.target = Some(location_bytes(to));
+        self.exchange(&request, Some(&watch))?;
+        watch.send(ProgressMsg::Done);
+        Ok(())
+    }
+
+    fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
+        ensure_local(target)?;
+        ensure_local(at)?;
+        let mut request = self.request(ElevatedOp::Symlink);
+        request.sources = vec![location_bytes(target)];
+        request.target = Some(location_bytes(at));
+        self.exchange(&request, None)?;
+        Ok(())
+    }
+
+    fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
+        ensure_local(from)?;
+        ensure_local(to)?;
+        let mut request = self.request(ElevatedOp::HardLink);
+        request.sources = vec![location_bytes(from)];
+        request.target = Some(location_bytes(to));
+        self.exchange(&request, None)?;
+        Ok(())
+    }
+
+    fn set_perms(&self, at: &Location, mode: u32) -> Result<()> {
+        ensure_local(at)?;
+        let mut request = self.request(ElevatedOp::SetPerms);
+        request.sources = vec![location_bytes(at)];
+        request.mode = Some(mode);
+        self.exchange(&request, None)?;
+        Ok(())
+    }
+
+    fn set_owner(&self, at: &Location, uid: u32, gid: u32) -> Result<()> {
+        ensure_local(at)?;
+        let mut request = self.request(ElevatedOp::SetOwner);
+        request.sources = vec![location_bytes(at)];
+        request.owner = Some((uid, gid));
+        self.exchange(&request, None)?;
+        Ok(())
+    }
+
+    fn set_times(
+        &self,
+        at: &Location,
+        atime: Option<SystemTime>,
+        mtime: Option<SystemTime>,
+    ) -> Result<()> {
+        ensure_local(at)?;
+        let mut request = self.request(ElevatedOp::SetTimes);
+        request.sources = vec![location_bytes(at)];
+        request.atime = atime.and_then(time_to_wire);
+        request.mtime = mtime.and_then(time_to_wire);
+        self.exchange(&request, None)?;
+        Ok(())
+    }
+
+    fn restore_trash(&self, items: &[Location]) -> Result<usize> {
+        for at in items {
+            ensure_local(at)?;
+        }
+        let mut request = self.request(ElevatedOp::RestoreTrash);
+        request.sources = items.iter().map(location_bytes).collect();
+        request.trash_dir = self.trash_dir_bytes();
+        let replies = self.exchange(&request, None)?;
+        count_of(&replies)
+    }
+
+    fn empty_trash(&self) -> Result<usize> {
+        let mut request = self.request(ElevatedOp::EmptyTrash);
+        request.trash_dir = self.trash_dir_bytes();
+        let replies = self.exchange(&request, None)?;
+        count_of(&replies)
+    }
+
+    fn free_space(&self, at: &Location) -> Result<Option<u64>> {
+        Err(BowerError::at(
+            ErrorKind::NotSupported,
+            "the elevated storage holds no free space call",
+            at.clone(),
+        ))
+    }
+
+    fn mounts(&self) -> Result<Vec<Mount>> {
+        Err(BowerError::new(
+            ErrorKind::NotSupported,
+            "the elevated storage holds no mount call",
+        ))
+    }
+
+    fn watch(&self, at: &Location, _sink: WatchSink) -> Result<WatcherHandle> {
+        Err(BowerError::at(
+            ErrorKind::NotSupported,
+            "the elevated storage holds no watch call",
+            at.clone(),
+        ))
+    }
+}
+
+/// Keep two paths on the local scheme, because the helper is local (R-104).
+fn ensure_local(at: &Location) -> Result<()> {
+    if matches!(at.scheme, Scheme::Local) {
+        Ok(())
+    } else {
+        Err(BowerError::at(
+            ErrorKind::NotSupported,
+            "the elevated storage is local only",
+            at.clone(),
+        ))
+    }
+}
+
+/// The path bytes of one location.
+fn location_bytes(at: &Location) -> Vec<u8> {
+    at.path.as_os_str().as_bytes().to_vec()
+}
+
+/// One local location from path bytes.
+fn location_from_bytes(bytes: &[u8]) -> Location {
+    Location::from_parts(
+        Scheme::Local,
+        PathBuf::from(OsString::from_vec(bytes.to_vec())),
+    )
+}
+
+/// One error from a `Failed` reply.
+fn failure_of_reply(kind: u8, message: String, item: Option<Vec<u8>>) -> BowerError {
+    let kind = error_kind_from_u8(kind);
+    match item {
+        Some(bytes) => BowerError::at(kind, message, location_from_bytes(&bytes)),
+        None => BowerError::new(kind, message),
+    }
+}
+
+/// The count of a `Done` reply.
+fn count_of(replies: &[Reply]) -> Result<usize> {
+    let count = replies
+        .iter()
+        .find_map(|reply| match reply {
+            Reply::Done { count } => Some(*count),
+            _ => None,
+        })
+        .ok_or_else(|| BowerError::new(ErrorKind::Io, "the helper gave no count"))?;
+    usize::try_from(count)
+        .map_err(|_| BowerError::new(ErrorKind::Io, "the helper count is too large"))
+}
+
+/// The system time as one wire pair of seconds and nanoseconds.
+fn time_to_wire(time: SystemTime) -> Option<(i64, u32)> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => Some((
+            i64::try_from(duration.as_secs()).ok()?,
+            duration.subsec_nanos(),
+        )),
+        Err(error) => {
+            let duration = error.duration();
+            let seconds = i64::try_from(duration.as_secs()).ok()?;
+            let nanos = duration.subsec_nanos();
+            if nanos == 0 {
+                Some((-seconds, 0))
+            } else {
+                Some((-(seconds.saturating_add(1)), 1_000_000_000 - nanos))
+            }
+        }
+    }
+}
+
+/// The system time from one wire pair of seconds and nanoseconds.
+fn wire_to_time((seconds, nanos): (i64, u32)) -> Option<SystemTime> {
+    let base = if seconds >= 0 {
+        UNIX_EPOCH.checked_add(Duration::from_secs(seconds as u64))?
+    } else {
+        UNIX_EPOCH.checked_sub(Duration::from_secs(seconds.unsigned_abs()))?
+    };
+    base.checked_add(Duration::from_nanos(u64::from(nanos)))
+}
+
+/// The user and group of the window process (D-128).
+fn current_owner() -> Option<(u32, u32)> {
+    let meta = std::fs::metadata("/proc/self")
+        .or_else(|_| std::fs::metadata("."))
+        .ok()?;
+    Some((meta.uid(), meta.gid()))
+}
+
+/// The freedesktop trash root of the requesting user (D-127).
+fn user_trash_dir() -> Option<PathBuf> {
+    if let Some(base) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(base).join("Trash"));
+    }
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
+    Some(
+        PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("Trash"),
+    )
+}
+
+/// Wait for one child until the deadline. A `None` answer means no exit yet.
+fn wait_child(child: &mut Child, deadline: Option<Instant>) -> Option<ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        match deadline {
+            Some(deadline) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return None;
+                }
+                std::thread::sleep(POLL.min(deadline.saturating_duration_since(now)));
+            }
+            None => std::thread::sleep(POLL),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, MutexGuard};
+    use std::time::{Duration, Instant, SystemTime};
+
+    use bower_shared::{Entry, ErrorKind, Kind, Location, Perms};
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::storage::Storage;
+
+    /// Serialize the script tests, because a fork inherits open file handles.
+    static SCRIPT_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Take the script test lock.
+    fn lock_scripts() -> MutexGuard<'static, ()> {
+        SCRIPT_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// One fake `pkexec` script and its two output files.
+    struct Fake {
+        program: PathBuf,
+        argv: PathBuf,
+        request: PathBuf,
+    }
+
+    /// Write one executable shell script in `dir`.
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("the script writes");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+            .expect("the script is executable");
+        path
+    }
+
+    /// Frame every reply of `replies` into one byte stream.
+    fn frames_of(replies: &[Reply]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for reply in replies {
+            bytes.extend_from_slice(&frame(&encode(reply).expect("the reply encodes")));
+        }
+        bytes
+    }
+
+    /// Build a fake `pkexec` that logs its arguments, keeps stdin, and writes
+    /// `replies` before `status`.
+    fn fake_pkexec(dir: &Path, replies: &[Reply], status: i32) -> Fake {
+        let reply_path = dir.join("reply.bin");
+        fs::write(&reply_path, frames_of(replies)).expect("the reply file writes");
+        let argv = dir.join("argv.txt");
+        let request = dir.join("request.bin");
+        let body = format!(
+            "printf '%s\\n' \"$@\" > '{}'\ncat > '{}'\ncat '{}'\nexit {}",
+            argv.display(),
+            request.display(),
+            reply_path.display(),
+            status
+        );
+        Fake {
+            program: script(dir, "pkexec-fake", &body),
+            argv,
+            request,
+        }
+    }
+
+    /// One storage that uses `fake` with a five second limit.
+    fn test_storage(fake: &Fake) -> ElevatedStorage {
+        ElevatedStorage::with_pkexec(
+            fake.program.clone(),
+            PathBuf::from("/bin/bower"),
+            Some(Duration::from_secs(5)),
+        )
+    }
+
+    /// Read the one request frame that the fake helper saved.
+    fn saved_request(path: &Path) -> Request {
+        let bytes = fs::read(path).expect("the request file reads");
+        let mut reader = std::io::Cursor::new(bytes);
+        let body = read_frame(&mut reader)
+            .expect("the request frame reads")
+            .expect("the request frame exists");
+        decode(&body).expect("the request decodes")
+    }
+
+    #[test]
+    fn a_frame_writes_the_length_before_the_bytes() {
+        let bytes = frame(b"abc");
+        assert_eq!(&bytes[..FRAME_HEADER], &3u32.to_le_bytes());
+        assert_eq!(&bytes[FRAME_HEADER..], b"abc");
+        let mut reader = std::io::Cursor::new(bytes);
+        assert_eq!(read_frame(&mut reader).unwrap(), Some(b"abc".to_vec()));
+        assert_eq!(read_frame(&mut reader).unwrap(), None);
+    }
+
+    #[test]
+    fn a_short_frame_gives_a_parse_error() {
+        let mut reader = std::io::Cursor::new(vec![1u8, 0, 0]);
+        assert_eq!(read_frame(&mut reader).unwrap_err().kind, ErrorKind::Parse);
+        let short: Vec<u8> = frame(b"xy").into_iter().take(5).collect();
+        let mut reader = std::io::Cursor::new(short);
+        assert_eq!(read_frame(&mut reader).unwrap_err().kind, ErrorKind::Parse);
+    }
+
+    #[test]
+    fn the_helper_receives_the_exe_and_the_hidden_argument() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let fake = fake_pkexec(dir.path(), &[Reply::Done { count: 0 }], 0);
+        let exe = std::env::current_exe().expect("the test binary path");
+        let storage = ElevatedStorage::with_pkexec(
+            fake.program.clone(),
+            exe.clone(),
+            Some(Duration::from_secs(5)),
+        );
+        storage.probe().expect("the probe succeeds");
+        let argv = fs::read_to_string(&fake.argv).expect("the argv log reads");
+        let lines: Vec<&str> = argv.lines().collect();
+        assert_eq!(lines, vec![exe.to_str().unwrap(), ELEVATED_ARG]);
+        let request = saved_request(&fake.request);
+        assert_eq!(request.op, ElevatedOp::Probe);
+    }
+
+    #[test]
+    fn a_listing_frame_decodes_into_a_listing() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let folder = Location::new_local(dir.path());
+        let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let entry = Entry {
+            name: "a.txt".into(),
+            kind: Kind::File,
+            size: 12,
+            modified: Some(when),
+            perms: Some(Perms::new(0o644)),
+            uid: 1000,
+            gid: 1000,
+            link_to: None,
+            hidden: false,
+        };
+        let wire = WireEntry::from_entry(&entry);
+        let replies = vec![
+            Reply::Listing {
+                at: location_bytes(&folder),
+                entries: vec![wire.clone()],
+            },
+            Reply::Done { count: 1 },
+        ];
+        let fake = fake_pkexec(dir.path(), &replies, 0);
+        let storage = test_storage(&fake);
+        let listing = storage.read_dir(&folder).expect("the listing reads");
+        assert_eq!(listing.at, folder);
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0], entry);
+        assert_eq!(wire.into_entry(), entry);
+        let request = saved_request(&fake.request);
+        assert_eq!(request.op, ElevatedOp::ReadDir);
+        assert_eq!(request.sources, vec![location_bytes(&folder)]);
+    }
+
+    #[test]
+    fn a_probe_succeeds_on_a_zero_exit() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let fake = fake_pkexec(dir.path(), &[], 0);
+        let storage = test_storage(&fake);
+        storage.probe().expect("a zero exit succeeds");
+    }
+
+    #[test]
+    fn a_probe_fails_on_a_nonzero_exit() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let fake = fake_pkexec(dir.path(), &[], 1);
+        let storage = test_storage(&fake);
+        let error = storage.probe().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Denied);
+    }
+
+    #[test]
+    fn a_refused_operation_returns_denied() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let replies = vec![Reply::Failed {
+            kind: error_kind_to_u8(ErrorKind::Denied),
+            message: "the operation is refused".into(),
+            item: None,
+        }];
+        let fake = fake_pkexec(dir.path(), &replies, 1);
+        let storage = test_storage(&fake);
+        let at = Location::new_local(dir.path().join("secret"));
+        let error = storage.remove(&at).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Denied);
+        assert_eq!(error.message, "the operation is refused");
+    }
+
+    #[test]
+    fn a_timeout_kills_the_child_and_returns_an_error() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let pid_path = dir.path().join("pid.txt");
+        let body = format!(
+            "printf '%s\\n' \"$$\" > '{}'\nexec sleep 30",
+            pid_path.display()
+        );
+        let program = script(dir.path(), "pkexec-sleep", &body);
+        let storage = ElevatedStorage::with_pkexec(
+            program,
+            PathBuf::from("/bin/bower"),
+            Some(Duration::from_secs(1)),
+        );
+        let error = storage.probe().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Io);
+        let text = fs::read_to_string(&pid_path).expect("the pid file writes");
+        let pid = text.trim().to_string();
+        assert!(!pid.is_empty());
+        let proc = PathBuf::from("/proc").join(&pid);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while proc.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!proc.exists(), "the timeout must kill the helper child");
+    }
+
+    #[test]
+    fn a_trash_request_carries_the_trash_dir() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let fake = fake_pkexec(dir.path(), &[Reply::Done { count: 0 }], 0);
+        let storage = test_storage(&fake);
+        let at = Location::new_local(dir.path().join("old.txt"));
+        storage.trash(&at).expect("the trash call succeeds");
+        let request = saved_request(&fake.request);
+        assert_eq!(request.op, ElevatedOp::Trash);
+        assert_eq!(request.sources, vec![location_bytes(&at)]);
+        let expected = user_trash_dir().expect("the test user has a home");
+        assert_eq!(
+            request.trash_dir,
+            Some(expected.as_os_str().as_bytes().to_vec())
+        );
+    }
+
+    #[test]
+    fn a_non_utf8_path_crosses_the_wire_unchanged() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let bytes = b"/tmp/bower-\xff-\xfe-name".to_vec();
+        let at = location_from_bytes(&bytes);
+        let name = b"bad-\xff.txt".to_vec();
+        let wire = WireEntry {
+            name: name.clone(),
+            kind: kind_to_u8(Kind::File),
+            size: 3,
+            modified: None,
+            mode: Some(0o600),
+            uid: 1000,
+            gid: 1000,
+            link_to: None,
+            hidden: false,
+        };
+        let replies = vec![
+            Reply::Listing {
+                at: bytes.clone(),
+                entries: vec![wire],
+            },
+            Reply::Done { count: 1 },
+        ];
+        let fake = fake_pkexec(dir.path(), &replies, 0);
+        let storage = test_storage(&fake);
+        let listing = storage.read_dir(&at).expect("the listing reads");
+        assert_eq!(listing.at.path.as_os_str().as_bytes(), bytes.as_slice());
+        assert_eq!(listing.entries[0].name.as_bytes(), name.as_slice());
+        let request = saved_request(&fake.request);
+        assert_eq!(request.sources, vec![bytes]);
+    }
+
+    #[test]
+    fn a_write_request_carries_the_data_inside_the_frame() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let fake = fake_pkexec(dir.path(), &[Reply::Done { count: 5 }], 0);
+        let storage = test_storage(&fake);
+        let at = Location::new_local(dir.path().join("data.txt"));
+        storage.write(&at, b"hello").expect("the write succeeds");
+        let request = saved_request(&fake.request);
+        assert_eq!(request.op, ElevatedOp::Write);
+        assert_eq!(request.sources, vec![location_bytes(&at)]);
+        assert_eq!(request.data.as_deref(), Some(b"hello".as_slice()));
+        assert_eq!(request.owner, current_owner());
+    }
+
+    #[test]
+    fn a_metadata_request_carries_the_mode_owner_and_times() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let fake = fake_pkexec(dir.path(), &[Reply::Done { count: 0 }], 0);
+        let storage = test_storage(&fake);
+        let at = Location::new_local(dir.path().join("meta.txt"));
+        let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        storage
+            .set_perms(&at, 0o640)
+            .expect("the mode call succeeds");
+        let mode_request = saved_request(&fake.request);
+        assert_eq!(mode_request.op, ElevatedOp::SetPerms);
+        assert_eq!(mode_request.mode, Some(0o640));
+        storage
+            .set_owner(&at, 123, 456)
+            .expect("the owner call succeeds");
+        let owner_request = saved_request(&fake.request);
+        assert_eq!(owner_request.op, ElevatedOp::SetOwner);
+        assert_eq!(owner_request.owner, Some((123, 456)));
+        storage
+            .set_times(&at, Some(when), Some(when))
+            .expect("the time call succeeds");
+        let time_request = saved_request(&fake.request);
+        assert_eq!(time_request.op, ElevatedOp::SetTimes);
+        assert_eq!(time_request.atime, Some((1_000_000, 0)));
+        assert_eq!(time_request.mtime, Some((1_000_000, 0)));
+    }
+}
