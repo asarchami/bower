@@ -1,14 +1,16 @@
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, chown, lchown};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use bower_shared::{
-    BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, Perms, Result, Scheme,
+    BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, Perms, Result,
 };
 
-use crate::storage::{BoxReader, Mount, Progress, Storage, WatchSink, WatcherHandle};
+use crate::storage::{BoxReader, Mount, Progress, Storage, TrashItem, WatchSink, WatcherHandle};
 
 /// The entry cap of one directory read.
 pub const READ_CAP: usize = 100_000;
@@ -24,10 +26,6 @@ impl Local {
 }
 
 impl Storage for Local {
-    fn scheme(&self) -> Scheme {
-        Scheme::Local
-    }
-
     fn read_dir(&self, at: &Location) -> Result<Listing> {
         let read = match fs::read_dir(&at.path) {
             Ok(read) => read,
@@ -134,6 +132,55 @@ impl Storage for Local {
         crate::trash::send(at).map(|_outcome| ())
     }
 
+    fn trash_items(&self) -> Result<Vec<TrashItem>> {
+        let items = trash::os_limited::list().map_err(trash_fail)?;
+        Ok(items
+            .iter()
+            .filter_map(|item| {
+                let path = trashed_path(Path::new(&item.id))?;
+                Some(TrashItem {
+                    path: Location::new_local(path),
+                    original: Some(Location::new_local(item.original_path())),
+                })
+            })
+            .collect())
+    }
+
+    fn restore_trash(&self, items: &[Location]) -> Result<usize> {
+        let listed = trash::os_limited::list().map_err(trash_fail)?;
+        let mut matched = Vec::with_capacity(items.len());
+        for at in items {
+            let item = listed
+                .iter()
+                .find(|item| {
+                    trashed_path(Path::new(&item.id)).as_deref() == Some(at.path.as_path())
+                })
+                .ok_or_else(|| {
+                    BowerError::at(
+                        ErrorKind::NotFound,
+                        "the mark names no trash item",
+                        at.clone(),
+                    )
+                })?;
+            matched.push(item.clone());
+        }
+        let count = matched.len();
+        // The crate keeps its own message, so a cross-device restore reads the
+        // same text as the crate (R-115).
+        trash::os_limited::restore_all(matched).map_err(|error| match items.first() {
+            Some(at) => BowerError::at(ErrorKind::Io, error.to_string(), at.clone()),
+            None => BowerError::new(ErrorKind::Io, error.to_string()),
+        })?;
+        Ok(count)
+    }
+
+    fn empty_trash(&self) -> Result<usize> {
+        let listed = trash::os_limited::list().map_err(trash_fail)?;
+        let count = listed.len();
+        trash::os_limited::purge_all(&listed).map_err(trash_fail)?;
+        Ok(count)
+    }
+
     fn rename(&self, from: &Location, to: &Location) -> Result<()> {
         fs::rename(&from.path, &to.path).map_err(|error| fail(from, error))
     }
@@ -151,6 +198,41 @@ impl Storage for Local {
 
     fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
         fs::hard_link(&from.path, &to.path).map_err(|error| fail(from, error))
+    }
+
+    fn set_perms(&self, at: &Location, mode: u32) -> Result<()> {
+        fs::set_permissions(&at.path, fs::Permissions::from_mode(mode))
+            .map_err(|error| fail(at, error))
+    }
+
+    fn set_owner(&self, at: &Location, uid: u32, gid: u32) -> Result<()> {
+        let meta = fs::symlink_metadata(&at.path).map_err(|error| fail(at, error))?;
+        // A symlink call changes the link, so the target keeps its owner.
+        let result = if meta.file_type().is_symlink() {
+            lchown(&at.path, Some(uid), Some(gid))
+        } else {
+            chown(&at.path, Some(uid), Some(gid))
+        };
+        result.map_err(|error| fail(at, error))
+    }
+
+    fn set_times(
+        &self,
+        at: &Location,
+        atime: Option<SystemTime>,
+        mtime: Option<SystemTime>,
+    ) -> Result<()> {
+        let mut times = fs::FileTimes::new();
+        if let Some(atime) = atime {
+            times = times.set_accessed(atime);
+        }
+        if let Some(mtime) = mtime {
+            times = times.set_modified(mtime);
+        }
+        open_for_times(&at.path)
+            .map_err(|error| fail(at, error))?
+            .set_times(times)
+            .map_err(|error| fail(at, error))
     }
 
     fn free_space(&self, at: &Location) -> Result<Option<u64>> {
@@ -180,6 +262,28 @@ fn fail(at: &Location, error: std::io::Error) -> BowerError {
 
 fn later(at: &Location, what: &str) -> BowerError {
     BowerError::at(ErrorKind::NotSupported, what, at.clone())
+}
+
+/// Report one trash crate failure with the message of the crate (R-115).
+fn trash_fail(error: trash::Error) -> BowerError {
+    BowerError::new(ErrorKind::Io, error.to_string())
+}
+
+/// The path of one trash item inside its trash folder (R-115).
+///
+/// The crate names the `.trashinfo` file in the `info` folder. The item itself
+/// sits in the `files` folder of the same trash folder.
+fn trashed_path(info: &Path) -> Option<PathBuf> {
+    let folder = info.parent()?.parent()?;
+    Some(folder.join("files").join(info.file_stem()?))
+}
+
+/// Open one entry for a time change.
+///
+/// A write handle fails on a directory, and a read handle fails on a file with
+/// no read access. The second handle covers both cases.
+fn open_for_times(path: &Path) -> std::io::Result<fs::File> {
+    fs::File::open(path).or_else(|_| fs::File::options().write(true).open(path))
 }
 
 fn kind_of(meta: &fs::Metadata) -> Kind {
@@ -224,4 +328,92 @@ fn entry_of(at: &Location, row: &fs::DirEntry) -> Option<Entry> {
         gid: meta.gid(),
         link_to,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    use std::time::{Duration, SystemTime};
+
+    use bower_shared::Location;
+
+    use super::Local;
+    use crate::storage::Storage;
+
+    /// A fixed time for the time tests (2001-09-09).
+    fn when() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
+    }
+
+    fn entry_in(dir: &tempfile::TempDir, local: &Local) -> Location {
+        let at = Location::new_local(dir.path().join("entry.txt"));
+        local.write(&at, b"data").expect("the write call succeeds");
+        at
+    }
+
+    fn modified(at: &Location) -> SystemTime {
+        fs::metadata(&at.path)
+            .expect("the entry metadata")
+            .modified()
+            .expect("the modification time")
+    }
+
+    #[test]
+    fn a_mode_change_writes_the_new_mode() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let at = entry_in(&dir, &local);
+        local.set_perms(&at, 0o600).expect("the mode call succeeds");
+        let mode = fs::metadata(&at.path).expect("the entry metadata").mode() & 0o7777;
+        assert_eq!(mode, 0o600, "the entry holds the new mode");
+    }
+
+    #[test]
+    fn a_time_change_writes_the_new_time() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let at = entry_in(&dir, &local);
+        let when = when();
+        local
+            .set_times(&at, Some(when), Some(when))
+            .expect("the time call succeeds");
+        assert_eq!(modified(&at), when, "the entry holds the new time");
+    }
+
+    #[test]
+    fn a_time_change_reaches_a_directory() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let at = Location::new_local(dir.path());
+        let when = when();
+        local
+            .set_times(&at, Some(when), Some(when))
+            .expect("the time call succeeds");
+        assert_eq!(modified(&at), when, "the directory holds the new time");
+    }
+
+    #[test]
+    fn a_trashed_entry_returns_to_its_original_path() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let at = entry_in(&dir, &local);
+        local.trash(&at).expect("the trash call succeeds");
+        assert!(!at.path.exists(), "the entry leaves its path");
+        let item = local
+            .trash_items()
+            .expect("the trash list succeeds")
+            .into_iter()
+            .find(|item| item.original.as_ref() == Some(&at))
+            .expect("the trash holds the entry");
+        let count = local
+            .restore_trash(&[item.path])
+            .expect("the restore call succeeds");
+        assert_eq!(count, 1, "the restore call answers one item");
+        assert_eq!(
+            fs::read(&at.path).expect("the restored entry"),
+            b"data",
+            "the entry returns with its data"
+        );
+    }
 }

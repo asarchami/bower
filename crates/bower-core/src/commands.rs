@@ -2684,7 +2684,7 @@ mod tests {
     use std::time::Duration;
 
     use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
-    use bower_shared::{Entry, IconId, Listing, Location, PaneId, Result, Scheme, TabId};
+    use bower_shared::{Entry, IconId, Listing, Location, PaneId, Result, TabId};
 
     use crate::Answer;
 
@@ -2760,10 +2760,6 @@ mod tests {
     }
 
     impl Storage for GateStorage {
-        fn scheme(&self) -> Scheme {
-            self.inner.scheme()
-        }
-
         fn read_dir(&self, at: &Location) -> Result<Listing> {
             self.inner.read_dir(at)
         }
@@ -3143,10 +3139,6 @@ mod tests {
     }
 
     impl Storage for RecordStorage {
-        fn scheme(&self) -> Scheme {
-            self.inner.scheme()
-        }
-
         fn read_dir(&self, at: &Location) -> Result<Listing> {
             self.inner.read_dir(at)
         }

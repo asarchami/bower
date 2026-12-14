@@ -1,7 +1,8 @@
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::SystemTime;
 
-use bower_shared::{Entry, Listing, Location, Result, Scheme};
+use bower_shared::{BowerError, Entry, ErrorKind, Listing, Location, Result};
 
 /// A reader for a byte range of one file.
 pub type BoxReader = Box<dyn std::io::Read + Send>;
@@ -76,9 +77,22 @@ pub struct Mount {
     pub free: Option<u64>,
 }
 
+/// One item of the freedesktop trash (R-115).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrashItem {
+    /// The path of the item inside its trash folder.
+    pub path: Location,
+    /// The path of the item before the trash call.
+    pub original: Option<Location>,
+}
+
+/// The failure of an optional call that a backend does not hold.
+fn not_supported(at: &Location, what: &str) -> BowerError {
+    BowerError::at(ErrorKind::NotSupported, what, at.clone())
+}
+
 /// One backend behind the storage seam (design section 3.2).
 pub trait Storage: Send + Sync {
-    fn scheme(&self) -> Scheme;
     fn read_dir(&self, at: &Location) -> Result<Listing>;
     fn stat(&self, at: &Location) -> Result<Entry>;
     fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>>;
@@ -92,6 +106,50 @@ pub trait Storage: Send + Sync {
     fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()>;
     fn symlink(&self, target: &Location, at: &Location) -> Result<()>;
     fn hard_link(&self, from: &Location, to: &Location) -> Result<()>;
+    /// Write one mode on the entry (R-113).
+    ///
+    /// A backend with no mode call answers `NotSupported`.
+    fn set_perms(&self, at: &Location, _mode: u32) -> Result<()> {
+        Err(not_supported(at, "the backend holds no mode call"))
+    }
+    /// Write the owner and the group on the entry (R-113).
+    fn set_owner(&self, at: &Location, _uid: u32, _gid: u32) -> Result<()> {
+        Err(not_supported(at, "the backend holds no owner call"))
+    }
+    /// Write the access and modification times on the entry (R-113).
+    ///
+    /// A `None` time keeps the time that the entry holds.
+    fn set_times(
+        &self,
+        at: &Location,
+        _atime: Option<SystemTime>,
+        _mtime: Option<SystemTime>,
+    ) -> Result<()> {
+        Err(not_supported(at, "the backend holds no time call"))
+    }
+    /// List every item of the trash (R-115).
+    fn trash_items(&self) -> Result<Vec<TrashItem>> {
+        Err(BowerError::new(
+            ErrorKind::NotSupported,
+            "the backend holds no trash list call",
+        ))
+    }
+    /// Restore the trash items at `items` and answer the count (R-115).
+    ///
+    /// One location that names no trash item fails the call.
+    fn restore_trash(&self, _items: &[Location]) -> Result<usize> {
+        Err(BowerError::new(
+            ErrorKind::NotSupported,
+            "the backend holds no trash restore call",
+        ))
+    }
+    /// Remove every item of the trash and answer the count (R-115).
+    fn empty_trash(&self) -> Result<usize> {
+        Err(BowerError::new(
+            ErrorKind::NotSupported,
+            "the backend holds no trash empty call",
+        ))
+    }
     fn free_space(&self, at: &Location) -> Result<Option<u64>>;
     fn mounts(&self) -> Result<Vec<Mount>>;
     fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle>;

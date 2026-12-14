@@ -340,7 +340,7 @@ mod tests {
     use std::time::Duration;
 
     use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
-    use bower_shared::{Entry, Listing, Location, Result, Scheme};
+    use bower_shared::{Entry, Listing, Location, Result};
 
     use super::*;
     use crate::plan::ConflictPolicy;
@@ -521,10 +521,6 @@ mod tests {
     }
 
     impl Storage for PanicStorage {
-        fn scheme(&self) -> Scheme {
-            self.inner.scheme()
-        }
-
         fn read_dir(&self, at: &Location) -> Result<Listing> {
             self.inner.read_dir(at)
         }
