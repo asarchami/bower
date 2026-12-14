@@ -1,10 +1,11 @@
-//! The context menu build (R-40, design section 9).
+//! The context menu build (R-40, R-143, design section 9).
 //!
 //! The menu reads the same registry as the palette. It keeps the commands of
-//! one group, and it drops each command that cannot run in the current
-//! context. The module holds plain data and pure functions, so a test reads it
-//! with no window.
+//! one group, and it drops each command that cannot run in the current place.
+//! The module holds plain data and pure functions, so a test reads it with no
+//! window.
 
+use bower_core::command::PaletteContext;
 use bower_core::{Group, Registry};
 
 /// One row of the context menu. The id is a command id of the registry.
@@ -59,16 +60,19 @@ pub fn can_run(id: &str, context: &MenuContext) -> bool {
     }
 }
 
-/// The rows of the context menu: the commands of the context group, in
-/// registry order, with one row for each command that can run (R-40).
+/// The rows of the context menu for the place `place` (R-40, R-143).
 ///
-/// A command that is not in the registry gives no row, so a missing command
-/// never panics.
-pub fn rows(registry: &Registry, context: &MenuContext) -> Vec<MenuRow> {
+/// A row holds one command of the context group, in registry order. A command
+/// that cannot run in `place` gives no row. The menu reads `Command::available`,
+/// so the menu and the palette keep one rule (D-130). An archive hides a row
+/// that the place rejects. A command that is not in the registry gives no row,
+/// so a missing command never panics.
+pub fn rows(registry: &Registry, context: &MenuContext, place: &PaletteContext) -> Vec<MenuRow> {
     registry
         .group(context.group)
         .into_iter()
         .filter(|command| can_run(command.id().as_str(), context))
+        .filter(|command| command.available(place))
         .map(|command| MenuRow {
             id: command.id().as_str(),
             title: command.title().to_string(),
@@ -111,7 +115,7 @@ mod tests {
     #[test]
     fn a_file_menu_with_a_selection_and_a_second_pane_holds_the_file_and_paste_rows() {
         let registry = registry(file_commands());
-        let rows = rows(&registry, &context(Group::File));
+        let rows = rows(&registry, &context(Group::File), &PaletteContext::local());
         assert_eq!(
             ids(&rows),
             vec![
@@ -139,7 +143,7 @@ mod tests {
             has_second_pane: false,
             ..context(Group::File)
         };
-        let rows = rows(&registry, &context);
+        let rows = rows(&registry, &context, &PaletteContext::local());
         assert_eq!(
             ids(&rows),
             vec!["file:copy", "file:move", "file:trash", "file:delete"]
@@ -154,10 +158,13 @@ mod tests {
             ..context(Group::Tab)
         };
         assert_eq!(
-            ids(&rows(&registry, &one_tab)),
+            ids(&rows(&registry, &one_tab, &PaletteContext::local())),
             vec!["tab:new", "tab:rename"]
         );
-        assert_eq!(rows(&registry, &context(Group::Tab)).len(), 8);
+        assert_eq!(
+            rows(&registry, &context(Group::Tab), &PaletteContext::local()).len(),
+            8
+        );
     }
 
     #[test]
@@ -167,8 +174,8 @@ mod tests {
             is_favorite: false,
             ..context(Group::File)
         };
-        let without_rows = rows(&registry, &without);
-        let with_rows = rows(&registry, &context(Group::File));
+        let without_rows = rows(&registry, &without, &PaletteContext::local());
+        let with_rows = rows(&registry, &context(Group::File), &PaletteContext::local());
         assert_eq!(with_rows.len(), without_rows.len() + 4);
         let without_ids = ids(&without_rows);
         let with_ids = ids(&with_rows);
@@ -193,7 +200,7 @@ mod tests {
             ..context(Group::File)
         };
         assert_eq!(
-            ids(&rows(&registry, &context)),
+            ids(&rows(&registry, &context, &PaletteContext::local())),
             vec!["sidebar:favorite-add"]
         );
     }
@@ -201,7 +208,11 @@ mod tests {
     #[test]
     fn a_navigate_menu_keeps_cursor_down() {
         let registry = full_registry();
-        let rows = rows(&registry, &context(Group::Navigate));
+        let rows = rows(
+            &registry,
+            &context(Group::Navigate),
+            &PaletteContext::local(),
+        );
         assert!(ids(&rows).contains(&"cursor:down"));
     }
 
@@ -212,9 +223,16 @@ mod tests {
             has_selection: false,
             ..context(Group::Select)
         };
-        assert_eq!(ids(&rows(&registry, &without)), vec!["select:toggle"]);
         assert_eq!(
-            ids(&rows(&registry, &context(Group::Select))),
+            ids(&rows(&registry, &without, &PaletteContext::local())),
+            vec!["select:toggle"]
+        );
+        assert_eq!(
+            ids(&rows(
+                &registry,
+                &context(Group::Select),
+                &PaletteContext::local()
+            )),
             vec!["select:toggle", "select:visual", "select:clear"]
         );
     }
@@ -224,7 +242,7 @@ mod tests {
         let mut commands = file_commands();
         commands.reverse();
         let registry = registry(commands);
-        let rows = rows(&registry, &context(Group::File));
+        let rows = rows(&registry, &context(Group::File), &PaletteContext::local());
         let row_ids = ids(&rows);
         assert_eq!(
             row_ids,
@@ -254,19 +272,23 @@ mod tests {
                 is_favorite: false,
                 ..context(group)
             };
-            let rows = rows(&registry, &context);
+            let place = PaletteContext::local();
+            let rows = rows(&registry, &context, &place);
             let matching = registry
                 .iter()
                 .filter(|command| {
-                    command.group() == group && can_run(command.id().as_str(), &context)
+                    command.group() == group
+                        && can_run(command.id().as_str(), &context)
+                        && command.available(&place)
                 })
                 .count();
             assert_eq!(rows.len(), matching);
             for row in &rows {
-                assert!(can_run(row.id, &context), "{} cannot run", row.id);
                 let command = registry
                     .get(CommandId(row.id))
                     .expect("a command of the registry");
+                assert!(can_run(row.id, &context), "{} cannot run", row.id);
+                assert!(command.available(&place), "{} cannot run here", row.id);
                 assert_eq!(row.title, command.title());
             }
         }

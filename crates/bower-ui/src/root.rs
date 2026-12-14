@@ -215,7 +215,8 @@ impl Root {
     /// Build the regions of one app state.
     pub fn new(state: AppState, theme: Theme, handles: WindowHandles) -> Self {
         let hint_delay = handles.hint_delay;
-        let palette = Palette::new(&handles.dispatcher.registry);
+        let palette_context = palette_context_of(&state);
+        let palette = Palette::new(&handles.dispatcher.registry, &palette_context);
         let task_panel = TaskPanel::new(handles.tasks.snapshot(), state.task_cursor, theme.clone());
         let hint = HintPanel::new(bower_core::Section::Mgr, Vec::new(), hint_delay);
         let focused = state.focus == FocusId::Sidebar;
@@ -462,8 +463,11 @@ impl Root {
 
     /// Rebuild the three overlay models from the state (docs/overlays/design.md).
     pub fn refresh_overlays(&mut self) {
-        self.palette
-            .set_query(&self.state.palette_query, &self.dispatcher.registry);
+        self.palette.set_query(
+            &self.state.palette_query,
+            &self.dispatcher.registry,
+            &self.palette_context,
+        );
         self.palette.cursor = self
             .state
             .palette_cursor
@@ -1021,6 +1025,8 @@ impl Root {
     /// Rebuild the sidebar, the tab bar, and the pane list from the state
     /// (design sections 5, 6, and 7).
     pub fn rebuild_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The palette reads the place of the focused pane on this frame (N-23).
+        self.palette_context = palette_context_of(&self.state);
         self.refresh_overlays();
         let focused = self.state.focus == FocusId::Sidebar && self.window_active;
         self.sidebar = SidebarView::new(self.state.sidebar.clone(), focused, self.theme.clone());
@@ -1028,7 +1034,6 @@ impl Root {
             chips(&self.state.tabs, self.state.active, &[]),
             self.theme.clone(),
         );
-        self.palette_context = palette_context_of(&self.state);
         self.rebuild_list(window, cx);
         self.built = true;
     }
@@ -1407,6 +1412,26 @@ mod tests {
     fn the_boot_rows_hold_the_three_names_of_the_focused_pane() {
         let state = state();
         assert_eq!(boot_rows(&state), ["alpha.txt", "beta.txt", "gamma.txt"]);
+    }
+
+    #[test]
+    fn the_palette_context_reads_the_scheme_of_the_focused_pane() {
+        let mut state = state();
+        assert_eq!(palette_context_of(&state), PaletteContext::local());
+        let pane = state
+            .active_tab_mut()
+            .and_then(Tab::focused_mut)
+            .expect("the tab holds a pane");
+        pane.at = Location {
+            scheme: Scheme::Archive {
+                container: "/tmp/one.zip".into(),
+            },
+            path: "/tmp/one.zip/alpha.txt".into(),
+        };
+        assert_eq!(
+            palette_context_of(&state),
+            PaletteContext { in_archive: true }
+        );
     }
 
     /// The handles of one test window: the shipped keymap, one worker, and the

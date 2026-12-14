@@ -7,6 +7,7 @@
 //! window.
 
 use bower_core::Registry;
+use bower_core::command::PaletteContext;
 
 /// The points of one matched character.
 const CHAR_POINTS: u32 = 1;
@@ -61,18 +62,22 @@ pub struct PaletteRow {
     pub score: u32,
 }
 
-/// Every command of the registry that matches the query, best score first.
+/// Every command of the registry that matches the query in the place `ctx`,
+/// best score first.
 ///
 /// A command takes the score of its title. A command with no title match takes
 /// the score of its id, so a user reaches a command by its id too. A command
-/// with no match on either text gives no row. A command that cannot run today
-/// gives no row either, so the palette draws no dead row (R-90, D-69). A
+/// with no match on either text gives no row. A command that cannot run in
+/// `ctx` gives no row, so the palette draws no dead row (R-90, R-131, R-132,
+/// D-69, D-106).
+///
+/// An archive rejects a write command, and that command gives no row there. A
 /// motion command gives no row, because a key beats a palette row (R-91). Two
 /// rows with the same score stand in title order.
-pub fn rows(commands: &Registry, query: &str) -> Vec<PaletteRow> {
+pub fn rows(commands: &Registry, query: &str, ctx: &PaletteContext) -> Vec<PaletteRow> {
     let mut rows: Vec<PaletteRow> = commands
         .iter()
-        .filter(|command| command.is_ready())
+        .filter(|command| command.available(ctx))
         .filter(|command| command.in_palette())
         .filter_map(|command| {
             let id = command.id().as_str();
@@ -140,20 +145,22 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// A palette with an empty query, so it lists every command.
-    pub fn new(commands: &Registry) -> Self {
+    /// A palette with an empty query in the place `ctx`, so it lists every
+    /// command that can run there.
+    pub fn new(commands: &Registry, ctx: &PaletteContext) -> Self {
         Self {
             query: String::new(),
             cursor: 0,
             first: 0,
-            rows: rows(commands, ""),
+            rows: rows(commands, "", ctx),
         }
     }
 
-    /// Take a new query, rebuild the rows, and keep the cursor inside them.
-    pub fn set_query(&mut self, query: &str, commands: &Registry) {
+    /// Take a new query, rebuild the rows for `ctx`, and keep the cursor
+    /// inside them.
+    pub fn set_query(&mut self, query: &str, commands: &Registry, ctx: &PaletteContext) {
         self.query = query.to_string();
-        self.rows = rows(commands, query);
+        self.rows = rows(commands, query, ctx);
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
         self.follow();
     }
@@ -208,11 +215,14 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::menu::MenuContext;
     use bower_core::{CmdCtx, Command, CommandId, Group, Outcome};
 
     struct Fake {
         id: CommandId,
         title: &'static str,
+        group: Group,
+        archive_ok: bool,
     }
 
     impl Command for Fake {
@@ -225,11 +235,15 @@ mod tests {
         }
 
         fn group(&self) -> Group {
-            Group::Tab
+            self.group
         }
 
         fn default_keys(&self) -> &'static [&'static str] {
             &[]
+        }
+
+        fn archive_ok(&self) -> bool {
+            self.archive_ok
         }
 
         fn run(&self, _cx: &mut CmdCtx) -> Outcome {
@@ -238,9 +252,21 @@ mod tests {
     }
 
     fn fake(id: &'static str, title: &'static str) -> Box<dyn Command> {
+        fake_in(id, title, Group::Tab, true)
+    }
+
+    /// One command in `group` that an archive allows when `archive_ok` is true.
+    fn fake_in(
+        id: &'static str,
+        title: &'static str,
+        group: Group,
+        archive_ok: bool,
+    ) -> Box<dyn Command> {
         Box::new(Fake {
             id: CommandId(id),
             title,
+            group,
+            archive_ok,
         })
     }
 
@@ -309,7 +335,7 @@ mod tests {
     #[test]
     fn a_fuzzy_title_match_selects_one_command() {
         let registry = three_commands();
-        let rows = rows(&registry, "tc");
+        let rows = rows(&registry, "tc", &PaletteContext::local());
         assert_eq!(titles(&rows), ["Tab close"]);
         assert_eq!(rows[0].id, "tab:close");
     }
@@ -317,7 +343,7 @@ mod tests {
     #[test]
     fn an_empty_query_lists_every_command() {
         let registry = three_commands();
-        let rows = rows(&registry, "");
+        let rows = rows(&registry, "", &PaletteContext::local());
         assert_eq!(rows.len(), 3);
         assert_eq!(titles(&rows), ["File trash", "Tab close", "Tab new"]);
     }
@@ -325,7 +351,7 @@ mod tests {
     #[test]
     fn the_rows_put_the_best_score_first_and_break_a_tie_by_title() {
         let registry = three_commands();
-        let rows = rows(&registry, "t");
+        let rows = rows(&registry, "t", &PaletteContext::local());
         assert_eq!(titles(&rows), ["Tab close", "Tab new", "File trash"]);
     }
 
@@ -338,7 +364,7 @@ mod tests {
         registry
             .add(fake("file:delete", "Trash the entry"))
             .unwrap();
-        let rows = rows(&registry, "trash");
+        let rows = rows(&registry, "trash", &PaletteContext::local());
         assert_eq!(titles(&rows), ["Trash the entry", "Delete the entry"]);
     }
 
@@ -382,7 +408,7 @@ mod tests {
     #[test]
     fn the_palette_moves_the_cursor_and_wraps() {
         let registry = three_commands();
-        let mut palette = Palette::new(&registry);
+        let mut palette = Palette::new(&registry, &PaletteContext::local());
         assert_eq!(palette.cursor, 0);
         assert_eq!(selected_title(&palette), Some("File trash"));
         palette.down();
@@ -398,15 +424,15 @@ mod tests {
     #[test]
     fn a_new_query_clamps_the_cursor() {
         let registry = three_commands();
-        let mut palette = Palette::new(&registry);
+        let mut palette = Palette::new(&registry, &PaletteContext::local());
         palette.down();
         palette.down();
         assert_eq!(palette.cursor, 2);
-        palette.set_query("tc", &registry);
+        palette.set_query("tc", &registry, &PaletteContext::local());
         assert_eq!(palette.rows.len(), 1);
         assert_eq!(palette.cursor, 0);
         assert_eq!(selected_title(&palette), Some("Tab close"));
-        palette.set_query("zzz", &registry);
+        palette.set_query("zzz", &registry, &PaletteContext::local());
         assert!(palette.rows.is_empty());
         assert_eq!(palette.cursor, 0);
         assert!(palette.selected().is_none());
@@ -465,9 +491,9 @@ mod tests {
     #[test]
     fn the_line_command_reads_the_query() {
         let registry = three_commands();
-        let mut palette = Palette::new(&registry);
+        let mut palette = Palette::new(&registry, &PaletteContext::local());
         assert_eq!(palette.line_command(), None);
-        palette.set_query("tab:select 3", &registry);
+        palette.set_query("tab:select 3", &registry, &PaletteContext::local());
         assert_eq!(
             palette.line_command(),
             Some(("tab:select".to_string(), vec!["3".to_string()]))
@@ -481,17 +507,24 @@ mod tests {
         let (id, arguments) = parse_line("tab:select 3").expect("a command line");
         assert_eq!(id, "tab:select");
         assert_eq!(arguments, ["3"]);
-        assert_eq!(rows(&registry, &id).len(), 1);
-        assert_eq!(rows(&registry, &id)[0].id, "tab:select");
+        assert_eq!(rows(&registry, &id, &PaletteContext::local()).len(), 1);
+        assert_eq!(
+            rows(&registry, &id, &PaletteContext::local())[0].id,
+            "tab:select"
+        );
 
         let other = three_commands();
-        assert!(rows(&other, &id).iter().all(|row| row.id != id));
+        assert!(
+            rows(&other, &id, &PaletteContext::local())
+                .iter()
+                .all(|row| row.id != id)
+        );
     }
 
     #[test]
     fn the_palette_hides_a_command_that_is_not_ready() {
         let registry = bower_core::catalog::full_registry();
-        let palette = Palette::new(&registry);
+        let palette = Palette::new(&registry, &PaletteContext::local());
         let not_ready = [
             "app:keymap-editor",
             "app:open-config",
@@ -521,7 +554,7 @@ mod tests {
     #[test]
     fn the_palette_hides_a_motion_command() {
         let registry = bower_core::catalog::full_registry();
-        let palette = Palette::new(&registry);
+        let palette = Palette::new(&registry, &PaletteContext::local());
         let hidden = [
             "focus:next",
             "focus:left",
@@ -545,5 +578,80 @@ mod tests {
             assert!(ids.contains(&id), "{id} holds no row");
         }
         assert_eq!(palette.rows.len(), 46);
+    }
+
+    /// One file command that an archive allows and one that it rejects.
+    fn archive_registry() -> Registry {
+        let mut registry = Registry::new();
+        registry
+            .add(fake_in("file:copy", "File copy", Group::File, true))
+            .unwrap();
+        registry
+            .add(fake_in("file:trash", "File trash", Group::File, false))
+            .unwrap();
+        registry
+    }
+
+    fn row_ids(rows: &[PaletteRow]) -> Vec<&str> {
+        rows.iter().map(|row| row.id).collect()
+    }
+
+    #[test]
+    fn a_local_pane_shows_the_write_row() {
+        let registry = archive_registry();
+        let rows = rows(&registry, "", &PaletteContext::local());
+        assert_eq!(row_ids(&rows), ["file:copy", "file:trash"]);
+    }
+
+    #[test]
+    fn an_archive_hides_the_write_row_and_keeps_an_allowed_row() {
+        let registry = archive_registry();
+        let rows = rows(&registry, "", &PaletteContext { in_archive: true });
+        assert_eq!(row_ids(&rows), ["file:copy"]);
+    }
+
+    #[test]
+    fn a_select_row_draws_in_the_palette() {
+        let mut registry = Registry::new();
+        registry
+            .add(fake_in(
+                "select:toggle",
+                "Select toggle",
+                Group::Select,
+                true,
+            ))
+            .unwrap();
+        let rows = rows(&registry, "", &PaletteContext::local());
+        assert_eq!(row_ids(&rows), ["select:toggle"]);
+    }
+
+    #[test]
+    fn the_menu_and_the_palette_agree_in_a_local_pane_and_in_an_archive() {
+        let registry = archive_registry();
+        let menu_context = MenuContext {
+            group: Group::File,
+            has_selection: true,
+            has_second_pane: true,
+            tabs: 3,
+            is_favorite: true,
+        };
+        for place in [PaletteContext::local(), PaletteContext { in_archive: true }] {
+            let mut palette_ids: Vec<&str> = rows(&registry, "", &place)
+                .into_iter()
+                .filter(|row| {
+                    registry
+                        .get(CommandId(row.id))
+                        .is_some_and(|command| command.group() == Group::File)
+                })
+                .map(|row| row.id)
+                .collect();
+            let mut menu_ids: Vec<&str> = crate::menu::rows(&registry, &menu_context, &place)
+                .into_iter()
+                .map(|row| row.id)
+                .collect();
+            palette_ids.sort_unstable();
+            menu_ids.sort_unstable();
+            assert_eq!(menu_ids, palette_ids, "the lists disagree in {place:?}");
+        }
     }
 }
