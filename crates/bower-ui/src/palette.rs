@@ -71,10 +71,12 @@ pub struct PaletteRow {
 /// `ctx` gives no row, so the palette draws no dead row (R-90, R-131, R-132,
 /// D-69, D-106).
 ///
-/// An archive rejects a write command, and that command gives no row there. A
-/// motion command gives no row, because a key beats a palette row (R-91). Two
-/// rows with the same score stand in title order.
+/// A leading `:` is optional, so a `:` line lists the commands of the rest of
+/// its text. An archive rejects a write command, and that command gives no row
+/// there. A motion command gives no row, because a key beats a palette row
+/// (R-91). Two rows with the same score stand in title order.
 pub fn rows(commands: &Registry, query: &str, ctx: &PaletteContext) -> Vec<PaletteRow> {
+    let query = query.strip_prefix(':').unwrap_or(query);
     let mut rows: Vec<PaletteRow> = commands
         .iter()
         .filter(|command| command.available(ctx))
@@ -366,6 +368,23 @@ mod tests {
             .unwrap();
         let rows = rows(&registry, "trash", &PaletteContext::local());
         assert_eq!(titles(&rows), ["Trash the entry", "Delete the entry"]);
+    }
+
+    #[test]
+    fn a_colon_query_lists_every_command() {
+        let registry = three_commands();
+        let ctx = PaletteContext::local();
+        assert_eq!(rows(&registry, ":", &ctx), rows(&registry, "", &ctx));
+    }
+
+    #[test]
+    fn a_colon_query_finds_a_command_by_id() {
+        let registry = bower_core::catalog::full_registry();
+        let rows = rows(&registry, ":paste", &PaletteContext::local());
+        assert!(
+            rows.iter().any(|row| row.id == "file:paste"),
+            ":paste lists file:paste"
+        );
     }
 
     #[test]

@@ -206,7 +206,7 @@ fn submit_plan(cx: &mut CmdCtx, kind: PlanKind, other_target: bool) -> Outcome {
     let Some(target) = target_dir(cx.state, other_target) else {
         return Outcome::rejected("the tab holds no second pane");
     };
-    let plan = match paste_plan(cx, kind, &sources, &target) {
+    let plan = match paste_plan(cx, kind, &sources, &target, paste_policy(kind)) {
         Ok(plan) => plan,
         Err(outcome) => return outcome,
     };
@@ -214,21 +214,33 @@ fn submit_plan(cx: &mut CmdCtx, kind: PlanKind, other_target: bool) -> Outcome {
     Outcome::Handled
 }
 
+/// The conflict policy of one paste or plan kind (R-27, R-110).
+///
+/// A copy keeps both entries. A move, a trash, and another plan ask the user
+/// when the target holds the name.
+fn paste_policy(kind: PlanKind) -> ConflictPolicy {
+    match kind {
+        PlanKind::Copy => ConflictPolicy::KeepBoth,
+        _ => ConflictPolicy::Ask,
+    }
+}
+
 /// The plan of one paste or one other operation on the item list (R-27, R-110).
 ///
-/// A target that holds a name asks once for the conflict policy. The call
-/// builds the plan again with that policy.
+/// A target that holds a name applies the given policy. The `Ask` policy asks
+/// once for the whole plan. The call builds the plan again with the answer.
 fn paste_plan(
     cx: &mut CmdCtx,
     kind: PlanKind,
     sources: &[Location],
     target: &Location,
+    policy: ConflictPolicy,
 ) -> std::result::Result<Plan, Outcome> {
     let request = PlanRequest {
         kind,
         sources: sources.to_vec(),
         target: target.clone(),
-        policy: ConflictPolicy::Ask,
+        policy,
         storage: &**cx.storage,
     };
     let plan = build_plan(&request).map_err(|error| Outcome::rejected(error.to_string()))?;
@@ -627,7 +639,7 @@ fn paste_system(cx: &mut CmdCtx, clipboard: &dyn Clipboard, target: Location) ->
 /// so `AppState::finish_paste` clears the register (R-110).
 fn submit_paste(cx: &mut CmdCtx, items: Vec<Location>, cut: bool, target: Location) -> Outcome {
     let kind = if cut { PlanKind::Move } else { PlanKind::Copy };
-    let plan = match paste_plan(cx, kind, &items, &target) {
+    let plan = match paste_plan(cx, kind, &items, &target, paste_policy(kind)) {
         Ok(plan) => plan,
         Err(outcome) => return outcome,
     };
@@ -6220,7 +6232,7 @@ mod tests {
         let mut state = pane_state(dir.path(), &["a.txt", "b.txt"]);
         let clipboard = StubClipboard::default();
         let (outcome, _) = run_clipboard(
-            |cx, clip| fill_register(cx, false, clip),
+            |cx, clip| fill_register(cx, true, clip),
             &mut state,
             &storage,
             &tasks,
@@ -6243,6 +6255,51 @@ mod tests {
             ))
         );
         assert!(tasks.snapshot().is_empty());
+    }
+
+    #[test]
+    fn a_copy_paste_of_a_held_name_keeps_both_files() {
+        let source = tempfile::tempdir().expect("the source directory");
+        let target = tempfile::tempdir().expect("the target directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let notes = Location::new_local(source.path().join("notes.txt"));
+        storage.write(&notes, b"first").expect("write the source");
+        let mut state = local_state(target.path(), &storage);
+        state.register.set_yank(vec![notes.clone()]);
+        let clipboard = StubClipboard::default();
+
+        let (outcome, _) = run_clipboard(
+            |cx, clip| paste(cx, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+        wait_last_done(&tasks);
+
+        storage.write(&notes, b"second").expect("change the source");
+        let (outcome, _) = run_clipboard(
+            |cx, clip| paste(cx, clip),
+            &mut state,
+            &storage,
+            &tasks,
+            &clipboard,
+        );
+        assert_eq!(outcome, Outcome::Handled);
+        wait_last_done(&tasks);
+
+        let first = Location::new_local(target.path().join("notes.txt"));
+        let second = Location::new_local(target.path().join("notes (1).txt"));
+        assert_eq!(
+            storage.read_prefix(&first, 16).expect("the first file"),
+            b"first"
+        );
+        assert_eq!(
+            storage.read_prefix(&second, 16).expect("the kept copy"),
+            b"second"
+        );
     }
 
     #[test]

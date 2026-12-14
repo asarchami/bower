@@ -67,7 +67,7 @@ pub fn boot_rows(state: &AppState) -> Vec<String> {
     let Some(pane) = focus_pane(state) else {
         return Vec::new();
     };
-    let marked = vec![false; pane.listing.entries.len()];
+    let marked = marked_rows(state, pane);
     let rows = RowSource::new(
         pane,
         LineMode::Name,
@@ -76,6 +76,15 @@ pub fn boot_rows(state: &AppState) -> Vec<String> {
         pane.at.clone(),
     );
     (0..rows.count()).map(|index| rows.label(index)).collect()
+}
+
+/// The mark flag of each row of one pane (R-25).
+fn marked_rows(state: &AppState, pane: &Pane) -> Vec<bool> {
+    pane.listing
+        .entries
+        .iter()
+        .map(|entry| state.marks.contains(&pane.at.join(&entry.name)))
+        .collect()
 }
 
 /// The focused pane of the active tab.
@@ -194,6 +203,9 @@ const PREVIEW_POLL: Duration = Duration::from_millis(10);
 /// The time between two task poll ticks (R-102, R-126).
 const TASK_POLL: Duration = Duration::from_millis(100);
 
+/// The time before an `Info` or `Task` notice leaves the list (R-41).
+const NOTICE_TTL: Duration = Duration::from_secs(4);
+
 /// The one waiting preview child (R-99, D-81, AG-13).
 ///
 /// The slot holds the child, so the window can kill it at exit. One worker
@@ -252,6 +264,11 @@ impl PreviewChild {
     /// True while the child runs (R-99).
     fn is_open(&self) -> bool {
         lock_slot(&self.slot).is_some()
+    }
+
+    /// Kill the child and collect it (AG-13).
+    fn close(&self) {
+        kill_in(&self.slot);
     }
 }
 
@@ -489,6 +506,8 @@ pub struct Root {
     read_generation: u64,
     /// The tasks that the retry confirm row asked about (R-102).
     retry_seen: HashSet<TaskId>,
+    /// The tasks that a finished reload already read (R-27, R-110).
+    reloaded_tasks: HashSet<TaskId>,
     /// The failed task of the open retry confirm row (R-102).
     retry_task: Option<TaskId>,
     /// True while the task poll loop runs (R-102).
@@ -563,6 +582,7 @@ impl Root {
             read_pending: false,
             read_generation: 0,
             retry_seen: HashSet::new(),
+            reloaded_tasks: HashSet::new(),
             retry_task: None,
             task_poll_active: false,
         }
@@ -573,6 +593,14 @@ impl Root {
     /// The answer is true when the key reached a command or a waiting prefix.
     /// The caller redraws the frame either way (design section 9, R-42).
     pub fn on_key(&mut self, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+        // A waiting preview closes on `Esc` while the bower window holds the
+        // keyboard (R-99).
+        if key == "Esc"
+            && let Some(child) = self.preview_child.take()
+        {
+            child.close();
+            return true;
+        }
         // The open overlay takes the key first, and an unused key still reaches
         // the keymap (R-83, docs/overlays/design.md).
         if let Some(taken) = self.overlay_key(key, ctrl, alt) {
@@ -1938,6 +1966,7 @@ impl Root {
             self.list.clone(),
             &focus,
             linemode,
+            marked_rows(&self.state, &focus),
             self.state.dir_sizes.clone(),
             focused,
             &theme,
@@ -1961,6 +1990,7 @@ impl Root {
                     existing,
                     &pane,
                     linemode,
+                    marked_rows(&self.state, &pane),
                     self.state.dir_sizes.clone(),
                     false,
                     &theme,
@@ -1982,13 +2012,13 @@ impl Root {
         existing: Option<Entity<ListState<PaneDelegate>>>,
         pane: &Pane,
         linemode: LineMode,
+        marked: Vec<bool>,
         sizes: HashMap<Location, u64>,
         focused: bool,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ListState<PaneDelegate>> {
-        let marked = vec![false; pane.listing.entries.len()];
         let cursor = pane.cursor;
         let source = RowSource::new(
             pane,
@@ -2219,11 +2249,61 @@ impl Root {
             .any(|view| view.state == TaskState::Running)
     }
 
+    /// True while the task tick must run (R-102, R-126, R-41).
+    ///
+    /// A running task needs a poll, and a notice needs a check for the end of
+    /// its time.
+    fn task_tick_active(&self) -> bool {
+        self.tasks_running() || !self.notifier.is_empty()
+    }
+
     /// Run one task poll tick and refresh the overlays and status fields
     /// (R-102, R-126, R-129).
     pub fn tick_tasks(&mut self) {
         self.step_undo_walk();
+        self.reload_done_panes();
         self.refresh_overlays();
+        self.notifier.expire(NOTICE_TTL);
+    }
+
+    /// Read the panes of the active tab again when a task reaches `Done`
+    /// (R-27, R-110).
+    ///
+    /// The set keeps the task id, so one task reads the panes one time.
+    fn reload_done_panes(&mut self) {
+        let mut changed = false;
+        for view in self.tasks.snapshot() {
+            if view.state == TaskState::Done && self.reloaded_tasks.insert(view.id) {
+                changed = true;
+            }
+        }
+        if changed {
+            self.reload_panes();
+        }
+    }
+
+    /// Read each pane of the active tab again (R-27, R-110).
+    ///
+    /// A task that writes can change the rows of a directory. The read
+    /// replaces the listing and clamps the cursor to the new rows.
+    fn reload_panes(&mut self) {
+        let Some(tab) = self.state.active_tab_mut() else {
+            return;
+        };
+        let mut changed = false;
+        for pane in tab.panes.values_mut() {
+            let Ok(listing) = self.storage.read_dir(&pane.at) else {
+                continue;
+            };
+            pane.full = Arc::clone(&listing.entries);
+            pane.listing = listing;
+            pane.resort();
+            pane.clamp_cursor();
+            changed = true;
+        }
+        if changed {
+            self.stale = true;
+        }
     }
 
     /// Start the next step of the open history walk after its task ends
@@ -2542,22 +2622,21 @@ impl Render for Root {
             let entity = cx.entity();
             window.on_next_frame(move |window, cx| walk_root_mode(entity, window, cx));
         }
-        // A running task polls its result every 100 ms. A denied task shows
-        // its retry row and a folder size reaches the status bar without a
-        // key press (R-102, R-126).
-        if self.tasks_running() && !self.task_poll_active {
+        // A running task polls its result every 100 ms, and a notice polls
+        // until its time ends (R-102, R-126, R-41).
+        if self.task_tick_active() && !self.task_poll_active {
             self.task_poll_active = true;
             cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(TASK_POLL).await;
-                    let Ok(running) = this.update(cx, |root, cx| {
+                    let Ok(active) = this.update(cx, |root, cx| {
                         root.tick_tasks();
                         cx.notify();
-                        root.tasks_running()
+                        root.task_tick_active()
                     }) else {
                         break;
                     };
-                    if !running {
+                    if !active {
                         let _ = this.update(cx, |root, _| {
                             root.task_poll_active = false;
                         });
@@ -2607,6 +2686,30 @@ mod tests {
     fn the_boot_rows_hold_the_three_names_of_the_focused_pane() {
         let state = state();
         assert_eq!(boot_rows(&state), ["alpha.txt", "beta.txt", "gamma.txt"]);
+    }
+
+    #[test]
+    fn a_marked_entry_sets_its_row_mark_and_label() {
+        let mut state = state();
+        let at = focus_pane(&state)
+            .expect("the tab holds a pane")
+            .at
+            .join("beta.txt");
+        state.marks.insert(at);
+        let pane = focus_pane(&state).expect("the tab holds a pane");
+        let marked = marked_rows(&state, pane);
+        assert!(!marked[0]);
+        assert!(marked[1]);
+        let rows = RowSource::new(
+            pane,
+            LineMode::Name,
+            marked,
+            HashMap::new(),
+            pane.at.clone(),
+        );
+        assert!(rows.is_marked(1));
+        let label = crate::accessibility::row_label(&rows.label(1), rows.is_marked(1), false);
+        assert!(label.contains(crate::accessibility::ROW_MARKED));
     }
 
     #[test]
@@ -3645,6 +3748,25 @@ mod tests {
     }
 
     #[test]
+    fn esc_kills_the_preview_child_and_clears_the_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("runs");
+        let script = format!("printf 'start\\n' >> \"{}\"\nsleep 5", marker.display());
+        let mut root = preview_root(&dir, shell_preview(&script));
+        assert!(root.run_command(bower_core::CommandId("preview:open"), None));
+        assert!(root.preview_child.is_some());
+        assert!(
+            wait_until(|| read_text(&marker) == "start\n"),
+            "the child starts"
+        );
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(
+            root.preview_child.is_none(),
+            "Esc clears the preview handle"
+        );
+    }
+
+    #[test]
     fn a_missing_preview_child_program_gives_one_error_notice() {
         let dir = tempfile::tempdir().unwrap();
         let rules = bower_core::PreviewRules {
@@ -4178,5 +4300,54 @@ mod tests {
         root.tick_tasks();
         let status = StatusView::new(root.state.status());
         assert_eq!(status.fields.folder_size, "10 B");
+    }
+
+    #[test]
+    fn a_done_task_reloads_the_pane_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = Local::new();
+        let at = Location::new_local(dir.path());
+        let source = at.join("source.bin");
+        local.write(&source, b"data").unwrap();
+        let next = Listing {
+            at: at.clone(),
+            entries: Arc::from(vec![Entry::file("after.txt")]),
+            generation: 2,
+            readable: true,
+            truncated: false,
+        };
+        let mut fake = TestStorage::new();
+        fake.read_listing = Some(next);
+        let storage: Arc<dyn Storage> = Arc::new(fake);
+        let before = Listing {
+            at: at.clone(),
+            entries: Arc::from(vec![Entry::file("before.txt")]),
+            generation: 1,
+            readable: true,
+            truncated: false,
+        };
+        let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), before)));
+        let mut handles = handles();
+        handles.storage = storage;
+        handles.tasks = TaskEngine::new(1, Arc::clone(&handles.storage));
+        let mut root = Root::new(state, Theme::default(), handles);
+        let plan = bower_core::Plan {
+            kind: bower_core::PlanKind::Copy,
+            items: vec![bower_core::PlanItem {
+                from: source,
+                to: at.join("target.bin"),
+                policy: bower_core::ConflictPolicy::Replace,
+            }],
+            total_bytes: None,
+        };
+        let id = root.tasks.submit(plan, bower_core::Priority::User);
+        let view = root
+            .tasks
+            .wait(id, Duration::from_secs(5))
+            .expect("the task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(boot_rows(&root.state), ["before.txt"]);
+        root.tick_tasks();
+        assert_eq!(boot_rows(&root.state), ["after.txt"]);
     }
 }

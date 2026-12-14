@@ -5,6 +5,7 @@
 //! value, so one panic never stops the notification area.
 
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// The source of one notice (R-41).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +29,7 @@ pub struct Notice {
 /// Every view reads the list through `snapshot`, so a draw holds a copy and
 /// takes no lock.
 pub struct Notifier {
-    entries: Mutex<Vec<Notice>>,
+    entries: Mutex<Vec<(Instant, Notice)>>,
 }
 
 impl Notifier {
@@ -40,12 +41,25 @@ impl Notifier {
 
     /// Add one notice to the end of the list.
     pub fn push(&self, notice: Notice) {
-        lock(&self.entries).push(notice);
+        lock(&self.entries).push((Instant::now(), notice));
     }
 
     /// A copy of the current list.
     pub fn snapshot(&self) -> Vec<Notice> {
-        lock(&self.entries).clone()
+        lock(&self.entries)
+            .iter()
+            .map(|(_, notice)| notice.clone())
+            .collect()
+    }
+
+    /// Remove each `Info` or `Task` notice that is older than `ttl`.
+    ///
+    /// An `Error` notice stays until a clear call removes it.
+    pub fn expire(&self, ttl: Duration) {
+        let now = Instant::now();
+        lock(&self.entries).retain(|(at, notice)| {
+            matches!(notice.kind, NoticeKind::Error) || now.saturating_duration_since(*at) <= ttl
+        });
     }
 
     /// Remove every notice.
@@ -104,6 +118,30 @@ mod tests {
         copy.clear();
         assert_eq!(notifier.len(), 1);
         assert_eq!(notifier.snapshot()[0].text, "the copy fails");
+    }
+
+    #[test]
+    fn an_expire_drops_old_info_and_task_notices_and_keeps_errors() {
+        let notifier = Notifier::new();
+        notifier.push(Notice {
+            kind: NoticeKind::Info,
+            text: "one".to_string(),
+            action: None,
+        });
+        notifier.push(notice("two"));
+        notifier.push(Notice {
+            kind: NoticeKind::Error,
+            text: "three".to_string(),
+            action: None,
+        });
+        notifier.expire(Duration::from_secs(60));
+        assert_eq!(notifier.len(), 3, "a fresh notice stays");
+        std::thread::sleep(Duration::from_millis(20));
+        notifier.expire(Duration::from_millis(5));
+        let left = notifier.snapshot();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].kind, NoticeKind::Error);
+        assert_eq!(left[0].text, "three");
     }
 
     #[test]
