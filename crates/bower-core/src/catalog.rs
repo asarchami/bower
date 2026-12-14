@@ -623,7 +623,7 @@ const ROWS: &[CommandRow] = &[
         "Rename",
         Group::File,
         "mgr",
-        &["Ctrl+r"],
+        &["r"],
         "R-29",
     ),
     row(

@@ -460,6 +460,83 @@ fn trash_prompt(count: usize) -> String {
     }
 }
 
+/// Rename one entry under the cursor or the single mark (R-29).
+///
+/// The default chord `r` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileRename;
+
+impl Command for FileRename {
+    fn id(&self) -> CommandId {
+        CommandId("file:rename")
+    }
+
+    fn title(&self) -> &'static str {
+        "Rename"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &["r"]
+    }
+
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
+        let items = item_list(cx.state);
+        if items.len() != 1 {
+            return Outcome::rejected("rename handles one entry at a time");
+        }
+        let from = items[0].clone();
+        let Some(name) = from.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+            return Outcome::rejected("the entry holds no name");
+        };
+        let prompt = format!("Rename {name} to:");
+        let value = match cx.ask(&prompt, &name) {
+            Ok(value) => value,
+            Err(outcome) => return outcome,
+        };
+        let new_name = value.trim();
+        if new_name.is_empty()
+            || new_name == "."
+            || new_name == ".."
+            || new_name.contains('/')
+        {
+            return Outcome::rejected("the new name must be one path part");
+        }
+        let Some(parent) = from.parent() else {
+            return Outcome::rejected("the entry has no folder");
+        };
+        let to = parent.join(new_name);
+        if to == from {
+            return Outcome::Handled;
+        }
+        if cx.storage.stat(&to).is_ok() {
+            return Outcome::rejected("the target holds an entry with this name");
+        }
+        let plan = Plan {
+            kind: PlanKind::Move,
+            items: vec![PlanItem {
+                from,
+                to,
+                policy: ConflictPolicy::Replace,
+            }],
+            total_bytes: None,
+        };
+        cx.tasks.submit(plan, Priority::User);
+        Outcome::Handled
+    }
+}
+
 /// Open the user trash folder in the focused pane (R-115).
 ///
 /// The default chord `,T` lives in `keymap.toml` and in design section 9.1.
@@ -2243,6 +2320,7 @@ pub fn file_commands() -> Vec<Box<dyn Command>> {
         Box::new(ClipboardClear),
         Box::new(FileDuplicate),
         Box::new(FileTrash),
+        Box::new(FileRename),
         Box::new(PasteCopy),
         Box::new(PasteMove),
         Box::new(FileUndo),
@@ -5927,6 +6005,7 @@ mod tests {
             ("clipboard:clear", "Clear the clipboard"),
             ("file:duplicate", "Duplicate"),
             ("file:trash", "Move to trash"),
+            ("file:rename", "Rename"),
             ("paste:copy", "Copy to the other pane"),
             ("paste:move", "Move to the other pane"),
             ("file:undo", "Undo"),
@@ -6053,6 +6132,35 @@ mod tests {
         let id = tasks.snapshot()[0].id;
         let view = tasks.wait(id, TIMEOUT).expect("the trash task ends");
         assert_eq!(view.total, Some(8));
+    }
+
+    #[test]
+    fn a_rename_asks_for_a_new_name_and_moves_the_entry() {
+        let dir = tempfile::tempdir().expect("the directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let file = write_file(&*storage, dir.path(), "old.txt", 3);
+        let mut state = pane_state(dir.path(), &["old.txt"]);
+        let prompt = "Rename old.txt to:";
+        assert_eq!(
+            run_command(&FileRename, &mut state, &storage, &tasks),
+            Outcome::NeedsInput(InputSpec::with_initial(prompt, "old.txt"))
+        );
+        assert_eq!(
+            run_answered_on(&FileRename, &mut state, &storage, &tasks, prompt, "new.txt"),
+            Outcome::Handled
+        );
+        let views = tasks.snapshot();
+        assert_eq!(views.len(), 1);
+        let view = tasks.wait(views[0].id, TIMEOUT).expect("the rename ends");
+        assert_eq!(view.state, TaskState::Done);
+        let moved = Location::new_local(dir.path().join("new.txt"));
+        assert!(storage.stat(&moved).is_ok(), "the new name exists");
+        assert!(storage.stat(&file).is_err(), "the old name left");
+        assert_eq!(
+            run_answered_on(&FileRename, &mut state, &storage, &tasks, prompt, "bad/name"),
+            Outcome::Rejected("the new name must be one path part".to_string())
+        );
     }
 
     #[test]
@@ -6704,7 +6812,7 @@ mod tests {
             assert_eq!(command.group(), Group::File);
             assert!(command.default_keys().is_empty());
         }
-        assert_eq!(file_commands().len(), 11);
+        assert_eq!(file_commands().len(), 12);
     }
 
     #[test]
