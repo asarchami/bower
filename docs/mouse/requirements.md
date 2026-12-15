@@ -31,8 +31,8 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 | R-188 | Holding `Shift` while the pointer moves during a drag, and at the drop, sets the action to Move. Without `Shift` the action is Copy. |
 | R-189 | Holding `Ctrl` during a drag sets the action to Copy. A drop on the source directory with `Ctrl` held duplicates each dropped entry with a new keep-both name. Without `Ctrl`, a drop on the source directory rejects. |
 | R-190 | A drag shows the target under the pointer as accepted, rejected, or duplicate. The highlight follows the pointer during the drag. |
-| R-191 | A drop on a pane body targets that pane directory. A drop on a sidebar place targets that place directory. A drop on a tab chip targets that tab directory. A drop on a file favorite row or the more row rejects. |
-| R-192 | The context menu shows at most ten rows in one window. The cursor and pointer hover stay inside the row window. A section with more rows scrolls the window. |
+| R-191 | A drop on a pane body targets that pane directory. A drop on a sidebar place targets that place directory. A drop on a tab chip targets that tab directory and activates that tab. A drop on a file favorite row or the more row rejects. |
+| R-192 | The context menu shows at most ten rows in one window. The cursor and pointer hover stay inside the row window. The window scrolls across the rows. |
 
 ## Quality attributes
 
@@ -63,6 +63,7 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 | NG-35 | Text selection and caret placement by pointer in the input row. |
 | NG-36 | Status bar context menu. |
 | NG-37 | Drag ghosts or thumbnail previews during a drag. The target highlight is in scope. |
+| NG-38 | Starting a drag from a sidebar row or a tab chip. Drag reorder of tabs. |
 | AG-26 | A pointer path that calls a different action than its keyboard path. |
 | AG-27 | A right click that opens an entry, starts a drag, or changes the pane path. |
 | AG-28 | A context menu that draws off screen or lists a command that cannot run. |
@@ -75,7 +76,7 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 
 | ID | Question | Answer |
 | --- | --- | --- |
-| Q-12 | What is the first mouse feature? | The mouse core and context menu V1. Drag and resize wait for later features. |
+| Q-12 | What is the first mouse feature? | The mouse core and context menu V1. The user later added drag, spring-load, and modifier rules to the same feature. Resize waits for a later feature. |
 | Q-13 | Must later features keep mouse support? | Yes. Add the rule to the project `AGENTS.md`. |
 
 ## Decisions made for you

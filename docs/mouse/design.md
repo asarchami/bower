@@ -40,8 +40,8 @@ rule so later features carry their own pointer work.
    the sidebar focus, moves the cursor, and calls `open_place` on the same
    click (R-173, D-168). Keep the row selected after the open. Add a right
    button handler on each row that sets the cursor, focuses the sidebar, and
-   calls `open_menu(MenuTarget::Sidebar(row), position)` without opening the
-   row (R-174).
+   calls `open_menu(menu::target_of_place(&self.state.sidebar, row), position)`
+   without opening the row (R-174).
 2. **Pane pointer seam.** Add a `PanePointerSink` callback or `WeakEntity<Root>`
    to `PaneDelegate`, built in `Root::pane_list`. Attach a row `on_click`
    handler and a row `on_mouse_down(MouseButton::Right)` handler in
@@ -50,24 +50,29 @@ rule so later features carry their own pointer work.
    `click_count == 2` (R-175). The right handler selects the row when the row
    is not marked and opens `MenuTarget::PaneRow(index)` at the pointer (R-176).
    Clear the kit right-clicked index after the menu opens so the secondary
-   highlight does not stay.
+   highlight does not stay. On a `Ctrl` left click, set the cursor, focus the
+   pane, and toggle the mark of that row. A `Ctrl` press that moves past
+   `START_PX` becomes a Copy drag instead of a mark toggle (R-185, R-186).
 3. **Pane background and wheel.** Wrap each pane box in `Root::pane_box` with
    a right-button handler that opens `MenuTarget::PaneEmpty` when the pointer
    is not on a row. Add an `on_scroll_wheel` handler on the pane wrapper. It
-   maps the vertical delta to cursor steps of one row per line, clamps the
-   cursor, and asks the list to scroll to the cursor row (R-176, R-177, D-169).
+   maps one wheel line to one cursor row. A pixel delta divides by the theme
+   row height and rounds. It clamps the cursor and asks the list to scroll to
+   the cursor row (R-176, R-177, D-169).
 4. **Tab bar.** Add `TabBar::element_with` handlers for chip left click,
    middle click, right click, and empty bar right click. Left clicks call
-   `tab:select`, middle clicks call `tab:close`, and right clicks open
-   `MenuTarget::TabChip(index)` or `MenuTarget::TabBar` at the pointer (R-178).
+   `tab:select`. Middle clicks call `tab:close`. A right click on a chip first
+   calls `tab:select` for that chip and then opens
+   `MenuTarget::TabChip(index)` at the pointer. Empty bar right click opens
+   `MenuTarget::TabBar` (R-178).
 5. **Overlays.** Change `overlay_layer` into a helper that takes an optional
    `Context<Self>` and installs an outside-click handler on the backdrop. The
    panel stops pointer propagation. Route the window context to each overlay
    builder. Attach click handlers to palette rows, history rows, task rows,
-   tasks' cancel label, and menu rows. Palette, history, favorite-file, and
-   properties rows run the same action as `Enter`. Task row click selects it
-   and the cancel label runs `task:cancel`. Outside click closes the current
-   overlay (R-179, D-170).
+   tasks' cancel label, and menu rows. Palette, history, and favorite-file
+   rows run the same action as `Enter`. Task row click selects it, and the
+   cancel label runs `task:cancel`. Properties and checksum rows only close
+   from the backdrop. Outside click closes the current overlay (R-179, D-170).
 6. **Notifications.** Give `NotificationArea::element` a click hook per row.
    Add `Notifier::dismiss(index)` and call it from the row handler (R-180,
    D-171).
@@ -112,10 +117,12 @@ rule so later features carry their own pointer work.
     original directory. A move off the row clears the timer.
 13. **Drop, cancel, and modifiers.** Read `Shift` and `Ctrl` from the pointer
     event. `Ctrl` wins and forces Copy. `Shift` without `Ctrl` gives Move
-    (R-188, R-189, A-74). For `Ctrl` plus a drop on the source directory, use
-    `ConflictPolicy::KeepBoth` with `build_plan`, so `keep_both_name` gives a
-    fresh name. For every other drop, use `plan_for` and the existing conflict
-    and task path (R-189, R-190). A release in a spring-loaded directory keeps
+    (R-188, R-189, A-74). For `Ctrl` plus a drop on the drag-start directory,
+    use `PlanKind::Copy` with `ConflictPolicy::KeepBoth` and `build_plan`, so
+    `keep_both_name` gives a fresh name. For a marked set from more than one
+    directory, use the directory of the pressed pane as the source directory.
+    For every other drop, use `plan_for` and the existing conflict and task
+    path (R-189, R-190). A release in a spring-loaded directory keeps
     that pane there and drops into it. `Esc` cancels the drag, clears the
     target highlight, and restores the original pane directory through the
     storage seam (R-187, AG-31). File favorite rows and the more row reject
@@ -300,6 +307,12 @@ it.
 | Drop on the source directory without `Ctrl` | Reject the drop with the current zone rule | R-189 |
 | Drag a marked row | Move or copy the full mark set | R-186, A-76 |
 | Drag over a file favorite row or the more row | Show a rejected target and drop nothing | R-191 |
+| `Ctrl` press with no move | Toggle the mark of that row | R-185 |
+| `Ctrl` press with a move past `START_PX` | Start a Copy drag and suppress the click | R-185, R-186 |
+| Drop on a tab chip | Run the drop into that tab directory and activate the tab | R-191 |
+| Drag starts from a sidebar row or tab chip | No drag starts in V1 | NG-38 |
+| Wheel pixel delta | Convert by row height and clamp to the row range | R-177 |
+| Release on a tab chip | Activate the tab and drop into its directory | R-191 |
 
 ## Decisions
 
@@ -322,6 +335,8 @@ it.
 | D-182 | Use a ten-row menu window with a follow rule | The pane background menu holds about 25 rows and must stay on screen | Draw every row or cap the menu | R-192 |
 | D-183 | Keep target state in `MenuContext` | Rows must drop when the cursor entry, archive, Trash, or mount state does not fit | Show every File command on every target | R-182, N-39 |
 | D-184 | Mount rows show Open only in V1 | No device command accepts a target place yet | Show a command that acts on another pane | R-182 |
+| D-185 | Use the press pane directory as the duplicate source directory | It matches the drag start and handles a mark set from several folders | Use each entry parent or the first mark parent | R-189 |
+| D-186 | Start drags from pane rows only in V1 | Sidebar and tab drag start need separate reorder rules | Start every kind of drag now | R-186, NG-38 |
 
 ## Testing
 
@@ -355,6 +370,7 @@ it.
 | Esc leaves a temporary directory after a nested open | Store the original directory once per pane and restore it on cancel |
 | Ctrl-drag on the source directory overwrites a source item | Pass `ConflictPolicy::KeepBoth` and test the plan name |
 | A drag release fires a click on the row under the pointer | Suppress the click when a drag started from that press |
+| A `Ctrl` press toggles a mark and starts a drag | Split the two paths by the `START_PX` threshold and test both |
 
 ## Wave order
 
