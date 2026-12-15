@@ -58,7 +58,9 @@ impl Root {
         self.stale = true;
         row_moved || focus_moved
     }
+}
 
+impl Root {
     /// Open the place of one sidebar row in the focused pane (R-8).
     ///
     /// The call reads the place through the storage seam, so a missing
@@ -87,7 +89,9 @@ impl Root {
         self.state.focus = FocusId::Pane(id);
         self.sidebar.focused = false;
     }
+}
 
+impl Root {
     /// Read the row selection of the kit and apply it to the state (R-72,
     /// D-47).
     ///
@@ -123,7 +127,9 @@ impl Root {
             window.focus(handle, cx);
         }
     }
+}
 
+impl Root {
     /// True when the drawn views no longer match the state (R-4).
     ///
     /// A command run marks the views stale. A state change from another seam

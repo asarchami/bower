@@ -46,36 +46,29 @@ fn title_of(key: &str, id: Option<CommandId>, registry: &Registry) -> String {
 }
 
 /// The inputs of one rows call (R-148).
-struct RowsContext<'a> {
-    bindings: &'a Bindings,
-    registry: &'a Registry,
-    section: Section,
-    pending: &'a [Chord],
-    tabs: usize,
+pub struct RowsInput<'a> {
+    /// The current key bindings.
+    pub bindings: &'a Bindings,
+    /// The command registry.
+    pub registry: &'a Registry,
+    /// The focus section of the pending prefix.
+    pub section: Section,
+    /// The chords of the pending prefix.
+    pub pending: &'a [Chord],
+    /// The count of open tabs.
+    pub tabs: usize,
 }
 
 /// The rows below one pending prefix, capped at `MAX_ROWS` (R-67, R-68).
 ///
 /// The function reads the current bindings. A caller shows a new chord after a
 /// hot reload with no restart (R-68, R-49).
-pub fn rows(
-    bindings: &Bindings,
-    registry: &Registry,
-    section: Section,
-    pending: &[Chord],
-    tabs: usize,
-) -> Vec<HintRow> {
-    rows_from(RowsContext {
-        bindings,
-        registry,
-        section,
-        pending,
-        tabs,
-    })
+pub fn rows(input: RowsInput<'_>) -> Vec<HintRow> {
+    rows_from(input)
 }
 
 /// The rows below one pending prefix from one context (R-67, R-68).
-fn rows_from(context: RowsContext<'_>) -> Vec<HintRow> {
+fn rows_from(context: RowsInput<'_>) -> Vec<HintRow> {
     context
         .bindings
         .children(context.section, context.pending)
@@ -122,7 +115,7 @@ impl HintPanel {
 
     /// Read the keymap again, so a hot reload shows a new chord at once (R-68).
     pub fn refresh(&mut self, bindings: &Bindings, registry: &Registry, tabs: usize) {
-        self.rows = rows_from(RowsContext {
+        self.rows = rows_from(RowsInput {
             bindings,
             registry,
             section: self.section,
@@ -204,7 +197,13 @@ zl = "cursor:down"
     #[test]
     fn a_prefix_row_names_the_child_chord_and_the_command_title() {
         let bindings = bindings_of(TWO_BINDINGS);
-        let list = rows(&bindings, &full_registry(), Section::Mgr, &prefix("g"), 3);
+        let list = rows(RowsInput {
+            bindings: &bindings,
+            registry: &full_registry(),
+            section: Section::Mgr,
+            pending: &prefix("g"),
+            tabs: 3,
+        });
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].key, "g");
         assert_eq!(list[0].section, "mgr");
@@ -214,13 +213,13 @@ zl = "cursor:down"
     #[test]
     fn a_prefix_child_names_its_group() {
         let bindings = bindings_of(TWO_BINDINGS);
-        let list = rows(
-            &bindings,
-            &full_registry(),
-            Section::Mgr,
-            &prefix("Ctrl+w"),
-            3,
-        );
+        let list = rows(RowsInput {
+            bindings: &bindings,
+            registry: &full_registry(),
+            section: Section::Mgr,
+            pending: &prefix("Ctrl+w"),
+            tabs: 3,
+        });
         let pane = list
             .iter()
             .find(|row| row.key == "p")
@@ -237,13 +236,13 @@ zl = "cursor:down"
     #[test]
     fn a_tab_row_reads_disabled_with_one_tab() {
         let bindings = bindings_of(TWO_BINDINGS);
-        let list = rows(
-            &bindings,
-            &full_registry(),
-            Section::Mgr,
-            &prefix("Ctrl+w t"),
-            1,
-        );
+        let list = rows(RowsInput {
+            bindings: &bindings,
+            registry: &full_registry(),
+            section: Section::Mgr,
+            pending: &prefix("Ctrl+w t"),
+            tabs: 1,
+        });
         let close = list
             .iter()
             .find(|row| row.key == "q")
@@ -298,7 +297,13 @@ zl = "cursor:down"
         let bindings = bindings_of(TWELVE_CHORDS);
         let pending = prefix("z");
         assert_eq!(bindings.children(Section::Sidebar, &pending).len(), 12);
-        let list = rows(&bindings, &full_registry(), Section::Sidebar, &pending, 3);
+        let list = rows(RowsInput {
+            bindings: &bindings,
+            registry: &full_registry(),
+            section: Section::Sidebar,
+            pending: &pending,
+            tabs: 3,
+        });
         assert_eq!(list.len(), MAX_ROWS);
         assert_eq!(list[0].key, "a");
         assert_eq!(list[MAX_ROWS - 1].key, "j");

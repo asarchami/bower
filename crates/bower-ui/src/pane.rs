@@ -77,12 +77,17 @@ pub struct RowSource {
 }
 
 /// The inputs of one row source (R-148).
-struct RowInput<'a> {
-    pane: &'a Pane,
-    linemode: LineMode,
-    marked: Vec<bool>,
-    sizes: HashMap<Location, u64>,
-    at: Location,
+pub struct RowInput<'a> {
+    /// The pane that holds the listing and the cursor.
+    pub pane: &'a Pane,
+    /// The column mode of the rows (R-35).
+    pub linemode: LineMode,
+    /// The marked state of each row.
+    pub marked: Vec<bool>,
+    /// The computed folder sizes by location (R-126).
+    pub sizes: HashMap<Location, u64>,
+    /// The location of the pane, for the row path (R-126).
+    pub at: Location,
 }
 
 impl RowSource {
@@ -99,21 +104,9 @@ impl RowSource {
         }
     }
 
-    /// Build one row source from one pane and the row inputs (R-35).
-    pub fn new(
-        pane: &Pane,
-        linemode: LineMode,
-        marked: Vec<bool>,
-        sizes: HashMap<Location, u64>,
-        at: Location,
-    ) -> Self {
-        Self::from_input(RowInput {
-            pane,
-            linemode,
-            marked,
-            sizes,
-            at,
-        })
+    /// Build one row source from one input group (R-35, R-148).
+    pub fn new(input: RowInput<'_>) -> Self {
+        Self::from_input(input)
     }
 
     /// Add the cut or copy flag of each row (R-109).
@@ -555,7 +548,13 @@ mod tests {
         let pane = Pane::new(PaneId(1), listing);
         let mut sizes = HashMap::new();
         sizes.insert(at.join("sub"), 2048);
-        let rows = RowSource::new(&pane, LineMode::Size, Vec::new(), sizes, at);
+        let rows = RowSource::new(RowInput {
+            pane: &pane,
+            linemode: LineMode::Size,
+            marked: Vec::new(),
+            sizes,
+            at,
+        });
         let folder_index = rows
             .entries
             .iter()

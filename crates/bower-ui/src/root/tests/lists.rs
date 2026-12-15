@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::pane::RowInput;
+
 #[test]
 fn the_boot_rows_hold_the_three_names_of_the_focused_pane() {
     let state = state();
@@ -18,13 +20,13 @@ fn a_marked_entry_sets_its_row_mark_and_label() {
     let marked = marked_rows(&state, pane);
     assert!(!marked[0]);
     assert!(marked[1]);
-    let rows = RowSource::new(
+    let rows = RowSource::new(RowInput {
         pane,
-        LineMode::Name,
+        linemode: LineMode::Name,
         marked,
-        HashMap::new(),
-        pane.at.clone(),
-    );
+        sizes: HashMap::new(),
+        at: pane.at.clone(),
+    });
     assert!(rows.is_marked(1));
     let label = crate::accessibility::row_label(&rows.label(1), rows.is_marked(1), false);
     assert!(label.contains(crate::accessibility::ROW_MARKED));

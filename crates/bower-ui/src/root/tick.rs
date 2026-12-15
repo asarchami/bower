@@ -30,7 +30,9 @@ impl Root {
                 view.state == TaskState::Done && !self.reloaded_tasks.contains(&view.id)
             })
     }
+}
 
+impl Root {
     /// Run one task poll tick and refresh the overlays and status fields
     /// (R-102, R-126, R-129).
     pub fn tick_tasks(&mut self) {
@@ -56,7 +58,9 @@ impl Root {
             self.reload_panes();
         }
     }
+}
 
+impl Root {
     /// Read each pane of the active tab again (R-27, R-110).
     ///
     /// A task that writes can change the rows of a directory. The read
@@ -80,7 +84,9 @@ impl Root {
             self.stale = true;
         }
     }
+}
 
+impl Root {
     /// Start the next step of the open history walk after its task ends
     /// (R-129).
     ///

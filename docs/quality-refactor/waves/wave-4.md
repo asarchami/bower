@@ -17,7 +17,7 @@ Shared interfaces: design "Current state" medium findings, "Approach" step 13, a
   - Done when: `cargo test -p bower-core -p bower` passes and the four medium findings in these files no longer appear in a fresh codescan.
   - Watch: Keep every test name and assertion. Keep create and boot behavior equal. Update every caller of the two public signatures.
 
-- [ ] W4-T2 Remove UI medium findings | files: `crates/bower-ui/src/root/list.rs`, `crates/bower-ui/src/root/tick.rs`, `crates/bower-ui/src/root/model.rs`, `crates/bower-ui/src/root/tests/lists.rs`, `crates/bower-ui/src/hints.rs`, `crates/bower-ui/src/pane.rs` | test: `cargo test -p bower-ui && cargo clippy -p bower-ui --all-targets -- -D warnings` | commit: `refactor(ui): clear medium-tier helper findings`
+- [x] W4-T2 Remove UI medium findings | files: `crates/bower-ui/src/root/list.rs`, `crates/bower-ui/src/root/tick.rs`, `crates/bower-ui/src/root/model.rs`, `crates/bower-ui/src/root/tests/lists.rs`, `crates/bower-ui/src/hints.rs`, `crates/bower-ui/src/pane.rs` | test: `cargo test -p bower-ui && cargo clippy -p bower-ui --all-targets -- -D warnings` | commit: `refactor(ui): clear medium-tier helper findings`
   - Why: R-147, R-148, R-149, D-142
   - Context: Design "Current state" medium findings and "Approach" step 13. The medium findings are the two `Root` impl blocks in `root/list.rs` and `root/tick.rs`, `hints::rows` with 6 parameters, and `RowSource::new` with 6 parameters.
   - Steps:

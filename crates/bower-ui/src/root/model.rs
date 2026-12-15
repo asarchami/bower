@@ -5,7 +5,7 @@ use bower_core::command::PaletteContext;
 use bower_core::{AppState, Axis, Node, Pane, Tab};
 use bower_shared::{Location, PaneId, Scheme};
 
-use crate::pane::{ClipFlag, RowSource};
+use crate::pane::{ClipFlag, RowInput, RowSource};
 
 /// The marker text in the header of a root-mode pane (R-103).
 pub const ROOT_MARKER: &str = "root";
@@ -15,13 +15,13 @@ pub const ROOT_MARKER: &str = "root";
 /// The helper reads the marks, the register, and the folder sizes from the
 /// state. The boot rows and the drawn list show the same rows.
 pub(super) fn row_source(state: &AppState, pane: &Pane, linemode: LineMode) -> RowSource {
-    RowSource::new(
+    RowSource::new(RowInput {
         pane,
         linemode,
-        marked_rows(state, pane),
-        state.dir_sizes.clone(),
-        pane.at.clone(),
-    )
+        marked: marked_rows(state, pane),
+        sizes: state.dir_sizes.clone(),
+        at: pane.at.clone(),
+    })
     .with_clip(clip_rows(state, pane))
 }
 
