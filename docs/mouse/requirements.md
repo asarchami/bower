@@ -25,6 +25,13 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 | R-182 | The context menu contents follow the target: pane row, pane empty area, sidebar folder favorite, sidebar fixed place, sidebar file favorite, sidebar more row, tab chip, and tab bar. Each target shows only commands that fit its state and that can run in the current archive and pane state. |
 | R-183 | Clickable rows show a hover tint. The context-menu row under the pointer shows the cursor tint. |
 | R-184 | A notice, a menu row, and an overlay click use the same command or state change as the matching keyboard path. |
+| R-185 | `Ctrl` plus left click on a pane row toggles the mark of that row and moves the cursor to it. Other marks stay. |
+| R-186 | A left press and a move past `START_PX` on a pane row starts a drag. A marked row drags the full mark set. An unmarked row drags that row. |
+| R-187 | A drag held over a directory row in a pane or a folder place in the sidebar for `SPRING_LOAD_DELAY` opens that directory in the pane and keeps the drag active. Repeated hover opens deeper directories. `Esc` cancels the drag and returns the pane to the directory at drag start. A release completes the drop in the target directory and stays there. |
+| R-188 | Holding `Shift` while the pointer moves during a drag, and at the drop, sets the action to Move. Without `Shift` the action is Copy. |
+| R-189 | Holding `Ctrl` during a drag sets the action to Copy. A drop on the source directory with `Ctrl` held duplicates each dropped entry with a new keep-both name. Without `Ctrl`, a drop on the source directory rejects. |
+| R-190 | A drag shows the target under the pointer as accepted, rejected, or duplicate. The highlight follows the pointer during the drag. |
+| R-191 | A drop on a pane body targets that pane directory. A drop on a sidebar place targets that place directory. A drop on a tab chip targets that tab directory. A drop on a file favorite row or the more row rejects. |
 
 ## Quality attributes
 
@@ -34,6 +41,7 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 | N-35 | `crates/bower-core` and `crates/bower-ui` make no new file system call. The UI uses the current storage and task seams. |
 | N-36 | Context-menu filtering uses `Command::available`, so the menu never shows a command that the palette hides for the same place. |
 | N-37 | Pointer tests cover each new handler with the GPUI test seam where possible. Manual window checks cover the pointer anchor and hover look. |
+| N-38 | The spring-load timer uses the frame tick, so the drag never blocks the UI thread. |
 
 ## Constraints
 
@@ -47,17 +55,19 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 
 | ID | Item |
 | --- | --- |
-| NG-32 | Drag and drop wiring from the pure `drag`, `dropzone`, and `native_drag` modules. |
+| NG-32 | Native drag out of the window and external file URI drops. The internal drag and drop path is in scope. |
 | NG-33 | Split divider and sidebar width drag handles. |
 | NG-34 | Submenus, typeahead, and sticky open menus. |
 | NG-35 | Text selection and caret placement by pointer in the input row. |
 | NG-36 | Status bar context menu. |
-| NG-37 | Native drag out of the window and external file drops. |
+| NG-37 | Drag ghosts or thumbnail previews during a drag. The target highlight is in scope. |
 | AG-26 | A pointer path that calls a different action than its keyboard path. |
 | AG-27 | A right click that opens an entry, starts a drag, or changes the pane path. |
 | AG-28 | A context menu that draws off screen or lists a command that cannot run. |
 | AG-29 | A feature that ships a new clickable surface with no pointer behavior. |
 | AG-30 | A pointer click that fires twice through both the kit list and the root listener. |
+| AG-31 | `Esc` during a drag runs a file operation or leaves the pane in a temporary directory. |
+| AG-32 | `Ctrl` plus drag on the source directory overwrites a source entry or opens a normal conflict row instead of a duplicate. |
 
 ## Answered by you
 
@@ -81,3 +91,7 @@ Override any row by telling me the ID and what you want instead.
 | A-70 | Menu shortcut hint | Show the first live chord of the command | The hint follows a remap. |
 | A-71 | Notification click | Dismiss the clicked notice | Bower has no action handler behind the notice text yet. |
 | A-72 | How to prevent future misses | Add a `Mouse parity` rule to repository `AGENTS.md` | Each feature then carries a mouse checklist and a design section. |
+| A-73 | Spring-load delay | 600 ms of sustained hover | It is long enough to avoid accidental entry and short enough to feel responsive. |
+| A-74 | Modifier precedence during drag | `Ctrl` wins over `Shift` and forces Copy plus source-directory duplicate | It keeps the explicit duplicate action predictable. |
+| A-75 | Original directory for `Esc` | The directory of the pane at the press point | The user returns to the place where the drag started. |
+| A-76 | Which entries drag | The full mark set when the press row is marked, otherwise the press row | It follows R-59 and keeps the press action local. |
