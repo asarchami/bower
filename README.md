@@ -72,7 +72,8 @@ The app writes in six places only (C-5, C-21, C-23, C-29):
 `$XDG_STATE_HOME/bower/`. It also writes in `$XDG_RUNTIME_DIR/bower/`,
 `$XDG_DATA_HOME/Trash/`, and `$XDG_DATA_HOME/applications/`. The config
 directory holds `config.toml`, `keymap.toml`, and `theme.toml`. The data
-directory holds `$XDG_DATA_HOME/bower/favorites.toml`. The state directory
+directory holds `$XDG_DATA_HOME/bower/favorites.toml` for folder and file
+favorites. The state directory
 holds `$XDG_STATE_HOME/bower/session.toml`, the crash log, and the undo
 journal.
 

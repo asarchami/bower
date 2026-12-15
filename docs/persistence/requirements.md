@@ -1,6 +1,6 @@
 # persistence: requirements
 
-**Status:** planned
+**Status:** done
 **Feature:** persistence
 **Builds on:** [initial](../initial/requirements.md), [quality-refactor](../quality-refactor/requirements.md)
 
