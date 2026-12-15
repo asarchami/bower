@@ -3414,7 +3414,13 @@ impl Command for PaneClose {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some(id) = cx.state.focused_pane() else {
+        // A sidebar focus closes the focused pane of the tab, so the close
+        // works from every region (R-16).
+        let Some(id) = cx
+            .state
+            .focused_pane()
+            .or_else(|| cx.state.active_tab().map(|tab| tab.focus))
+        else {
             return Outcome::rejected("the pane is gone");
         };
         let Some(tab) = cx.state.active_tab_mut() else {
@@ -3715,8 +3721,13 @@ fn split_pane(cx: &mut CmdCtx, axis: Axis) -> Outcome {
     match result {
         Ok(id) => {
             // The new pane reads the same directory, so it draws real rows and
-            // not an empty list (R-11).
+            // not an empty list (R-11). The focus moves to the new pane, so a
+            // split from the sidebar or a pane leaves the focus on a pane.
             read_pane(cx, id);
+            if let Some(tab) = cx.state.active_tab_mut() {
+                tab.focus = id;
+            }
+            cx.state.focus = FocusId::Pane(id);
             Outcome::Handled
         }
         Err(error) => Outcome::rejected(error.to_string()),
@@ -8109,6 +8120,33 @@ mod tests {
     }
 
     #[test]
+    fn a_split_moves_the_focus_to_the_new_pane() {
+        let (dir, storage) = local_tree();
+        let mut state = local_state(dir.path(), &storage);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        assert_eq!(
+            run_command(&SplitV, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        let tab = state.active_tab().expect("the tab");
+        assert_eq!(tab.focus, PaneId(2));
+        assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
+    }
+
+    #[test]
+    fn a_close_from_the_sidebar_closes_the_focused_pane() {
+        let (dir, storage) = local_tree();
+        let mut state = split_state(dir.path(), &storage, Axis::Horizontal);
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        state.focus = FocusId::Sidebar;
+        assert_eq!(
+            run_command(&PaneClose, &mut state, &storage, &tasks),
+            Outcome::Handled
+        );
+        assert_eq!(state.active_tab().expect("the tab").len(), 1);
+    }
+
+    #[test]
     fn a_pane_swap_reverses_the_two_leaves() {
         let (dir, storage) = local_tree();
         let mut state = split_state(dir.path(), &storage, Axis::Horizontal);
@@ -8144,11 +8182,12 @@ mod tests {
             run_command(&SplitV, &mut state, &storage, &tasks),
             Outcome::Handled
         );
+        assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
         assert_eq!(
-            run_command(&FocusRight, &mut state, &storage, &tasks),
+            run_command(&FocusLeft, &mut state, &storage, &tasks),
             Outcome::Handled
         );
-        assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
         assert_eq!(
             run_command(&FocusUp, &mut state, &storage, &tasks),
             Outcome::rejected("the focus holds no second pane in that direction")
@@ -8157,7 +8196,7 @@ mod tests {
             run_command(&FocusNext, &mut state, &storage, &tasks),
             Outcome::Handled
         );
-        assert_eq!(state.focus, FocusId::Sidebar);
+        assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
     }
 
     /// One state of two panes across one split on `axis`, and the focus on
@@ -8271,10 +8310,6 @@ mod tests {
         );
         assert_eq!(
             run_command(&SplitV, &mut state, &storage, &tasks),
-            Outcome::Handled
-        );
-        assert_eq!(
-            run_command(&FocusRight, &mut state, &storage, &tasks),
             Outcome::Handled
         );
         assert_eq!(

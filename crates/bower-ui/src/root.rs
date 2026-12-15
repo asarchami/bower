@@ -4122,6 +4122,24 @@ mod tests {
     }
 
     #[test]
+    fn split_then_ctrl_h_moves_the_focus() {
+        let mut root = root();
+        assert!(root.on_key("w", true, false, false));
+        assert!(root.on_key("p", false, false, false));
+        assert!(root.on_key("v", false, false, false));
+        assert_eq!(root.state.tabs[0].panes.len(), 2, "the split adds a pane");
+        root.state.focus = FocusId::Pane(PaneId(1));
+        assert!(root.on_key("l", true, false, false), "Ctrl+l reaches focus:right");
+        assert_eq!(root.state.focus, FocusId::Pane(PaneId(2)), "the focus moves right");
+        assert!(root.on_key("h", true, false, false), "Ctrl+h reaches focus:left");
+        assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)), "the focus moves back");
+        assert!(root.on_key("w", true, false, false));
+        assert!(root.on_key("p", false, false, false));
+        assert!(root.on_key("q", false, false, false));
+        assert_eq!(root.state.tabs[0].panes.len(), 1, "the close drops a pane");
+    }
+
+    #[test]
     fn the_q_key_asks_the_app_to_quit() {
         let mut root = root();
         assert!(root.on_key("q", false, false, false));
