@@ -497,7 +497,7 @@ fn build_state(
     // (R-6, R-154, R-157).
     let mounts = handles.storage.mounts().unwrap_or_default();
     let exists_location = |at: &Location| std::fs::metadata(&at.path).is_ok();
-    let mut places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
+    let places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
         home: &paths.home,
         data_home: &paths.data_home,
         dirs: &user_dirs(),
@@ -1643,13 +1643,15 @@ mod persistence_tests {
     #[test]
     fn boot_favorites_set_the_folder_and_file_rows_in_order() {
         let home = Path::new("/home/ada");
-        let mut sidebar = bower_core::SidebarState::default();
-        sidebar.places = vec![Place {
-            name: "Home".to_string(),
-            icon: IconId::new("home"),
-            at: Location::new_local(home),
-            kind: PlaceKind::Fixed,
-        }];
+        let mut sidebar = bower_core::SidebarState {
+            places: vec![Place {
+                name: "Home".to_string(),
+                icon: IconId::new("home"),
+                at: Location::new_local(home),
+                kind: PlaceKind::Fixed,
+            }],
+            ..bower_core::SidebarState::default()
+        };
         let rows = favorites::FavoriteRows {
             folders: vec![("Work".to_string(), "~/work".to_string())],
             files: vec![
