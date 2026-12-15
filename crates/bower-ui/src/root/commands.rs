@@ -62,6 +62,18 @@ impl Root {
                 if id.as_str() == "pane:drop-elevation" {
                     self.cancel_root_background();
                 }
+                // Each handled favorite command saves the new rows (R-155).
+                if matches!(
+                    id.as_str(),
+                    "sidebar:favorite-add"
+                        | "sidebar:favorite-remove"
+                        | "sidebar:favorite-rename"
+                        | "sidebar:favorite-move-up"
+                        | "sidebar:favorite-move-down"
+                ) {
+                    (self.persist)
+                        .favorites(&bower_core::sidebar::favorite_rows(&self.state.sidebar));
+                }
                 // A create writes on the command thread, so the pane reads
                 // its directory again here (R-29, N-16).
                 if matches!(

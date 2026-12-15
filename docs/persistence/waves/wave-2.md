@@ -15,7 +15,7 @@ Shared interfaces: `design.md` Data and interfaces.
     5. Add tests for path resolution, migration, a bad file, home shortening, and atomic session save.
   - Done when: The tests prove load, migration, save, missing-file defaults, and one-line error reporting.
 
-- [ ] W2-T2 Add the `Persist` seam to the root view | files: crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/commands.rs, crates/bower-ui/src/root/tests/mod.rs, crates/bower-ui/src/root/tests/persistence.rs | test: `cargo test -p bower-ui persistence` | commit: `feat(ui): save session and favorites through a persist hook`
+- [x] W2-T2 Add the `Persist` seam to the root view | files: crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/commands.rs, crates/bower-ui/src/root/tests/mod.rs, crates/bower-ui/src/root/tests/persistence.rs | test: `cargo test -p bower-ui persistence` | commit: `feat(ui): save session and favorites through a persist hook`
   - Why: R-152, R-155, N-31, D-149, D-150, D-151
   - Context: Read `design.md` Approach step 5 and Components. Read `crates/bower-ui/src/root/mod.rs` for `WindowHandles` and `Root`, `render.rs::prepare_frame`, and `commands.rs::apply_outcome`.
   - Steps:

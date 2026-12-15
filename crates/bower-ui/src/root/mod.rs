@@ -51,6 +51,17 @@ pub use model::{ROOT_MARKER, boot_rows, pane_header, pane_header_text, revision_
 pub use overlay::Overlay;
 pub use preview::clear_preview_runtime;
 
+/// The persistence hook of the root (R-152, R-155, N-31, D-150).
+///
+/// The binary crate supplies the file adapter. The root calls this trait, so
+/// the UI makes no file system call (N-31).
+pub trait Persist: Send + Sync {
+    /// Save the current app state as the session (R-152).
+    fn session(&self, state: &AppState);
+    /// Save the favorite name and path rows (R-155).
+    fn favorites(&self, rows: &[(String, String)]);
+}
+
 /// The handles that one window gives to the root (design section 3.3).
 ///
 /// The dispatcher holds the keymap and the registry. The task engine and the
@@ -74,6 +85,10 @@ pub struct WindowHandles {
     pub preview: bower_core::PreviewRules,
     /// The delay before the hint panel opens, in ms (R-67, docs/overlays/design.md).
     pub hint_delay: u64,
+    /// The persistence hook of the window (R-152, R-155, N-31, D-150).
+    pub persist: Arc<dyn Persist>,
+    /// True when the session loads and saves (D-151).
+    pub session_restore: bool,
 }
 
 /// The view tree of one window (design section 1).
@@ -182,6 +197,13 @@ pub struct Root {
     task_poll_active: bool,
     /// True after a task tick, so the next frame rebuilds the views.
     task_walk: bool,
+    /// The persistence hook of the window (R-152, R-155, D-150).
+    persist: Arc<dyn Persist>,
+    /// True after one session save, so a quit and a drop write one time
+    /// (D-149).
+    session_saved: bool,
+    /// True when the session loads and saves (D-151).
+    session_restore: bool,
 }
 
 impl Root {
@@ -257,6 +279,18 @@ impl Root {
             retry_task: None,
             task_poll_active: false,
             task_walk: false,
+            persist: handles.persist,
+            session_saved: false,
+            session_restore: handles.session_restore,
+        }
+    }
+
+    /// Save the session one time when session restore is on (R-152, D-149,
+    /// D-151).
+    fn save_session(&mut self) {
+        if self.session_restore && !self.session_saved {
+            (self.persist).session(&self.state);
+            self.session_saved = true;
         }
     }
 
@@ -271,5 +305,12 @@ impl Root {
     /// Read one token as a colour, with the palette behind a missing token.
     fn colour(&self, group: &str, name: &str) -> Rgba {
         token(&self.theme, group, name)
+    }
+}
+
+impl Drop for Root {
+    /// Save the session on drop when no earlier save ran (R-152, D-149).
+    fn drop(&mut self) {
+        self.save_session();
     }
 }
