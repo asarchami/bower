@@ -661,6 +661,7 @@ impl Root {
         let Ok(key) = PlatformKey::parse(key) else {
             return false;
         };
+        let key_digit = key.as_str().chars().last().and_then(|c| c.to_digit(10));
         let chord = Chord {
             mods: Mods {
                 ctrl,
@@ -689,6 +690,12 @@ impl Root {
             Step::Run(id) => {
                 self.prompt = None;
                 self.clear_hint();
+                // A numbered tab chord sets the index first (R-43, R-56).
+                if id.as_str() == "tab:select"
+                    && let Some(digit) = key_digit
+                {
+                    self.state.tab_select = digit.saturating_sub(1) as usize;
+                }
                 self.run_command(id, None)
             }
             Step::Miss => {
@@ -1565,7 +1572,16 @@ impl Root {
             None
         };
         let run = match &line {
-            Some((name, _)) => self.command_id(name),
+            Some((name, arguments)) => {
+                if name == "tab:select"
+                    && let Some(index) = arguments
+                        .first()
+                        .and_then(|text| text.parse::<usize>().ok())
+                {
+                    self.state.tab_select = index.saturating_sub(1);
+                }
+                self.command_id(name)
+            }
             None => self
                 .palette
                 .selected()
@@ -2383,6 +2399,10 @@ impl Root {
     /// Rebuild the sidebar, the tab bar, and the pane list from the state
     /// (design sections 5, 6, and 7).
     pub fn rebuild_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A page step moves half a viewport, as vim does (R-3).
+        let height = window.viewport_size().height.as_f32();
+        let half = (height / crate::pane::ROW_HEIGHT / 2.0) as usize;
+        self.state.page_rows = half.max(1);
         // The palette reads the place of the focused pane on this frame (N-23).
         self.palette_context = palette_context_of(&self.state);
         self.refresh_overlays();
@@ -4119,6 +4139,23 @@ mod tests {
         assert_eq!(root.input_text, "bXc");
         assert!(root.on_key("Backspace", false, false, false));
         assert_eq!(root.input_text, "bXc");
+    }
+
+    #[test]
+    fn tab_chords_switch_tabs() {
+        let mut root = root();
+        let tab = root.state.tabs[0].clone();
+        root.state.tabs.push(tab.clone());
+        root.state.tabs.push(tab);
+        assert_eq!(root.state.tabs.len(), 3);
+        assert!(root.on_key("2", true, false, false), "Ctrl+2 picks tab 2");
+        assert_eq!(root.state.active, 1);
+        assert!(root.on_key("L", true, false, false), "Ctrl+Shift+L goes next");
+        assert_eq!(root.state.active, 2);
+        assert!(root.on_key("H", true, false, false), "Ctrl+Shift+H goes back");
+        assert_eq!(root.state.active, 1);
+        assert!(root.on_key("1", false, false, false), "1 picks tab 1");
+        assert_eq!(root.state.active, 0);
     }
 
     #[test]

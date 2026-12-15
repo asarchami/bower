@@ -1875,7 +1875,7 @@ impl Command for TabNext {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["]"]
+        &["]", "Ctrl+Shift+L"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -1904,7 +1904,7 @@ impl Command for TabPrev {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["["]
+        &["[", "Ctrl+Shift+H"]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
@@ -1934,7 +1934,10 @@ impl Command for TabSelect {
     }
 
     fn default_keys(&self) -> &'static [&'static str] {
-        &["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        &[
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4",
+            "Ctrl+5", "Ctrl+6", "Ctrl+7", "Ctrl+8", "Ctrl+9",
+        ]
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {

@@ -313,6 +313,9 @@ fn section_of(id: CommandId) -> Section {
         "sidebar:toggle"
         | "sidebar:favorite-add"
         | "tab:new"
+        | "tab:next"
+        | "tab:prev"
+        | "tab:select"
         | "input:context-menu"
         | "preview:open"
         | "task:list" => Section::Mgr,

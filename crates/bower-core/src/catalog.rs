@@ -755,13 +755,20 @@ const ROWS: &[CommandRow] = &[
         &["x", "Ctrl+w x"],
         "R-43",
     ),
-    row("tab:next", "Next tab", Group::Tab, "tab", &["]"], "R-43"),
+    row(
+        "tab:next",
+        "Next tab",
+        Group::Tab,
+        "tab",
+        &["]", "Ctrl+Shift+L"],
+        "R-43",
+    ),
     row(
         "tab:prev",
         "Previous tab",
         Group::Tab,
         "tab",
-        &["["],
+        &["[", "Ctrl+Shift+H"],
         "R-43",
     ),
     row(
@@ -769,7 +776,10 @@ const ROWS: &[CommandRow] = &[
         "Select a tab",
         Group::Tab,
         "tab",
-        &["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+        &[
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4",
+            "Ctrl+5", "Ctrl+6", "Ctrl+7", "Ctrl+8", "Ctrl+9",
+        ],
         "R-43, R-56",
     ),
     row(
