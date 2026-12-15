@@ -29,10 +29,10 @@ pub struct Config {
     pub search: Search,
     /// The `[archive]` table.
     pub archive: Archive,
-    /// The legacy `[favorites]` table for migration only (R-154, R-156).
+    /// The `[favorites]` table (R-154, R-156, R-168, D-164).
     ///
     /// The data file holds the live rows (D-145). The config loader accepts
-    /// an old table without error and boot ignores the table after migration.
+    /// an old table without error. The prompt settings stay live.
     pub favorites: Favorites,
     /// The `[opener]` table.
     pub opener: Opener,
@@ -320,15 +320,19 @@ impl Default for Archive {
     }
 }
 
-/// The legacy `[favorites]` table (R-7, R-154, R-156).
+/// The `[favorites]` table (R-7, R-154, R-156, R-168, D-164).
 ///
 /// The default rows serve the first-boot migration when the data file is
-/// absent. The shipped default config holds no favorite table (R-153).
+/// absent. The shipped default config holds no favorite rows (R-153).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Favorites {
     /// The favorite rows.
     pub items: Vec<Favorite>,
+    /// True when a folder add asks for a name (R-168, D-164).
+    pub prompt_add_dir: bool,
+    /// True when a file add asks for a name (R-168, D-164).
+    pub prompt_add_file: bool,
 }
 
 impl Default for Favorites {
@@ -344,6 +348,8 @@ impl Default for Favorites {
                     path: "~/Downloads".to_string(),
                 },
             ],
+            prompt_add_dir: false,
+            prompt_add_file: false,
         }
     }
 }
@@ -558,6 +564,23 @@ mod tests {
         assert_eq!(parsed.favorites.items[0].path, "/notes");
         assert_eq!(parsed.favorites.items[1].name, "Work");
         assert_eq!(parsed.favorites.items[1].path, "/work");
+        assert!(!parsed.favorites.prompt_add_dir);
+        assert!(!parsed.favorites.prompt_add_file);
+    }
+
+    #[test]
+    fn favorites_prompt_keys_load_from_text() {
+        let text = "[favorites]\nprompt_add_dir = true\nprompt_add_file = true\n";
+        let parsed = Config::from_text(&tmp("config.toml"), text).unwrap();
+        assert!(parsed.favorites.prompt_add_dir);
+        assert!(parsed.favorites.prompt_add_file);
+    }
+
+    #[test]
+    fn default_favorites_prompt_keys_are_false() {
+        let config = Config::default();
+        assert!(!config.favorites.prompt_add_dir);
+        assert!(!config.favorites.prompt_add_file);
     }
 
     #[test]

@@ -55,6 +55,10 @@ max_depth        = 8
 [archive]
 extract_beside = true          # false extracts into the pane directory (R-38)
 
+[favorites]
+prompt_add_dir  = false        # true asks for a name (R-168, D-164)
+prompt_add_file = false        # true asks for a name (R-168, D-164)
+
 [opener]
 rules = [
   { mime = "inode/directory", open = "self" },
@@ -209,10 +213,29 @@ mod tests {
             .expect("the default theme text parses");
     }
 
-    /// The default config text holds no favorite table (R-153, D-147).
+    /// The default config text holds the favorite prompt keys and no favorite
+    /// rows (R-153, R-168, D-164).
     #[test]
-    fn the_default_config_holds_no_favorites_table() {
-        assert!(!CONFIG_TEXT.contains("[favorites]"), "{CONFIG_TEXT}");
+    fn the_default_config_favorites_table_holds_no_rows() {
+        let value: toml::Value =
+            toml::from_str(CONFIG_TEXT).expect("the default config text parses");
+        let favorites = value
+            .get("favorites")
+            .and_then(toml::Value::as_table)
+            .expect("the default config holds the favorites table");
+        assert!(!favorites.contains_key("items"), "{CONFIG_TEXT}");
+        assert_eq!(
+            favorites
+                .get("prompt_add_dir")
+                .and_then(toml::Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            favorites
+                .get("prompt_add_file")
+                .and_then(toml::Value::as_bool),
+            Some(false)
+        );
         let config = crate::Config::from_text(Path::new(CONFIG_FILE), CONFIG_TEXT)
             .expect("the default config text parses");
         assert_eq!(

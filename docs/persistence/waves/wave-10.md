@@ -4,7 +4,7 @@ Depends on: none
 Delivers: Two config settings control the folder and file add prompts, and both hide the prompt by default.
 Shared interfaces: `design.md` Favorite prompt extension Data and interfaces.
 
-- [ ] W10-T1 Add the favorite prompt settings to config | files: crates/bower-config/src/config.rs, crates/bower-config/src/defaults.rs, crates/bower-config/tests | test: `cargo test -p bower-config favorites` | commit: `feat(config): add favorite prompt settings`
+- [x] W10-T1 Add the favorite prompt settings to config | files: crates/bower-config/src/config.rs, crates/bower-config/src/defaults.rs, crates/bower-config/tests | test: `cargo test -p bower-config favorites` | commit: `feat(config): add favorite prompt settings`
   - Why: R-168, D-164, A-62, A-63
   - Context: Read `design.md` Favorite prompt extension Approach step 22. Read `config.rs` around `Favorites` and `defaults.rs` around `CONFIG_TEXT`.
   - Steps:
