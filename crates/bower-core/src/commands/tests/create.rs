@@ -2,6 +2,23 @@
 
 use super::*;
 
+use crate::commands::create_cmds::CreateSpec;
+
+/// One create spec over `dir`.
+fn create_spec<'a>(
+    kind: CreateKind,
+    dir: &'a Location,
+    name: &'a str,
+    link_from: Option<&'a Location>,
+) -> CreateSpec<'a> {
+    CreateSpec {
+        kind,
+        dir,
+        name,
+        link_from,
+    }
+}
+
 #[test]
 fn the_create_and_opener_commands_hold_their_ids_and_groups() {
     let commands = create_commands();
@@ -104,20 +121,20 @@ fn apply_create_makes_a_directory_a_file_a_symlink_and_a_hard_link() {
     let at = Location::new_local(dir.path());
     let source = write_file(&storage, dir.path(), "source.txt", 3);
 
-    let made = apply_create(&storage, CreateKind::Dir, &at, "new-dir", None)
+    let made = apply_create(&storage, create_spec(CreateKind::Dir, &at, "new-dir", None))
         .expect("the directory is made");
     assert!(storage.stat(&made).is_ok());
 
-    let made =
-        apply_create(&storage, CreateKind::File, &at, "new.txt", None).expect("the file is made");
+    let made = apply_create(
+        &storage,
+        create_spec(CreateKind::File, &at, "new.txt", None),
+    )
+    .expect("the file is made");
     assert!(storage.stat(&made).is_ok());
 
     let link = apply_create(
         &storage,
-        CreateKind::Symlink,
-        &at,
-        "soft.txt",
-        Some(&source),
+        create_spec(CreateKind::Symlink, &at, "soft.txt", Some(&source)),
     )
     .expect("the symlink is made");
     let entry = storage.stat(&link).expect("the symlink exists");
@@ -125,10 +142,7 @@ fn apply_create_makes_a_directory_a_file_a_symlink_and_a_hard_link() {
 
     let link = apply_create(
         &storage,
-        CreateKind::HardLink,
-        &at,
-        "hard.txt",
-        Some(&source),
+        create_spec(CreateKind::HardLink, &at, "hard.txt", Some(&source)),
     )
     .expect("the hard link is made");
     assert!(storage.stat(&link).is_ok());
@@ -141,7 +155,7 @@ fn a_link_create_without_a_source_entry_is_rejected() {
     let storage = Local::new();
     let at = Location::new_local(dir.path());
     for kind in [CreateKind::Symlink, CreateKind::HardLink] {
-        let error = apply_create(&storage, kind, &at, "link", None)
+        let error = apply_create(&storage, create_spec(kind, &at, "link", None))
             .expect_err("the call rejects a link without a source");
         assert_eq!(error.kind, ErrorKind::Conflict);
     }

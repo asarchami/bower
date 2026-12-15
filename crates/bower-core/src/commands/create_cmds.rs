@@ -33,34 +33,7 @@ fn link_without_source() -> BowerError {
 /// The call answers the location of the new entry. A symlink and a hard link
 /// take their source path from `link_from`. A missing source path rejects the
 /// call with `ErrorKind::Conflict`.
-pub fn apply_create(
-    storage: &dyn Storage,
-    kind: CreateKind,
-    dir: &Location,
-    name: &str,
-    link_from: Option<&Location>,
-) -> bower_shared::Result<Location> {
-    create_entry(
-        storage,
-        CreateSpec {
-            kind,
-            dir,
-            name,
-            link_from,
-        },
-    )
-}
-
-/// One entry that a create command makes (R-28, design section 21).
-struct CreateSpec<'a> {
-    kind: CreateKind,
-    dir: &'a Location,
-    name: &'a str,
-    link_from: Option<&'a Location>,
-}
-
-/// Build one entry from the spec through the `Storage` seam (R-28).
-fn create_entry(storage: &dyn Storage, spec: CreateSpec<'_>) -> bower_shared::Result<Location> {
+pub fn apply_create(storage: &dyn Storage, spec: CreateSpec<'_>) -> bower_shared::Result<Location> {
     let at = spec.dir.join(spec.name);
     match spec.kind {
         CreateKind::Dir => storage.create_dir(&at)?,
@@ -79,6 +52,18 @@ fn create_entry(storage: &dyn Storage, spec: CreateSpec<'_>) -> bower_shared::Re
         }
     }
     Ok(at)
+}
+
+/// One entry that a create command makes (R-28, design section 21).
+pub struct CreateSpec<'a> {
+    /// The kind of entry to make.
+    pub kind: CreateKind,
+    /// The directory that holds the new entry.
+    pub dir: &'a Location,
+    /// The name of the new entry.
+    pub name: &'a str,
+    /// The source path of a symlink or a hard link.
+    pub link_from: Option<&'a Location>,
 }
 
 /// Ask for the name of one new entry, then create it (R-28, design section 21).
@@ -103,7 +88,7 @@ fn ask_create(cx: &mut CmdCtx, kind: CreateKind, prompt: &str) -> Outcome {
         }),
         CreateKind::Dir | CreateKind::File => None,
     };
-    match create_entry(
+    match apply_create(
         cx.storage.as_ref(),
         CreateSpec {
             kind,

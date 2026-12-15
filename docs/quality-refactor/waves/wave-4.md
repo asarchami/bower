@@ -2,11 +2,11 @@
 
 Depends on: W3
 
-Delivers: The 10 medium-tier findings from the post-W3 codescan pass are removed, while all tests and the final codescan gate remain green.
+Delivers: Wave 4 removes the 10 medium-tier findings from the post-W3 codescan pass. All tests and the final codescan gate stay green.
 
 Shared interfaces: design "Current state" medium findings, "Approach" step 13, and "Decisions" D-142. Requirements R-147, R-148, and R-149.
 
-- [ ] W4-T1 Remove core medium findings | files: `crates/bower-core/src/commands/create_cmds.rs`, `crates/bower-core/src/commands/tests/create.rs`, `crates/bower-core/src/sidebar.rs`, `crates/bower-core/src/undo.rs`, `crates/bower-core/src/commands/tests/file.rs`, `crates/bower/src/main.rs` | test: `cargo test -p bower-core -p bower` | commit: `refactor(core): clear medium-tier helper findings`
+- [x] W4-T1 Remove core medium findings | files: `crates/bower-core/src/commands/create_cmds.rs`, `crates/bower-core/src/commands/tests/create.rs`, `crates/bower-core/src/sidebar.rs`, `crates/bower-core/src/undo.rs`, `crates/bower-core/src/commands/tests/file.rs`, `crates/bower/src/main.rs` | test: `cargo test -p bower-core -p bower` | commit: `refactor(core): clear medium-tier helper findings`
   - Why: R-147, R-148, R-149, D-142
   - Context: Design "Current state" medium findings and "Approach" step 13. The medium findings are `apply_create` with 6 parameters, `boot_places` with 6 parameters, the 86-line undo test, and two duplicate blocks in `commands/tests/file.rs`.
   - Steps:
@@ -37,3 +37,14 @@ Shared interfaces: design "Current state" medium findings, "Approach" step 13, a
     3. Keep the copy loop, cancel check, and remove timing equal to the current code.
   - Done when: `cargo test -p bower-fs` passes and the `move_chunked` finding no longer appears in a fresh codescan.
   - Watch: A cancelled copy must return the cancel error and must not call `remove`.
+
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T1 | Changed the public `apply_create` and `boot_places` signatures to take one context struct | D-142 allows the change because all workspace callers are updated and this clears the medium parameter findings |
+| W4-T1 | Extracted shared helpers for the long undo test and the duplicate command test blocks | This keeps every test name and assertion while removing the medium findings |
+| W4-T2 | Changed the public `RowSource::new` and `hints::rows` signatures to take one context struct | D-142 allows the change because all workspace callers are updated and this clears the medium parameter findings |
+| W4-T2 | Split the two `Root` impl blocks into smaller blocks | Each block falls below the complexity threshold without behavior change |
+| W4-T3 | Changed the public `move_chunked` signature to take one `MoveRequest` | D-142 allows the change because all callers are updated and the cancel and remove behavior stays equal |

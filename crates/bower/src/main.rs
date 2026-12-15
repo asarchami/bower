@@ -335,10 +335,14 @@ fn build_state(
     // The sidebar holds the fixed places and the mounts at boot (R-6).
     let home = Location::new_local(home_dir());
     let mounts = handles.storage.mounts().unwrap_or_default();
-    let places =
-        bower_core::sidebar::boot_places(&home, &data_home(), &user_dirs(), &mounts, |at| {
-            std::fs::metadata(&at.path).is_ok()
-        });
+    let exists = |at: &Location| std::fs::metadata(&at.path).is_ok();
+    let places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
+        home: &home,
+        data_home: &data_home(),
+        dirs: &user_dirs(),
+        mounts: &mounts,
+        exists: &exists,
+    });
     let mut state = AppState::new(Tab::new(TabId(1), pane));
     state.sidebar.places = places;
     if let Err(error) = state.load_undo(None) {

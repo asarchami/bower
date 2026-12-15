@@ -15,6 +15,21 @@ fn wait_copy_done(run: &TestRun) -> TaskView {
     view
 }
 
+/// Assert that a task adds no journal record and one info notice with `2`.
+fn assert_count_notice_without_journal(run: &mut TestRun) {
+    assert!(
+        run.tasks
+            .journal_records()
+            .expect("the journal records")
+            .is_empty()
+    );
+    let notices = run.tasks.take_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].kind, NoticeKind::Info);
+    assert!(notices[0].text.contains('2'), "{}", notices[0].text);
+    assert!(run.tasks.take_notices().is_empty());
+}
+
 #[test]
 fn the_file_commands_hold_their_ids_and_groups() {
     let commands = file_commands();
@@ -564,17 +579,7 @@ fn trash_commands_restore_yes_calls_storage_and_notes_the_count() {
     assert_eq!(view.done, 2);
     assert_eq!(view.total, Some(2));
     assert_eq!(record.restores(), vec![vec![first, second]]);
-    assert!(
-        run.tasks
-            .journal_records()
-            .expect("the journal records")
-            .is_empty()
-    );
-    let notices = run.tasks.take_notices();
-    assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].kind, NoticeKind::Info);
-    assert!(notices[0].text.contains('2'), "{}", notices[0].text);
-    assert!(run.tasks.take_notices().is_empty());
+    assert_count_notice_without_journal(&mut run);
 }
 
 #[test]
@@ -643,15 +648,5 @@ fn trash_commands_empty_yes_calls_storage_and_notes_the_count() {
     assert_eq!(view.done, 2);
     assert_eq!(view.total, Some(2));
     assert_eq!(record.empties(), 1);
-    assert!(
-        run.tasks
-            .journal_records()
-            .expect("the journal records")
-            .is_empty()
-    );
-    let notices = run.tasks.take_notices();
-    assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].kind, NoticeKind::Info);
-    assert!(notices[0].text.contains('2'), "{}", notices[0].text);
-    assert!(run.tasks.take_notices().is_empty());
+    assert_count_notice_without_journal(&mut run);
 }

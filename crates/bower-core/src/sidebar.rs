@@ -36,12 +36,17 @@ pub const USER_FOLDERS: [(&str, &str); 4] = [
 ];
 
 /// The inputs of one boot place list (R-148).
-struct BootPlaces<'a> {
-    home: &'a Location,
-    data_home: &'a Path,
-    dirs: &'a [(&'a str, PathBuf)],
-    mounts: &'a [Mount],
-    exists: &'a dyn Fn(&Location) -> bool,
+pub struct BootPlaces<'a> {
+    /// The home folder of the user.
+    pub home: &'a Location,
+    /// The XDG data home folder.
+    pub data_home: &'a Path,
+    /// The user folder rows from `xdg-user-dir`.
+    pub dirs: &'a [(&'a str, PathBuf)],
+    /// The storage mount list.
+    pub mounts: &'a [Mount],
+    /// The path check that drops missing folders.
+    pub exists: &'a dyn Fn(&Location) -> bool,
 }
 
 /// The fixed places of a boot (R-6, design section 7).
@@ -50,20 +55,7 @@ struct BootPlaces<'a> {
 /// mount list. The caller passes the values, so the module reads no
 /// environment. A folder that `dirs` omits drops, and a path that `exists`
 /// rejects drops.
-pub fn boot_places(
-    home: &Location,
-    data_home: &Path,
-    dirs: &[(&str, PathBuf)],
-    mounts: &[Mount],
-    exists: impl Fn(&Location) -> bool,
-) -> Vec<Place> {
-    let places = BootPlaces {
-        home,
-        data_home,
-        dirs,
-        mounts,
-        exists: &exists,
-    };
+pub fn boot_places(places: BootPlaces<'_>) -> Vec<Place> {
     boot_places_from(&places)
 }
 
@@ -301,13 +293,13 @@ mod tests {
             ("Pictures", PathBuf::from("/home/ada/Pictures")),
         ];
         let mounts = vec![mount("data", "/mnt/data")];
-        let places = boot_places(
-            &at("/home/ada"),
-            Path::new("/home/ada/.local/share"),
-            &dirs,
-            &mounts,
-            |_| true,
-        );
+        let places = boot_places(BootPlaces {
+            home: &at("/home/ada"),
+            data_home: Path::new("/home/ada/.local/share"),
+            dirs: &dirs,
+            mounts: &mounts,
+            exists: &|_| true,
+        });
         assert_eq!(place_names(&places), boot_names());
         assert_eq!(places[0].at, at("/home/ada"));
         assert_eq!(places[5].at, at("/home/ada/.local/share/Trash/files"));
@@ -318,8 +310,13 @@ mod tests {
     #[test]
     fn a_boot_folder_that_the_slice_omits_or_the_path_check_drops() {
         let dirs = [("Documents", PathBuf::from("/home/ada/Documents"))];
-        let places = boot_places(&at("/home/ada"), Path::new("/data"), &dirs, &[], |place| {
-            place != &at("/home/ada/Documents")
+        let exists = |place: &Location| place != &at("/home/ada/Documents");
+        let places = boot_places(BootPlaces {
+            home: &at("/home/ada"),
+            data_home: Path::new("/data"),
+            dirs: &dirs,
+            mounts: &[],
+            exists: &exists,
         });
         assert_eq!(place_names(&places), vec!["Home", "Trash"]);
         assert_eq!(places[1].at, at("/data/Trash/files"));

@@ -951,8 +951,20 @@ mod tests {
         assert_eq!(plan.items[0].from, Location::new_local(&to));
     }
 
-    #[test]
-    fn undo_replace_restores_the_old_bytes_and_redo_makes_a_new_backup() {
+    /// One replace copy and the paths in its journal record.
+    struct ReplaceFixture {
+        engine: TaskEngine,
+        storage: Arc<dyn Storage>,
+        from: Location,
+        to: Location,
+        backup: Location,
+        records: Vec<JournalRecord>,
+        _dir: tempfile::TempDir,
+        _home: tempfile::TempDir,
+    }
+
+    /// Copy `new` over `old` through the task engine and check the backup.
+    fn replace_fixture() -> ReplaceFixture {
         let dir = tempfile::tempdir().expect("the test directory");
         let home = tempfile::tempdir().expect("the state home");
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
@@ -987,59 +999,79 @@ mod tests {
             storage.read_prefix(&backup, 64).expect("the backup bytes"),
             b"old"
         );
-
-        let mut state = UndoState {
+        ReplaceFixture {
+            engine,
+            storage,
+            from,
+            to,
+            backup,
             records,
+            _dir: dir,
+            _home: home,
+        }
+    }
+
+    /// Wait for one plan task and check that it ends `Done`.
+    fn wait_plan(engine: &TaskEngine, plan: Plan, label: &str) {
+        let id = engine.submit_step(plan, Priority::User);
+        let view = engine.wait(id, Duration::from_secs(30)).expect(label);
+        assert_eq!(view.state, TaskState::Done);
+    }
+
+    /// Read the bytes at `at` and assert that they equal `expected`.
+    fn assert_bytes(storage: &dyn Storage, at: &Location, expected: &[u8], label: &str) {
+        assert_eq!(
+            storage.read_prefix(at, 64).expect(label),
+            expected,
+            "{}",
+            label
+        );
+    }
+
+    #[test]
+    fn undo_replace_restores_the_old_bytes_and_redo_makes_a_new_backup() {
+        let fixture = replace_fixture();
+        let storage = &*fixture.storage;
+        let mut state = UndoState {
+            records: fixture.records,
             redos: Vec::new(),
         };
-        let step = undo_last(&state, &*storage).expect("one undo step");
+        let step = undo_last(&state, storage).expect("one undo step");
         let UndoAction::Plan(plan) = step.action else {
             panic!("the undo holds no plan");
         };
         assert_eq!(plan.kind, PlanKind::Move, "the undo moves the backup back");
-        let undo_id = engine.submit_step(plan, Priority::User);
-        let view = engine
-            .wait(undo_id, Duration::from_secs(30))
-            .expect("the undo task ends");
-        assert_eq!(view.state, TaskState::Done);
-        assert_eq!(
-            storage.read_prefix(&to, 64).expect("the restored bytes"),
-            b"old",
-            "the old bytes return"
+        wait_plan(&fixture.engine, plan, "the undo task ends");
+        assert_bytes(storage, &fixture.to, b"old", "the old bytes return");
+        assert!(
+            storage.stat(&fixture.backup).is_err(),
+            "the backup left its path"
         );
-        assert!(storage.stat(&backup).is_err(), "the backup left its path");
 
-        engine
+        fixture
+            .engine
             .with_journal(|journal| state.mark_undone(journal, step.id))
             .expect("the engine holds a journal")
             .expect("the undo state change");
-        let redo = redo_last(&state, &*storage).expect("one redo step");
+        let redo = redo_last(&state, storage).expect("one redo step");
         let UndoAction::Plan(plan) = redo.action else {
             panic!("the redo holds no plan");
         };
         assert_eq!(plan.kind, PlanKind::Copy);
-        let redo_id = engine.submit_step(plan, Priority::User);
-        let view = engine
-            .wait(redo_id, Duration::from_secs(30))
-            .expect("the redo task ends");
-        assert_eq!(view.state, TaskState::Done);
-        assert_eq!(
-            storage.read_prefix(&to, 64).expect("the redo bytes"),
+        wait_plan(&fixture.engine, plan, "the redo task ends");
+        assert_bytes(
+            storage,
+            &fixture.to,
             b"new",
-            "the redo writes the new bytes"
+            "the redo writes the new bytes",
         );
-        assert_eq!(
-            storage
-                .read_prefix(&backup, 64)
-                .expect("the new backup bytes"),
+        assert_bytes(
+            storage,
+            &fixture.backup,
             b"old",
-            "the redo makes a new backup"
+            "the redo makes a new backup",
         );
-        assert_eq!(
-            storage.read_prefix(&from, 64).expect("the source bytes"),
-            b"new",
-            "the source stays"
-        );
+        assert_bytes(storage, &fixture.from, b"new", "the source stays");
     }
 
     #[test]
