@@ -2,6 +2,7 @@
 
 use bower_core::{PlanKind, TaskState, TaskView};
 
+use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
 use crate::gpui_prelude::{
     ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px, relative,
@@ -39,6 +40,8 @@ pub enum Overlay {
     None,
     /// The command palette (R-42, R-70).
     Palette,
+    /// The full favorite-file list (R-164, R-165).
+    FavoriteFiles,
     /// The task list panel (R-30).
     Tasks,
     /// The undo history (R-129).
@@ -86,6 +89,9 @@ impl Root {
         if !self.state.checksums.is_empty() {
             return Overlay::Checksum;
         }
+        if self.state.favorite_files_open {
+            return Overlay::FavoriteFiles;
+        }
         if !self.dispatcher.pending.is_empty() && self.hint.is_open() {
             return Overlay::Hints;
         }
@@ -111,6 +117,9 @@ impl Root {
             .min(self.palette.rows.len().saturating_sub(1));
         self.palette.follow();
         self.state.palette_cursor = self.palette.cursor;
+        self.favorite_files =
+            FavoriteFilesPanel::new(&self.state.sidebar, self.state.favorite_files_cursor);
+        self.state.favorite_files_cursor = self.favorite_files.cursor;
         let views = self.tasks.snapshot();
         self.state.sync_task_results(&self.tasks);
         if self.state.finish_paste(&views) {
@@ -154,6 +163,7 @@ impl Root {
             Overlay::None => None,
             Overlay::Hints => Some(self.hint_element()),
             Overlay::Palette => Some(self.palette_element()),
+            Overlay::FavoriteFiles => Some(self.favorite_files_overlay_element(cx)),
             Overlay::Tasks => Some(self.task_element()),
             Overlay::History => Some(self.history_element()),
             Overlay::Properties => Some(self.properties_element()),
@@ -264,6 +274,74 @@ impl Root {
         // A full-window container centers the panel, and the panel keeps the
         // 55% width (R-89, D-70). The container stays absolute, so the overlay
         // holds no layout space (R-82).
+        overlay_layer(column, 0.55)
+    }
+
+    /// The full favorite-file list in the middle of the window (R-164, R-165).
+    fn favorite_files_overlay_element(&self, cx: Option<&mut Context<Self>>) -> Div {
+        match cx {
+            Some(cx) => self.favorite_files_element(cx),
+            None => self.favorite_files_view(None),
+        }
+    }
+
+    /// The full favorite-file list with click listeners (R-164, R-165).
+    fn favorite_files_element(&self, cx: &mut Context<Self>) -> Div {
+        self.favorite_files_view(Some(cx))
+    }
+
+    /// Draw the favorite-file rows with or without the window context
+    /// (R-165).
+    fn favorite_files_view(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let meta = self.colour("row", "meta");
+        let cursor = self.colour("row", "cursor_bg");
+        let total = self.favorite_files.rows.len();
+        let mut column = self.panel();
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .gap(px(8.0))
+            .text_color(meta)
+            .child(self.favorite_files.count_line());
+        if total > 0 {
+            header = header.child(format!(
+                "rows {}-{} of {total}",
+                self.favorite_files.first + 1,
+                (self.favorite_files.first + self.favorite_files.window().len()).min(total)
+            ));
+        }
+        column = column.child(header);
+        if total == 0 {
+            column = column.child(div().px(px(6.0)).text_color(meta).child(EMPTY_ROW));
+        } else {
+            for (offset, row) in self.favorite_files.window().iter().enumerate() {
+                let index = self.favorite_files.first + offset;
+                let mut line = div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .px(px(6.0))
+                    .child(div().child(row.name.clone()))
+                    .child(div().text_color(meta).child(row.parent.clone()));
+                if index == self.favorite_files.cursor {
+                    line = line.bg(cursor);
+                }
+                if let Some(context) = cx.as_mut() {
+                    let context: &mut Context<Self> = context;
+                    column = column.child(line.id(("favorite-file-row", index)).on_click(
+                        context.listener(move |root, _: &ClickEvent, window, cx| {
+                            root.open_favorite_file(index);
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                } else {
+                    column = column.child(line);
+                }
+            }
+        }
         overlay_layer(column, 0.55)
     }
 

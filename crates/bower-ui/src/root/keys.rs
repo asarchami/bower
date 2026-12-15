@@ -148,6 +148,7 @@ impl Root {
         match self.overlay {
             Overlay::None => None,
             Overlay::Palette => self.palette_key(key),
+            Overlay::FavoriteFiles => self.favorite_files_key(key),
             Overlay::Tasks => self.task_key(key),
             Overlay::History => self.history_key(key),
             Overlay::Properties => self.properties_key(key),
@@ -329,6 +330,35 @@ impl Root {
             }
             "Enter" => {
                 self.run_history_row();
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// The key path of the open favorite-file list (R-164, R-165).
+    ///
+    /// Up and Down move the cursor. Enter opens the parent folder. Esc closes
+    /// only the overlay.
+    fn favorite_files_key(&mut self, key: &str) -> Option<bool> {
+        match key {
+            "Esc" => {
+                self.state.favorite_files_open = false;
+                self.overlay = self.derive_overlay();
+                Some(true)
+            }
+            "Down" => {
+                self.favorite_files.down();
+                self.state.favorite_files_cursor = self.favorite_files.cursor;
+                Some(true)
+            }
+            "Up" => {
+                self.favorite_files.up();
+                self.state.favorite_files_cursor = self.favorite_files.cursor;
+                Some(true)
+            }
+            "Enter" => {
+                self.open_favorite_file(self.favorite_files.cursor);
                 Some(true)
             }
             _ => None,

@@ -113,6 +113,21 @@ impl Root {
         self.sidebar.focused = false;
     }
 
+    /// Open one row of the full favorite-file list (R-164, R-165).
+    ///
+    /// The call reads the file favorite at `index` and closes the overlay. It
+    /// then reveals the file in its parent folder. A missing index changes
+    /// nothing, so Enter on an empty list does nothing.
+    pub fn open_favorite_file(&mut self, index: usize) {
+        let Some(place) = self.state.sidebar.favorite_files.get(index).cloned() else {
+            return;
+        };
+        self.state.favorite_files_open = false;
+        self.stale = true;
+        self.open_file_favorite(&place.at);
+        self.overlay = self.derive_overlay();
+    }
+
     /// Open the parent folder of one file favorite and put the cursor on the
     /// file (R-163).
     fn open_file_favorite(&mut self, at: &Location) {

@@ -29,6 +29,7 @@ use super::model::{
 use super::preview::lock_value;
 use super::*;
 
+mod favorite_files;
 mod history;
 mod keys;
 mod lists;

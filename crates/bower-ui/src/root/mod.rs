@@ -31,6 +31,7 @@ use bower_shared::PaneId;
 
 use crate::colour::token;
 use crate::dispatch::Dispatcher;
+use crate::favorite_files::FavoriteFilesPanel;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{Entity, FocusHandle, Rgba};
 use crate::hints::HintPanel;
@@ -136,6 +137,8 @@ pub struct Root {
     pub properties: PropertiesPanel,
     /// The checksum rows of the last checksum task (R-117).
     pub checksum: ChecksumPanel,
+    /// The full favorite-file list panel (R-164, R-165).
+    pub favorite_files: FavoriteFilesPanel,
     /// The open input row, its command, and the typed text (R-70).
     input: Option<bower_core::InputSpec>,
     input_origin: Option<bower_core::CommandId>,
@@ -220,6 +223,7 @@ impl Root {
         let history = HistoryPanel::new(&state.undo, 0);
         let properties = PropertiesPanel::new(&state);
         let checksum = ChecksumPanel::new(&state, None);
+        let favorite_files = FavoriteFilesPanel::new(&state.sidebar, state.favorite_files_cursor);
         let focused = state.focus == FocusId::Sidebar;
         let sidebar = SidebarView::new(state.sidebar.clone(), focused, theme.clone());
         let tabbar = TabBar::new(chips(&state.tabs, state.active, &[]), theme.clone());
@@ -247,6 +251,7 @@ impl Root {
             history,
             properties,
             checksum,
+            favorite_files,
             input: None,
             input_origin: None,
             input_text: String::new(),

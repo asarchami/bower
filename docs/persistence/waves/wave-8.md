@@ -4,7 +4,7 @@ Depends on: W7
 Delivers: The full favorite-file overlay lists all rows, supports keys and clicks, and reveals a file in its parent.
 Shared interfaces: `design.md` Favorite-file extension Approach step 20 and Data and interfaces.
 
-- [ ] W8-T1 Add the favorite-file overlay | files: crates/bower-ui/src/favorite_files.rs, crates/bower-ui/src/lib.rs, crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/overlay.rs, crates/bower-ui/src/root/keys.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests | test: `cargo test -p bower-ui favorite_files` | commit: `feat(ui): add favorite-file list overlay`
+- [x] W8-T1 Add the favorite-file overlay | files: crates/bower-ui/src/favorite_files.rs, crates/bower-ui/src/lib.rs, crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/overlay.rs, crates/bower-ui/src/root/keys.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests | test: `cargo test -p bower-ui favorite_files` | commit: `feat(ui): add favorite-file list overlay`
   - Why: R-164, R-165, D-160, D-161
   - Context: Read `design.md` Favorite-file extension Approach step 20 and Data and interfaces. Read `crates/bower-ui/src/undo.rs` for a plain panel model and `root/overlay.rs` for centered overlays.
   - Steps:
