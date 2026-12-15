@@ -33,9 +33,10 @@ a favorites schema module in `bower-config`.
    then `~/.local/share`). Add `favorites_path` in the binary crate:
    `<data_home>/bower/favorites.toml` (D-143).
 2. Add `crates/bower/src/atomic.rs` with `write_atomic(path, text)`. It creates
-   the parent directory, writes a sibling temporary file, calls `sync_all`, and
-   renames it over the target. A failure removes the temporary file and keeps
-   the old target (R-152, N-30).
+   the parent directory, writes a sibling temporary file with `create_new`, calls
+   `sync_all`, and renames it over the target. The temporary name includes the
+   process id. A failure removes the temporary file and keeps the old target
+   (R-152, N-30, D-153).
 3. Change `session::save` to use `write_atomic`. Keep the TOML shape and path
    from `session_path` (R-152, C-29).
 4. Add a `Persist` trait to `bower-ui::root` with `session(&AppState)` and
@@ -45,15 +46,21 @@ a favorites schema module in `bower-config`.
    session path, the favorites path, and the home path. It writes once and
    prints one line on error. `Root` calls `favorites` after a handled
    `sidebar:favorite-*` command (R-155). `Root` calls `session` before
-   `cx.quit()` and in `Drop` when no save happened yet (R-152, D-149).
-6. Add the favorites data schema in `bower-config/src/favorites.rs`. The file
-   holds a top-level `items` array of `{ name, path }` rows (D-145). Add
-   `load_rows(path)` and `rows_text(rows)`. `Config.favorites` stays as a legacy
-   field with default rows for migration, and the default `config.toml` text
-   drops `[favorites]` (R-153, R-156, D-147).
+   `cx.quit()` and in `Drop` when no save happened yet (R-152, D-149). When
+   `restore` is false, `Root` saves no session (D-151).
+6. Replace the config-document helpers in `bower-config/src/favorites.rs` with
+   the favorites data schema. The file holds a top-level `items` array of
+   `{ name, path }` rows (D-145). Add `parse_rows(text, path)` and
+   `rows_text(rows)`, and drop the `add_row`, `remove_row`, `rename_row`, and
+   `move_row` helpers that nothing calls (D-152). `Config.favorites` stays as a
+   legacy field with default rows for migration, and the default `config.toml`
+   text drops `[favorites]` (R-153, R-156, D-147).
 7. At boot, `main` loads the data file. If the file is absent, it takes
-   `config.favorites.items`, writes the data file, and keeps those rows. A bad
-   data file logs one line and uses no favorites (R-154, N-29, D-147).
+   `config.favorites.items`, writes the data file, and keeps those rows. A failed
+   migration write keeps the imported rows in memory and prints one line. A bad
+   data file logs one line and uses no favorites. Migration does not edit
+   `config.toml`. The old table stays in place and stays ignored (R-154, R-156,
+   N-29, D-147, D-154).
 8. Add `sidebar::favorite_places(rows, home)` in `bower-core`. It expands `~`
    and `~/`, keeps missing paths, and drops duplicate locations (R-157, D-148).
    `main` extends the boot sidebar with those places.
@@ -62,10 +69,12 @@ a favorites schema module in `bower-config`.
    the same home layout (R-157).
 10. Wire boot and CLI paths. When `config.session.restore` is true and the
     session loads, `build_state` starts from `session::to_state`. An explicit
-    command-line path replaces the first tab path and keeps the other restored
-    tabs. With no explicit path, the restored session is used as is. A missing
-    or bad session gives one tab at the command-line path or cwd (R-151, N-29,
-    D-146).
+    command-line path replaces the first tab with one pane at that directory and
+    keeps the other restored tabs. An explicit file path also sets the cursor to
+    that file name (R-159). With no explicit path, the restored session is used
+    as is. A missing or bad session gives one tab at the command-line path or
+    cwd. When `restore` is false, skip both the load and the save (R-151, R-152,
+    N-29, D-146, D-151).
 11. Update `README.md` with the data directory and the full write location list
     (R-158).
 
@@ -75,11 +84,11 @@ a favorites schema module in `bower-config`.
 | --- | --- | --- | --- |
 | `crates/bower-shared/src/paths.rs` | Resolve data and state homes | changed | R-153, C-29 |
 | `crates/bower/src/atomic.rs` | Atomic text write | new | R-152, R-155, N-30 |
-| `crates/bower-config/src/favorites.rs` | Parse and format favorites data file | changed | R-153, R-154, R-156 |
+| `crates/bower-config/src/favorites.rs` | Replace config row edits with data file parse and format | changed | R-153, R-154, R-156 |
 | `crates/bower/src/favorites.rs` | Favorites path, load, migrate, save | new | R-153 to R-157 |
 | `crates/bower/src/persist.rs` | `Persist` adapter for session and favorites | new | R-152, R-155 |
 | `crates/bower-core/src/sidebar.rs` | Expand stored favorite rows into places | changed | R-154, R-157 |
-| `crates/bower-ui/src/root/mod.rs` | `Persist` trait and `WindowHandles` field | changed | R-152, R-155 |
+| `crates/bower-ui/src/root/mod.rs` | `Persist` trait and `WindowHandles` fields | changed | R-151, R-152, R-155 |
 | `crates/bower-ui/src/root/render.rs` | Save session before quit and on drop | changed | R-152 |
 | `crates/bower-ui/src/root/commands.rs` | Save favorites after favorite commands | changed | R-155 |
 | `crates/bower/src/main.rs` | Load session and favorites at boot | changed | R-151 to R-154 |
@@ -94,6 +103,7 @@ pub trait Persist: Send + Sync {
     fn favorites(&self, rows: &[(String, String)]);
 }
 // WindowHandles gains: pub persist: Arc<dyn Persist>
+// WindowHandles gains: pub session_restore: bool
 
 // crates/bower-core/src/sidebar.rs
 pub fn favorite_places(rows: &[(String, String)], home: &Path) -> Vec<Place>;
@@ -103,11 +113,11 @@ pub fn save(state: &AppState, path: &Path) -> io::Result<()>; // now atomic
 
 // crates/bower/src/favorites.rs
 pub fn favorites_path(data_home: Option<PathBuf>) -> PathBuf;
-pub fn load_or_migrate(path: &Path, legacy: &[Favorite]) -> Vec<(String, String)>;
+pub fn load_or_migrate(path: &Path, legacy: &[Favorite]) -> Vec<(String, String)>; // logs write fault
 pub fn save_rows(path: &Path, rows: &[(String, String)], home: &Path) -> io::Result<()>;
 
 // crates/bower-config/src/favorites.rs
-pub fn load_rows(path: &Path) -> Result<Vec<FavoriteRow>, ConfigError>;
+pub fn parse_rows(text: &str, path: &Path) -> Result<Vec<FavoriteRow>, ConfigError>;
 pub fn rows_text(rows: &[FavoriteRow]) -> Result<String, ConfigError>;
 ```
 
@@ -133,11 +143,15 @@ items = [
 | Favorites file absent, old config table present | Import rows, write data file | R-154 |
 | Favorites file absent, no old table | Use the default Home and Downloads rows | R-153 |
 | Favorites file malformed | Log one line, show no favorite rows | N-29 |
+| Migration write fails | Keep imported rows in memory, print one line | R-154, N-30 |
+| Old config keeps `[favorites]` | Ignore the table and leave the file text as is | R-156, A-54 |
+| `[session].restore` is false | Skip session load and save | R-151, R-152 |
 | Favorite path missing on disk | Keep the row, `sidebar:goto` reports the read error | R-157 |
 | Duplicate favorite path in file | Keep the first row | R-154 |
 | Write fails | Keep old file, print one line | N-30 |
 | Quit after a failed save | App still exits | R-152 |
 | Favorite command rejected | Do not write the file | R-155 |
+| Two instances write at once | Each atomic write keeps one whole file; the last writer wins | N-30 |
 
 ## Decisions
 
@@ -151,18 +165,23 @@ items = [
 | D-148 | Keep missing favorite rows | The user can repair or remove them | Drop them at boot | R-157 |
 | D-149 | Save the session on quit and on window drop | Covers keyboard quit and compositor close | Save after every command | R-152 |
 | D-150 | Persistence sits behind a `Persist` trait in `bower-ui` | Keeps file calls out of core and UI | Put `std::fs` in the command handlers | N-31 |
+| D-151 | `[session].restore = false` skips load and save | The setting means the app keeps no session state | Load only and overwrite the old session on exit | R-151, R-152 |
+| D-152 | Remove the old config favorite edit helpers | No caller remains after the move to the data file | Keep unused public helpers | R-153, R-156 |
+| D-153 | Use a sibling temporary file with `create_new` | Keeps the rename on one file system and blocks a stale temp file | A fixed temp name in a shared directory | N-30 |
+| D-154 | Migration never rewrites a user config | Editing config at boot is surprising | Remove `[favorites]` from old files on first start | R-156, A-54 |
 
 ## Testing
 
 | Requirement | How it is proven | Command or check |
 | --- | --- | --- |
-| R-151 | Unit test for restore and CLI override in `main` helpers | `cargo test -p bower session` |
+| R-151, R-159 | Unit test for restore, CLI override, and file cursor in `main` helpers | `cargo test -p bower session` |
 | R-152 | Unit test for atomic save and root quit hook | `cargo test -p bower atomic` and `cargo test -p bower-ui persistence` |
 | R-153, R-154, R-156 | Unit tests for load, migration, malformed file, duplicate row | `cargo test -p bower favorites` |
 | R-155 | UI test with a recording `Persist` after a favorite command | `cargo test -p bower-ui persistence` |
 | R-157 | Core test for `~` expansion and missing path | `cargo test -p bower-core favorite_places` |
 | R-158 | Read `README.md` and run docs check | `rg -n "XDG_DATA_HOME|favorites.toml" README.md` |
 | N-29, N-30 | Failure-path unit tests | `cargo test --workspace` |
+| NG-28 | Confirm no data-file watcher is added | Review `crates/bower-config/src/reload.rs` diff |
 | N-31 | Workspace lint and dependency rule check | `cargo clippy --workspace --all-targets -- -D warnings` |
 
 Manual check: start `bower`, open two tabs and a split, change the cursor, add
@@ -179,3 +198,8 @@ and confirm the app opens with one log line and no favorite rows.
 | A stale favorites path duplicates a fixed sidebar row | Keep both only when the user added an explicit row; dedupe within favorites |
 | Boot changes break the current CLI path contract | Test explicit path replacement and no-session start |
 | Session save on `Drop` double-writes after quit | Track one `session_saved` flag in `Root` |
+| Two live windows overwrite each other | Atomic writes prevent corruption and the last writer wins |
+
+## Wave order
+
+W1 -> W2 -> W3 -> W4. W1 fixes the shared path, write, schema, and sidebar interfaces. W2 builds the file adapter and the UI seal on those interfaces. W3 wires boot and docs. W4 runs the full verification gate.

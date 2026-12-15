@@ -1,6 +1,6 @@
 # persistence: requirements
 
-**Status:** draft
+**Status:** planned
 **Feature:** persistence
 **Builds on:** [initial](../initial/requirements.md), [quality-refactor](../quality-refactor/requirements.md)
 
@@ -14,13 +14,14 @@ fixes the artifact locations.
 | ID | Requirement |
 | --- | --- |
 | R-151 | Boot restores the last session from `session.toml` when `[session].restore` is true. Tabs, active tab, split axis and ratio, pane paths, and cursors return. |
-| R-152 | A clean exit writes the current session to `$XDG_STATE_HOME/bower/session.toml` with an atomic replace. |
-| R-153 | Favorites live in `$XDG_DATA_HOME/bower/favorites.toml`. `config.toml` holds no favorite rows after the default update. |
+| R-152 | A clean exit writes the current session to `$XDG_STATE_HOME/bower/session.toml` with an atomic replace when `[session].restore` is true. |
+| R-153 | Favorites live in `$XDG_DATA_HOME/bower/favorites.toml`. The shipped default `config.toml` holds no favorite table. |
 | R-154 | Boot loads favorite rows from the data file. When the data file is absent, boot imports rows from an old `[favorites]` table and writes the data file. |
 | R-155 | Each handled `sidebar:favorite-*` command saves the new favorite rows to the data file with an atomic replace. |
 | R-156 | The config loader accepts an old `[favorites]` table without error and ignores it after migration. |
 | R-157 | A favorite path that starts with `~/` expands from home on load. A missing path stays in the sidebar, and `sidebar:goto` reports the read error. |
 | R-158 | `README.md` names every write location: config, data, state, runtime, trash, and applications. |
+| R-159 | An explicit command-line file path opens its parent directory and puts the cursor on that file in the first tab. |
 
 ## Quality attributes
 
@@ -46,6 +47,7 @@ fixes the artifact locations.
 | NG-25 | An activity or use-history log. |
 | NG-26 | SQLite or any search index. |
 | NG-27 | Per-pane sort, filter, hidden, and scroll state in the session file. |
+| NG-28 | Live reload of favorites after an external edit. The file loads at the next start. |
 | AG-21 | A copied `config.toml` carries favorites or machine state. |
 | AG-22 | A favorite change stays in memory and disappears at exit. |
 | AG-23 | A write failure leaves a truncated session or favorites file. |
@@ -71,3 +73,5 @@ Override any row by telling me the ID and what you want instead.
 | A-50 | When does the session save? | On clean quit and window close | This keeps disk writes out of the key loop. |
 | A-51 | What happens to a missing favorite folder? | Keep the row | The user can rename or remove it without a separate repair step. |
 | A-52 | Why not move the session to data? | It stays in state | Session state belongs to one machine and one login session. |
+| A-53 | What does `[session].restore = false` do? | Skip both session load and save | A user who disables restore wants no session state written. |
+| A-54 | Does migration edit an old `config.toml`? | No. The old table stays and stays ignored | Boot never rewrites user config. The default file has no table. |

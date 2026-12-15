@@ -9,7 +9,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | overlays | done | [requirements.md](overlays/requirements.md) | [design.md](overlays/design.md) | [tasks.md](overlays/tasks.md) |
 | file-manager | done | [requirements.md](file-manager/requirements.md) | [design.md](file-manager/design.md) | [tasks.md](file-manager/tasks.md) |
 | quality-refactor | done | [requirements.md](quality-refactor/requirements.md) | [design.md](quality-refactor/design.md) | [tasks.md](quality-refactor/tasks.md) |
-| persistence | draft | [requirements.md](persistence/requirements.md) | [design.md](persistence/design.md) |  |
+| persistence | planned | [requirements.md](persistence/requirements.md) | [design.md](persistence/design.md) | [tasks.md](persistence/tasks.md) |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
