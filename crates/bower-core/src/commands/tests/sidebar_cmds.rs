@@ -4,12 +4,9 @@ use super::*;
 
 #[test]
 fn a_sidebar_cursor_step_leaves_the_pane_rows_alone() {
-    let storage: Arc<dyn Storage> = Arc::new(Local);
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let notify = Notifier::new();
-    let mut state = state();
-    state.focus = FocusId::Sidebar;
-    state.sidebar.places = vec![
+    let mut run = TestRun::new(state());
+    run.state.focus = FocusId::Sidebar;
+    run.state.sidebar.places = vec![
         Place {
             name: "Home".to_string(),
             icon: bower_shared::IconId::new("home"),
@@ -23,31 +20,18 @@ fn a_sidebar_cursor_step_leaves_the_pane_rows_alone() {
             kind: PlaceKind::Favorite,
         },
     ];
-    let before = state
+    let before = run
+        .state
         .active_tab()
         .and_then(|tab| tab.panes.get(&tab.focus))
         .map(|pane| pane.cursor);
-    {
-        let preview_rules = preview::PreviewRules::default();
-        let mut cx = CmdCtx {
-            state: &mut state,
-            storage: &storage,
-            tasks: &tasks,
-            notify: &notify,
-            target: FocusId::Sidebar,
-            shell_template: "",
-            terminal_template: "",
-            opener_rules: &[],
-            preview: &preview_rules,
-            answer: None,
-        };
-        assert_eq!(SidebarCursorDown.run(&mut cx), Outcome::Handled);
-        // A pane command refuses the sidebar focus, so `j` cannot move a
-        // hidden pane (R-13, D-32).
-        assert!(matches!(CursorDown.run(&mut cx), Outcome::Rejected(_)));
-    }
-    assert_eq!(state.sidebar.cursor, 1);
-    let after = state
+    assert_eq!(run.run(&SidebarCursorDown), Outcome::Handled);
+    // A pane command refuses the sidebar focus, so `j` cannot move a
+    // hidden pane (R-13, D-32).
+    assert!(matches!(run.run(&CursorDown), Outcome::Rejected(_)));
+    assert_eq!(run.state.sidebar.cursor, 1);
+    let after = run
+        .state
         .active_tab()
         .and_then(|tab| tab.panes.get(&tab.focus))
         .map(|pane| pane.cursor);

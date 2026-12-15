@@ -15,15 +15,14 @@ use crate::Answer;
 use crate::FocusId;
 use crate::commands::*;
 use crate::layout::{Axis, Node, Pane, Tab};
-use crate::notifier::{NoticeKind, Notifier};
+use crate::notifier::NoticeKind;
 use crate::opener::OpenAction;
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
-use crate::preview::{self};
 use crate::register::uri_list;
 use crate::state::{AppState, Place, PlaceKind};
 use crate::tabs;
-use crate::task::{Priority, TaskEngine, TaskState, TaskView};
-use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
+use crate::task::{Priority, TaskState, TaskView};
+use crate::{Command, CommandId, Group, InputSpec, Outcome};
 
 use crate::commands::test_support::*;
 

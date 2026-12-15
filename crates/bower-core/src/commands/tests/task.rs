@@ -17,51 +17,19 @@ fn the_task_commands_hold_their_ids_and_groups() {
 
 #[test]
 fn the_task_list_flips_the_open_flag_twice() {
-    let storage: Arc<dyn Storage> = Arc::new(Local);
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = state();
-    assert!(!state.tasks_open);
+    let mut run = TestRun::new(state());
+    assert!(!run.state.tasks_open);
     for open in [true, false] {
-        let notify = Notifier::new();
-        let preview_rules = preview::PreviewRules::default();
-        let mut cx = CmdCtx {
-            state: &mut state,
-            storage: &storage,
-            notify: &notify,
-            tasks: &tasks,
-            target: FocusId::Sidebar,
-            shell_template: "",
-            terminal_template: "",
-            opener_rules: &[],
-            preview: &preview_rules,
-            answer: None,
-        };
-        assert_eq!(TaskList.run(&mut cx), Outcome::Handled);
-        assert_eq!(state.tasks_open, open);
+        assert_eq!(run.run(&TaskList), Outcome::Handled);
+        assert_eq!(run.state.tasks_open, open);
     }
 }
 
 #[test]
 fn a_cancel_on_an_empty_engine_is_rejected() {
-    let storage: Arc<dyn Storage> = Arc::new(Local);
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = state();
-    let notify = Notifier::new();
-    let preview_rules = preview::PreviewRules::default();
-    let mut cx = CmdCtx {
-        state: &mut state,
-        storage: &storage,
-        notify: &notify,
-        tasks: &tasks,
-        target: FocusId::Sidebar,
-        shell_template: "",
-        terminal_template: "",
-        opener_rules: &[],
-        preview: &preview_rules,
-        answer: None,
-    };
+    let mut run = TestRun::new(state());
     assert_eq!(
-        TaskCancel.run(&mut cx),
+        run.run(&TaskCancel),
         Outcome::rejected("the task list holds no task at the cursor")
     );
 }
@@ -77,60 +45,37 @@ fn a_cancel_on_a_running_task_cancels_it() {
             &vec![7u8; MIB as usize],
         )
         .expect("write the test source");
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
+    let mut run = TestRun::with_storage(state(), storage);
+    run.state.task_cursor = 1;
     // A first copy holds the only worker, so the target task waits.
-    let blocker = tasks.submit(
+    let blocker = run.tasks.submit(
         one_copy(dir.path(), "source.bin", "blocker.bin"),
         Priority::User,
     );
     gate.wait_entered();
-    let id = tasks.submit(
+    let id = run.tasks.submit(
         one_copy(dir.path(), "source.bin", "target.bin"),
         Priority::User,
     );
     assert!(blocker < id);
-    let mut state = state();
-    state.task_cursor = 1;
-    {
-        let notify = Notifier::new();
-        let preview_rules = preview::PreviewRules::default();
-        let mut cx = CmdCtx {
-            state: &mut state,
-            storage: &storage,
-            notify: &notify,
-            tasks: &tasks,
-            target: FocusId::Sidebar,
-            shell_template: "",
-            terminal_template: "",
-            opener_rules: &[],
-            preview: &preview_rules,
-            answer: None,
-        };
-        assert_eq!(TaskCancel.run(&mut cx), Outcome::Handled);
-    }
+    assert_eq!(run.run(&TaskCancel), Outcome::Handled);
     gate.release();
-    let view = tasks.wait(id, TIMEOUT).expect("the target task ends");
+    let view = run.tasks.wait(id, TIMEOUT).expect("the target task ends");
     assert_eq!(view.state, TaskState::Cancelled);
 }
 
 #[test]
 fn the_task_list_command_closes_the_palette() {
-    let mut state = state();
-    state.palette_open = true;
-    state.palette_query = "tab".to_string();
-    state.palette_cursor = 2;
-    assert_eq!(
-        run_app_command(&TaskList, &mut state, "", ""),
-        Outcome::Handled
-    );
-    assert!(state.tasks_open);
-    assert!(!state.palette_open);
-    assert!(state.palette_query.is_empty());
-    assert_eq!(state.palette_cursor, 0);
-    assert_eq!(
-        run_app_command(&TaskList, &mut state, "", ""),
-        Outcome::Handled
-    );
-    assert!(!state.tasks_open);
-    assert!(!state.palette_open);
+    let mut run = TestRun::new(state());
+    run.state.palette_open = true;
+    run.state.palette_query = "tab".to_string();
+    run.state.palette_cursor = 2;
+    assert_eq!(run.run(&TaskList), Outcome::Handled);
+    assert!(run.state.tasks_open);
+    assert!(!run.state.palette_open);
+    assert!(run.state.palette_query.is_empty());
+    assert_eq!(run.state.palette_cursor, 0);
+    assert_eq!(run.run(&TaskList), Outcome::Handled);
+    assert!(!run.state.tasks_open);
+    assert!(!run.state.palette_open);
 }

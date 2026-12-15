@@ -18,7 +18,7 @@ Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "
   - Done when: `cargo test -p bower-core --lib` passes, `cargo test -p bower-core --test registry` passes, and no named duplicate guard block remains.
   - Watch: Preserve registry order, guard precedence before input or plan submission, partial journal records, and rejection text.
 
-- [ ] W2-T2 Share command test fixtures | files: `crates/bower-core/src/commands/test_support.rs`, `crates/bower-core/src/commands/tests/**` | test: `cargo test -p bower-core --lib` | commit: `test(core): share command test fixtures`
+- [x] W2-T2 Share command test fixtures | files: `crates/bower-core/src/commands/test_support.rs`, `crates/bower-core/src/commands/tests/**` | test: `cargo test -p bower-core --lib` | commit: `test(core): share command test fixtures`
   - Why: R-147, N-28, A-44, D-136
   - Context: Design "Approach" step 10 and the test helpers at `run_command`, `run_with_rules`, `run_clipboard`, and `run_answered_on` in the moved command tests.
   - Steps:

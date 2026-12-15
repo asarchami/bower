@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use bower_config::config::OpenerRule;
 use bower_fs::undo::{Journal, JournalItem, JournalKind, NewRecord, SchemeTag, WireLocation};
 use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
 use bower_shared::{
-    BowerError, Entry, ErrorKind, IconId, Listing, Location, PaneId, Result, TabId,
+    BowerError, Entry, ErrorKind, IconId, Listing, Location, PaneId, Result, Scheme, TabId,
 };
 
 use crate::Answer;
@@ -31,10 +31,253 @@ pub(super) const MIB: u64 = 1024 * 1024;
 /// The timeout of one test wait.
 pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Forward the named `Storage` methods to `self.inner`.
+macro_rules! forward_storage {
+    ($($name:ident),* $(,)?) => {
+        $(forward_storage_method!($name);)*
+    };
+}
+
+/// Forward one `Storage` method to `self.inner`.
+macro_rules! forward_storage_method {
+    (read_dir) => {
+        fn read_dir(&self, at: &Location) -> Result<Listing> {
+            self.inner.read_dir(at)
+        }
+    };
+    (stat) => {
+        fn stat(&self, at: &Location) -> Result<Entry> {
+            self.inner.stat(at)
+        }
+    };
+    (read_prefix) => {
+        fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
+            self.inner.read_prefix(at, max)
+        }
+    };
+    (read) => {
+        fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
+            self.inner.read(at, range)
+        }
+    };
+    (write) => {
+        fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
+            self.inner.write(at, data)
+        }
+    };
+    (create_dir) => {
+        fn create_dir(&self, at: &Location) -> Result<()> {
+            self.inner.create_dir(at)
+        }
+    };
+    (create_file) => {
+        fn create_file(&self, at: &Location) -> Result<()> {
+            self.inner.create_file(at)
+        }
+    };
+    (remove) => {
+        fn remove(&self, at: &Location) -> Result<()> {
+            self.inner.remove(at)
+        }
+    };
+    (trash) => {
+        fn trash(&self, at: &Location) -> Result<()> {
+            self.inner.trash(at)
+        }
+    };
+    (rename) => {
+        fn rename(&self, from: &Location, to: &Location) -> Result<()> {
+            self.inner.rename(from, to)
+        }
+    };
+    (copy) => {
+        fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+            self.inner.copy(from, to, watch)
+        }
+    };
+    (symlink) => {
+        fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
+            self.inner.symlink(target, at)
+        }
+    };
+    (hard_link) => {
+        fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
+            self.inner.hard_link(from, to)
+        }
+    };
+    (free_space) => {
+        fn free_space(&self, at: &Location) -> Result<Option<u64>> {
+            self.inner.free_space(at)
+        }
+    };
+    (mounts) => {
+        fn mounts(&self) -> Result<Vec<Mount>> {
+            self.inner.mounts()
+        }
+    };
+    (watch) => {
+        fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
+            self.inner.watch(at, sink)
+        }
+    };
+}
+
+/// One command test run with one state, storage, and task engine.
+pub(super) struct TestRun {
+    /// The app state of the run.
+    pub(super) state: AppState,
+    /// The storage of the run.
+    pub(super) storage: Arc<dyn Storage>,
+    /// The task engine of the run.
+    pub(super) tasks: TaskEngine,
+    /// The `[shell]` template of the run (R-37).
+    shell_template: &'static str,
+    /// The `[terminal]` template of the run (R-37, D-16).
+    terminal_template: &'static str,
+}
+
+impl TestRun {
+    /// One run over `state` with a local storage and a fresh task engine.
+    pub(super) fn new(state: AppState) -> Self {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        Self::with_storage(state, storage)
+    }
+
+    /// One run over `state` and `storage` with a fresh task engine.
+    pub(super) fn with_storage(state: AppState, storage: Arc<dyn Storage>) -> Self {
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        Self::with_parts(state, storage, tasks)
+    }
+
+    /// One run over `state` and `storage` with the undo journal in `home` (R-128).
+    pub(super) fn with_journal(state: AppState, storage: Arc<dyn Storage>, home: &Path) -> Self {
+        let tasks = engine_with_journal(&storage, home);
+        Self::with_parts(state, storage, tasks)
+    }
+
+    /// One run over `state`, `storage`, and `tasks`.
+    pub(super) fn with_parts(
+        state: AppState,
+        storage: Arc<dyn Storage>,
+        tasks: TaskEngine,
+    ) -> Self {
+        Self {
+            state,
+            storage,
+            tasks,
+            shell_template: "",
+            terminal_template: "",
+        }
+    }
+
+    /// Set the `[shell]` and `[terminal]` templates of the run.
+    pub(super) fn templates(mut self, shell: &'static str, terminal: &'static str) -> Self {
+        self.shell_template = shell;
+        self.terminal_template = terminal;
+        self
+    }
+
+    /// Run `command` with the default test context.
+    pub(super) fn run(&mut self, command: &dyn Command) -> Outcome {
+        self.run_context(RunConfig::default(), |cx| command.run(cx))
+            .0
+    }
+
+    /// Run `command` with `rules` as the opener rules (R-36).
+    pub(super) fn with_rules(&mut self, command: &dyn Command, rules: &[OpenerRule]) -> Outcome {
+        let config = RunConfig {
+            rules,
+            ..RunConfig::default()
+        };
+        self.run_context(config, |cx| command.run(cx)).0
+    }
+
+    /// Run `command` with the answer to its prompt (R-70).
+    ///
+    /// The focus moves to pane one as the view does (R-27).
+    pub(super) fn with_answer(
+        &mut self,
+        command: &dyn Command,
+        prompt: &str,
+        text: &str,
+    ) -> Outcome {
+        self.state.focus = FocusId::Pane(PaneId(1));
+        let answer = Answer::new(prompt, text);
+        let config = RunConfig {
+            answer: Some(&answer),
+            ..RunConfig::default()
+        };
+        self.run_context(config, |cx| command.run(cx)).0
+    }
+
+    /// Run `step` over one command context with the given answer (R-70).
+    pub(super) fn with_context<T>(
+        &mut self,
+        answer: Option<&Answer>,
+        step: impl FnOnce(&mut CmdCtx) -> T,
+    ) -> T {
+        let config = RunConfig {
+            answer,
+            ..RunConfig::default()
+        };
+        self.run_context(config, step).0
+    }
+
+    /// Run one file step with a clipboard and give the outcome and notices (R-111).
+    pub(super) fn with_clipboard(
+        &mut self,
+        clipboard: &dyn Clipboard,
+        step: impl FnOnce(&mut CmdCtx, &dyn Clipboard) -> Outcome,
+    ) -> (Outcome, Vec<Notice>) {
+        self.run_context(RunConfig::default(), |cx| step(cx, clipboard))
+    }
+
+    fn run_context<T>(
+        &mut self,
+        config: RunConfig<'_>,
+        step: impl FnOnce(&mut CmdCtx) -> T,
+    ) -> (T, Vec<Notice>) {
+        let target = self.state.focus;
+        let notify = Notifier::new();
+        let preview_rules = preview::PreviewRules::default();
+        let mut cx = CmdCtx {
+            state: &mut self.state,
+            storage: &self.storage,
+            tasks: &self.tasks,
+            notify: &notify,
+            target,
+            shell_template: self.shell_template,
+            terminal_template: self.terminal_template,
+            opener_rules: config.rules,
+            preview: &preview_rules,
+            answer: config.answer,
+        };
+        let value = step(&mut cx);
+        (value, notify.snapshot())
+    }
+}
+
+/// The opener rules and the answer of one run context.
+#[derive(Default)]
+struct RunConfig<'a> {
+    rules: &'a [OpenerRule],
+    answer: Option<&'a Answer>,
+}
+
 pub(super) fn state() -> AppState {
     let at = Location::new_local("/tmp");
     let pane = Pane::new(PaneId(1), Listing::empty(at, 0));
     AppState::new(Tab::new(TabId(1), pane))
+}
+
+/// One archive location inside `container` at the archive root.
+pub(super) fn archive_root(container: &str) -> Location {
+    Location::from_parts(
+        Scheme::Archive {
+            container: PathBuf::from(container),
+        },
+        PathBuf::from("/"),
+    )
 }
 
 /// One plan with one copy from `dir/from` to `dir/to`.
@@ -89,46 +332,6 @@ impl GateStorage {
 }
 
 impl Storage for GateStorage {
-    fn read_dir(&self, at: &Location) -> Result<Listing> {
-        self.inner.read_dir(at)
-    }
-
-    fn stat(&self, at: &Location) -> Result<Entry> {
-        self.inner.stat(at)
-    }
-
-    fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
-        self.inner.read_prefix(at, max)
-    }
-
-    fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
-        self.inner.read(at, range)
-    }
-
-    fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
-        self.inner.write(at, data)
-    }
-
-    fn create_dir(&self, at: &Location) -> Result<()> {
-        self.inner.create_dir(at)
-    }
-
-    fn create_file(&self, at: &Location) -> Result<()> {
-        self.inner.create_file(at)
-    }
-
-    fn remove(&self, at: &Location) -> Result<()> {
-        self.inner.remove(at)
-    }
-
-    fn trash(&self, at: &Location) -> Result<()> {
-        self.inner.trash(at)
-    }
-
-    fn rename(&self, from: &Location, to: &Location) -> Result<()> {
-        self.inner.rename(from, to)
-    }
-
     fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
         {
             let mut entered = self.entered.lock().expect("the entered lock");
@@ -143,25 +346,8 @@ impl Storage for GateStorage {
         self.inner.copy(from, to, watch)
     }
 
-    fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
-        self.inner.symlink(target, at)
-    }
-
-    fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
-        self.inner.hard_link(from, to)
-    }
-
-    fn free_space(&self, at: &Location) -> Result<Option<u64>> {
-        self.inner.free_space(at)
-    }
-
-    fn mounts(&self) -> Result<Vec<Mount>> {
-        self.inner.mounts()
-    }
-
-    fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
-        self.inner.watch(at, sink)
-    }
+    #[rustfmt::skip]
+    forward_storage!(read_dir, stat, read_prefix, read, write, create_dir, create_file, remove, trash, rename, symlink, hard_link, free_space, mounts, watch);
 }
 
 /// One listing of `names` in the directory `at`.
@@ -186,6 +372,16 @@ pub(super) fn pane_state(at: &Path, names: &[&str]) -> AppState {
     AppState::new(Tab::new(TabId(1), pane))
 }
 
+/// Move the focused pane of `state` to `at`.
+pub(super) fn set_focused_at(state: &mut AppState, at: Location) {
+    state
+        .active_tab_mut()
+        .expect("the active tab")
+        .focused_mut()
+        .expect("the focused pane")
+        .at = at;
+}
+
 /// Move one pane to `at` and give it an empty listing there.
 pub(super) fn place_pane(tab: &mut Tab, id: PaneId, at: &Path) {
     let pane = tab.panes.get_mut(&id).expect("the tab holds the pane");
@@ -203,55 +399,41 @@ pub(super) fn write_file(storage: &dyn Storage, dir: &Path, name: &str, size: us
     at
 }
 
-/// Run one command over `state` and give the outcome.
-pub(super) fn run_command(
-    command: &dyn Command,
-    state: &mut AppState,
-    storage: &Arc<dyn Storage>,
-    tasks: &TaskEngine,
-) -> Outcome {
-    let target = state.focus;
-    let notify = Notifier::new();
-    let preview_rules = preview::PreviewRules::default();
-    let mut cx = CmdCtx {
-        state,
-        storage,
-        tasks,
-        notify: &notify,
-        target,
-        shell_template: "",
-        terminal_template: "",
-        opener_rules: &[],
-        preview: &preview_rules,
-        answer: None,
-    };
-    command.run(&mut cx)
+/// Create one sub directory `name` in `dir` and give its path.
+pub(super) fn sub_dir(storage: &dyn Storage, dir: &Path, name: &str) -> PathBuf {
+    let sub = dir.join(name);
+    storage
+        .create_dir(&Location::new_local(&sub))
+        .expect("make the test directory");
+    sub
 }
 
-/// Run one command with the opener rules of the test and give the outcome.
-pub(super) fn run_with_rules(
-    command: &dyn Command,
-    state: &mut AppState,
+/// Write one empty test file at `at`.
+pub(super) fn touch_row(storage: &dyn Storage, at: &Path) {
+    storage
+        .write(&Location::new_local(at), b"")
+        .expect("write the test row");
+}
+
+/// One pane state at `target` with two marked source files.
+pub(super) fn marked_state(
+    sources: &Path,
+    target: &Path,
     storage: &Arc<dyn Storage>,
-    tasks: &TaskEngine,
-    rules: &[OpenerRule],
-) -> Outcome {
-    let target = state.focus;
-    let notify = Notifier::new();
-    let preview_rules = preview::PreviewRules::default();
-    let mut cx = CmdCtx {
-        state,
-        storage,
-        tasks,
-        notify: &notify,
-        target,
-        shell_template: "",
-        terminal_template: "",
-        opener_rules: rules,
-        preview: &preview_rules,
-        answer: None,
-    };
-    command.run(&mut cx)
+) -> (AppState, Location, Location) {
+    let mut state = pane_state(target, &["a.txt", "b.txt"]);
+    let first = write_file(&**storage, sources, "a.txt", 3);
+    let second = write_file(&**storage, sources, "b.txt", 5);
+    state.marks.insert(first.clone());
+    state.marks.insert(second.clone());
+    (state, first, second)
+}
+
+/// One clipboard and the outcome of one yank over two marked files.
+pub(super) fn yank_two(run: &mut TestRun, cut: bool) -> (StubClipboard, Outcome) {
+    let clipboard = StubClipboard::default();
+    let (outcome, _) = run.with_clipboard(&clipboard, |cx, clip| fill_register(cx, cut, clip));
+    (clipboard, outcome)
 }
 
 /// The text of one open request, with the arguments joined by a space.
@@ -270,40 +452,17 @@ pub(super) fn marks_after_one_run(cut: bool) -> usize {
     let sources = tempfile::tempdir().expect("the source directory");
     let target = tempfile::tempdir().expect("the target directory");
     let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = pane_state(target.path(), &["a.txt", "b.txt"]);
-    state
-        .marks
-        .insert(write_file(&*storage, sources.path(), "a.txt", 3));
-    state
-        .marks
-        .insert(write_file(&*storage, sources.path(), "b.txt", 5));
-    let clipboard = StubClipboard::default();
+    let (state, _, _) = marked_state(sources.path(), target.path(), &storage);
+    let mut run = TestRun::with_storage(state, storage);
+    let (clipboard, outcome) = yank_two(&mut run, cut);
+    assert_eq!(outcome, Outcome::Handled);
     assert_eq!(
-        run_clipboard(
-            |cx, clip| fill_register(cx, cut, clip),
-            &mut state,
-            &storage,
-            &tasks,
-            &clipboard
-        )
-        .0,
+        run.with_clipboard(&clipboard, |cx, clip| paste(cx, clip)).0,
         Outcome::Handled
     );
-    assert_eq!(
-        run_clipboard(
-            |cx, clip| paste(cx, clip),
-            &mut state,
-            &storage,
-            &tasks,
-            &clipboard
-        )
-        .0,
-        Outcome::Handled
-    );
-    let id = tasks.snapshot()[0].id;
-    tasks.wait(id, TIMEOUT).expect("the task ends");
-    state.marks.len()
+    let id = run.tasks.snapshot()[0].id;
+    run.tasks.wait(id, TIMEOUT).expect("the task ends");
+    run.state.marks.len()
 }
 
 /// One clipboard stub with a fixed text and no child process (R-111).
@@ -340,34 +499,6 @@ impl Clipboard for StubClipboard {
     fn paste(&self) -> Result<Option<String>> {
         Ok(self.text.clone())
     }
-}
-
-/// Run one file step with a stub clipboard and give the outcome and the
-/// notices of the run.
-pub(super) fn run_clipboard(
-    step: impl FnOnce(&mut CmdCtx, &dyn Clipboard) -> Outcome,
-    state: &mut AppState,
-    storage: &Arc<dyn Storage>,
-    tasks: &TaskEngine,
-    clipboard: &dyn Clipboard,
-) -> (Outcome, Vec<Notice>) {
-    let target = state.focus;
-    let notify = Notifier::new();
-    let preview_rules = preview::PreviewRules::default();
-    let mut cx = CmdCtx {
-        state,
-        storage,
-        tasks,
-        notify: &notify,
-        target,
-        shell_template: "",
-        terminal_template: "",
-        opener_rules: &[],
-        preview: &preview_rules,
-        answer: None,
-    };
-    let outcome = step(&mut cx, clipboard);
-    (outcome, notify.snapshot())
 }
 
 /// One engine with the undo journal of a temp state home (R-128).
@@ -512,30 +643,6 @@ impl Storage for RecordStorage {
         self.inner.read_dir(at)
     }
 
-    fn stat(&self, at: &Location) -> Result<Entry> {
-        self.inner.stat(at)
-    }
-
-    fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
-        self.inner.read_prefix(at, max)
-    }
-
-    fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
-        self.inner.read(at, range)
-    }
-
-    fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
-        self.inner.write(at, data)
-    }
-
-    fn create_dir(&self, at: &Location) -> Result<()> {
-        self.inner.create_dir(at)
-    }
-
-    fn create_file(&self, at: &Location) -> Result<()> {
-        self.inner.create_file(at)
-    }
-
     fn remove(&self, at: &Location) -> Result<()> {
         self.removes
             .lock()
@@ -544,40 +651,12 @@ impl Storage for RecordStorage {
         self.inner.remove(at)
     }
 
-    fn trash(&self, at: &Location) -> Result<()> {
-        self.inner.trash(at)
-    }
-
-    fn rename(&self, from: &Location, to: &Location) -> Result<()> {
-        self.inner.rename(from, to)
-    }
-
     fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
         self.copies
             .lock()
             .expect("the copies lock")
             .push((from.clone(), to.clone()));
         self.inner.copy(from, to, watch)
-    }
-
-    fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
-        self.inner.symlink(target, at)
-    }
-
-    fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
-        self.inner.hard_link(from, to)
-    }
-
-    fn free_space(&self, at: &Location) -> Result<Option<u64>> {
-        self.inner.free_space(at)
-    }
-
-    fn mounts(&self) -> Result<Vec<Mount>> {
-        self.inner.mounts()
-    }
-
-    fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
-        self.inner.watch(at, sink)
     }
 
     fn restore_trash(&self, items: &[Location]) -> Result<usize> {
@@ -604,6 +683,9 @@ impl Storage for RecordStorage {
         *self.empties.lock().expect("the empties lock") += 1;
         Ok(2)
     }
+
+    #[rustfmt::skip]
+    forward_storage!(stat, read_prefix, read, write, create_dir, create_file, trash, rename, symlink, hard_link, free_space, mounts, watch);
 }
 
 /// Run one Create-record undo with the given storage pair (R-128).
@@ -617,10 +699,12 @@ pub(super) fn run_elevated_create_undo(elevated: bool) -> (Vec<Location>, Vec<Lo
     let base_dyn: Arc<dyn Storage> = base.clone();
     let elevated_storage = Arc::new(RecordStorage::new());
     let elevated_dyn: Arc<dyn Storage> = elevated_storage.clone();
-    let tasks = engine_with_journal(&base_dyn, home.path());
     let at = write_file(&*base, dir.path(), "made.txt", 3);
     let (size, time) = fingerprint(&*base, &at);
-    tasks
+    let mut state = empty_state(dir.path());
+    state.focus = FocusId::Pane(PaneId(1));
+    let mut run = TestRun::with_journal(state, Arc::clone(&base_dyn), home.path());
+    run.tasks
         .with_journal(|journal| {
             let mut new =
                 NewRecord::done(JournalKind::Create, vec![wire_item(&at, None, size, time)]);
@@ -629,28 +713,16 @@ pub(super) fn run_elevated_create_undo(elevated: bool) -> (Vec<Location>, Vec<Lo
         })
         .expect("the engine holds a journal")
         .expect("the record");
-    let mut state = empty_state(dir.path());
-    state.focus = FocusId::Pane(PaneId(1));
-    let notify = Notifier::new();
-    let preview_rules = preview::PreviewRules::default();
-    let mut cx = CmdCtx {
-        state: &mut state,
-        storage: &base_dyn,
-        tasks: &tasks,
-        notify: &notify,
-        target: FocusId::Pane(PaneId(1)),
-        shell_template: "",
-        terminal_template: "",
-        opener_rules: &[],
-        preview: &preview_rules,
-        answer: None,
-    };
     assert_eq!(
-        undo_step_with_elevated(&mut cx, false, Some(elevated_dyn)),
+        run.with_context(None, |cx| undo_step_with_elevated(
+            cx,
+            false,
+            Some(elevated_dyn)
+        )),
         Outcome::Handled
     );
-    let id = tasks.snapshot()[0].id;
-    let view = tasks.wait(id, TIMEOUT).expect("the undo task ends");
+    let id = run.tasks.snapshot()[0].id;
+    let view = run.tasks.wait(id, TIMEOUT).expect("the undo task ends");
     assert_eq!(view.state, TaskState::Done);
     assert!(base_dyn.stat(&at).is_err(), "the undo removed the entry");
     (base.removes(), elevated_storage.removes())
@@ -677,65 +749,6 @@ pub(super) fn sidebar_state(favorites: &[(&str, &str)]) -> AppState {
     state
 }
 
-/// Run one command with the two template values and give the outcome.
-pub(super) fn run_app_command(
-    command: &dyn Command,
-    state: &mut AppState,
-    shell_template: &str,
-    terminal_template: &str,
-) -> Outcome {
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let target = state.focus;
-    let notify = Notifier::new();
-    let preview_rules = preview::PreviewRules::default();
-    let mut cx = CmdCtx {
-        state,
-        storage: &storage,
-        notify: &notify,
-        tasks: &tasks,
-        target,
-        shell_template,
-        terminal_template,
-        opener_rules: &[],
-        preview: &preview_rules,
-        answer: None,
-    };
-    command.run(&mut cx)
-}
-
-/// Run one command on a focused pane with one answered row.
-///
-/// The caller owns the engine, so the test reads the tasks of the run
-/// through `tasks.snapshot()` (R-27, R-70).
-pub(super) fn run_answered(
-    command: &dyn Command,
-    state: &mut AppState,
-    tasks: &TaskEngine,
-    prompt: &str,
-    text: &str,
-) -> Outcome {
-    state.focus = FocusId::Pane(PaneId(1));
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let target = state.focus;
-    let notify = Notifier::new();
-    let answer = Answer::new(prompt, text);
-    let preview_rules = preview::PreviewRules::default();
-    let mut cx = CmdCtx {
-        state,
-        storage: &storage,
-        notify: &notify,
-        tasks,
-        target,
-        shell_template: "$SHELL -l",
-        terminal_template: "",
-        opener_rules: &[],
-        preview: &preview_rules,
-        answer: Some(&answer),
-    };
-    command.run(&mut cx)
-}
-
 /// One state with one pane and three rows, one of them hidden.
 pub(super) fn view_state() -> AppState {
     pane_state(Path::new("/tmp"), &[".hidden", "b.rs", "a.txt"])
@@ -750,6 +763,15 @@ pub(super) fn pane_of(state: &AppState) -> &Pane {
         .expect("the focused pane")
 }
 
+/// The focused pane of the active tab.
+pub(super) fn active_pane(state: &AppState) -> &Pane {
+    state
+        .active_tab()
+        .expect("the tab")
+        .focused()
+        .expect("the pane")
+}
+
 /// The drawn names of the focused pane.
 pub(super) fn rows_of(state: &AppState) -> Vec<String> {
     pane_of(state)
@@ -758,13 +780,6 @@ pub(super) fn rows_of(state: &AppState) -> Vec<String> {
         .iter()
         .map(|entry| entry.name_lossy().into_owned())
         .collect()
-}
-
-/// Run one view command over one state with a local backend.
-pub(super) fn run_view(command: &dyn Command, state: &mut AppState) -> Outcome {
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    run_command(command, state, &storage, &tasks)
 }
 
 /// One local backend over a fresh test directory.
@@ -796,6 +811,32 @@ pub(super) fn put_cursor_on(state: &mut AppState, name: &str) {
         .unwrap_or_else(|| panic!("the pane holds the row {name}"));
 }
 
+/// One run over one pane with the real rows of `dir`.
+pub(super) fn local_run(dir: &Path, storage: Arc<dyn Storage>) -> TestRun {
+    let state = local_state(dir, &storage);
+    TestRun::with_storage(state, storage)
+}
+
+/// One run over one pane at `dir` with the cursor on `name`.
+pub(super) fn cursor_run(dir: &Path, storage: Arc<dyn Storage>, name: &str) -> TestRun {
+    let mut run = local_run(dir, storage);
+    put_cursor_on(&mut run.state, name);
+    run
+}
+
+/// One journal run over one pane at `dir` with the cursor on `name`.
+pub(super) fn cursor_journal_run(
+    dir: &Path,
+    storage: Arc<dyn Storage>,
+    name: &str,
+    home: &Path,
+) -> TestRun {
+    let state = local_state(dir, &storage);
+    let mut run = TestRun::with_journal(state, storage, home);
+    put_cursor_on(&mut run.state, name);
+    run
+}
+
 /// The cursor of the focused pane.
 pub(super) fn cursor_of(state: &AppState) -> usize {
     pane_of(state).cursor
@@ -808,35 +849,6 @@ pub(super) fn split_state(dir: &Path, storage: &Arc<dyn Storage>, axis: Axis) ->
     let tab = state.active_tab_mut().expect("the active tab");
     tab.split(axis, 0.5).expect("the first split");
     state
-}
-
-/// Run one command with an answer and a named storage.
-pub(super) fn run_answered_on(
-    command: &dyn Command,
-    state: &mut AppState,
-    storage: &Arc<dyn Storage>,
-    tasks: &TaskEngine,
-    prompt: &str,
-    text: &str,
-) -> Outcome {
-    state.focus = FocusId::Pane(PaneId(1));
-    let target = state.focus;
-    let notify = Notifier::new();
-    let answer = Answer::new(prompt, text);
-    let preview_rules = preview::PreviewRules::default();
-    let mut cx = CmdCtx {
-        state,
-        storage,
-        tasks,
-        notify: &notify,
-        target,
-        shell_template: "",
-        terminal_template: "",
-        opener_rules: &[],
-        preview: &preview_rules,
-        answer: Some(&answer),
-    };
-    command.run(&mut cx)
 }
 
 /// The SHA-256 digest of `abc`.
@@ -861,10 +873,6 @@ impl DeniedStorage {
 }
 
 impl Storage for DeniedStorage {
-    fn read_dir(&self, at: &Location) -> Result<Listing> {
-        self.inner.read_dir(at)
-    }
-
     fn stat(&self, at: &Location) -> Result<Entry> {
         Err(BowerError::at(ErrorKind::Denied, "denied", at.clone()))
     }
@@ -873,57 +881,8 @@ impl Storage for DeniedStorage {
         Err(BowerError::at(ErrorKind::Denied, "denied", at.clone()))
     }
 
-    fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
-        self.inner.read(at, range)
-    }
-
-    fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
-        self.inner.write(at, data)
-    }
-
-    fn create_dir(&self, at: &Location) -> Result<()> {
-        self.inner.create_dir(at)
-    }
-
-    fn create_file(&self, at: &Location) -> Result<()> {
-        self.inner.create_file(at)
-    }
-
-    fn remove(&self, at: &Location) -> Result<()> {
-        self.inner.remove(at)
-    }
-
-    fn trash(&self, at: &Location) -> Result<()> {
-        self.inner.trash(at)
-    }
-
-    fn rename(&self, from: &Location, to: &Location) -> Result<()> {
-        self.inner.rename(from, to)
-    }
-
-    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
-        self.inner.copy(from, to, watch)
-    }
-
-    fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
-        self.inner.symlink(target, at)
-    }
-
-    fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
-        self.inner.hard_link(from, to)
-    }
-
-    fn free_space(&self, at: &Location) -> Result<Option<u64>> {
-        self.inner.free_space(at)
-    }
-
-    fn mounts(&self) -> Result<Vec<Mount>> {
-        self.inner.mounts()
-    }
-
-    fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
-        self.inner.watch(at, sink)
-    }
+    #[rustfmt::skip]
+    forward_storage!(read_dir, read, write, create_dir, create_file, remove, trash, rename, copy, symlink, hard_link, free_space, mounts, watch);
 }
 
 /// One root-mode pane with the rows `names` at `/tmp`.

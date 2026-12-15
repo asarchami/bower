@@ -4,15 +4,13 @@ use super::*;
 
 #[test]
 fn a_filter_runs_with_the_answered_pattern() {
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = state();
+    let mut run = TestRun::new(state());
     assert_eq!(
-        run_answered(&ViewFilter, &mut state, &tasks, "Filter pattern", "*.txt"),
+        run.with_answer(&ViewFilter, "Filter pattern", "*.txt"),
         Outcome::Handled
     );
-    let pane = state.focused_pane().expect("the test focuses a pane");
-    let tab = state.active_tab().expect("the tab is there");
+    let pane = run.state.focused_pane().expect("the test focuses a pane");
+    let tab = run.state.active_tab().expect("the tab is there");
     assert!(
         tab.panes
             .get(&pane)
@@ -76,58 +74,61 @@ fn each_sort_command_sets_the_pane_key() {
         (&SortExt, SortKey::Ext),
     ];
     for (command, key) in cases {
-        let mut state = view_state();
-        assert_eq!(run_view(command, &mut state), Outcome::Handled);
-        assert_eq!(pane_of(&state).sort, key);
-        assert_eq!(rows_of(&state).len(), 2);
+        let mut run = TestRun::new(view_state());
+        assert_eq!(run.run(command), Outcome::Handled);
+        assert_eq!(pane_of(&run.state).sort, key);
+        assert_eq!(rows_of(&run.state).len(), 2);
     }
 }
 
 #[test]
 fn the_reverse_command_flips_the_pane_order() {
-    let mut state = view_state();
-    assert_eq!(run_view(&SortReverse, &mut state), Outcome::Handled);
-    assert!(pane_of(&state).reverse);
-    assert_eq!(rows_of(&state), ["b.rs", "a.txt"]);
-    assert_eq!(run_view(&SortReverse, &mut state), Outcome::Handled);
-    assert!(!pane_of(&state).reverse);
-    assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+    let mut run = TestRun::new(view_state());
+    assert_eq!(run.run(&SortReverse), Outcome::Handled);
+    assert!(pane_of(&run.state).reverse);
+    assert_eq!(rows_of(&run.state), ["b.rs", "a.txt"]);
+    assert_eq!(run.run(&SortReverse), Outcome::Handled);
+    assert!(!pane_of(&run.state).reverse);
+    assert_eq!(rows_of(&run.state), ["a.txt", "b.rs"]);
 }
 
 #[test]
 fn a_sort_survives_a_tab_switch() {
-    let mut state = view_state();
+    let mut run = TestRun::new(view_state());
     let second = Tab::new(
         TabId(2),
         Pane::new(PaneId(2), Listing::empty(Location::new_local("/var"), 0)),
     );
-    state.tabs.push(second);
-    assert_eq!(run_view(&SortSize, &mut state), Outcome::Handled);
-    assert!(tabs::activate(&mut state, 1));
-    assert!(tabs::activate(&mut state, 0));
-    let pane = state.tabs[0].panes.get(&PaneId(1)).expect("the first pane");
+    run.state.tabs.push(second);
+    assert_eq!(run.run(&SortSize), Outcome::Handled);
+    assert!(tabs::activate(&mut run.state, 1));
+    assert!(tabs::activate(&mut run.state, 0));
+    let pane = run.state.tabs[0]
+        .panes
+        .get(&PaneId(1))
+        .expect("the first pane");
     assert_eq!(pane.sort, SortKey::Size);
     assert_eq!(pane.at.path, std::path::Path::new("/tmp"));
 }
 
 #[test]
 fn the_hidden_command_flips_the_pane_and_gives_every_row_back() {
-    let mut state = view_state();
-    assert_eq!(run_view(&ToggleHidden, &mut state), Outcome::Handled);
-    assert!(pane_of(&state).show_hidden);
-    assert_eq!(rows_of(&state), [".hidden", "a.txt", "b.rs"]);
-    assert_eq!(run_view(&ToggleHidden, &mut state), Outcome::Handled);
-    assert!(!pane_of(&state).show_hidden);
-    assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+    let mut run = TestRun::new(view_state());
+    assert_eq!(run.run(&ToggleHidden), Outcome::Handled);
+    assert!(pane_of(&run.state).show_hidden);
+    assert_eq!(rows_of(&run.state), [".hidden", "a.txt", "b.rs"]);
+    assert_eq!(run.run(&ToggleHidden), Outcome::Handled);
+    assert!(!pane_of(&run.state).show_hidden);
+    assert_eq!(rows_of(&run.state), ["a.txt", "b.rs"]);
 }
 
 #[test]
 fn the_linemode_command_walks_four_values() {
-    let mut state = view_state();
-    let mut seen = vec![state.linemode];
+    let mut run = TestRun::new(view_state());
+    let mut seen = vec![run.state.linemode];
     for _ in 0..4 {
-        assert_eq!(run_view(&CycleLinemode, &mut state), Outcome::Handled);
-        seen.push(state.linemode);
+        assert_eq!(run.run(&CycleLinemode), Outcome::Handled);
+        seen.push(run.state.linemode);
     }
     assert_eq!(
         seen,
@@ -143,14 +144,14 @@ fn the_linemode_command_walks_four_values() {
 
 #[test]
 fn the_filter_command_asks_for_a_pattern() {
-    let mut state = view_state();
+    let mut run = TestRun::new(view_state());
     assert_eq!(
-        run_view(&ViewFilter, &mut state),
+        run.run(&ViewFilter),
         Outcome::NeedsInput(InputSpec::with_initial("Filter pattern", ""))
     );
     // The boot rows drop the hidden entry, because `show_hidden` is off
     // until the dot key (R-35).
-    assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+    assert_eq!(rows_of(&run.state), ["a.txt", "b.rs"]);
 }
 
 #[test]

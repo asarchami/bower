@@ -23,79 +23,57 @@ fn the_app_commands_hold_their_ids_and_groups() {
 
 #[test]
 fn the_context_menu_command_opens_the_menu_at_the_first_row() {
-    let mut state = state();
-    state.menu_open = false;
-    state.menu_cursor = 5;
-    assert_eq!(
-        run_app_command(&InputContextMenu, &mut state, "", ""),
-        Outcome::Handled
-    );
-    assert!(state.menu_open);
-    assert_eq!(state.menu_cursor, 0);
+    let mut run = TestRun::new(state());
+    run.state.menu_open = false;
+    run.state.menu_cursor = 5;
+    assert_eq!(run.run(&InputContextMenu), Outcome::Handled);
+    assert!(run.state.menu_open);
+    assert_eq!(run.state.menu_cursor, 0);
 }
 
 #[test]
 fn the_palette_command_toggles_the_flag_and_clears_the_query() {
-    let mut state = state();
-    state.palette_query = "tab".to_string();
-    state.palette_cursor = 3;
-    assert_eq!(
-        run_app_command(&AppPalette, &mut state, "", ""),
-        Outcome::Handled
-    );
-    assert!(state.palette_open);
-    assert!(state.palette_query.is_empty());
-    assert_eq!(state.palette_cursor, 0);
-    assert_eq!(
-        run_app_command(&AppPalette, &mut state, "", ""),
-        Outcome::Handled
-    );
-    assert!(!state.palette_open);
+    let mut run = TestRun::new(state());
+    run.state.palette_query = "tab".to_string();
+    run.state.palette_cursor = 3;
+    assert_eq!(run.run(&AppPalette), Outcome::Handled);
+    assert!(run.state.palette_open);
+    assert!(run.state.palette_query.is_empty());
+    assert_eq!(run.state.palette_cursor, 0);
+    assert_eq!(run.run(&AppPalette), Outcome::Handled);
+    assert!(!run.state.palette_open);
 }
 
 #[test]
 fn the_palette_command_closes_the_task_list() {
-    let mut state = state();
-    state.tasks_open = true;
-    assert_eq!(
-        run_app_command(&AppPalette, &mut state, "", ""),
-        Outcome::Handled
-    );
-    assert!(state.palette_open);
-    assert!(!state.tasks_open);
-    assert_eq!(
-        run_app_command(&AppPalette, &mut state, "", ""),
-        Outcome::Handled
-    );
-    assert!(!state.palette_open);
-    assert!(!state.tasks_open);
+    let mut run = TestRun::new(state());
+    run.state.tasks_open = true;
+    assert_eq!(run.run(&AppPalette), Outcome::Handled);
+    assert!(run.state.palette_open);
+    assert!(!run.state.tasks_open);
+    assert_eq!(run.run(&AppPalette), Outcome::Handled);
+    assert!(!run.state.palette_open);
+    assert!(!run.state.tasks_open);
 }
 
 #[test]
 fn a_shell_command_asks_for_the_command_text() {
-    let mut state = state();
+    let mut run = TestRun::new(state()).templates("$SHELL -l", "");
     assert_eq!(
-        run_app_command(&AppShell, &mut state, "$SHELL -l", ""),
+        run.run(&AppShell),
         Outcome::NeedsInput(InputSpec::with_initial("Shell command", "$SHELL -l"))
     );
 }
 
 #[test]
 fn a_shell_command_runs_the_answered_text() {
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = state();
+    let mut run = TestRun::new(state()).templates("$SHELL -l", "");
     assert_eq!(
-        run_answered(
-            &AppShell,
-            &mut state,
-            &tasks,
-            "Shell command",
-            "ls -l | head"
-        ),
+        run.with_answer(&AppShell, "Shell command", "ls -l | head"),
         Outcome::Handled
     );
-    let spec = state
+    let spec = run
+        .state
         .open_request
         .take()
         .expect("the frame starts the child");
@@ -108,27 +86,15 @@ fn a_shell_command_runs_the_answered_text() {
 
 #[test]
 fn the_ask_helper_answers_its_prompt_and_asks_without_one() {
-    let mut state = state();
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let notify = Notifier::new();
+    let mut run = TestRun::new(state()).templates("$SHELL -l", "");
     let answer = Answer::new("Tab name", "work");
-    let preview_rules = preview::PreviewRules::default();
-    let cx = CmdCtx {
-        state: &mut state,
-        storage: &storage,
-        notify: &notify,
-        tasks: &tasks,
-        target: FocusId::Pane(PaneId(1)),
-        shell_template: "$SHELL -l",
-        terminal_template: "",
-        opener_rules: &[],
-        preview: &preview_rules,
-        answer: Some(&answer),
-    };
-    assert_eq!(cx.ask("Tab name", "").as_deref(), Ok("work"));
     assert_eq!(
-        cx.ask("Filter pattern", ""),
+        run.with_context(Some(&answer), |cx| cx.ask("Tab name", ""))
+            .as_deref(),
+        Ok("work")
+    );
+    assert_eq!(
+        run.with_context(Some(&answer), |cx| cx.ask("Filter pattern", "")),
         Err(Outcome::NeedsInput(InputSpec::with_initial(
             "Filter pattern",
             ""
@@ -138,24 +104,21 @@ fn the_ask_helper_answers_its_prompt_and_asks_without_one() {
 
 #[test]
 fn an_empty_template_is_rejected() {
-    let mut state = state();
+    let mut run = TestRun::new(state());
     assert_eq!(
-        run_app_command(&AppShell, &mut state, "", ""),
+        run.run(&AppShell),
         Outcome::rejected("the config holds no command")
     );
     assert_eq!(
-        run_app_command(&AppTerminal, &mut state, "", ""),
+        run.run(&AppTerminal),
         Outcome::rejected("the config holds no command")
     );
 }
 
 #[test]
 fn a_terminal_starts_the_child_and_returns() {
-    let mut state = state();
-    assert_eq!(
-        run_app_command(&AppTerminal, &mut state, "", "true"),
-        Outcome::Handled
-    );
+    let mut run = TestRun::new(state()).templates("", "true");
+    assert_eq!(run.run(&AppTerminal), Outcome::Handled);
 }
 
 #[test]

@@ -25,9 +25,7 @@ fn the_create_and_opener_commands_hold_their_ids_and_groups() {
 #[test]
 fn each_create_command_asks_for_a_name() {
     let dir = tempfile::tempdir().expect("the pane directory");
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = pane_state(dir.path(), &[]);
+    let mut run = TestRun::new(pane_state(dir.path(), &[]));
     let commands: Vec<Box<dyn Command>> = vec![
         Box::new(FileCreateDir),
         Box::new(FileCreateFile),
@@ -42,31 +40,23 @@ fn each_create_command_asks_for_a_name() {
     ];
     for (command, prompt) in commands.iter().zip(prompts) {
         assert_eq!(
-            run_command(&**command, &mut state, &storage, &tasks),
+            run.run(&**command),
             Outcome::NeedsInput(InputSpec::with_initial(prompt, ""))
         );
     }
     assert_eq!(
-        run_command(&FileOpenWith, &mut state, &storage, &tasks),
+        run.run(&FileOpenWith),
         Outcome::NeedsInput(InputSpec::with_initial("Open with", ""))
     );
-    assert!(tasks.snapshot().is_empty());
+    assert!(run.tasks.snapshot().is_empty());
 }
 
 #[test]
 fn a_create_file_runs_with_the_answered_name() {
     let dir = tempfile::tempdir().expect("the pane directory");
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = pane_state(dir.path(), &[]);
+    let mut run = TestRun::new(pane_state(dir.path(), &[]));
     assert_eq!(
-        run_answered(
-            &FileCreateFile,
-            &mut state,
-            &tasks,
-            "New file name",
-            "new.txt"
-        ),
+        run.with_answer(&FileCreateFile, "New file name", "new.txt"),
         Outcome::Handled
     );
     assert!(dir.path().join("new.txt").is_file());
@@ -77,22 +67,15 @@ fn a_create_appends_one_record_and_undo_removes_the_entry() {
     let dir = tempfile::tempdir().expect("the pane directory");
     let home = tempfile::tempdir().expect("the state home");
     let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = engine_with_journal(&storage, home.path());
-    let mut state = pane_state(dir.path(), &[]);
+    let state = pane_state(dir.path(), &[]);
+    let mut run = TestRun::with_journal(state, storage, home.path());
     assert_eq!(
-        run_answered_on(
-            &FileCreateFile,
-            &mut state,
-            &storage,
-            &tasks,
-            "New file name",
-            "new.txt"
-        ),
+        run.with_answer(&FileCreateFile, "New file name", "new.txt"),
         Outcome::Handled
     );
     let at = Location::new_local(dir.path().join("new.txt"));
-    assert!(storage.stat(&at).is_ok());
-    let records = tasks.journal_records().expect("the journal records");
+    assert!(run.storage.stat(&at).is_ok());
+    let records = run.tasks.journal_records().expect("the journal records");
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].kind, JournalKind::Create);
     assert_eq!(records[0].items.len(), 1);
@@ -102,18 +85,15 @@ fn a_create_appends_one_record_and_undo_removes_the_entry() {
     );
     assert_eq!(records[0].items[0].to, None);
 
-    assert_eq!(
-        run_command(&FileUndo, &mut state, &storage, &tasks),
-        Outcome::Handled
-    );
-    let id = tasks.snapshot()[0].id;
-    let view = tasks.wait(id, TIMEOUT).expect("the undo task ends");
+    assert_eq!(run.run(&FileUndo), Outcome::Handled);
+    let id = run.tasks.snapshot()[0].id;
+    let view = run.tasks.wait(id, TIMEOUT).expect("the undo task ends");
     assert_eq!(view.state, TaskState::Done);
     assert!(
-        storage.stat(&at).is_err(),
+        run.storage.stat(&at).is_err(),
         "the undo removed the created entry"
     );
-    let records = tasks.journal_records().expect("the journal records");
+    let records = run.tasks.journal_records().expect("the journal records");
     assert_eq!(records[0].state, JournalState::Undone);
 }
 

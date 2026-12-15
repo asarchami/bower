@@ -27,9 +27,7 @@ fn the_favorite_commands_hold_their_ids_and_groups() {
 #[test]
 fn a_favorite_add_asks_for_the_name_of_the_pane_directory() {
     let dir = tempfile::tempdir().expect("the pane directory");
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = pane_state(dir.path(), &["a.txt"]);
+    let mut run = TestRun::new(pane_state(dir.path(), &["a.txt"]));
     let name = dir
         .path()
         .file_name()
@@ -37,34 +35,27 @@ fn a_favorite_add_asks_for_the_name_of_the_pane_directory() {
         .to_string_lossy()
         .into_owned();
     assert_eq!(
-        run_command(&FavoriteAdd, &mut state, &storage, &tasks),
+        run.run(&FavoriteAdd),
         Outcome::NeedsInput(InputSpec::with_initial("Favorite name", name))
     );
 }
 
 #[test]
 fn a_favorite_remove_on_a_fixed_row_is_rejected() {
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = sidebar_state(&[]);
+    let mut run = TestRun::new(sidebar_state(&[]));
     assert_eq!(
-        run_command(&FavoriteRemove, &mut state, &storage, &tasks),
+        run.run(&FavoriteRemove),
         Outcome::rejected("the sidebar row is not a favorite")
     );
-    assert_eq!(state.sidebar.places.len(), 1);
+    assert_eq!(run.state.sidebar.places.len(), 1);
 }
 
 #[test]
 fn a_favorite_remove_drops_the_row_at_the_cursor() {
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]);
-    state.sidebar.cursor = 1;
-    assert_eq!(
-        run_command(&FavoriteRemove, &mut state, &storage, &tasks),
-        Outcome::Handled
-    );
-    let names: Vec<String> = crate::sidebar::favorite_rows(&state.sidebar)
+    let mut run = TestRun::new(sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]));
+    run.state.sidebar.cursor = 1;
+    assert_eq!(run.run(&FavoriteRemove), Outcome::Handled);
+    let names: Vec<String> = crate::sidebar::favorite_rows(&run.state.sidebar)
         .into_iter()
         .map(|(name, _)| name)
         .collect();
@@ -73,28 +64,21 @@ fn a_favorite_remove_drops_the_row_at_the_cursor() {
 
 #[test]
 fn a_favorite_rename_asks_for_the_current_name() {
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]);
-    state.sidebar.cursor = 2;
+    let mut run = TestRun::new(sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]));
+    run.state.sidebar.cursor = 2;
     assert_eq!(
-        run_command(&FavoriteRename, &mut state, &storage, &tasks),
+        run.run(&FavoriteRename),
         Outcome::NeedsInput(InputSpec::with_initial("Favorite name", "Notes"))
     );
 }
 
 #[test]
 fn a_favorite_move_down_reorders_two_rows() {
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]);
-    state.sidebar.cursor = 1;
+    let mut run = TestRun::new(sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]));
+    run.state.sidebar.cursor = 1;
+    assert_eq!(run.run(&FavoriteMoveDown), Outcome::Handled);
     assert_eq!(
-        run_command(&FavoriteMoveDown, &mut state, &storage, &tasks),
-        Outcome::Handled
-    );
-    assert_eq!(
-        crate::sidebar::favorite_rows(&state.sidebar),
+        crate::sidebar::favorite_rows(&run.state.sidebar),
         vec![
             ("Notes".to_string(), "/notes".to_string()),
             ("Work".to_string(), "/work".to_string()),
@@ -104,16 +88,11 @@ fn a_favorite_move_down_reorders_two_rows() {
 
 #[test]
 fn a_favorite_move_up_reorders_two_rows() {
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let tasks = TaskEngine::new(1, Arc::clone(&storage));
-    let mut state = sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]);
-    state.sidebar.cursor = 2;
+    let mut run = TestRun::new(sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]));
+    run.state.sidebar.cursor = 2;
+    assert_eq!(run.run(&FavoriteMoveUp), Outcome::Handled);
     assert_eq!(
-        run_command(&FavoriteMoveUp, &mut state, &storage, &tasks),
-        Outcome::Handled
-    );
-    assert_eq!(
-        crate::sidebar::favorite_rows(&state.sidebar),
+        crate::sidebar::favorite_rows(&run.state.sidebar),
         vec![
             ("Notes".to_string(), "/notes".to_string()),
             ("Work".to_string(), "/work".to_string()),
