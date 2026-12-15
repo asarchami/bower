@@ -12,24 +12,9 @@ use std::path::{Path, PathBuf};
 /// A `None` value reads `$XDG_STATE_HOME`. A missing value falls back to
 /// `$HOME/.local/state`. The rule matches `session::session_path`.
 pub fn log_path(state_home: Option<PathBuf>) -> PathBuf {
-    let home = state_home.unwrap_or_else(state_home_from_env);
-    home.join("bower").join("crash.log")
-}
-
-/// The state directory from the environment (D-26).
-fn state_home_from_env() -> PathBuf {
-    match std::env::var_os("XDG_STATE_HOME") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => user_home().join(".local").join("state"),
-    }
-}
-
-/// The user home directory from the environment.
-fn user_home() -> PathBuf {
-    match std::env::var_os("HOME") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => PathBuf::from("/"),
-    }
+    bower_shared::paths::state_home(state_home)
+        .join("bower")
+        .join("crash.log")
 }
 
 /// Add one line with `reason` to the crash log.

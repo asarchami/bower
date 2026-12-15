@@ -74,24 +74,18 @@ pub struct SessionPane {
 /// A `None` value reads `$XDG_STATE_HOME`. A missing value falls back to
 /// `$HOME/.local/state`.
 pub fn session_path(state_home: Option<PathBuf>) -> PathBuf {
-    let home = state_home.unwrap_or_else(state_home_from_env);
-    home.join("bower").join("session.toml")
+    bower_shared::paths::state_home(state_home)
+        .join("bower")
+        .join("session.toml")
 }
 
-/// The state directory from the environment (D-26).
-fn state_home_from_env() -> PathBuf {
-    match std::env::var_os("XDG_STATE_HOME") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => user_home().join(".local").join("state"),
-    }
-}
-
-/// The user home directory from the environment.
-fn user_home() -> PathBuf {
-    match std::env::var_os("HOME") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => PathBuf::from("/"),
-    }
+/// The fields needed to build one tab from one stored record.
+struct RestoreTab<'a, F> {
+    stored: &'a SessionTab,
+    id: TabId,
+    next_pane: &'a mut u64,
+    exists: &'a F,
+    home: &'a Location,
 }
 
 /// Take the session of the app (R-44).
@@ -154,7 +148,13 @@ pub fn to_state(session: &Session, exists: impl Fn(&Path) -> bool, home: &Locati
     let mut next_pane = 1;
     for (index, stored) in session.tabs.iter().enumerate() {
         let id = TabId(index as u64 + 1);
-        tabs.push(restore_tab(stored, id, &mut next_pane, &exists, home));
+        tabs.push(restore_tab(RestoreTab {
+            stored,
+            id,
+            next_pane: &mut next_pane,
+            exists: &exists,
+            home,
+        }));
     }
     let mut state = AppState::new(tabs.remove(0));
     state.tabs.extend(tabs);
@@ -166,13 +166,14 @@ pub fn to_state(session: &Session, exists: impl Fn(&Path) -> bool, home: &Locati
 }
 
 /// Build one tab from one record.
-fn restore_tab(
-    stored: &SessionTab,
-    id: TabId,
-    next_pane: &mut u64,
-    exists: &impl Fn(&Path) -> bool,
-    home: &Location,
-) -> Tab {
+fn restore_tab<F: Fn(&Path) -> bool>(restore: RestoreTab<'_, F>) -> Tab {
+    let RestoreTab {
+        stored,
+        id,
+        next_pane,
+        exists,
+        home,
+    } = restore;
     // `root` names the focused pane, so the pane records hold the same path.
     // Read `root` only when the tab holds no pane record.
     let at = match stored.panes.first() {

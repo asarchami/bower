@@ -25,7 +25,7 @@ use bower_fs::elevated::{ElevatedOp, ElevatedStorage, Reply, Request, WireEntry}
 use bower_fs::trash::{empty_at, restore_at};
 use bower_fs::{
     Local, Progress, ProgressMsg, Router, Storage, decode, encode, error_kind_to_u8, frame,
-    read_frame,
+    read_frame, wire_to_time,
 };
 use bower_shared::{
     BowerError, ErrorKind, Listing, Location, PaneId, Result as FsResult, Scheme, TabId,
@@ -100,13 +100,7 @@ fn main() -> ExitCode {
     if cli::elevated_mode(&arguments) {
         // The helper takes the hidden argument only and no other value (R-105,
         // N-17). This route runs before the parse, the socket, and the UI.
-        if arguments.len() != 1 {
-            return ExitCode::from(1);
-        }
-        let mut input = std::io::stdin().lock();
-        let mut output = std::io::stdout().lock();
-        let code = run_elevated(&mut input, &mut output);
-        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+        return elevated_exit(&arguments);
     }
     let args = match cli::parse(arguments) {
         Ok(args) => args,
@@ -122,8 +116,7 @@ fn main() -> ExitCode {
     if args.version {
         // Two lines let a reader check the linked binary against the commit
         // time (D-53).
-        println!("bower {}", env!("CARGO_PKG_VERSION"));
-        println!("build {}", build_stamp());
+        print_meta(true);
         return ExitCode::SUCCESS;
     }
     let Ok(cwd) = std::env::current_dir() else {
@@ -133,42 +126,116 @@ fn main() -> ExitCode {
     let (at, _cursor) = cli::first_tab(args.path.as_deref(), &cwd, |path| {
         std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
     });
-    // The boot reads the first tab directory (R-77, D-24). A failed read keeps
-    // the window with an empty listing. The router sends a local path to the
-    // local backend and an archive path to the archive backend (D-134).
+    let (storage, listing) = boot_storage(&at);
+    // The bound socket stays in scope until the exit, because the drop closes
+    // it. The window loop calls `instance.accept_one()` in W9 and adds one tab
+    // for every path that arrives.
+    let _bound = match bind_or_forward(args.path.as_deref(), &cwd) {
+        Ok(bound) => bound,
+        Err(code) => return code,
+    };
+    // The desktop calls `ShowItems` and `ShowItemProperties` (R-55). The
+    // channel carries each request to the window loop of W9.
+    let _received = start_service(file_manager::serve, "file manager");
+    // The desktop starts the app through `org.freedesktop.Application` (R-53).
+    // The channel carries each request to the window loop of W9. The receiver
+    // stays in scope until the exit, because the drop closes the channel.
+    #[cfg(feature = "portal")]
+    let _portal_received = start_service(portal::serve, "desktop");
+    // One line names the binary that this process runs, so a stale build is
+    // easy to spot beside the commit time (D-53).
+    print_meta(false);
+    let settings = load_settings(&storage);
+    let theme = settings.theme.clone();
+    let (state, handles) = build_state(&storage, listing, settings);
+    // The window runs the event loop until the user closes it.
+    run_window(state, theme, handles);
+    ExitCode::SUCCESS
+}
+
+/// Run the hidden helper mode from the elevated command line arguments.
+fn elevated_exit(arguments: &[OsString]) -> ExitCode {
+    if arguments.len() != 1 {
+        return ExitCode::from(1);
+    }
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    let code = run_elevated(&mut input, &mut output);
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+/// Print the binary version and build stamp.
+///
+/// A true value gives the two version lines. A false value gives the one
+/// startup line.
+fn print_meta(version: bool) {
+    if version {
+        println!("bower {}", env!("CARGO_PKG_VERSION"));
+        println!("build {}", build_stamp());
+    } else {
+        println!(
+            "bower {} (build {})",
+            env!("CARGO_PKG_VERSION"),
+            build_stamp()
+        );
+    }
+}
+
+/// Build the storage router and read the first tab directory (R-77, D-24,
+/// D-134).
+///
+/// A failed read keeps the window with an empty listing.
+fn boot_storage(at: &Location) -> (Arc<dyn Storage>, Listing) {
     let storage: Arc<dyn Storage> = Arc::new(Router::with_elevated(Some(Box::new(
         ElevatedStorage::new(),
     ))));
-    let listing = match storage.read_dir(&at) {
+    let listing = match storage.read_dir(at) {
         Ok(listing) => listing,
         Err(error) => {
             eprintln!("cannot read {at}: {error}");
             Listing::unreadable(at.clone(), 0)
         }
     };
-    // The bound socket stays in scope until the exit, because the drop closes
-    // it. The window loop calls `instance.accept_one()` in W9 and adds one tab
-    // for every path that arrives.
-    let bound = instance::Instance::bind();
-    if let Err(error) = &bound {
-        let target = args
-            .path
-            .clone()
-            .map_or_else(|| cwd.clone(), |path| cwd.join(path));
-        let name = instance::socket_name();
-        if instance::Instance::send(&name, &target.to_string_lossy()).is_ok() {
-            // A stale window keeps the socket, so the caller must know that
-            // this process reached it and started no window (D-51).
-            println!("the path went to the running window");
-            return ExitCode::SUCCESS;
+    (storage, listing)
+}
+
+/// Bind the single instance socket or forward the path to the running window.
+///
+/// The caller keeps the bound socket in scope until the exit. A forwarded path
+/// gives the success exit code, so this process starts no window.
+fn bind_or_forward(
+    path: Option<&Path>,
+    cwd: &Path,
+) -> Result<Option<instance::Instance>, ExitCode> {
+    match instance::Instance::bind() {
+        Ok(bound) => Ok(Some(bound)),
+        Err(error) => {
+            let target = path.map_or_else(|| cwd.to_path_buf(), |path| cwd.join(path));
+            let name = instance::socket_name();
+            if instance::Instance::send(&name, &target.to_string_lossy()).is_ok() {
+                // A stale window keeps the socket, so the caller must know that
+                // this process reached it and started no window (D-51).
+                println!("the path went to the running window");
+                return Err(ExitCode::SUCCESS);
+            }
+            println!("the socket {name} is not free ({error}), so a second window starts");
+            Ok(None)
         }
-        println!("the socket {name} is not free ({error}), so a second window starts");
     }
-    // The desktop calls `ShowItems` and `ShowItemProperties` (R-55). The
-    // channel carries each request to the window loop of W9.
-    let (requests, _received) = mpsc::channel();
+}
+
+/// Start one desktop service and report its start result.
+///
+/// A failed bus prints one line, and the app keeps running. The returned
+/// receiver stays in scope until the exit, because the drop closes the
+/// channel.
+fn start_service<Request: Send + 'static>(
+    serve: fn(mpsc::Sender<Request>) -> zbus::Result<zbus::blocking::Connection>,
+    name: &str,
+) -> mpsc::Receiver<Request> {
+    let (requests, received) = mpsc::channel();
     let (report, started) = mpsc::channel();
-    std::thread::spawn(move || match file_manager::serve(requests) {
+    std::thread::spawn(move || match serve(requests) {
         // The parked thread holds the connection open until the exit.
         Ok(_connection) => {
             let _ = report.send(Ok(()));
@@ -180,48 +247,28 @@ fn main() -> ExitCode {
             let _ = report.send(Err(error));
         }
     });
-    // A failed bus prints one line, and the app keeps running.
     match started.recv_timeout(SERVICE_START_TIMEOUT) {
-        Ok(Err(error)) => eprintln!("the file manager service is off: {error}"),
+        Ok(Err(error)) => eprintln!("the {name} service is off: {error}"),
         Ok(Ok(())) => {}
-        Err(error) => eprintln!("the file manager service gives no answer: {error}"),
+        Err(error) => eprintln!("the {name} service gives no answer: {error}"),
     }
-    // The desktop starts the app through `org.freedesktop.Application` (R-53).
-    // The channel carries each request to the window loop of W9. The receiver
-    // stays in scope until the exit, because the drop closes the channel.
-    #[cfg(feature = "portal")]
-    let (portal_requests, _portal_received) = mpsc::channel();
-    // A failed bus prints one line, and the app keeps running.
-    #[cfg(feature = "portal")]
-    {
-        let (report, started) = mpsc::channel();
-        std::thread::spawn(move || match portal::serve(portal_requests) {
-            // The parked thread holds the connection open until the exit.
-            Ok(_connection) => {
-                let _ = report.send(Ok(()));
-                loop {
-                    std::thread::park();
-                }
-            }
-            Err(error) => {
-                let _ = report.send(Err(error));
-            }
-        });
-        match started.recv_timeout(SERVICE_START_TIMEOUT) {
-            Ok(Err(error)) => eprintln!("the desktop service is off: {error}"),
-            Ok(Ok(())) => {}
-            Err(error) => eprintln!("the desktop service gives no answer: {error}"),
-        }
-    }
-    // One line names the binary that this process runs, so a stale build is
-    // easy to spot beside the commit time (D-53).
-    println!(
-        "bower {} (build {})",
-        env!("CARGO_PKG_VERSION"),
-        build_stamp()
-    );
-    // The window runs the event loop until the user closes it. The theme falls
-    // back to the default values when the file is absent or bad.
+    received
+}
+
+/// The settings that the boot loads before the window starts.
+struct Settings {
+    theme: Theme,
+    config: Config,
+    registry: Registry,
+    bindings: Bindings,
+    tasks: TaskEngine,
+}
+
+/// Load the theme, config, keymap, and undo journal.
+///
+/// The theme falls back to the default values when the file is absent or bad.
+/// A bad journal gives one line and no undo.
+fn load_settings(storage: &Arc<dyn Storage>) -> Settings {
     let theme =
         Theme::from_path(&config_dir().join(defaults::THEME_FILE)).unwrap_or_else(|error| {
             eprintln!("the theme file does not load: {error}");
@@ -255,19 +302,34 @@ fn main() -> ExitCode {
         eprintln!("the undo journal does not load: {error}");
     }
     let tasks = match journal {
-        Ok(journal) => TaskEngine::new(2, Arc::clone(&storage)).attach_journal(journal),
-        Err(_) => TaskEngine::new(2, Arc::clone(&storage)),
+        Ok(journal) => TaskEngine::new(2, Arc::clone(storage)).attach_journal(journal),
+        Err(_) => TaskEngine::new(2, Arc::clone(storage)),
     };
-    let handles = WindowHandles {
-        dispatcher: Dispatcher::new(bindings, registry),
+    Settings {
+        theme,
+        config,
+        registry,
+        bindings,
         tasks,
+    }
+}
+
+/// Build the window handles and the initial app state.
+fn build_state(
+    storage: &Arc<dyn Storage>,
+    listing: Listing,
+    settings: Settings,
+) -> (AppState, WindowHandles) {
+    let handles = WindowHandles {
+        dispatcher: Dispatcher::new(settings.bindings, settings.registry),
+        tasks: settings.tasks,
         notifier: Notifier::new(),
-        storage,
-        shell_template: config.shell.command.clone(),
-        terminal_template: config.terminal.command.clone(),
-        opener_rules: config.opener.rules.clone(),
-        preview: bower_core::PreviewRules::from(&config.preview),
-        hint_delay: config.general.hint_delay,
+        storage: Arc::clone(storage),
+        shell_template: settings.config.shell.command.clone(),
+        terminal_template: settings.config.terminal.command.clone(),
+        opener_rules: settings.config.opener.rules.clone(),
+        preview: bower_core::PreviewRules::from(&settings.config.preview),
+        hint_delay: settings.config.general.hint_delay,
     };
     let pane = Pane::new(PaneId(1), listing);
     // The sidebar holds the fixed places and the mounts at boot (R-6).
@@ -282,6 +344,11 @@ fn main() -> ExitCode {
     if let Err(error) = state.load_undo(None) {
         eprintln!("the undo journal does not load: {error}");
     }
+    (state, handles)
+}
+
+/// Run the window event loop until the user closes it.
+fn run_window(state: AppState, theme: Theme, handles: WindowHandles) {
     application()
         .with_assets(bower_ui::gpui_prelude::assets::AllAssets)
         .run(move |cx| {
@@ -304,7 +371,6 @@ fn main() -> ExitCode {
             })
             .expect("the window opens");
         });
-    ExitCode::SUCCESS
 }
 
 /// Run the hidden helper mode over one input and one output stream (R-105,
@@ -355,26 +421,86 @@ fn run_request(request: &Request, output: &mut impl Write) -> FsResult<u64> {
     if !request.items.is_empty() {
         return batch_request(&local, request, output);
     }
+    dispatch_request(&local, request, output)
+}
+
+/// Dispatch one non-batch request to its operation group.
+fn dispatch_request(local: &Local, request: &Request, output: &mut impl Write) -> FsResult<u64> {
     match request.op {
         ElevatedOp::Probe => Ok(0),
-        ElevatedOp::ReadDir => read_dir_request(&local, request, output),
-        ElevatedOp::Stat => stat_request(&local, request, output),
-        ElevatedOp::Copy => copy_request(&local, request, output),
-        ElevatedOp::Move => move_request(&local, request),
+        ElevatedOp::ReadDir | ElevatedOp::Stat => read_operation(local, request, output),
+        ElevatedOp::Copy | ElevatedOp::Move | ElevatedOp::Trash | ElevatedOp::Delete => {
+            file_operation(local, request, output)
+        }
+        ElevatedOp::CreateDir
+        | ElevatedOp::CreateFile
+        | ElevatedOp::Symlink
+        | ElevatedOp::HardLink => create_operation(local, request),
+        ElevatedOp::SetPerms | ElevatedOp::SetOwner | ElevatedOp::SetTimes => {
+            metadata_operation(local, request)
+        }
+        ElevatedOp::RestoreTrash | ElevatedOp::EmptyTrash => trash_operation(request),
+        ElevatedOp::Extract | ElevatedOp::Compress => archive_operation(local, request),
+        ElevatedOp::Write => write_request(local, request),
+    }
+}
+
+/// Dispatch one read request.
+fn read_operation(local: &Local, request: &Request, output: &mut impl Write) -> FsResult<u64> {
+    match request.op {
+        ElevatedOp::ReadDir => read_dir_request(local, request, output),
+        ElevatedOp::Stat => stat_request(local, request, output),
+        _ => unreachable!("the read operation is fixed"),
+    }
+}
+
+/// Dispatch one file request that changes paths.
+fn file_operation(local: &Local, request: &Request, output: &mut impl Write) -> FsResult<u64> {
+    match request.op {
+        ElevatedOp::Copy => copy_request(local, request, output),
+        ElevatedOp::Move => move_request(local, request),
         ElevatedOp::Trash => trash_request(request),
-        ElevatedOp::Delete => delete_request(&local, request),
-        ElevatedOp::CreateDir => create_dir_request(&local, request),
-        ElevatedOp::CreateFile => create_file_request(&local, request),
-        ElevatedOp::Symlink => symlink_request(&local, request),
-        ElevatedOp::HardLink => hard_link_request(&local, request),
-        ElevatedOp::SetPerms => set_perms_request(&local, request),
-        ElevatedOp::SetOwner => set_owner_request(&local, request),
-        ElevatedOp::SetTimes => set_times_request(&local, request),
+        ElevatedOp::Delete => delete_request(local, request),
+        _ => unreachable!("the file operation is fixed"),
+    }
+}
+
+/// Dispatch one create request.
+fn create_operation(local: &Local, request: &Request) -> FsResult<u64> {
+    match request.op {
+        ElevatedOp::CreateDir => create_dir_request(local, request),
+        ElevatedOp::CreateFile => create_file_request(local, request),
+        ElevatedOp::Symlink => symlink_request(local, request),
+        ElevatedOp::HardLink => hard_link_request(local, request),
+        _ => unreachable!("the create operation is fixed"),
+    }
+}
+
+/// Dispatch one metadata request.
+fn metadata_operation(local: &Local, request: &Request) -> FsResult<u64> {
+    match request.op {
+        ElevatedOp::SetPerms => set_perms_request(local, request),
+        ElevatedOp::SetOwner => set_owner_request(local, request),
+        ElevatedOp::SetTimes => set_times_request(local, request),
+        _ => unreachable!("the metadata operation is fixed"),
+    }
+}
+
+/// Dispatch one trash restore or empty request.
+fn trash_operation(request: &Request) -> FsResult<u64> {
+    match request.op {
         ElevatedOp::RestoreTrash => restore_trash_request(request),
         ElevatedOp::EmptyTrash => empty_trash_request(request),
+        _ => unreachable!("the trash operation is fixed"),
+    }
+}
+
+/// Dispatch one archive request.
+fn archive_operation(local: &Local, request: &Request) -> FsResult<u64> {
+    match request.op {
         ElevatedOp::Extract => extract_request(request),
-        ElevatedOp::Compress => compress_request(&local, request),
-        ElevatedOp::Write => write_request(&local, request),
+        ElevatedOp::Compress => compress_request(local, request),
+        _ => unreachable!("the archive operation is fixed"),
     }
 }
 
@@ -592,39 +718,67 @@ fn copy_with_progress(
 ) -> FsResult<u64> {
     let (sender, receiver) = mpsc::channel::<Reply>();
     std::thread::scope(|scope| {
-        let copy = {
-            let local = local.clone();
-            let from = from.clone();
-            let to = to.clone();
-            scope.spawn(move || {
-                let progress = Progress::new(move |message| {
-                    if let ProgressMsg::Bytes(done) = message {
-                        let _ = sender.send(Reply::Progress { done, total: None });
-                    }
-                });
-                local.copy(&from, &to, progress)
-            })
-        };
-        let mut write_error = None;
-        let mut copied = 0u64;
-        for reply in receiver {
-            if let Reply::Progress { done, .. } = &reply {
-                copied = *done;
-            }
-            if let Err(error) = write_reply(&mut *output, &reply)
-                && write_error.is_none()
-            {
-                write_error = Some(error);
-            }
-        }
-        let result = copy
-            .join()
-            .unwrap_or_else(|_| Err(BowerError::io("the copy worker stopped")));
-        match write_error {
-            Some(error) => Err(error),
-            None => result.map(|()| copied),
-        }
+        let copy = spawn_copy(scope, local, from, to, sender);
+        let (write_error, copied) = drain_replies(receiver, output);
+        join_copy(copy, write_error, copied)
     })
+}
+
+/// Start the copy worker on a scoped thread and send its progress frames.
+fn spawn_copy<'scope, 'env>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    local: &Local,
+    from: &Location,
+    to: &Location,
+    sender: mpsc::Sender<Reply>,
+) -> std::thread::ScopedJoinHandle<'scope, FsResult<()>> {
+    let local = local.clone();
+    let from = from.clone();
+    let to = to.clone();
+    scope.spawn(move || {
+        let progress = Progress::new(move |message| {
+            if let ProgressMsg::Bytes(done) = message {
+                let _ = sender.send(Reply::Progress { done, total: None });
+            }
+        });
+        local.copy(&from, &to, progress)
+    })
+}
+
+/// Write every reply frame and keep the first write error and the last progress
+/// count.
+fn drain_replies(
+    receiver: mpsc::Receiver<Reply>,
+    output: &mut impl Write,
+) -> (Option<BowerError>, u64) {
+    let mut write_error = None;
+    let mut copied = 0u64;
+    for reply in receiver {
+        if let Reply::Progress { done, .. } = &reply {
+            copied = *done;
+        }
+        if let Err(error) = write_reply(&mut *output, &reply)
+            && write_error.is_none()
+        {
+            write_error = Some(error);
+        }
+    }
+    (write_error, copied)
+}
+
+/// Join the copy worker and keep the first write error.
+fn join_copy(
+    copy: std::thread::ScopedJoinHandle<'_, FsResult<()>>,
+    write_error: Option<BowerError>,
+    copied: u64,
+) -> FsResult<u64> {
+    let result = copy
+        .join()
+        .unwrap_or_else(|_| Err(BowerError::io("the copy worker stopped")));
+    match write_error {
+        Some(error) => Err(error),
+        None => result.map(|()| copied),
+    }
 }
 
 /// Run one `Move` request and send no progress frame.
@@ -851,11 +1005,11 @@ fn set_owner_request(local: &Local, request: &Request) -> FsResult<u64> {
 /// Run one `SetTimes` request.
 fn set_times_request(local: &Local, request: &Request) -> FsResult<u64> {
     let atime = match request.atime {
-        Some((seconds, nanos)) => Some(wire_time(seconds, nanos)?),
+        Some((seconds, nanos)) => Some(wire_to_time((seconds, nanos))?),
         None => None,
     };
     let mtime = match request.mtime {
-        Some((seconds, nanos)) => Some(wire_time(seconds, nanos)?),
+        Some((seconds, nanos)) => Some(wire_to_time((seconds, nanos))?),
         None => None,
     };
     let paths = sources(request)?;
@@ -863,17 +1017,6 @@ fn set_times_request(local: &Local, request: &Request) -> FsResult<u64> {
         local.set_times(at, atime, mtime)?;
     }
     Ok(paths.len() as u64)
-}
-
-/// Build one system time from the wire pair of seconds and nanoseconds.
-fn wire_time(seconds: i64, nanos: u32) -> FsResult<SystemTime> {
-    let base = if seconds >= 0 {
-        UNIX_EPOCH.checked_add(Duration::from_secs(seconds as u64))
-    } else {
-        UNIX_EPOCH.checked_sub(Duration::from_secs(seconds.unsigned_abs()))
-    };
-    base.and_then(|time| time.checked_add(Duration::from_nanos(u64::from(nanos))))
-        .ok_or_else(|| BowerError::parse("the time value is out of range"))
 }
 
 /// Run one `RestoreTrash` request.

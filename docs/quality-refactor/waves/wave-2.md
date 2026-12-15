@@ -79,7 +79,7 @@ Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "
   - Done when: `cargo test -p bower-fs` passes and no duplicate scan or exchange block remains.
   - Watch: Preserve error precedence as failure, timeout, missing status, then exit status. Kill and wait on every timeout path. Keep archive entry order, parse text, and wire field order.
 
-- [ ] W2-T7 Split startup, request, and restore helpers | files: `crates/bower/src/{main,crash,session}.rs`, `crates/bower/tests/{file_manager,portal}.rs` | test: `cargo test -p bower && cargo test -p bower --features portal` | commit: `refactor(bin): split startup and request helpers`
+- [x] W2-T7 Split startup, request, and restore helpers | files: `crates/bower/src/{main,crash,session}.rs`, `crates/bower/tests/{file_manager,portal}.rs` | test: `cargo test -p bower && cargo test -p bower --features portal` | commit: `refactor(bin): split startup and request helpers`
   - Why: R-147, R-148, R-149, D-141
   - Context: Design "Approach" steps 5 to 10, the `main.rs` hotspots in "Current state", and the shared helpers from W1-T1 and W1-T3.
   - Steps:

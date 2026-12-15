@@ -2,58 +2,16 @@
 // covers bower-core and bower-ui only (design section 2).
 #![allow(clippy::disallowed_methods)]
 
-use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use bower::file_manager::{self, FileManagerRequest};
 
-/// A private session bus for one test.
-///
-/// The drop stops the daemon, so a test leaves no process behind.
-struct PrivateBus {
-    address: String,
-    daemon: Child,
-}
+mod common;
 
-impl PrivateBus {
-    /// Start `dbus-daemon` and read the address of the bus.
-    fn start() -> Self {
-        let mut daemon = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("dbus-daemon starts");
-        let stdout = daemon.stdout.take().expect("the address pipe");
-        let mut line = String::new();
-        BufReader::new(stdout)
-            .read_line(&mut line)
-            .expect("the bus address line");
-        Self {
-            address: line.trim().to_string(),
-            daemon,
-        }
-    }
-
-    /// Open one connection to the private bus.
-    fn connect(&self) -> zbus::blocking::Connection {
-        zbus::blocking::connection::Builder::address(self.address.as_str())
-            .expect("the address parses")
-            .build()
-            .expect("the connection opens")
-    }
-}
-
-impl Drop for PrivateBus {
-    fn drop(&mut self) {
-        let _ = self.daemon.kill();
-        let _ = self.daemon.wait();
-    }
-}
+use common::PrivateBus;
 
 /// Call one method of the service through `busctl`.
 ///
