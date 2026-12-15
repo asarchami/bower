@@ -1,3 +1,5 @@
+//! The schema of `theme.toml` (design section 3.8).
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -10,19 +12,26 @@ use crate::error::ConfigError;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
+    /// The named colors of the theme.
     pub palette: BTreeMap<String, String>,
     /// The live keys are `sidebar_bg`, `pane_bg`, `status_bg`, and `border`.
     /// The old key `preview_bg` loads and does nothing (D-131).
     pub region: BTreeMap<String, String>,
+    /// The row colors by row name.
     pub row: BTreeMap<String, String>,
+    /// The icon colors by icon class.
     pub icon: BTreeMap<String, String>,
+    /// The text style.
     pub text: ThemeText,
 }
 
+/// The text font of the theme.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ThemeText {
+    /// The font family name.
     pub family: String,
+    /// The font size.
     pub size: f32,
 }
 
@@ -36,11 +45,13 @@ impl Default for ThemeText {
 }
 
 impl Theme {
+    /// Read the theme file. A missing file gives the built-in default.
     pub fn from_path(path: &Path) -> Result<Self, ConfigError> {
         let text = crate::read_or_default(path, defaults::THEME_TEXT)?;
         Self::from_text(path, &text)
     }
 
+    /// Read one theme text and reject an invalid color or reference.
     pub fn from_text(path: &Path, text: &str) -> Result<Self, ConfigError> {
         let value: Self = crate::parse_toml(path, text)?;
         value.validate(path)?;

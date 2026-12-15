@@ -27,17 +27,17 @@ use crate::plan::{self, ConflictPolicy, Plan, PlanItem, PlanKind};
 /// The id of one task. The engine gives each new task the next number.
 pub type TaskId = u64;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 /// The priority of one task (D-5).
 ///
 /// A `User` task runs before a `Background` task.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
     User,
     Background,
 }
 
-/// The state of one task.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// The state of one task.
 pub enum TaskState {
     Running,
     Done,
@@ -45,8 +45,8 @@ pub enum TaskState {
     Failed(String),
 }
 
-/// One row of the task panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One row of the task panel.
 pub struct TaskView {
     pub id: TaskId,
     pub kind: PlanKind,
@@ -131,12 +131,12 @@ struct Shared {
     notices: Mutex<Vec<Notice>>,
 }
 
+#[derive(Clone)]
 /// The engine that runs the plans (design section 3.5, R-30).
 ///
 /// The engine holds `workers.max(1)` threads. Each thread takes one job from
 /// the queue and runs it. A clone shares the workers, the queue, and the
 /// journal.
-#[derive(Clone)]
 pub struct TaskEngine {
     shared: Arc<Shared>,
     next: Arc<AtomicU64>,

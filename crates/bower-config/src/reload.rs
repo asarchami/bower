@@ -24,6 +24,7 @@ pub struct Reloader {
 }
 
 impl Reloader {
+    /// Build a reloader around one loaded value.
     pub fn new(initial: Loaded) -> Self {
         Self {
             current: ArcSwap::from_pointee(initial),
@@ -48,7 +49,9 @@ impl Reloader {
 /// The result of one reload attempt.
 #[derive(Debug)]
 pub enum ReloadEvent {
+    /// The reload stored the new value.
     Applied,
+    /// The reload kept the old value and reports the error.
     Failed(ConfigError),
 }
 

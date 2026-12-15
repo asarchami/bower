@@ -63,9 +63,13 @@ fn journal_item(storage: &bower_fs::Local, at: &std::path::Path) -> JournalItem 
     }
 }
 
-/// One root over `state()`, with a journal of two mode records for two
-/// new files, and the history overlay open (R-129).
-fn history_root(dir: &tempfile::TempDir) -> Root {
+/// One root over `state()`, with a journal of two done records for two new
+/// files, and the history overlay open (R-129).
+fn history_root_with(
+    dir: &tempfile::TempDir,
+    kind: JournalKind,
+    item: fn(&bower_fs::Local, &std::path::Path) -> JournalItem,
+) -> Root {
     let storage = bower_fs::Local::new();
     let paths = [dir.path().join("one.txt"), dir.path().join("two.txt")];
     for at in &paths {
@@ -75,9 +79,9 @@ fn history_root(dir: &tempfile::TempDir) -> Root {
     }
     let mut journal = Journal::load(Some(dir.path().join("state"))).expect("one journal");
     for at in &paths {
-        let item = journal_item(&storage, at);
+        let item = item(&storage, at);
         journal
-            .append(NewRecord::done(JournalKind::SetMode, vec![item]))
+            .append(NewRecord::done(kind, vec![item]))
             .expect("one record");
     }
     let mut handles = handles();
@@ -87,6 +91,12 @@ fn history_root(dir: &tempfile::TempDir) -> Root {
     assert!(root.run_command(bower_core::CommandId("undo:history"), None));
     root.refresh_overlays();
     root
+}
+
+/// One root over `state()`, with a journal of two mode records for two
+/// new files, and the history overlay open (R-129).
+fn history_root(dir: &tempfile::TempDir) -> Root {
+    history_root_with(dir, JournalKind::SetMode, journal_item)
 }
 
 #[test]
@@ -172,27 +182,7 @@ fn copy_item(storage: &bower_fs::Local, at: &std::path::Path) -> JournalItem {
 /// One root with a journal of two done Copy records and the history
 /// overlay open (R-129).
 fn copy_history_root(dir: &tempfile::TempDir) -> Root {
-    let storage = bower_fs::Local::new();
-    let paths = [dir.path().join("one.txt"), dir.path().join("two.txt")];
-    for at in &paths {
-        storage
-            .write(&Location::new_local(at), b"one")
-            .expect("one file");
-    }
-    let mut journal = Journal::load(Some(dir.path().join("state"))).expect("one journal");
-    for at in &paths {
-        let item = copy_item(&storage, at);
-        journal
-            .append(NewRecord::done(JournalKind::Copy, vec![item]))
-            .expect("one record");
-    }
-    let mut handles = handles();
-    let tasks = handles.tasks.attach_journal(journal);
-    handles.tasks = tasks;
-    let mut root = Root::new(state(), Theme::default(), handles);
-    assert!(root.run_command(bower_core::CommandId("undo:history"), None));
-    root.refresh_overlays();
-    root
+    history_root_with(dir, JournalKind::Copy, copy_item)
 }
 
 #[test]

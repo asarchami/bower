@@ -4,14 +4,15 @@ use bower_shared::{BowerError, ErrorKind};
 
 use crate::{Command, CommandId, Group};
 
-/// Every command of the app, by id (design section 9, D-29).
 #[derive(Default)]
+/// Every command of the app, by id (design section 9, D-29).
 pub struct Registry {
     commands: Vec<Box<dyn Command>>,
     index: HashMap<&'static str, usize>,
 }
 
 impl Registry {
+    /// An empty registry.
     pub fn new() -> Self {
         Self::default()
     }
@@ -30,12 +31,14 @@ impl Registry {
         Ok(())
     }
 
+    /// The command with the id `id`, if the registry holds it.
     pub fn get(&self, id: CommandId) -> Option<&dyn Command> {
         self.index
             .get(id.as_str())
             .map(|index| self.commands[*index].as_ref())
     }
 
+    /// Every command, in add order.
     pub fn iter(&self) -> impl Iterator<Item = &dyn Command> {
         self.commands.iter().map(|command| command.as_ref())
     }
@@ -47,10 +50,12 @@ impl Registry {
             .collect()
     }
 
+    /// The number of commands.
     pub fn len(&self) -> usize {
         self.commands.len()
     }
 
+    /// True when the registry holds no command.
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
     }

@@ -3,10 +3,14 @@
 //! The text matches `design.md` sections 3.6 and 3.8. A test compares the
 //! parsed result with `Config::default()`.
 
+/// The name of the config file.
 pub const CONFIG_FILE: &str = "config.toml";
+/// The name of the keymap file.
 pub const KEYMAP_FILE: &str = "keymap.toml";
+/// The name of the theme file.
 pub const THEME_FILE: &str = "theme.toml";
 
+/// The default text of `config.toml`.
 pub const CONFIG_TEXT: &str = r##"# ~/.config/bower/config.toml
 [general]
 show_hidden     = false
@@ -64,6 +68,7 @@ rules = [
 ]
 "##;
 
+/// The default text of `keymap.toml`.
 pub const KEYMAP_TEXT: &str = r##"# ~/.config/bower/keymap.toml  (R-50)
 [mgr]
 "j"        = "cursor:down"
@@ -128,6 +133,7 @@ pub const KEYMAP_TEXT: &str = r##"# ~/.config/bower/keymap.toml  (R-50)
 
 "##;
 
+/// The default text of `theme.toml`.
 pub const THEME_TEXT: &str = r##"# ~/.config/bower/theme.toml
 [palette]
 bg          = "#14161a"

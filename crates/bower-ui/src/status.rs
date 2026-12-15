@@ -20,18 +20,26 @@ const NAME_CHARS: usize = 32;
 /// The separator between two fields.
 const SEPARATOR: &str = " · ";
 
-/// The eight fields of the bar (R-135).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// The eight fields of the bar (R-135).
 pub struct StatusFields {
+    /// The name of the cursor entry.
     pub name: String,
+    /// The kind of the cursor entry.
     pub kind: String,
+    /// The size of the cursor entry.
     pub size: String,
     /// The computed size of the cursor directory (R-126).
     pub folder_size: String,
+    /// The mode of the cursor entry.
     pub mode: String,
+    /// The change time of the cursor entry.
     pub changed: String,
+    /// The marked count of the pane.
     pub marks: String,
+    /// The item count of the pane.
     pub items: String,
+    /// The path of the cursor entry.
     pub path: String,
 }
 
@@ -93,6 +101,7 @@ impl StatusFields {
 
 /// The status bar view (R-135).
 pub struct StatusView {
+    /// The fields of the bar.
     pub fields: StatusFields,
 }
 

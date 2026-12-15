@@ -12,11 +12,11 @@ use bower_shared::{IconId, Location};
 
 use crate::state::{Place, PlaceKind, SidebarState};
 
+#[derive(Clone, Debug, Default, PartialEq)]
 /// The folder paths that `xdg-user-dir` reports (design section 7).
 ///
 /// A field is `None` when the tool names no folder. The caller reads the
 /// paths and passes the values in.
-#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FixedFolders {
     pub home: Option<Location>,
     pub desktop: Option<Location>,

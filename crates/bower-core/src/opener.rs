@@ -34,8 +34,8 @@ pub fn resolve(rules: &[OpenerRule], suffix: Option<&str>, mime: Option<&str>) -
         .map(|rule| rule.open.clone())
 }
 
-/// What `file:open-with` does with the entry (R-36).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// What `file:open-with` does with the entry (R-36).
 pub enum OpenAction {
     /// Open the entry in the app, through `pane:enter`.
     SelfOpen,

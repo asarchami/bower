@@ -10,8 +10,8 @@ use std::path::Path;
 use bower_fs::Storage;
 use bower_shared::{Location, Result};
 
-/// The operation of one plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The operation of one plan.
 pub enum PlanKind {
     Copy,
     Move,
@@ -47,11 +47,11 @@ impl PlanKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// The answer to a conflict (R-27, DR-9).
 ///
 /// The caller asks once for the whole plan. `Ask` marks the item and the
 /// caller builds the plan again with one answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConflictPolicy {
     Ask,
     Replace,
@@ -59,19 +59,19 @@ pub enum ConflictPolicy {
     Skip,
 }
 
-/// One step of a plan.
 #[derive(Clone, Debug, PartialEq)]
+/// One step of a plan.
 pub struct PlanItem {
     pub from: Location,
     pub to: Location,
     pub policy: ConflictPolicy,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 /// One operation over a list of items (design section 3.5).
 ///
 /// `total_bytes` stays `None` here. The task engine fills it from its stat
 /// walk (W4-T4).
-#[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub kind: PlanKind,
     pub items: Vec<PlanItem>,
@@ -79,10 +79,12 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The number of plan items.
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
+    /// True when the plan holds no item.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }

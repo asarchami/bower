@@ -264,6 +264,7 @@ struct RunConfig<'a> {
     answer: Option<&'a Answer>,
 }
 
+/// One state with one pane at `/tmp`.
 pub(super) fn state() -> AppState {
     let at = Location::new_local("/tmp");
     let pane = Pane::new(PaneId(1), Listing::empty(at, 0));
@@ -305,6 +306,7 @@ pub(super) struct GateStorage {
 }
 
 impl GateStorage {
+    /// One gate over a local storage.
     pub(super) fn new() -> Self {
         Self {
             inner: Local::new(),
@@ -465,8 +467,8 @@ pub(super) fn marks_after_one_run(cut: bool) -> usize {
     run.state.marks.len()
 }
 
-/// One clipboard stub with a fixed text and no child process (R-111).
 #[derive(Default)]
+/// One clipboard stub with a fixed text and no child process (R-111).
 pub(super) struct StubClipboard {
     text: Option<String>,
     written: Mutex<Vec<String>>,
@@ -577,6 +579,7 @@ pub(super) struct RecordStorage {
 }
 
 impl RecordStorage {
+    /// One record storage over a local storage.
     pub(super) fn new() -> Self {
         Self {
             inner: Local::new(),
@@ -865,6 +868,7 @@ pub(super) struct DeniedStorage {
 }
 
 impl DeniedStorage {
+    /// One storage that denies every user read.
     pub(super) fn new() -> Self {
         Self {
             inner: Local::new(),

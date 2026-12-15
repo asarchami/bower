@@ -11,8 +11,8 @@ use bower_shared::{BowerError, Entry, ErrorKind, Listing, Location, PaneId, Resu
 
 use crate::DirHistory;
 
-/// The direction of one split.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The direction of one split.
 pub enum Axis {
     /// Two panes side by side.
     Horizontal,
@@ -30,15 +30,15 @@ impl Axis {
     }
 }
 
-/// The motion that moves the focus across one split.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The motion that moves the focus across one split.
 pub enum Crossing {
     LeftRight,
     UpDown,
 }
 
-/// One node of the pane tree.
 #[derive(Clone, Debug, PartialEq)]
+/// One node of the pane tree.
 pub enum Node {
     Leaf(PaneId),
     Split {
@@ -174,8 +174,8 @@ fn holds_pane(node: &Node, target: PaneId) -> bool {
     node.leaves().contains(&target)
 }
 
-/// The state of one pane (design section 3.4, R-12).
 #[derive(Clone, Debug)]
+/// The state of one pane (design section 3.4, R-12).
 pub struct Pane {
     pub id: PaneId,
     pub at: Location,
@@ -200,6 +200,7 @@ pub struct Pane {
 }
 
 impl Pane {
+    /// One pane with its id and initial listing.
     pub fn new(id: PaneId, listing: Listing) -> Self {
         let full = Arc::clone(&listing.entries);
         let mut pane = Self {
@@ -281,8 +282,8 @@ impl Pane {
     }
 }
 
-/// One tab: one pane tree and one focus (D-13).
 #[derive(Clone, Debug)]
+/// One tab: one pane tree and one focus (D-13).
 pub struct Tab {
     pub id: TabId,
     pub root: Node,
@@ -311,18 +312,22 @@ impl Tab {
         }
     }
 
+    /// The number of panes in the tab.
     pub fn len(&self) -> usize {
         self.panes.len()
     }
 
+    /// True when the tab holds no pane.
     pub fn is_empty(&self) -> bool {
         self.panes.is_empty()
     }
 
+    /// The pane that holds the focus.
     pub fn focused(&self) -> Option<&Pane> {
         self.panes.get(&self.focus)
     }
 
+    /// The pane that holds the focus, for a change.
     pub fn focused_mut(&mut self) -> Option<&mut Pane> {
         self.panes.get_mut(&self.focus)
     }

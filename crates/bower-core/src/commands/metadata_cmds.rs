@@ -384,10 +384,10 @@ fn apply_metadata_items(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Change the mode of the item list (R-113, D-92).
 ///
 /// The default chord `,p` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileChmod;
 
 impl Command for FileChmod {
@@ -458,10 +458,10 @@ fn change_mode(cx: &mut CmdCtx) -> Outcome {
     Outcome::Handled
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Change the owner and group of the item list (R-113, D-92).
 ///
 /// The default chord `,o` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileChown;
 
 impl Command for FileChown {
@@ -518,10 +518,10 @@ fn change_owner(cx: &mut CmdCtx) -> Outcome {
     Outcome::Handled
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Set both times of the item list (R-113).
 ///
 /// The default chord `,t` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileTouch;
 
 impl Command for FileTouch {

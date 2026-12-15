@@ -13,12 +13,16 @@ use crate::gpui_prelude::{
     Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
 
-/// One drawn chip of the tab bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One drawn chip of the tab bar.
 pub struct TabChip {
+    /// The displayed index of the tab, from 1.
     pub index: usize,
+    /// The displayed title of the tab.
     pub title: String,
+    /// True when the tab is active.
     pub active: bool,
+    /// True when a task runs in the tab.
     pub task: bool,
 }
 
@@ -82,11 +86,14 @@ pub fn selected_by_digit(chip_count: usize, digit: char) -> Option<usize> {
 
 /// The tab bar of the window (R-56).
 pub struct TabBar {
+    /// The chips of the tab bar, in tab order.
     pub chips: Vec<TabChip>,
+    /// The theme of the window.
     pub theme: Theme,
 }
 
 impl TabBar {
+    /// Build the tab bar from one chip list and one theme.
     pub fn new(chips: Vec<TabChip>, theme: Theme) -> Self {
         Self { chips, theme }
     }

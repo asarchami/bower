@@ -14,8 +14,8 @@ use bower_core::{Bindings, Chord, CommandId, Registry, Section};
 /// same ten rows.
 pub const MAX_ROWS: usize = 10;
 
-/// One row of the hint panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One row of the hint panel.
 pub struct HintRow {
     /// The chord text of the child, for example `g` or `C-w`.
     pub key: String,
@@ -93,13 +93,18 @@ fn rows_from(context: RowsContext<'_>) -> Vec<HintRow> {
         .collect()
 }
 
-/// The state of the hint panel (design section 18).
 #[derive(Debug)]
+/// The state of the hint panel (design section 18).
 pub struct HintPanel {
+    /// The focus section of the pending prefix.
     pub section: Section,
+    /// The chords of the pending prefix.
     pub pending: Vec<Chord>,
+    /// The delay before the panel opens, in milliseconds.
     pub delay_ms: u64,
+    /// The elapsed time of the pending prefix, in milliseconds.
     pub elapsed_ms: u64,
+    /// The drawn rows below the pending prefix.
     pub rows: Vec<HintRow>,
 }
 

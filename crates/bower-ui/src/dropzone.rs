@@ -12,8 +12,8 @@ use bower_shared::{Location, Scheme};
 /// The one message of a drop on an archive pane (R-122).
 pub const ARCHIVE_DROP_MESSAGE: &str = "not supported inside an archive";
 
-/// The surface that takes one drop (R-60 to R-63).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The surface that takes one drop (R-60 to R-63).
 pub enum ZoneKind {
     /// The body of one pane (R-60).
     Pane,
@@ -25,12 +25,16 @@ pub enum ZoneKind {
     Preview,
 }
 
-/// The answer of one drop zone during a drag (R-60 to R-63).
 #[derive(Clone, Debug, PartialEq)]
+/// The answer of one drop zone during a drag (R-60 to R-63).
 pub struct ZoneAnswer {
+    /// The surface that takes the drop.
     pub kind: ZoneKind,
+    /// The target directory of the drop.
     pub target: Location,
+    /// True when the zone accepts the drop.
     pub accepts: bool,
+    /// The action of the drop, from the `Shift` key.
     pub action: DragAction,
     /// The one message of a rejected drop that the user must see (R-122).
     pub message: Option<String>,

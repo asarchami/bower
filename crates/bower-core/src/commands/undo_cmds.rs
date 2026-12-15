@@ -16,10 +16,10 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::{command_meta, write_metadata};
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Revert the newest completed operation (R-128).
 ///
 /// The default chord `u` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileUndo;
 
 impl Command for FileUndo {
@@ -30,11 +30,11 @@ impl Command for FileUndo {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Apply the newest undone operation again (R-128).
 ///
 /// The default chord `Ctrl+Shift+Z` lives in `keymap.toml` and in design
 /// section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileRedo;
 
 impl Command for FileRedo {
@@ -45,11 +45,11 @@ impl Command for FileRedo {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Open or close the undo history overlay (R-129).
 ///
 /// The default chord `,H` lives in `keymap.toml` and in design section 9.1.
 /// The rows stay in `AppState.undo`, and the view draws them (W4-T3).
-#[derive(Clone, Copy, Debug, Default)]
 pub struct UndoHistory;
 
 impl Command for UndoHistory {

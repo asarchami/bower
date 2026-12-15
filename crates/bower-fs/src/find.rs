@@ -22,10 +22,14 @@ pub const CHUNK: usize = 512;
 /// `Auto` tries `Fd`, then `Rg`, then `Walk` (D-30).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Engine {
+    /// Choose the first engine that is available.
     #[default]
     Auto,
+    /// The `fd` program.
     Fd,
+    /// The `rg` program.
     Rg,
+    /// The `walkdir` fallback.
     Walk,
 }
 
@@ -158,13 +162,17 @@ fn name_matches(row: &Location, pattern: &str) -> bool {
 /// every row that arrived (R-34).
 #[derive(Clone, Debug, Default)]
 pub struct RowStream {
+    /// The rows that arrived.
     pub rows: Vec<Location>,
+    /// True when the stream reached its row cap or stopped.
     pub done: bool,
+    /// True when the caller cancelled the search.
     pub cancelled: bool,
     cursor: usize,
 }
 
 impl RowStream {
+    /// Build an empty row stream.
     pub fn new() -> Self {
         Self::default()
     }

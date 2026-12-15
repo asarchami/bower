@@ -14,10 +14,10 @@ use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
 /// The move in pixels that starts a drag (R-59).
 pub const START_PX: f32 = 4.0;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 /// The operation that a drop runs (R-60, D-18).
 ///
 /// A plain drop copies. `Shift` at the drop moves.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DragAction {
     #[default]
     Copy,
@@ -37,8 +37,8 @@ impl DragAction {
     }
 }
 
-/// The region that starts the drag (D-21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The region that starts the drag (D-21).
 pub enum DragOrigin {
     /// A pane row.
     Pane,
@@ -106,8 +106,8 @@ impl DragSession {
     }
 }
 
-/// The answer of one target under the pointer (R-64).
 #[derive(Clone, Debug, PartialEq)]
+/// The answer of one target under the pointer (R-64).
 pub struct DropZone {
     pub target: Location,
     pub accepts: bool,
@@ -260,12 +260,12 @@ mod tests {
 
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Cancel one drag before the drop (R-65).
 ///
 /// The view calls `NativeDrag::cancel` on the same `Esc` key, because a
 /// command cannot reach the ui session. The command keeps the id in the
 /// registry (D-29).
-#[derive(Clone, Copy, Debug, Default)]
 pub struct DragCancel;
 
 impl Command for DragCancel {

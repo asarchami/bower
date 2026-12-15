@@ -54,13 +54,16 @@ pub fn score(query: &str, text: &str) -> Option<u32> {
     None
 }
 
-/// One row of the palette. The id is a command id of the registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One row of the palette. The id is a command id of the registry.
 pub struct PaletteRow {
+    /// The command id of the registry.
     pub id: &'static str,
+    /// The command title of the row.
     pub title: String,
     /// The command group, so a row states what the app can do (R-131).
     pub group: bower_core::Group,
+    /// The match score of the row.
     pub score: u32,
 }
 
@@ -156,15 +159,19 @@ pub fn parse_line(text: &str) -> Option<(String, Vec<String>)> {
 /// The number of rows the palette shows at once.
 pub const PALETTE_ROWS: usize = 16;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 /// The palette of the window: the query, the cursor, and the listed rows.
 ///
 /// `first` is the index of the top row of the window, so the cursor stays in
 /// view as it moves down the rows.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Palette {
+    /// The query text of the palette.
     pub query: String,
+    /// The row under the cursor.
     pub cursor: usize,
+    /// The index of the top row of the window.
     pub first: usize,
+    /// The matched rows, in display order.
     pub rows: Vec<PaletteRow>,
 }
 

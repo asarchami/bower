@@ -94,10 +94,10 @@ pub(super) fn other_leaf(tab: &Tab, focus: PaneId) -> Option<PaneId> {
     tab.root.leaves().into_iter().find(|id| *id != focus)
 }
 
+#[cfg(test)]
 /// The draw order of the two panes, from the tab tree (R-93).
 ///
 /// The test of a swap reads it. The view reads the tree directly.
-#[cfg(test)]
 pub(super) fn draw_order(state: &AppState) -> Option<(PaneId, PaneId)> {
     match state.active_tab()?.root.leaves().as_slice() {
         [first, second] => Some((*first, *second)),

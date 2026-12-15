@@ -38,8 +38,8 @@ fn state_label(state: JournalState) -> &'static str {
     }
 }
 
-/// One drawn row of the history overlay (R-129).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One drawn row of the history overlay (R-129).
 pub struct HistoryLine {
     /// The record of the row. The empty row carries the id 0.
     pub id: u64,
@@ -47,8 +47,8 @@ pub struct HistoryLine {
     pub text: String,
 }
 
-/// The action that `Enter` sends for the row under the cursor (R-129, A-24).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The action that `Enter` sends for the row under the cursor (R-129, A-24).
 pub struct RowAction {
     /// True for a redo walk, and false for an undo walk.
     pub redo: bool,
@@ -58,8 +58,8 @@ pub struct RowAction {
     pub steps: usize,
 }
 
-/// The undo history panel (R-129).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// The undo history panel (R-129).
 pub struct HistoryPanel {
     /// The rows, from the newest record to the oldest (R-129).
     pub rows: Vec<HistoryRow>,

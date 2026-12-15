@@ -1,9 +1,13 @@
+//! The bounded directory walk below one location.
+
 use bower_shared::{Location, Result};
 
 /// The limits of one walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WalkOptions {
+    /// The largest directory depth to enter.
     pub max_depth: usize,
+    /// The largest row count to return.
     pub max_rows: usize,
 }
 

@@ -6,8 +6,8 @@
 
 use bower_core::{Bindings, Chord, CmdCtx, CommandId, Outcome, Registry, Section, Sequence};
 
-/// The answer of one chord press (design section 9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The answer of one chord press (design section 9).
 pub enum Step {
     /// The pending chords are a prefix. The keymap waits for more keys.
     Prefix,
@@ -19,10 +19,13 @@ pub enum Step {
 
 /// The state of the key walk (design sections 9 and 18).
 pub struct Dispatcher {
+    /// The key bindings of the current keymap.
     pub bindings: Bindings,
+    /// The command registry that the bindings name.
     pub registry: Registry,
     /// The chords that the trie holds at this moment.
     pub pending: Vec<Chord>,
+    /// The focus section that the key walk reads first.
     pub section: Section,
 }
 

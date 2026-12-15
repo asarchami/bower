@@ -40,7 +40,9 @@ pub fn rows(notices: &[Notice]) -> Vec<String> {
 
 /// The notification area of the window (R-41).
 pub struct NotificationArea {
+    /// The notices that the area draws.
     pub notices: Vec<Notice>,
+    /// The theme of the window.
     pub theme: Theme,
 }
 

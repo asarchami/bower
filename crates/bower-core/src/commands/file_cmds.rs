@@ -15,10 +15,10 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 use super::common::*;
 use super::operation_cmds::item_plan;
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Copy the item list into the register (R-109, D-83).
 ///
 /// The default chord `y` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileYank;
 
 impl Command for FileYank {
@@ -29,10 +29,10 @@ impl Command for FileYank {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Cut the item list into the register (R-109, D-83).
 ///
 /// The default chord `x` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileCut;
 
 impl Command for FileCut {
@@ -83,12 +83,12 @@ fn write_uri_list(items: &[Location], clipboard: &dyn Clipboard) -> Outcome {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Send the item list to the trash (R-27, R-130).
 ///
 /// The default chords `d` and `D` live in `keymap.toml` and in design
 /// section 9.1. Both chords run this one command, so every delete reaches the
 /// freedesktop trash (D-96).
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileTrash;
 
 impl Command for FileTrash {
@@ -131,10 +131,10 @@ fn trash_prompt(count: usize) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Rename one entry under the cursor or the single mark (R-29).
 ///
 /// The default chord `r` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileRename;
 
 impl Command for FileRename {
@@ -280,10 +280,10 @@ fn numbered_name(name: &str, number: usize) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Open the user trash folder in the focused pane (R-115).
 ///
 /// The default chord `,T` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TrashBrowse;
 
 impl Command for TrashBrowse {
@@ -330,10 +330,10 @@ pub(crate) fn trash_files_dir_of(xdg: Option<&OsStr>, home: Option<&OsStr>) -> O
     Some(Location::new_local(base.join("files")))
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Restore the marked trash items (R-115).
 ///
 /// The default chord `,u` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TrashRestore;
 
 impl Command for TrashRestore {
@@ -350,11 +350,11 @@ impl Command for TrashRestore {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Remove every trash item after one confirm row (R-115, R-130).
 ///
 /// The default chord `,E` lives in `keymap.toml` and in design section 9.1.
 /// The call appends no journal record, because undo cannot revert it (NG-16).
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TrashEmpty;
 
 impl Command for TrashEmpty {
@@ -378,10 +378,10 @@ impl Command for TrashEmpty {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Copy or move the register into the focused pane directory (R-110).
 ///
 /// The default chord `p` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FilePaste;
 
 impl Command for FilePaste {
@@ -462,10 +462,10 @@ fn submit_paste(cx: &mut CmdCtx, items: Vec<Location>, cut: bool, target: Locati
     Outcome::Handled
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Empty the register and the system clipboard (R-109).
 ///
 /// The default chord `,k` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct ClipboardClear;
 
 impl Command for ClipboardClear {
@@ -491,10 +491,10 @@ fn clear_clipboard(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Copy each item of the list beside its source (R-112).
 ///
 /// The default chord `,d` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileDuplicate;
 
 impl Command for FileDuplicate {
@@ -548,10 +548,10 @@ fn duplicate(cx: &mut CmdCtx) -> Outcome {
     Outcome::Handled
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Copy the item list into the other pane directory (R-14).
 ///
 /// The default chord `yc` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct PasteCopy;
 
 impl Command for PasteCopy {
@@ -562,10 +562,10 @@ impl Command for PasteCopy {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Move the item list into the other pane directory (R-14).
 ///
 /// The default chord `ym` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct PasteMove;
 
 impl Command for PasteMove {

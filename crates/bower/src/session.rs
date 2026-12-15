@@ -20,8 +20,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionAxis {
+    /// The split divides the tab into left and right panes.
     #[default]
     Horizontal,
+    /// The split divides the tab into top and bottom panes.
     Vertical,
 }
 
@@ -29,6 +31,7 @@ pub enum SessionAxis {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Session {
+    /// The tab records.
     pub tabs: Vec<SessionTab>,
 }
 
@@ -36,6 +39,7 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SessionTab {
+    /// The title of the tab.
     pub title: String,
     /// True for the tab that the window shows.
     pub active: bool,
@@ -45,6 +49,7 @@ pub struct SessionTab {
     pub axis: SessionAxis,
     /// The share of the first pane. A tab with one pane keeps the default.
     pub ratio: f32,
+    /// The pane records.
     pub panes: Vec<SessionPane>,
 }
 
@@ -65,7 +70,9 @@ impl Default for SessionTab {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SessionPane {
+    /// The directory path.
     pub path: String,
+    /// The cursor index.
     pub cursor: usize,
 }
 

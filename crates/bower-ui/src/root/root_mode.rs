@@ -26,8 +26,8 @@ pub(super) struct RootProbe {
     result: std::result::Result<(), String>,
 }
 
-/// The history step of one root-mode read (R-10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The history step of one root-mode read (R-10).
 pub(super) enum RootHistory {
     Back,
     Forward,

@@ -159,6 +159,10 @@ pub fn tab_commands() -> Vec<Box<dyn Command>> {
     ]
 }
 
+/// The sidebar and favorite commands that wave 5 ships (design section 9.1).
+///
+/// The list stays apart from `tab_commands`, so each earlier list keeps its
+/// size.
 pub fn sidebar_commands() -> Vec<Box<dyn Command>> {
     vec![
         Box::new(FavoriteAdd),

@@ -1,3 +1,5 @@
+//! The storage seam that every backend implements (design section 3.2).
+
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -10,8 +12,11 @@ pub type BoxReader = Box<dyn std::io::Read + Send>;
 /// One step of a long operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProgressMsg {
+    /// The number of bytes done.
     Bytes(u64),
+    /// The operation finished.
     Done,
+    /// The operation failed with a message.
     Failed(String),
 }
 
@@ -20,6 +25,7 @@ pub enum ProgressMsg {
 pub struct Progress(Arc<dyn Fn(ProgressMsg) + Send + Sync>);
 
 impl Progress {
+    /// Wrap one progress sink.
     pub fn new(sink: impl Fn(ProgressMsg) + Send + Sync + 'static) -> Self {
         Self(Arc::new(sink))
     }
@@ -29,6 +35,7 @@ impl Progress {
         Self(Arc::new(|_| {}))
     }
 
+    /// Send one progress message.
     pub fn send(&self, message: ProgressMsg) {
         (self.0)(message);
     }
@@ -37,8 +44,11 @@ impl Progress {
 /// One change that a watcher reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WatchEvent {
+    /// The path changed.
     Changed(Location),
+    /// The watch lost its position and the caller reads again.
     Rescan,
+    /// The watch stopped.
     Lost,
 }
 
@@ -47,10 +57,12 @@ pub enum WatchEvent {
 pub struct WatchSink(Arc<dyn Fn(WatchEvent) + Send + Sync>);
 
 impl WatchSink {
+    /// Wrap one watch sink.
     pub fn new(sink: impl Fn(WatchEvent) + Send + Sync + 'static) -> Self {
         Self(Arc::new(sink))
     }
 
+    /// Send one watch event.
     pub fn send(&self, event: WatchEvent) {
         (self.0)(event);
     }
@@ -64,6 +76,7 @@ pub struct WatcherHandle(
 );
 
 impl WatcherHandle {
+    /// Hold one backend watch object.
     pub fn new(inner: impl Send + Sync + 'static) -> Self {
         Self(Box::new(inner))
     }
@@ -72,16 +85,22 @@ impl WatcherHandle {
 /// One mount point.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
+    /// The mount point location.
     pub at: Location,
+    /// The display name of the mount.
     pub name: String,
+    /// The free bytes when the backend reports them.
     pub free: Option<u64>,
 }
 
 /// One operation of a batch storage call (N-15).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchOp {
+    /// Copy each item.
     Copy,
+    /// Move each item.
     Move,
+    /// Move each item to the trash.
     Trash,
 }
 
@@ -90,7 +109,9 @@ pub enum BatchOp {
 /// A copy or a move item holds a target. A trash item holds no target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatchItem {
+    /// The source location.
     pub from: Location,
+    /// The target location of a copy or a move.
     pub to: Option<Location>,
 }
 
@@ -110,16 +131,27 @@ fn not_supported(at: &Location, what: &str) -> BowerError {
 
 /// One backend behind the storage seam (design section 3.2).
 pub trait Storage: Send + Sync {
+    /// Read the entries of one directory.
     fn read_dir(&self, at: &Location) -> Result<Listing>;
+    /// Read the metadata of one entry.
     fn stat(&self, at: &Location) -> Result<Entry>;
+    /// Read up to `max` bytes from the start of one file.
     fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>>;
+    /// Read one byte range of one file.
     fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader>;
+    /// Write bytes into one file.
     fn write(&self, at: &Location, data: &[u8]) -> Result<()>;
+    /// Create one directory.
     fn create_dir(&self, at: &Location) -> Result<()>;
+    /// Create one empty file.
     fn create_file(&self, at: &Location) -> Result<()>;
+    /// Remove one file or one empty directory.
     fn remove(&self, at: &Location) -> Result<()>;
+    /// Move one item to the trash.
     fn trash(&self, at: &Location) -> Result<()>;
+    /// Rename or move one item to `to`.
     fn rename(&self, from: &Location, to: &Location) -> Result<()>;
+    /// Copy one item to `to` and report progress to `watch`.
     fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()>;
     /// Run one batch operation and answer the item count (N-15).
     ///
@@ -130,7 +162,9 @@ pub trait Storage: Send + Sync {
             "the backend holds no batch call",
         ))
     }
+    /// Create a symbolic link at `at` that points to `target`.
     fn symlink(&self, target: &Location, at: &Location) -> Result<()>;
+    /// Create a hard link at `to` from `from`.
     fn hard_link(&self, from: &Location, to: &Location) -> Result<()>;
     /// Write one mode on the entry (R-113).
     ///
@@ -176,7 +210,10 @@ pub trait Storage: Send + Sync {
             "the backend holds no trash empty call",
         ))
     }
+    /// The free bytes at one location when the backend knows them.
     fn free_space(&self, at: &Location) -> Result<Option<u64>>;
+    /// The mount points that the backend knows.
     fn mounts(&self) -> Result<Vec<Mount>>;
+    /// Watch one location for changes.
     fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle>;
 }

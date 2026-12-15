@@ -15,36 +15,48 @@ use crate::gpui_prelude::{
     transparent_black,
 };
 
-/// One drawn row of the sidebar.
 #[derive(Clone, Debug, PartialEq)]
+/// One drawn row of the sidebar.
 pub struct SidebarRow {
+    /// The index of the place in the sidebar.
     pub index: usize,
+    /// The name of the place.
     pub name: String,
+    /// The icon of the place.
     pub icon: IconId,
+    /// True when the place is a favorite.
     pub favorite: bool,
+    /// The location of the place.
     pub at: Location,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 /// The place that takes the entries of one drop (R-61, D-18).
 ///
 /// A plain drop copies, and a `Shift` drop moves.
-#[derive(Clone, Debug, PartialEq)]
 pub struct DropTarget {
+    /// The directory that takes the entries.
     pub at: Location,
+    /// True for a copy, and false for a move.
     pub copy: bool,
 }
 
 /// The sidebar view of the window.
 pub struct SidebarView {
+    /// The sidebar state of the app.
     pub state: SidebarState,
+    /// True when the sidebar holds the app focus.
     pub focused: bool,
+    /// The row under a drag, when a drag marks one.
     pub highlight: Option<usize>,
     /// The row under the pointer, when the sidebar draws a hover (D-57).
     pub hover: Option<usize>,
+    /// The theme of the window.
     pub theme: Theme,
 }
 
 impl SidebarView {
+    /// Build the sidebar view from one state, focus flag, and theme.
     pub fn new(state: SidebarState, focused: bool, theme: Theme) -> Self {
         Self {
             state,

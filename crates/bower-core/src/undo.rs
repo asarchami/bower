@@ -27,11 +27,11 @@ use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
 /// The row count of the history overlay (R-129).
 pub const HISTORY_ROWS: usize = 20;
 
+#[derive(Clone, Debug, Default, PartialEq)]
 /// The journal as the app sees it (R-128, R-129).
 ///
 /// `records` runs from the oldest kept record to the newest. `redos` is a
 /// stack of undone record ids: the last id is the next redo.
-#[derive(Clone, Debug, Default, PartialEq)]
 pub struct UndoState {
     pub records: Vec<JournalRecord>,
     pub redos: Vec<u64>,
@@ -105,8 +105,8 @@ impl UndoState {
     }
 }
 
-/// One row of the history overlay (R-129).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One row of the history overlay (R-129).
 pub struct HistoryRow {
     pub id: u64,
     pub kind: JournalKind,
@@ -115,48 +115,48 @@ pub struct HistoryRow {
     pub state: JournalState,
 }
 
-/// One undo or redo step (R-128).
 #[derive(Clone, Debug, PartialEq)]
+/// One undo or redo step (R-128).
 pub struct UndoStep {
     /// The record that the step moves (R-129).
     pub id: u64,
     pub action: UndoAction,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 /// One mode that a step writes (R-137).
 ///
 /// `old` holds the old mode for an undo and the new mode for a redo.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModeChange {
     pub at: Location,
     pub old: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 /// One owner and group that a step writes (R-137).
 ///
 /// `uid` and `gid` hold the old pair for an undo and the new pair for a redo.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnerChange {
     pub at: Location,
     pub uid: u32,
     pub gid: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 /// One access and modification time that a step writes (R-137).
 ///
 /// The times are the old pair for an undo and the new pair for a redo.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimesChange {
     pub at: Location,
     pub atime_ns: i128,
     pub mtime_ns: i128,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 /// The action that one undo or redo step submits (R-128, R-137).
 ///
 /// The command layer runs one variant at a time. `Refused` carries the text
 /// of the message, and the step changes nothing.
-#[derive(Clone, Debug, PartialEq)]
 pub enum UndoAction {
     /// Restore items from the freedesktop trash (R-130).
     RestoreTrash { items: Vec<Location> },

@@ -14,11 +14,11 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 use super::common::*;
 use super::nav_cmds::{cursor_entry, move_pane};
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Open the properties overlay for the item list (R-114).
 ///
 /// The default chord `Ctrl+i` lives in `keymap.toml` and in design section
 /// 9.1. The state keeps the first 20 entries and the count of the rest.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileProperties;
 
 impl Command for FileProperties {
@@ -53,10 +53,10 @@ pub(super) fn item_plan(kind: PlanKind, sources: Vec<Location>) -> Plan {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Submit one SHA-256 task for the item list (R-117).
 ///
 /// The default chord `,C` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileChecksum;
 
 impl Command for FileChecksum {
@@ -95,10 +95,10 @@ impl Command for FileChecksum {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Submit one folder-size task for the item list (R-126).
 ///
 /// The default chord `,z` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileFolderSize;
 
 impl Command for FileFolderSize {
@@ -195,11 +195,11 @@ pub(crate) fn copy_names(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome 
     write_clipboard(&text, clipboard)
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Copy the path of each item to the system clipboard (R-119).
 ///
 /// The default chord `Ctrl+Shift+C` lives in `keymap.toml` and in design
 /// section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileCopyPath;
 
 impl Command for FileCopyPath {
@@ -215,10 +215,10 @@ impl Command for FileCopyPath {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Copy the name of each item to the system clipboard (R-119).
 ///
 /// The default chord `,N` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileCopyName;
 
 impl Command for FileCopyName {
@@ -229,10 +229,10 @@ impl Command for FileCopyName {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Move the pane to the target of the cursor symlink (R-120).
 ///
 /// The default chord `,l` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct PaneFollowLink;
 
 impl Command for PaneFollowLink {
@@ -323,10 +323,10 @@ fn relative_link_target(link: &Location, target: &Location) -> Option<Location> 
     Some(parent.join(rest))
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Run one executable file after a confirm row (R-127).
 ///
 /// The default chord `,R` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileExecute;
 
 impl Command for FileExecute {
@@ -420,10 +420,10 @@ fn device_action(
     Outcome::Handled
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Mount the file system of the mount row or mount point (R-116).
 ///
 /// The default chord `,M` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct DeviceMount;
 
 impl Command for DeviceMount {
@@ -437,10 +437,10 @@ impl Command for DeviceMount {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Unmount the file system of the mount row or mount point (R-116).
 ///
 /// The default chord `,U` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct DeviceUnmount;
 
 impl Command for DeviceUnmount {
@@ -454,10 +454,10 @@ impl Command for DeviceUnmount {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Eject the drive of the mount row or mount point (R-116).
 ///
 /// The default chord `,X` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct DeviceEject;
 
 impl Command for DeviceEject {

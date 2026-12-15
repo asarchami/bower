@@ -1,3 +1,5 @@
+//! One directory read with its entries and generation.
+
 use std::sync::Arc;
 
 use crate::{Entry, Location};
@@ -5,7 +7,9 @@ use crate::{Entry, Location};
 /// One directory read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listing {
+    /// The directory that the read names.
     pub at: Location,
+    /// The entries in the read order.
     pub entries: Arc<[Entry]>,
     /// Bumped on every fresh read, so a stale result drops (design section 4).
     pub generation: u64,
@@ -38,14 +42,17 @@ impl Listing {
         }
     }
 
+    /// The number of entries.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// True when the read holds no entry.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    /// One entry at `index`.
     pub fn get(&self, index: usize) -> Option<&Entry> {
         self.entries.get(index)
     }

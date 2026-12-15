@@ -5,6 +5,7 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::command_meta;
 
+#[derive(Clone, Copy, Debug, Default)]
 /// The sidebar commands that wave 5 ships (design section 9.1).
 ///
 /// The full registry table of design section 9.1 joins here in W6.
@@ -12,7 +13,6 @@ use super::common::command_meta;
 ///
 /// The command acts only when the sidebar holds the focus, so the pane `j`
 /// and the sidebar `j` stay apart (D-32).
-#[derive(Clone, Copy, Debug, Default)]
 pub struct SidebarCursorDown;
 
 impl Command for SidebarCursorDown {
@@ -23,8 +23,8 @@ impl Command for SidebarCursorDown {
     }
 }
 
-/// Move the sidebar cursor one row up (R-6).
 #[derive(Clone, Copy, Debug, Default)]
+/// Move the sidebar cursor one row up (R-6).
 pub struct SidebarCursorUp;
 
 impl Command for SidebarCursorUp {
@@ -50,8 +50,8 @@ fn step_sidebar(cx: &mut CmdCtx, step: i32) -> Outcome {
     Outcome::Handled
 }
 
-/// Open the place under the sidebar cursor in the focused pane (R-8).
 #[derive(Clone, Copy, Debug, Default)]
+/// Open the place under the sidebar cursor in the focused pane (R-8).
 pub struct SidebarGoto;
 
 impl Command for SidebarGoto {

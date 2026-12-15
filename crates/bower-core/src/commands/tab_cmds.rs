@@ -6,10 +6,10 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 use super::common::command_meta;
 use super::nav_cmds::read_pane;
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Open a tab at the directory of the active pane (R-43).
 ///
 /// The default chord `t` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TabNew;
 
 impl Command for TabNew {
@@ -28,10 +28,10 @@ impl Command for TabNew {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Close the active tab (R-43).
 ///
 /// The default chord `q` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TabClose;
 
 impl Command for TabClose {
@@ -47,8 +47,8 @@ impl Command for TabClose {
     }
 }
 
-/// Close every tab except the active one (R-94).
 #[derive(Clone, Copy, Debug, Default)]
+/// Close every tab except the active one (R-94).
 pub struct TabCloseOthers;
 
 impl Command for TabCloseOthers {
@@ -65,10 +65,10 @@ impl Command for TabCloseOthers {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Ask for a new title of the active tab (R-43, R-56).
 ///
 /// The default chord `r` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TabRename;
 
 impl Command for TabRename {
@@ -93,10 +93,10 @@ impl Command for TabRename {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Swap the active tab with the next tab (R-43).
 ///
 /// The default chord `x` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TabSwap;
 
 impl Command for TabSwap {
@@ -114,10 +114,10 @@ impl Command for TabSwap {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Make the tab after the active tab active (R-43).
 ///
 /// The default chord `]` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TabNext;
 
 impl Command for TabNext {
@@ -129,10 +129,10 @@ impl Command for TabNext {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Make the tab before the active tab active (R-43).
 ///
 /// The default chord `[` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TabPrev;
 
 impl Command for TabPrev {
@@ -149,11 +149,11 @@ impl Command for TabPrev {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Make the tab at the select index active (R-43, R-56).
 ///
 /// The default chords `1` to `9` live in `keymap.toml` and in design section
 /// 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TabSelect;
 
 impl Command for TabSelect {

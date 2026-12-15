@@ -32,11 +32,11 @@ const FILE_PREFIX: &str = "file://";
 /// The authority of one local URI (R-111).
 const LOCAL_AUTHORITY: &str = "localhost";
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 /// The items of one paste and a copy or cut flag (R-109, D-83).
 ///
 /// `file:yank` sets a copy register and `file:cut` sets a cut register. A
 /// completed move clears a cut register (R-110).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Register {
     pub items: Vec<Location>,
     pub cut: bool,
@@ -207,8 +207,8 @@ pub trait Clipboard {
     fn paste(&self) -> Result<Option<String>>;
 }
 
-/// The `wl-copy` and `wl-paste` programs (D-93).
 #[derive(Clone, Copy, Debug, Default)]
+/// The `wl-copy` and `wl-paste` programs (D-93).
 pub struct WaylandClipboard;
 
 impl Clipboard for WaylandClipboard {

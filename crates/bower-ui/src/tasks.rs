@@ -35,23 +35,31 @@ pub fn state_label(view: &TaskView) -> &str {
     }
 }
 
-/// One drawn row of the task panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One drawn row of the task panel.
 pub struct TaskRow {
+    /// The id of the task.
     pub id: TaskId,
+    /// The text of the row.
     pub text: String,
+    /// True when the task is running and accepts a cancel.
     pub cancel: bool,
+    /// True when the task failed.
     pub failed: bool,
 }
 
 /// The task list panel (R-30).
 pub struct TaskPanel {
+    /// The task views that the panel draws.
     pub views: Vec<TaskView>,
+    /// The row under the cursor.
     pub cursor: usize,
+    /// The theme of the window.
     pub theme: Theme,
 }
 
 impl TaskPanel {
+    /// Build the task panel from one view list, cursor, and theme.
     pub fn new(views: Vec<TaskView>, cursor: usize, theme: Theme) -> Self {
         Self {
             views,

@@ -7,16 +7,16 @@
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// The source of one notice (R-41).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The source of one notice (R-41).
 pub enum NoticeKind {
     Info,
     Error,
     Task,
 }
 
-/// One row of the notification area (R-41).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One row of the notification area (R-41).
 pub struct Notice {
     pub kind: NoticeKind,
     pub text: String,
@@ -33,6 +33,7 @@ pub struct Notifier {
 }
 
 impl Notifier {
+    /// One notifier with an empty list.
     pub fn new() -> Self {
         Self {
             entries: Mutex::new(Vec::new()),

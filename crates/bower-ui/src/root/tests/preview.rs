@@ -83,18 +83,25 @@ fn a_second_preview_child_while_one_runs_is_rejected() {
     assert_eq!(read_text(&marker).lines().count(), 1);
 }
 
-#[test]
-fn q_kills_the_preview_child_and_clears_the_handle() {
-    let dir = tempfile::tempdir().unwrap();
+/// One root over a started preview child that writes `start` to the marker
+/// file, and the path of that marker.
+fn started_preview_root(dir: &tempfile::TempDir) -> (std::path::PathBuf, Root) {
     let marker = dir.path().join("runs");
     let script = format!("printf 'start\\n' >> \"{}\"\nsleep 5", marker.display());
-    let mut root = preview_root(&dir, shell_preview(&script));
+    let mut root = preview_root(dir, shell_preview(&script));
     assert!(root.run_command(bower_core::CommandId("preview:open"), None));
     assert!(root.preview_child.is_some());
     assert!(
         wait_until(|| read_text(&marker) == "start\n"),
         "the child starts"
     );
+    (marker, root)
+}
+
+#[test]
+fn q_kills_the_preview_child_and_clears_the_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_marker, mut root) = started_preview_root(&dir);
     assert!(root.on_key("q", false, false, false));
     assert!(root.preview_child.is_none(), "q clears the preview handle");
 }
@@ -102,15 +109,7 @@ fn q_kills_the_preview_child_and_clears_the_handle() {
 #[test]
 fn esc_kills_the_preview_child_and_clears_the_handle() {
     let dir = tempfile::tempdir().unwrap();
-    let marker = dir.path().join("runs");
-    let script = format!("printf 'start\\n' >> \"{}\"\nsleep 5", marker.display());
-    let mut root = preview_root(&dir, shell_preview(&script));
-    assert!(root.run_command(bower_core::CommandId("preview:open"), None));
-    assert!(root.preview_child.is_some());
-    assert!(
-        wait_until(|| read_text(&marker) == "start\n"),
-        "the child starts"
-    );
+    let (_marker, mut root) = started_preview_root(&dir);
     assert!(root.on_key("Esc", false, false, false));
     assert!(
         root.preview_child.is_none(),

@@ -19,8 +19,8 @@ use super::common::*;
 // The navigation commands of wave 9. The catalog holds the same chords, so a
 // reset writes the design text (R-48, D-38).
 
-/// One cursor move inside the focused pane (R-3).
 #[derive(Clone, Copy, Debug)]
+/// One cursor move inside the focused pane (R-3).
 pub(super) enum CursorStep {
     Down,
     Up,
@@ -48,8 +48,8 @@ pub(super) fn step_cursor(cx: &mut CmdCtx, step: CursorStep) -> Outcome {
     Outcome::Handled
 }
 
-/// Move the cursor of the focused pane one row down (R-3).
 #[derive(Clone, Copy, Debug, Default)]
+/// Move the cursor of the focused pane one row down (R-3).
 pub struct CursorDown;
 
 impl Command for CursorDown {
@@ -60,8 +60,8 @@ impl Command for CursorDown {
     }
 }
 
-/// Move the cursor of the focused pane one row up (R-3).
 #[derive(Clone, Copy, Debug, Default)]
+/// Move the cursor of the focused pane one row up (R-3).
 pub struct CursorUp;
 
 impl Command for CursorUp {
@@ -72,8 +72,8 @@ impl Command for CursorUp {
     }
 }
 
-/// Put the cursor of the focused pane on the first row (R-3).
 #[derive(Clone, Copy, Debug, Default)]
+/// Put the cursor of the focused pane on the first row (R-3).
 pub struct CursorTop;
 
 impl Command for CursorTop {
@@ -84,8 +84,8 @@ impl Command for CursorTop {
     }
 }
 
-/// Put the cursor of the focused pane on the last row (R-3).
 #[derive(Clone, Copy, Debug, Default)]
+/// Put the cursor of the focused pane on the last row (R-3).
 pub struct CursorBottom;
 
 impl Command for CursorBottom {
@@ -96,8 +96,8 @@ impl Command for CursorBottom {
     }
 }
 
-/// Move the cursor of the focused pane down by one page (R-3).
 #[derive(Clone, Copy, Debug, Default)]
+/// Move the cursor of the focused pane down by one page (R-3).
 pub struct CursorPageDown;
 
 impl Command for CursorPageDown {
@@ -113,8 +113,8 @@ impl Command for CursorPageDown {
     }
 }
 
-/// Move the cursor of the focused pane up by one page (R-3).
 #[derive(Clone, Copy, Debug, Default)]
+/// Move the cursor of the focused pane up by one page (R-3).
 pub struct CursorPageUp;
 
 impl Command for CursorPageUp {
@@ -285,13 +285,13 @@ pub(crate) fn extract_target(at: &Location) -> Location {
     Location::new_local(parent.path.join(name))
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Enter the entry under the cursor of the focused pane (R-4, R-36, R-98).
 ///
 /// `Enter` runs the command, and `l` and `Right` run `preview:open` (D-80). A
 /// directory enters, an archive file gives an `Extract` plan, and another file
 /// goes to the opener rule (D-103). An entry inside an archive opens through a
 /// runtime temp file (R-124).
-#[derive(Clone, Copy, Debug, Default)]
 pub struct PaneEnter;
 
 impl Command for PaneEnter {
@@ -321,8 +321,8 @@ fn enter_pane(cx: &mut CmdCtx) -> Outcome {
     open_entry(cx, &at, false)
 }
 
-/// Leave to the parent directory of the focused pane (R-4).
 #[derive(Clone, Copy, Debug, Default)]
+/// Leave to the parent directory of the focused pane (R-4).
 pub struct PaneParent;
 
 impl Command for PaneParent {
@@ -367,12 +367,12 @@ fn move_to_container(cx: &mut CmdCtx, folder: Location, container: &Path) -> Out
     Outcome::Handled
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Turn on root mode for the focused pane (R-103, R-104).
 ///
 /// The command checks the place, and the view sends the `Probe` request on a
 /// worker. A zero exit sets the flag (D-112). An archive or a remote pane
 /// rejects the command, because the helper is local only.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct PaneElevate;
 
 impl Command for PaneElevate {
@@ -395,8 +395,8 @@ impl Command for PaneElevate {
     }
 }
 
-/// Turn off root mode for the focused pane (R-103).
 #[derive(Clone, Copy, Debug, Default)]
+/// Turn off root mode for the focused pane (R-103).
 pub struct PaneDropElevation;
 
 impl Command for PaneDropElevation {
@@ -416,8 +416,8 @@ impl Command for PaneDropElevation {
     }
 }
 
-/// Close the focused pane and give its space to the other pane (R-16).
 #[derive(Clone, Copy, Debug, Default)]
+/// Close the focused pane and give its space to the other pane (R-16).
 pub struct PaneClose;
 
 impl Command for PaneClose {
@@ -447,8 +447,8 @@ impl Command for PaneClose {
     }
 }
 
-/// Step back in the directory history of the focused pane (R-10).
 #[derive(Clone, Copy, Debug, Default)]
+/// Step back in the directory history of the focused pane (R-10).
 pub struct PaneHistoryBack;
 
 impl Command for PaneHistoryBack {
@@ -466,8 +466,8 @@ impl Command for PaneHistoryBack {
     }
 }
 
-/// Step forward in the directory history of the focused pane (R-10).
 #[derive(Clone, Copy, Debug, Default)]
+/// Step forward in the directory history of the focused pane (R-10).
 pub struct PaneHistoryForward;
 
 impl Command for PaneHistoryForward {
@@ -485,8 +485,8 @@ impl Command for PaneHistoryForward {
     }
 }
 
-/// Move the focus one region forward in the walk order (R-13, D-32).
 #[derive(Clone, Copy, Debug, Default)]
+/// Move the focus one region forward in the walk order (R-13, D-32).
 pub struct FocusNext;
 
 impl Command for FocusNext {
@@ -549,8 +549,8 @@ fn step_region(cx: &mut CmdCtx, crossing: Crossing, forward: bool) -> Outcome {
     Outcome::Handled
 }
 
-/// Move the focus to the left region (R-13, D-46).
 #[derive(Clone, Copy, Debug, Default)]
+/// Move the focus to the left region (R-13, D-46).
 pub struct FocusLeft;
 
 impl Command for FocusLeft {
@@ -566,8 +566,8 @@ impl Command for FocusLeft {
     }
 }
 
-/// Move the focus to the right region (R-13, D-46).
 #[derive(Clone, Copy, Debug, Default)]
+/// Move the focus to the right region (R-13, D-46).
 pub struct FocusRight;
 
 impl Command for FocusRight {
@@ -583,8 +583,8 @@ impl Command for FocusRight {
     }
 }
 
-/// Move the focus to the pane above (R-13).
 #[derive(Clone, Copy, Debug, Default)]
+/// Move the focus to the pane above (R-13).
 pub struct FocusUp;
 
 impl Command for FocusUp {
@@ -595,8 +595,8 @@ impl Command for FocusUp {
     }
 }
 
-/// Move the focus to the pane below (R-13).
 #[derive(Clone, Copy, Debug, Default)]
+/// Move the focus to the pane below (R-13).
 pub struct FocusDown;
 
 impl Command for FocusDown {
@@ -661,8 +661,8 @@ fn split_pane(cx: &mut CmdCtx, axis: Axis) -> Outcome {
     }
 }
 
-/// Split the focused pane into two panes side by side (R-11).
 #[derive(Clone, Copy, Debug, Default)]
+/// Split the focused pane into two panes side by side (R-11).
 pub struct SplitV;
 
 impl Command for SplitV {
@@ -679,8 +679,8 @@ impl Command for SplitV {
     }
 }
 
-/// Stack the two panes of the focused split (R-11).
 #[derive(Clone, Copy, Debug, Default)]
+/// Stack the two panes of the focused split (R-11).
 pub struct SplitH;
 
 impl Command for SplitH {
@@ -697,8 +697,8 @@ impl Command for SplitH {
     }
 }
 
-/// Swap the two panes of the tab (R-11).
 #[derive(Clone, Copy, Debug, Default)]
+/// Swap the two panes of the tab (R-11).
 pub struct PaneSwap;
 
 impl Command for PaneSwap {

@@ -8,11 +8,11 @@ use bower_shared::Location;
 /// The largest number of rows in one stack.
 pub const CAP: usize = 64;
 
+#[derive(Clone, Debug, Default)]
 /// The jump history of one pane (design section 3.7, R-10).
 ///
 /// `back` holds the older places. `forward` holds the places that the user
 /// left with a back jump.
-#[derive(Clone, Debug, Default)]
 pub struct DirHistory {
     pub back: Vec<Location>,
     pub forward: Vec<Location>,
@@ -51,23 +51,28 @@ impl DirHistory {
         Some(target)
     }
 
+    /// True when the back stack holds a place.
     pub fn can_back(&self) -> bool {
         !self.back.is_empty()
     }
 
+    /// True when the forward stack holds a place.
     pub fn can_forward(&self) -> bool {
         !self.forward.is_empty()
     }
 
+    /// Remove every place from both stacks.
     pub fn clear(&mut self) {
         self.back.clear();
         self.forward.clear();
     }
 
+    /// The number of places in the back stack.
     pub fn back_len(&self) -> usize {
         self.back.len()
     }
 
+    /// The number of places in the forward stack.
     pub fn forward_len(&self) -> usize {
         self.forward.len()
     }

@@ -8,19 +8,19 @@ use std::path::PathBuf;
 
 use bower_shared::Location;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// The wait of one child (D-81).
 ///
 /// `Detached` returns at once, and the app holds no handle. `Wait` marks the
 /// one preview child, so the app keeps the handle and waits for the exit
 /// (R-99).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpawnMode {
     Detached,
     Wait,
 }
 
-/// One child process description (D-40).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One child process description (D-40).
 pub struct ProcessSpec {
     pub program: String,
     pub args: Vec<String>,

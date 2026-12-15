@@ -15,8 +15,8 @@ use crate::command::{CmdCtx, Command, CommandId, Group, Outcome};
 use crate::commands::{cursor_entry, in_archive, move_pane, root_mode_pane, user_can_read};
 use crate::process::{ProcessSpec, SpawnMode};
 
-/// The `[preview]` values of `config.toml` (R-100, R-124).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// The `[preview]` values of `config.toml` (R-100, R-124).
 pub struct PreviewRules {
     /// The overlay program. The default is `oxeye` (R-100).
     pub program: String,
@@ -165,10 +165,10 @@ fn temp_path(at: &Location) -> Location {
     Location::new_local(runtime_dir().join(file))
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Open the preview of the cursor entry (R-97, D-80).
 ///
 /// `l` and `Right` call the command, and `pane:enter` keeps `Enter` (D-80).
-#[derive(Clone, Copy, Debug, Default)]
 pub struct PreviewOpen;
 
 impl Command for PreviewOpen {
@@ -244,13 +244,13 @@ fn preview_archive_entry(cx: &mut CmdCtx, at: &Location) -> Outcome {
     Outcome::Handled
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Enter the cursor archive at its root (R-121, NG-15, D-103).
 ///
 /// The pane lists the directories and files inside. A nested archive stays a
 /// file, because one archive level opens (NG-15).
 ///
 /// The default chord `,b` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct ArchiveBrowse;
 
 impl Command for ArchiveBrowse {

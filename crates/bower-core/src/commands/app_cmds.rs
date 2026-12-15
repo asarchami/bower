@@ -7,13 +7,13 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::*;
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Open or close the command palette (R-42, R-70).
 ///
 /// The palette reads its query and its cursor from the state, so a test walks
 /// it with no window. Opening the palette clears the query and the cursor, and
 /// closes the task list, because one overlay holds the keyboard at a time
 /// (R-88).
-#[derive(Clone, Copy, Debug, Default)]
 pub struct AppPalette;
 
 impl Command for AppPalette {
@@ -30,12 +30,12 @@ impl Command for AppPalette {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Open the context menu at its first row (R-40, R-143).
 ///
 /// The default chord `Ctrl+Shift+M` lives in `keymap.toml` and in design
 /// section 9.1. The context menu reads the state flags and the focused pane on
 /// each draw.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct InputContextMenu;
 
 impl Command for InputContextMenu {
@@ -53,10 +53,10 @@ impl Command for InputContextMenu {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Quit the app (R-42).
 ///
 /// The command sets a flag. The window closes on the next frame.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct AppQuit;
 
 impl Command for AppQuit {
@@ -68,12 +68,12 @@ impl Command for AppQuit {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Ask for a shell command and run it in the pane directory (R-37).
 ///
 /// The command text arrives from the palette input row (R-70). The view calls
 /// `shell_spec` with the typed text after the row accepts it. The call takes
 /// the template from the `[shell]` section of `config.toml`.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct AppShell;
 
 impl Command for AppShell {
@@ -101,11 +101,11 @@ impl Command for AppShell {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Start the user terminal in the pane directory (R-37, D-16).
 ///
 /// The call takes the template from the `[terminal]` section of `config.toml`.
 /// It starts the child and waits for nothing (design section 21).
-#[derive(Clone, Copy, Debug, Default)]
 pub struct AppTerminal;
 
 impl Command for AppTerminal {

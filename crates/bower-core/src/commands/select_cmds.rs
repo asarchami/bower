@@ -12,11 +12,11 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 use super::common::command_meta;
 use super::nav_cmds::{CursorStep, cursor_entry, step_cursor};
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Toggle the mark of the entry under the cursor (R-25, R-133).
 ///
 /// The cursor moves one row down after the toggle, so a run of files takes
 /// one key per file (D-108).
-#[derive(Clone, Copy, Debug, Default)]
 pub struct SelectToggle;
 
 impl Command for SelectToggle {
@@ -55,8 +55,8 @@ fn mark_rows(cx: &mut CmdCtx, rows: Vec<Location>) -> Outcome {
     Outcome::Handled
 }
 
-/// Mark every row of the focused pane (R-118).
 #[derive(Clone, Copy, Debug, Default)]
+/// Mark every row of the focused pane (R-118).
 pub struct SelectAll;
 
 impl Command for SelectAll {
@@ -68,8 +68,8 @@ impl Command for SelectAll {
     }
 }
 
-/// Drop every mark of the app (R-118).
 #[derive(Clone, Copy, Debug, Default)]
+/// Drop every mark of the app (R-118).
 pub struct SelectNone;
 
 impl Command for SelectNone {
@@ -81,8 +81,8 @@ impl Command for SelectNone {
     }
 }
 
-/// Flip the mark of every row of the focused pane (R-118).
 #[derive(Clone, Copy, Debug, Default)]
+/// Flip the mark of every row of the focused pane (R-118).
 pub struct SelectInvert;
 
 impl Command for SelectInvert {
@@ -100,8 +100,8 @@ impl Command for SelectInvert {
     }
 }
 
-/// Mark the rows of the focused pane that match one glob (R-118).
 #[derive(Clone, Copy, Debug, Default)]
+/// Mark the rows of the focused pane that match one glob (R-118).
 pub struct SelectGlob;
 
 impl Command for SelectGlob {
@@ -121,9 +121,9 @@ impl Command for SelectGlob {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Mark the rows of the focused pane with the suffix of the cursor entry
 /// (R-118).
-#[derive(Clone, Copy, Debug, Default)]
 pub struct SelectSameExt;
 
 impl Command for SelectSameExt {
@@ -173,8 +173,8 @@ fn rows_between(pane: &Pane, start: usize, end: usize) -> Vec<Location> {
         .collect()
 }
 
-/// Open a range at the cursor, or mark the rows of the open range (R-26).
 #[derive(Clone, Copy, Debug, Default)]
+/// Open a range at the cursor, or mark the rows of the open range (R-26).
 pub struct SelectVisual;
 
 impl Command for SelectVisual {
@@ -202,8 +202,8 @@ impl Command for SelectVisual {
     }
 }
 
-/// Drop every mark (R-26).
 #[derive(Clone, Copy, Debug, Default)]
+/// Drop every mark (R-26).
 pub struct SelectClear;
 
 impl Command for SelectClear {
@@ -220,8 +220,8 @@ impl Command for SelectClear {
     }
 }
 
-/// Leave the open range and keep the marks (R-26, R-69).
 #[derive(Clone, Copy, Debug, Default)]
+/// Leave the open range and keep the marks (R-26, R-69).
 pub struct InputCancel;
 
 impl Command for InputCancel {

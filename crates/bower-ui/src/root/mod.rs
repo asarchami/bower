@@ -56,11 +56,17 @@ pub use preview::clear_preview_runtime;
 /// The dispatcher holds the keymap and the registry. The task engine and the
 /// notifier serve the `CmdCtx` of each command run.
 pub struct WindowHandles {
+    /// The key dispatcher of the window.
     pub dispatcher: Dispatcher,
+    /// The task engine of the window.
     pub tasks: TaskEngine,
+    /// The notifier of the window.
     pub notifier: Notifier,
+    /// The storage backend of the window.
     pub storage: Arc<dyn Storage>,
+    /// The shell command template of the config.
     pub shell_template: String,
+    /// The terminal command template of the config.
     pub terminal_template: String,
     /// The `[opener]` rules of `config.toml` (R-36).
     pub opener_rules: Vec<bower_config::config::OpenerRule>,
@@ -72,7 +78,9 @@ pub struct WindowHandles {
 
 /// The view tree of one window (design section 1).
 pub struct Root {
+    /// The app state of the window.
     pub state: AppState,
+    /// The theme of the window.
     pub theme: Theme,
     /// The pane list of the active tab. `None` before the first render builds
     /// it.
@@ -82,22 +90,30 @@ pub struct Root {
     /// The focused pane keeps `list`, so a tab with one pane draws the same
     /// element as before.
     pub second: Option<(PaneId, Entity<ListState<PaneDelegate>>)>,
+    /// The sidebar view of the window.
     pub sidebar: SidebarView,
+    /// The tab bar view of the window.
     pub tabbar: TabBar,
     /// The palette context of the focused pane (R-132).
     ///
     /// A local pane answers false for `in_archive` today.
     pub palette_context: PaletteContext,
+    /// The key dispatcher of the window.
     pub dispatcher: Dispatcher,
+    /// The task engine of the window.
     pub tasks: TaskEngine,
+    /// The notifier of the window.
     pub notifier: Notifier,
     /// The prompt of the bottom bar. A waiting prefix and a command that needs
     /// input set it (design section 18, R-70).
     pub prompt: Option<String>,
     /// The open overlay and its four models (docs/overlays/design.md, R-129).
     pub overlay: Overlay,
+    /// The command palette of the overlay.
     pub palette: Palette,
+    /// The task list panel of the overlay.
     pub task_panel: TaskPanel,
+    /// The hint panel of the overlay.
     pub hint: HintPanel,
     /// The undo history rows and the row under its cursor (R-129).
     pub history: HistoryPanel,

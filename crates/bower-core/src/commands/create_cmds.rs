@@ -14,8 +14,8 @@ use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 use super::common::*;
 use super::undo_cmds::refresh_undo;
 
-/// The entry that a create command makes (R-28, design section 21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The entry that a create command makes (R-28, design section 21).
 pub enum CreateKind {
     Dir,
     File,
@@ -155,8 +155,8 @@ fn append_create(cx: &mut CmdCtx, at: &Location) -> std::result::Result<(), Stri
     }
 }
 
-/// Ask for the name of a new directory (R-28).
 #[derive(Clone, Copy, Debug, Default)]
+/// Ask for the name of a new directory (R-28).
 pub struct FileCreateDir;
 
 impl Command for FileCreateDir {
@@ -174,8 +174,8 @@ impl Command for FileCreateDir {
     }
 }
 
-/// Ask for the name of a new file (R-28).
 #[derive(Clone, Copy, Debug, Default)]
+/// Ask for the name of a new file (R-28).
 pub struct FileCreateFile;
 
 impl Command for FileCreateFile {
@@ -191,8 +191,8 @@ impl Command for FileCreateFile {
     }
 }
 
-/// Ask for the name of a new symlink (R-28).
 #[derive(Clone, Copy, Debug, Default)]
+/// Ask for the name of a new symlink (R-28).
 pub struct FileCreateSymlink;
 
 impl Command for FileCreateSymlink {
@@ -210,8 +210,8 @@ impl Command for FileCreateSymlink {
     }
 }
 
-/// Ask for the name of a new hard link (R-28).
 #[derive(Clone, Copy, Debug, Default)]
+/// Ask for the name of a new hard link (R-28).
 pub struct FileCreateHardlink;
 
 impl Command for FileCreateHardlink {
@@ -229,11 +229,11 @@ impl Command for FileCreateHardlink {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Ask for the program that opens the entry (R-36).
 ///
 /// The command holds no rule of its own. The view reads `[opener]` and calls
 /// `opener_action`.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FileOpenWith;
 
 impl Command for FileOpenWith {

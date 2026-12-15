@@ -1,3 +1,5 @@
+//! The schema of `config.toml` (design section 3.6).
+
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -9,16 +11,27 @@ use crate::error::ConfigError;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// The `[general]` table.
     pub general: General,
+    /// The `[preview]` table.
     pub preview: Preview,
+    /// The `[elevation]` table.
     pub elevation: Elevation,
+    /// The `[operations]` table.
     pub operations: Operations,
+    /// The `[session]` table.
     pub session: Session,
+    /// The `[terminal]` table.
     pub terminal: Terminal,
+    /// The `[shell]` table.
     pub shell: Shell,
+    /// The `[search]` table.
     pub search: Search,
+    /// The `[archive]` table.
     pub archive: Archive,
+    /// The `[favorites]` table.
     pub favorites: Favorites,
+    /// The `[opener]` table.
     pub opener: Opener,
 }
 
@@ -26,10 +39,14 @@ pub struct Config {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SortName {
+    /// The item name.
     #[default]
     Name,
+    /// The item size.
     Size,
+    /// The modification time.
     Mtime,
+    /// The file extension.
     Ext,
 }
 
@@ -37,10 +54,14 @@ pub enum SortName {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LineMode {
+    /// The item name.
     #[default]
     Name,
+    /// The permission bits.
     Permissions,
+    /// The item size.
     Size,
+    /// The modification time.
     Time,
 }
 
@@ -48,9 +69,12 @@ pub enum LineMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConfirmDelete {
+    /// Confirm each delete.
     #[default]
     Always,
+    /// Confirm a large delete.
     Big,
+    /// Confirm no delete.
     Never,
 }
 
@@ -58,27 +82,41 @@ pub enum ConfirmDelete {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchEngine {
+    /// Select the engine from the available tools.
     #[default]
     Auto,
+    /// Use `fd`.
     Fd,
+    /// Use `rg`.
     Rg,
+    /// Use the built-in walk.
     Walk,
 }
 
+/// The `[general]` table (design section 3.6).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct General {
+    /// Show hidden entries.
     pub show_hidden: bool,
     /// An old hover preview key. It loads and does nothing (C-18, D-129).
     pub preview_delay: u64,
+    /// The sort key.
     pub sort: SortName,
+    /// Reverse the sort order.
     pub reverse: bool,
+    /// The sidebar and main shares of the window.
     #[serde(deserialize_with = "deserialize_ratio")]
     pub ratio: Vec<f32>,
+    /// The row column mode.
     pub linemode: LineMode,
+    /// Follow symbolic links.
     pub follow_symlinks: bool,
+    /// The delete confirm rule.
     pub confirm_delete: ConfirmDelete,
+    /// The chord hint delay in milliseconds.
     pub hint_delay: u64,
+    /// The chord leader key.
     pub leader: String,
 }
 
@@ -121,16 +159,25 @@ where
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preview {
+    /// The overlay preview program.
     pub program: String,
+    /// True when the overlay preview is available.
     pub enabled: bool,
+    /// The arguments that the program receives.
     pub overlay_args: Vec<String>,
+    /// The largest archive that the preview reads.
     pub archive_max_bytes: u64,
-    // The old panel keys load and do nothing (C-18).
+    /// An old panel key. It loads and does nothing (C-18).
     pub collapsed: bool,
+    /// An old panel key. It loads and does nothing (C-18).
     pub width: f32,
+    /// An old panel key. It loads and does nothing (C-18).
     pub scroll_step: u32,
+    /// An old panel key. It loads and does nothing (C-18).
     pub text_max_bytes: u64,
+    /// An old panel key. It loads and does nothing (C-18).
     pub text_max_lines: u32,
+    /// An old panel key. It loads and does nothing (C-18).
     pub image_max_px: u32,
 }
 
@@ -155,6 +202,7 @@ impl Default for Preview {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Elevation {
+    /// Enable the `pkexec` elevation.
     pub enabled: bool,
     /// One `pkexec` wait. Zero means no limit.
     pub timeout_seconds: u64,
@@ -173,7 +221,9 @@ impl Default for Elevation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Operations {
+    /// The largest count of records in the undo journal.
     pub undo_limit: usize,
+    /// The largest age of a record in the undo journal, in days.
     pub undo_max_age_days: u64,
 }
 
@@ -186,9 +236,11 @@ impl Default for Operations {
     }
 }
 
+/// The `[session]` table (R-44).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Session {
+    /// True when the app restores the last session.
     pub restore: bool,
 }
 
@@ -198,9 +250,11 @@ impl Default for Session {
     }
 }
 
+/// The `[terminal]` table (R-37).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Terminal {
+    /// The command that `app:terminal` starts.
     pub command: String,
 }
 
@@ -212,9 +266,11 @@ impl Default for Terminal {
     }
 }
 
+/// The `[shell]` table (R-37).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Shell {
+    /// The command that `app:shell` runs.
     pub command: String,
 }
 
@@ -226,10 +282,13 @@ impl Default for Shell {
     }
 }
 
+/// The `[search]` table (R-34).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Search {
+    /// The engine of `find:recursive`.
     pub recursive_engine: SearchEngine,
+    /// The largest depth of a recursive search.
     pub max_depth: u32,
 }
 
@@ -242,9 +301,11 @@ impl Default for Search {
     }
 }
 
+/// The `[archive]` table (R-38).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Archive {
+    /// True when an archive extracts beside the archive file.
     pub extract_beside: bool,
 }
 
@@ -256,9 +317,11 @@ impl Default for Archive {
     }
 }
 
+/// The `[favorites]` table (R-7).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Favorites {
+    /// The favorite rows.
     pub items: Vec<Favorite>,
 }
 
@@ -279,16 +342,21 @@ impl Default for Favorites {
     }
 }
 
+/// One favorite row of `config.toml`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Favorite {
+    /// The display name of the row.
     pub name: String,
+    /// The path of the row.
     pub path: String,
 }
 
+/// The `[opener]` table (R-36).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Opener {
+    /// The opener rules.
     pub rules: Vec<OpenerRule>,
 }
 
@@ -315,10 +383,13 @@ impl Default for Opener {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenerRule {
+    /// The MIME type that the rule matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime: Option<String>,
+    /// The file suffix that the rule matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suffix: Option<String>,
+    /// The command template that the rule runs.
     pub open: String,
 }
 
@@ -336,6 +407,7 @@ impl Config {
         Self::from_text(path, &text)
     }
 
+    /// Read one config text and reject a value that breaks the schema.
     pub fn from_text(path: &Path, text: &str) -> Result<Self, ConfigError> {
         let value: Self = crate::parse_toml(path, text)?;
         value.validate(path)?;

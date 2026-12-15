@@ -14,10 +14,11 @@ fn fake_pkexec(dir: &Path, body: &str) -> PathBuf {
     path
 }
 
-#[test]
-fn root_mode_flag_sets_on_a_successful_probe() {
+/// One root over a temporary directory with a fake `pkexec` helper that runs
+/// `body`. The returned directory keeps the helper script alive.
+fn root_with_fake_pkexec(body: &str) -> (tempfile::TempDir, Root) {
     let dir = tempfile::tempdir().unwrap();
-    let script = fake_pkexec(dir.path(), "exit 0");
+    let script = fake_pkexec(dir.path(), body);
     let storage: Arc<dyn Storage> = Arc::new(Local::new());
     let at = Location::new_local(dir.path());
     let listing = storage.read_dir(&at).unwrap();
@@ -30,6 +31,12 @@ fn root_mode_flag_sets_on_a_successful_probe() {
     ));
     root.probe_storage = Arc::clone(&elevated);
     root.elevated = elevated;
+    (dir, root)
+}
+
+#[test]
+fn root_mode_flag_sets_on_a_successful_probe() {
+    let (_dir, mut root) = root_with_fake_pkexec("exit 0");
     assert!(root.run_command(bower_core::CommandId("pane:elevate"), None));
     assert!(
         wait_until(|| {
@@ -43,20 +50,7 @@ fn root_mode_flag_sets_on_a_successful_probe() {
 
 #[test]
 fn root_mode_flag_stays_false_on_a_failed_probe() {
-    let dir = tempfile::tempdir().unwrap();
-    let script = fake_pkexec(dir.path(), "exit 1");
-    let storage: Arc<dyn Storage> = Arc::new(Local::new());
-    let at = Location::new_local(dir.path());
-    let listing = storage.read_dir(&at).unwrap();
-    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
-    let mut root = Root::new(state, Theme::default(), handles());
-    let elevated = Arc::new(ElevatedStorage::with_pkexec(
-        script,
-        PathBuf::from("/bin/bower"),
-        Some(Duration::from_secs(5)),
-    ));
-    root.probe_storage = Arc::clone(&elevated);
-    root.elevated = elevated;
+    let (_dir, mut root) = root_with_fake_pkexec("exit 1");
     assert!(root.run_command(bower_core::CommandId("pane:elevate"), None));
     assert!(wait_until(|| {
         root.poll_root_mode();

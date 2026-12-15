@@ -12,8 +12,8 @@ use bower_core::{InputSpec, Outcome};
 /// This value is a decision of wave 4. `config.toml` holds no threshold key.
 pub const BIG_BYTES: u64 = 100 * 1024 * 1024;
 
-/// The shape of one input row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The shape of one input row.
 pub enum InputKind {
     /// A typed line. `Enter` runs the command with the text.
     Text,
@@ -23,10 +23,12 @@ pub enum InputKind {
     Conflict,
 }
 
-/// One answer of a choice row.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One answer of a choice row.
 pub struct InputChoice {
+    /// The visible text of the answer.
     pub label: String,
+    /// The command value of the answer.
     pub value: String,
 }
 
@@ -40,12 +42,16 @@ impl InputChoice {
     }
 }
 
-/// One palette input row.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One palette input row.
 pub struct InputRow {
+    /// The shape of the row.
     pub kind: InputKind,
+    /// The question of the row.
     pub prompt: String,
+    /// The typed text of the row.
     pub value: String,
+    /// The answers of a choice row.
     pub choices: Vec<InputChoice>,
 }
 

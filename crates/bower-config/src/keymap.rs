@@ -1,3 +1,5 @@
+//! The schema of `keymap.toml` (R-50).
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -10,15 +12,18 @@ use crate::error::ConfigError;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Keymap {
+    /// The chord to command maps by section name.
     pub sections: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Keymap {
+    /// Read the keymap file. A missing file gives the built-in default.
     pub fn from_path(path: &Path) -> Result<Self, ConfigError> {
         let text = crate::read_or_default(path, defaults::KEYMAP_TEXT)?;
         Self::from_text(path, &text)
     }
 
+    /// Read one keymap text.
     pub fn from_text(path: &Path, text: &str) -> Result<Self, ConfigError> {
         crate::parse_toml(path, text)
     }
@@ -41,6 +46,7 @@ impl Keymap {
         })
     }
 
+    /// Write the keymap back to TOML text.
     pub fn to_text(&self) -> String {
         toml::to_string(self).unwrap_or_default()
     }

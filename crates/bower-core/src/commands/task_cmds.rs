@@ -5,6 +5,7 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::command_meta;
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Show or hide the task list panel (R-30).
 ///
 /// Opening the list closes the palette, because one overlay holds the keyboard
@@ -12,7 +13,6 @@ use super::common::command_meta;
 /// only the list.
 ///
 /// The default chord `?` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TaskList;
 
 impl Command for TaskList {
@@ -29,10 +29,10 @@ impl Command for TaskList {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Cancel the task under the task cursor (R-30).
 ///
 /// The default chord `d` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct TaskCancel;
 
 impl Command for TaskCancel {

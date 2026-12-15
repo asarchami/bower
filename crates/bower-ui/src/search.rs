@@ -9,15 +9,19 @@ use bower_shared::Location;
 /// The row cap of the list (design section 22).
 pub const MAX_ROWS: usize = 100_000;
 
+#[derive(Clone, Debug, PartialEq)]
 /// One drawn row of the result list.
 ///
 /// The row carries the full location, the name, and the parent directory as
 /// text. `is_dir` comes from the caller, because a path alone tells no kind.
-#[derive(Clone, Debug, PartialEq)]
 pub struct ResultRow {
+    /// The full location of the entry.
     pub at: Location,
+    /// The name text of the entry.
     pub name: String,
+    /// The parent directory text of the entry.
     pub dir: String,
+    /// True when the entry is a directory.
     pub is_dir: bool,
 }
 
@@ -41,16 +45,21 @@ pub fn row_of(at: &Location, is_dir: bool) -> ResultRow {
     }
 }
 
-/// The state of one recursive result list.
 #[derive(Clone, Debug, Default, PartialEq)]
+/// The state of one recursive result list.
 pub struct ResultList {
+    /// The rows of the result list, in arrival order.
     pub rows: Vec<ResultRow>,
+    /// The row under the cursor.
     pub cursor: usize,
+    /// True when the search task ends.
     pub done: bool,
+    /// True when the list reached `MAX_ROWS`.
     pub truncated: bool,
 }
 
 impl ResultList {
+    /// Build an empty result list (design section 22).
     pub fn new() -> Self {
         Self::default()
     }

@@ -84,21 +84,21 @@ mod tests {
 
     #[test]
     fn a_size_carries_its_unit() {
-        assert_eq!(size_label(0), "0 B");
         assert_eq!(size_label(512), "512 B");
-        assert_eq!(size_label(1536), "1.5 KiB");
+        assert_eq!(size_label(0), "0 B");
         assert_eq!(size_label(2 * 1024 * 1024), "2.0 MiB");
+        assert_eq!(size_label(1536), "1.5 KiB");
     }
 
     #[test]
     fn an_age_reads_in_its_largest_unit() {
         let now = SystemTime::now();
         let at = |seconds: u64| Some(now - Duration::from_secs(seconds));
-        assert_eq!(age_label(now, at(5)), "5s");
         assert_eq!(age_label(now, at(90)), "1m");
+        assert_eq!(age_label(now, at(5)), "5s");
         assert_eq!(age_label(now, at(7_300)), "2h");
-        assert_eq!(age_label(now, at(3 * 86_400)), "3d");
         assert_eq!(age_label(now, None), "");
+        assert_eq!(age_label(now, at(3 * 86_400)), "3d");
     }
 
     #[test]

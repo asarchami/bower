@@ -21,8 +21,11 @@ use crate::{WalkOptions, walk};
 /// The archive formats of the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveFormat {
+    /// A zip archive.
     Zip,
+    /// An uncompressed tar archive.
     Tar,
+    /// A gzip-compressed tar archive.
     TarGz,
 }
 

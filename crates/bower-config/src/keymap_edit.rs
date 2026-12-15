@@ -16,8 +16,11 @@ use crate::keymap::Keymap;
 /// One binding row: the section, the chord, and the command of the document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindingRow {
+    /// The section name of the row.
     pub section: String,
+    /// The chord text of the row.
     pub chord: String,
+    /// The command id of the row.
     pub command: String,
 }
 

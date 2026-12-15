@@ -1,3 +1,5 @@
+//! The local file system backend (design section 3.2).
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -24,6 +26,7 @@ type TimeValue = Option<SystemTime>;
 pub struct Local;
 
 impl Local {
+    /// Build the local backend.
     pub fn new() -> Self {
         Self
     }

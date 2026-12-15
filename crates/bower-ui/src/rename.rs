@@ -12,11 +12,14 @@ use bower_shared::Location;
 /// The number of changed paths that the preview shows (design section 21).
 pub const PREVIEW_ROWS: usize = 3;
 
-/// One row of the form: the entry, the old name, and the new name.
 #[derive(Clone, Debug, PartialEq)]
+/// One row of the form: the entry, the old name, and the new name.
 pub struct RenameRow {
+    /// The location of the entry to rename.
     pub from: Location,
+    /// The old name of the entry.
     pub old: String,
+    /// The new name of the entry.
     pub new: String,
 }
 
@@ -36,14 +39,17 @@ impl RenameRow {
     }
 }
 
-/// The staged rename form (R-29).
 #[derive(Clone, Debug, PartialEq)]
+/// The staged rename form (R-29).
 pub struct RenameForm {
+    /// The rows of the form, in draw order.
     pub rows: Vec<RenameRow>,
+    /// The row under the cursor.
     pub cursor: usize,
 }
 
 impl RenameForm {
+    /// Build the form from one row for each entry (R-29).
     pub fn new(rows: Vec<RenameRow>) -> Self {
         Self { rows, cursor: 0 }
     }

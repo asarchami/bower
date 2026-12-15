@@ -1,22 +1,33 @@
+//! Failure values and error classes shared by every crate.
+
 use std::fmt;
 
 use crate::Location;
 
+/// The result type of the workspace with `BowerError`.
 pub type Result<T> = std::result::Result<T, BowerError>;
 
 /// The class of a failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
+    /// The item does not exist.
     NotFound,
+    /// The caller lacks permission.
     Denied,
+    /// The backend or the format does not support the call.
     NotSupported,
+    /// An input or output call failed.
     Io,
+    /// The item conflicts with another item.
     Conflict,
+    /// The input text has an invalid form.
     Parse,
+    /// The task or the preview stopped.
     Cancelled,
 }
 
 impl ErrorKind {
+    /// The class name in a message.
     pub fn label(self) -> &'static str {
         match self {
             ErrorKind::NotFound => "not found",
@@ -33,12 +44,16 @@ impl ErrorKind {
 /// One failure with a message and an optional location.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BowerError {
+    /// The class of the failure.
     pub kind: ErrorKind,
+    /// The text that the user reads.
     pub message: String,
+    /// The location that the failure names.
     pub at: Option<Location>,
 }
 
 impl BowerError {
+    /// Build a failure with no location.
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
@@ -47,6 +62,7 @@ impl BowerError {
         }
     }
 
+    /// Build a failure at one location.
     pub fn at(kind: ErrorKind, message: impl Into<String>, at: Location) -> Self {
         Self {
             kind,
@@ -55,14 +71,17 @@ impl BowerError {
         }
     }
 
+    /// Build an input or output failure.
     pub fn io(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Io, message)
     }
 
+    /// Build a parse failure.
     pub fn parse(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Parse, message)
     }
 
+    /// Build the failure of a stopped task.
     pub fn cancelled() -> Self {
         Self::new(ErrorKind::Cancelled, "the task stopped")
     }

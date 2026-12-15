@@ -34,13 +34,15 @@ pub fn rest_line(rest: usize) -> Option<String> {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 /// The owner and group names for the properties view (R-114).
 ///
 /// The view reads the ids from the cached entry. A name table resolves a name
 /// for display only. A missing name shows the number.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PropertyNames {
+    /// The user names by uid.
     pub users: HashMap<u32, String>,
+    /// The group names by gid.
     pub groups: HashMap<u32, String>,
 }
 
@@ -62,17 +64,26 @@ impl PropertyNames {
     }
 }
 
-/// One drawn row of the properties overlay (R-114).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One drawn row of the properties overlay (R-114).
 pub struct PropertyRow {
+    /// The path text of the entry.
     pub path: String,
+    /// The kind text of the entry.
     pub kind: String,
+    /// The size text of the entry.
     pub size: String,
+    /// The mode text of the entry.
     pub mode: String,
+    /// The owner text of the entry.
     pub owner: String,
+    /// The group text of the entry.
     pub group: String,
+    /// The access time text of the entry.
     pub accessed: String,
+    /// The modification time text of the entry.
     pub modified: String,
+    /// The change time text of the entry.
     pub changed: String,
 }
 
@@ -154,8 +165,8 @@ fn cached_entry<'a>(state: &'a AppState, at: &Location) -> Option<&'a Entry> {
     None
 }
 
-/// The properties panel (R-114).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The properties panel (R-114).
 pub struct PropertiesPanel {
     /// The drawn rows, at most 20 (R-114).
     pub rows: Vec<PropertyRow>,
@@ -191,10 +202,12 @@ impl PropertiesPanel {
     }
 }
 
-/// One drawn row of the checksum overlay (R-117).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One drawn row of the checksum overlay (R-117).
 pub struct ChecksumLine {
+    /// The path text of the checksum entry.
     pub path: String,
+    /// The digest text, or the failure message.
     pub result: String,
 }
 
@@ -219,8 +232,8 @@ fn checksum_result(digest: &str, failure: Option<&str>) -> String {
     }
 }
 
-/// The checksum panel (R-117).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The checksum panel (R-117).
 pub struct ChecksumPanel {
     /// The drawn rows, one for each checksum entry (R-117).
     pub rows: Vec<ChecksumLine>,

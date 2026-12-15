@@ -50,19 +50,30 @@ const POLL: Duration = Duration::from_millis(10);
 /// password or a config value (AG-10).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
+    /// The operation to run.
     pub op: ElevatedOp,
+    /// The source paths as bytes.
     pub sources: Vec<Vec<u8>>,
     /// The items of a batch request (N-15). Each pair holds the source and
     /// the optional target.
     pub items: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    /// The target path as bytes.
     pub target: Option<Vec<u8>>,
+    /// The backup path as bytes.
     pub backup: Option<Vec<u8>>,
+    /// The trash folder path as bytes.
     pub trash_dir: Option<Vec<u8>>,
+    /// The owner id and group id for `SetOwner`.
     pub owner: Option<(u32, u32)>,
+    /// The conflict policy byte.
     pub policy: u8,
+    /// The permission bits for `SetPerms` or `CreateFile`.
     pub mode: Option<u32>,
+    /// The access time in seconds and nanoseconds for `SetTimes`.
     pub atime: Option<(i64, u32)>,
+    /// The modification time in seconds and nanoseconds for `SetTimes`.
     pub mtime: Option<(i64, u32)>,
+    /// The file bytes for `Write`.
     pub data: Option<Vec<u8>>,
 }
 
@@ -92,23 +103,41 @@ impl Request {
 /// operation (D-95).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ElevatedOp {
+    /// Check that the helper runs.
     Probe,
+    /// Read one directory.
     ReadDir,
+    /// Read one entry.
     Stat,
+    /// Copy one item.
     Copy,
+    /// Move one item.
     Move,
+    /// Move one item to the trash.
     Trash,
+    /// Remove one item.
     Delete,
+    /// Create one directory.
     CreateDir,
+    /// Create one file.
     CreateFile,
+    /// Create a symbolic link.
     Symlink,
+    /// Create a hard link.
     HardLink,
+    /// Write the permission bits.
     SetPerms,
+    /// Write the owner and the group.
     SetOwner,
+    /// Write the access and modification times.
     SetTimes,
+    /// Restore items from the trash.
     RestoreTrash,
+    /// Remove every item in the trash.
     EmptyTrash,
+    /// Extract one archive.
     Extract,
+    /// Compress entries into one archive.
     Compress,
     /// Write `data` into one file.
     Write,
@@ -117,21 +146,34 @@ pub enum ElevatedOp {
 /// One frame from the helper.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reply {
+    /// One directory read.
     Listing {
+        /// The directory path as bytes.
         at: Vec<u8>,
+        /// The entries in the read order.
         entries: Vec<WireEntry>,
     },
+    /// One entry reply.
     Entry(WireEntry),
+    /// One progress step of a long operation.
     Progress {
+        /// The number of bytes done.
         done: u64,
+        /// The total byte count when the helper reports it.
         total: Option<u64>,
     },
+    /// The operation finished with one count.
     Done {
+        /// The item count of the operation.
         count: u64,
     },
+    /// The operation failed.
     Failed {
+        /// The error class byte.
         kind: u8,
+        /// The failure message.
         message: String,
+        /// The path of the failed item as bytes.
         item: Option<Vec<u8>>,
     },
 }
@@ -139,14 +181,23 @@ pub enum Reply {
 /// One directory entry on the wire.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireEntry {
+    /// The entry name as bytes.
     pub name: Vec<u8>,
+    /// The entry kind byte.
     pub kind: u8,
+    /// The size in bytes.
     pub size: u64,
+    /// The modification time in seconds and nanoseconds.
     pub modified: Option<(i64, u32)>,
+    /// The permission bits.
     pub mode: Option<u32>,
+    /// The owner id.
     pub uid: u32,
+    /// The group id.
     pub gid: u32,
+    /// The target path as bytes.
     pub link_to: Option<Vec<u8>>,
+    /// True when the name starts with a dot.
     pub hidden: bool,
 }
 

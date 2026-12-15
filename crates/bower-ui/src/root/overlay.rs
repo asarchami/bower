@@ -29,14 +29,17 @@ struct InputButton {
     accent: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// The one overlay above the two regions and the status row (docs/overlays/design.md, D-59).
 ///
 /// `Root` derives the value from the state flags on each rebuild, so a command
 /// writes a flag and no view field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
+    /// No overlay is open.
     None,
+    /// The command palette (R-42, R-70).
     Palette,
+    /// The task list panel (R-30).
     Tasks,
     /// The undo history (R-129).
     History,
@@ -46,7 +49,9 @@ pub enum Overlay {
     Checksum,
     /// The context menu (R-40, R-143).
     Menu,
+    /// The hint panel (R-67).
     Hints,
+    /// The input row (R-70).
     Input,
 }
 

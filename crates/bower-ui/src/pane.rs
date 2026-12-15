@@ -49,18 +49,24 @@ pub fn visible_rows(scroll: f32, height: f32, row_height: f32, len: usize) -> Ra
 // keeps the wave 2 path.
 pub use bower_shared::format::{age_label, size_label};
 
-/// The cut or copy flag of one row (R-109).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The cut or copy flag of one row (R-109).
 pub enum ClipFlag {
+    /// The row is staged for a cut (R-109).
     Cut,
+    /// The row is staged for a copy (R-109).
     Copy,
 }
 
 /// The text of one row, for the current column mode (R-35).
 pub struct RowSource {
+    /// The entries of the listing, in draw order.
     pub entries: Arc<[Entry]>,
+    /// The column mode of the rows (R-35).
     pub linemode: LineMode,
+    /// The cursor row of the pane.
     pub cursor: usize,
+    /// The marked state of each row.
     pub marked: Vec<bool>,
     /// The computed folder sizes by location (R-126).
     pub sizes: HashMap<Location, u64>,
@@ -93,6 +99,7 @@ impl RowSource {
         }
     }
 
+    /// Build one row source from one pane and the row inputs (R-35).
     pub fn new(
         pane: &Pane,
         linemode: LineMode,
@@ -120,14 +127,17 @@ impl RowSource {
         self.clip.get(index).copied().flatten()
     }
 
+    /// The count of the entries in the row source.
     pub fn count(&self) -> usize {
         self.entries.len()
     }
 
+    /// The entry at `index`, or `None` past the row count.
     pub fn entry(&self, index: usize) -> Option<&Entry> {
         self.entries.get(index)
     }
 
+    /// True when the row at `index` is marked.
     pub fn is_marked(&self, index: usize) -> bool {
         self.marked.get(index).copied().unwrap_or(false)
     }
@@ -187,8 +197,11 @@ struct RowState {
 
 /// The list delegate of one pane. The row set stays stable across a frame.
 pub struct PaneDelegate {
+    /// The text and the flags of the rows.
     pub source: RowSource,
+    /// The selected row of the kit, or `None` when the pane has no focus.
     pub selected: Option<usize>,
+    /// The theme of the window.
     pub theme: Theme,
     /// True when the pane holds the app focus (D-55).
     pub focused: bool,
@@ -361,10 +374,33 @@ struct PaneConfig<'a> {
     focused: bool,
 }
 
+/// The inputs of one pane view (R-148).
+pub struct PaneViewInput<'a> {
+    /// The pane that holds the listing and the cursor.
+    pub pane: &'a Pane,
+    /// The column mode of the rows (R-35).
+    pub linemode: LineMode,
+    /// The marked state of each row.
+    pub marked: Vec<bool>,
+    /// The cut or copy flag of each row (R-109).
+    pub clip: Vec<Option<ClipFlag>>,
+    /// The computed folder sizes by location (R-126).
+    pub sizes: HashMap<Location, u64>,
+    /// The location of the pane, for the row path (R-126).
+    pub at: Location,
+    /// The theme of the window.
+    pub theme: Theme,
+    /// True when the pane holds the app focus (D-55).
+    pub focused: bool,
+}
+
 /// The pane view: one list over one listing.
 pub struct PaneView {
+    /// The text and the flags of the rows.
     pub rows: RowSource,
+    /// The theme of the window.
     pub theme: Theme,
+    /// True when the pane holds the app focus (D-55).
     pub focused: bool,
 }
 
@@ -379,27 +415,19 @@ impl PaneView {
         }
     }
 
-    pub fn new(
-        pane: &Pane,
-        linemode: LineMode,
-        marked: Vec<bool>,
-        clip: Vec<Option<ClipFlag>>,
-        sizes: HashMap<Location, u64>,
-        at: Location,
-        theme: Theme,
-        focused: bool,
-    ) -> Self {
+    /// Build the pane view from one input group (R-148).
+    pub fn new(input: PaneViewInput<'_>) -> Self {
         Self::from_config(PaneConfig {
             rows: RowInput {
-                pane,
-                linemode,
-                marked,
-                sizes,
-                at,
+                pane: input.pane,
+                linemode: input.linemode,
+                marked: input.marked,
+                sizes: input.sizes,
+                at: input.at,
             },
-            clip,
-            theme,
-            focused,
+            clip: input.clip,
+            theme: input.theme,
+            focused: input.focused,
         })
     }
 
@@ -487,16 +515,16 @@ mod tests {
         };
         let pane = Pane::new(PaneId(1), listing);
         let theme = Theme::default();
-        let view = PaneView::new(
-            &pane,
-            LineMode::Name,
-            Vec::new(),
-            Vec::new(),
-            HashMap::new(),
-            Location::new_local("/tmp"),
-            theme.clone(),
-            true,
-        );
+        let view = PaneView::new(PaneViewInput {
+            pane: &pane,
+            linemode: LineMode::Name,
+            marked: Vec::new(),
+            clip: Vec::new(),
+            sizes: HashMap::new(),
+            at: Location::new_local("/tmp"),
+            theme: theme.clone(),
+            focused: true,
+        });
         assert_eq!(view.theme, theme);
         assert_eq!(view.rows.count(), 1);
     }

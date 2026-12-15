@@ -1,16 +1,22 @@
+//! Locations and their backend schemes (design section 3.1).
+
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 /// The backend that holds an entry.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Scheme {
+    /// The local file system.
     #[default]
     Local,
+    /// A remote host with one alias.
     Ssh {
+        /// The alias of the remote host.
         alias: String,
     },
     /// A read-only path inside an archive file (R-121).
     Archive {
+        /// The archive file that holds the path.
         container: PathBuf,
     },
 }
@@ -20,7 +26,9 @@ pub enum Scheme {
 /// The path is absolute and normalized (design section 3.1).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Location {
+    /// The backend that holds the path.
     pub scheme: Scheme,
+    /// The absolute normalized path.
     pub path: PathBuf,
 }
 
@@ -72,6 +80,7 @@ impl Location {
         self.path.file_name()
     }
 
+    /// True when the path names the root directory.
     pub fn is_root(&self) -> bool {
         self.path.parent().is_none()
     }

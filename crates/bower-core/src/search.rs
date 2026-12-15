@@ -99,8 +99,8 @@ pub fn filter_rows(rows: &[usize], glob: Option<&Glob>, entries: &[Entry]) -> Ve
         .collect()
 }
 
-/// The state of one local search.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The state of one local search.
 pub struct SearchState {
     pub query: String,
     pub generation: u64,

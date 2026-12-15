@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Wait for the one copy task and assert that it ends `Done`.
+fn wait_copy_done(run: &TestRun) -> TaskView {
+    let views = run.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Copy);
+    let view = run
+        .tasks
+        .wait(views[0].id, TIMEOUT)
+        .expect("the copy task ends");
+    assert_eq!(view.state, TaskState::Done);
+    view
+}
+
 #[test]
 fn the_file_commands_hold_their_ids_and_groups() {
     let commands = file_commands();
@@ -60,14 +73,7 @@ fn a_two_mark_yank_and_paste_build_two_items_and_keep_the_marks() {
 
     let (outcome, _) = run.with_clipboard(&clipboard, |cx, clip| paste(cx, clip));
     assert_eq!(outcome, Outcome::Handled);
-    let views = run.tasks.snapshot();
-    assert_eq!(views.len(), 1);
-    assert_eq!(views[0].kind, PlanKind::Copy);
-    let view = run
-        .tasks
-        .wait(views[0].id, TIMEOUT)
-        .expect("the copy task ends");
-    assert_eq!(view.state, TaskState::Done);
+    let view = wait_copy_done(&run);
     assert_eq!(view.total, Some(8));
     assert!(
         run.storage
@@ -289,14 +295,7 @@ fn a_paste_with_an_empty_register_reads_the_system_clipboard() {
     assert_eq!(notices.len(), 1);
     assert!(notices[0].text.contains("not local"));
     assert!(run.state.register.is_empty());
-    let views = run.tasks.snapshot();
-    assert_eq!(views.len(), 1);
-    assert_eq!(views[0].kind, PlanKind::Copy);
-    let view = run
-        .tasks
-        .wait(views[0].id, TIMEOUT)
-        .expect("the copy task ends");
-    assert_eq!(view.state, TaskState::Done);
+    wait_copy_done(&run);
     assert!(
         run.storage
             .stat(&Location::new_local(target.path().join("a.txt")))

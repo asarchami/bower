@@ -8,24 +8,32 @@
 use bower_core::command::PaletteContext;
 use bower_core::{Group, Registry};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 /// One row of the context menu. The id is a command id of the registry.
 ///
 /// A row carries no disabled flag. A command that cannot run in the context
 /// gives no row, so each listed row is a live command (R-40).
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuRow {
+    /// The command id of the registry.
     pub id: &'static str,
+    /// The command title of the row.
     pub title: String,
+    /// The command group of the row.
     pub group: Group,
 }
 
-/// The state that the context menu filters on (R-40).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The state that the context menu filters on (R-40).
 pub struct MenuContext {
+    /// The command group of the menu.
     pub group: Group,
+    /// True when the cursor holds a selection.
     pub has_selection: bool,
+    /// True when the tab holds a second pane.
     pub has_second_pane: bool,
+    /// The count of the open tabs.
     pub tabs: usize,
+    /// True when the cursor holds a favorite place.
     pub is_favorite: bool,
 }
 

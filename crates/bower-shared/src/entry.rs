@@ -1,3 +1,5 @@
+//! Directory entry values shared by the backends and the views.
+
 use std::ffi::OsString;
 use std::time::SystemTime;
 
@@ -6,12 +8,19 @@ use crate::Location;
 /// The type of one directory entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
+    /// A directory.
     Dir,
+    /// A regular file.
     File,
+    /// A symbolic link.
     Symlink,
+    /// A named pipe.
     Fifo,
+    /// A socket.
     Socket,
+    /// A character device.
     Char,
+    /// A block device.
     Block,
 }
 
@@ -38,10 +47,12 @@ impl Kind {
 /// The permission bits of one entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Perms {
+    /// The permission bits.
     pub mode: u32,
 }
 
 impl Perms {
+    /// Wrap one permission bit set.
     pub fn new(mode: u32) -> Self {
         Self { mode }
     }
@@ -71,20 +82,27 @@ impl std::fmt::Display for Perms {
 /// (design section 3.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
+    /// The entry name inside its parent.
     pub name: OsString,
+    /// The type of the entry.
     pub kind: Kind,
+    /// The size in bytes.
     pub size: u64,
+    /// The modification time.
     pub modified: Option<SystemTime>,
     /// The last access time (R-114).
     pub atime: Option<SystemTime>,
     /// The last change time of the entry metadata (R-114).
     pub ctime: Option<SystemTime>,
+    /// The permission bits when the backend reports them.
     pub perms: Option<Perms>,
     /// The owner id. A fixture or an archive entry uses zero.
     pub uid: u32,
     /// The group id. A fixture or an archive entry uses zero.
     pub gid: u32,
+    /// The target of a symbolic link.
     pub link_to: Option<Location>,
+    /// True when the name starts with a dot.
     pub hidden: bool,
 }
 

@@ -13,8 +13,8 @@ use crate::chord::{Chord, Sequence, Trie, expand_leader, parse_sequence};
 use crate::command::CommandId;
 use crate::registry::Registry;
 
-/// One focus context with its own bindings (R-50, design section 9.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// One focus context with its own bindings (R-50, design section 9.1).
 pub enum Section {
     Mgr,
     Sidebar,
@@ -58,8 +58,8 @@ impl Section {
     }
 }
 
-/// The reason that a keymap does not load.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// The reason that a keymap does not load.
 pub enum KeymapError {
     UnknownSection(String),
     DuplicateChord {
@@ -125,14 +125,15 @@ type ChordKey = Vec<Chord>;
 /// The rows of a keymap, keyed by section and then by chord.
 type SectionRows = BTreeMap<Section, BTreeMap<ChordKey, CommandId>>;
 
-/// The bindings of every section, with the warnings of the merge (R-47).
 #[derive(Debug)]
+/// The bindings of every section, with the warnings of the merge (R-47).
 pub struct Bindings {
     sections: BTreeMap<Section, Trie>,
     warnings: Vec<String>,
 }
 
 impl Bindings {
+    /// The trie of one section, if the keymap holds it.
     pub fn trie(&self, section: Section) -> Option<&Trie> {
         self.sections.get(&section)
     }

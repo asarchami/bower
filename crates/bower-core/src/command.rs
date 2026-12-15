@@ -8,11 +8,12 @@ use crate::notifier::Notifier;
 use crate::state::AppState;
 use crate::task::TaskEngine;
 
-/// The stable name of one command (design section 9.1, D-29).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// The stable name of one command (design section 9.1, D-29).
 pub struct CommandId(pub &'static str);
 
 impl CommandId {
+    /// The stable id text of the command.
     pub fn as_str(self) -> &'static str {
         self.0
     }
@@ -35,8 +36,8 @@ impl From<&'static str> for CommandId {
     }
 }
 
-/// The group of a command. The context menu filters on it (design section 9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The group of a command. The context menu filters on it (design section 9).
 pub enum Group {
     Navigate,
     Select,
@@ -60,17 +61,18 @@ impl Group {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 /// One answered input row (R-70, D-61).
 ///
 /// The prompt names the question that the answer replies to, so a command that
 /// asks twice reads one answer at a time.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
     pub prompt: String,
     pub text: String,
 }
 
 impl Answer {
+    /// One answer to the question `prompt` with the answer text.
     pub fn new(prompt: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             prompt: prompt.into(),
@@ -79,8 +81,8 @@ impl Answer {
     }
 }
 
-/// What a command asks the view to draw when it needs an argument (R-70).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// What a command asks the view to draw when it needs an argument (R-70).
 pub struct InputSpec {
     pub prompt: String,
     pub initial: String,
@@ -89,6 +91,7 @@ pub struct InputSpec {
 }
 
 impl InputSpec {
+    /// One empty input row for `prompt`.
     pub fn new(prompt: impl Into<String>) -> Self {
         Self {
             prompt: prompt.into(),
@@ -97,6 +100,7 @@ impl InputSpec {
         }
     }
 
+    /// One input row for `prompt` with the start text `initial`.
     pub fn with_initial(prompt: impl Into<String>, initial: impl Into<String>) -> Self {
         Self {
             prompt: prompt.into(),
@@ -115,11 +119,11 @@ impl InputSpec {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 /// The place of the focused pane that a palette row reads (R-131, R-132).
 ///
 /// An archive holds read-only data, so the palette must hide a command that
 /// writes inside it (D-106). The context keeps that rule out of the view.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PaletteContext {
     /// True when the focused pane shows an archive (R-132).
     pub in_archive: bool,
@@ -132,8 +136,8 @@ impl PaletteContext {
     }
 }
 
-/// The result of one command run.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// The result of one command run.
 pub enum Outcome {
     Handled,
     NeedsInput(InputSpec),
@@ -141,6 +145,7 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// A rejected outcome with the reason text.
     pub fn rejected(reason: impl Into<String>) -> Self {
         Self::Rejected(reason.into())
     }
@@ -213,8 +218,11 @@ impl CmdCtx<'_> {
 
 /// One app action (D-3, D-22).
 pub trait Command: Send + Sync {
+    /// The stable id of the command (design section 9.1, D-29).
     fn id(&self) -> CommandId;
+    /// The title of the palette row and the context menu.
     fn title(&self) -> &'static str;
+    /// The group that the palette and the context menu filter on.
     fn group(&self) -> Group;
     /// The default chords as text, for example `"Ctrl+w v"`. The keymap
     /// loader parses them, and `file:keymap-reset-all` writes them into
@@ -251,6 +259,7 @@ pub trait Command: Send + Sync {
     fn archive_ok(&self) -> bool {
         true
     }
+    /// Run the command over `cx` and give the outcome.
     fn run(&self, cx: &mut CmdCtx) -> Outcome;
 }
 

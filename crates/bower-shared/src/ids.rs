@@ -1,3 +1,5 @@
+//! Identifiers for panes and tabs.
+
 use std::fmt;
 
 /// One pane inside one tab.

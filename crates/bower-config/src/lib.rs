@@ -46,8 +46,11 @@ pub(crate) fn parse_toml<T: DeserializeOwned>(path: &Path, text: &str) -> Result
 /// The three config files after a read.
 #[derive(Clone, Debug)]
 pub struct Loaded {
+    /// The parsed `config.toml` value.
     pub config: Config,
+    /// The parsed `keymap.toml` value.
     pub keymap: Keymap,
+    /// The parsed `theme.toml` value.
     pub theme: Theme,
 }
 

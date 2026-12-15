@@ -25,15 +25,15 @@ pub use bower_shared::IconId;
 /// The type lives in `bower-shared`, because `bower-fs` reads it too (D-37).
 pub use bower_shared::CancelToken;
 
-/// The kind of one sidebar row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The kind of one sidebar row.
 pub enum PlaceKind {
     Fixed,
     Favorite,
 }
 
-/// One sidebar row (design section 7).
 #[derive(Clone, Debug, PartialEq)]
+/// One sidebar row (design section 7).
 pub struct Place {
     pub name: String,
     pub icon: IconId,
@@ -41,8 +41,8 @@ pub struct Place {
     pub kind: PlaceKind,
 }
 
-/// The sidebar state.
 #[derive(Clone, Debug, Default, PartialEq)]
+/// The sidebar state.
 pub struct SidebarState {
     pub places: Vec<Place>,
     pub cursor: usize,
@@ -50,20 +50,22 @@ pub struct SidebarState {
 }
 
 impl SidebarState {
+    /// The place under the sidebar cursor.
     pub fn current(&self) -> Option<&Place> {
         self.places.get(self.cursor)
     }
 
+    /// Keep the sidebar cursor inside the place count.
     pub fn clamp_cursor(&mut self) {
         self.cursor = self.cursor.min(self.places.len().saturating_sub(1));
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
 /// The fields of the status bar (R-135).
 ///
 /// The struct reads memory only, so a draw calls no file system.
 /// A field that the entry lacks stays `None`.
-#[derive(Clone, Debug, PartialEq)]
 pub struct StatusInfo {
     pub name: String,
     pub kind: String,
@@ -77,18 +79,20 @@ pub struct StatusInfo {
     pub path: Location,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 /// The marked entries. A mark belongs to the app, so it survives a tab change
 /// (R-25).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MarkSet {
     rows: HashMap<Location, ()>,
 }
 
 impl MarkSet {
+    /// Add one mark at `at`.
     pub fn insert(&mut self, at: Location) {
         self.rows.insert(at, ());
     }
 
+    /// Remove the mark at `at`.
     pub fn remove(&mut self, at: &Location) {
         self.rows.remove(at);
     }
@@ -103,18 +107,22 @@ impl MarkSet {
         }
     }
 
+    /// True when `at` holds a mark.
     pub fn contains(&self, at: &Location) -> bool {
         self.rows.contains_key(at)
     }
 
+    /// Remove every mark.
     pub fn clear(&mut self) {
         self.rows.clear();
     }
 
+    /// The number of marks.
     pub fn len(&self) -> usize {
         self.rows.len()
     }
 
+    /// True when the set holds no mark.
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
@@ -130,8 +138,8 @@ impl MarkSet {
 /// The item cap of the properties overlay (R-114).
 pub const PROPERTIES_CAP: usize = 20;
 
-/// One checksum row of the checksum overlay (R-117).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One checksum row of the checksum overlay (R-117).
 pub struct ChecksumRow {
     pub at: Location,
     pub digest: String,
@@ -140,8 +148,8 @@ pub struct ChecksumRow {
 /// The visible row count of one page step before the view measures a page.
 const PAGE_ROWS: usize = 40;
 
-/// The whole app state.
 #[derive(Clone, Debug)]
+/// The whole app state.
 pub struct AppState {
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -254,6 +262,7 @@ impl AppState {
         }
     }
 
+    /// The active tab, if the state holds one.
     pub fn active_tab(&self) -> Option<&Tab> {
         self.tabs.get(self.active)
     }
@@ -263,6 +272,7 @@ impl AppState {
         self.task_cursor = self.task_cursor.min(len.saturating_sub(1));
     }
 
+    /// The active tab, for a change.
     pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
         self.tabs.get_mut(self.active)
     }

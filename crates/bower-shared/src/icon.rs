@@ -1,3 +1,5 @@
+//! Icon tokens for directory entries (design section 3.8).
+
 use std::fmt;
 
 use crate::entry::{Entry, Kind};
@@ -11,10 +13,12 @@ use crate::entry::{Entry, Kind};
 pub struct IconId(pub String);
 
 impl IconId {
+    /// Build one icon id from its token name.
     pub fn new(name: &str) -> Self {
         Self(name.to_string())
     }
 
+    /// The token name of the icon.
     pub fn as_str(&self) -> &str {
         &self.0
     }

@@ -7,8 +7,8 @@ use crate::commands;
 use crate::preview;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome, Registry};
 
-/// One row of the table in design section 9.1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One row of the table in design section 9.1.
 pub struct CommandRow {
     pub id: &'static str,
     pub title: &'static str,
@@ -610,14 +610,7 @@ const ROWS: &[CommandRow] = &[
         &[",b"],
         "R-121",
     ),
-    row(
-        "file:rename",
-        "Rename",
-        Group::File,
-        "mgr",
-        &["r"],
-        "R-29",
-    ),
+    row("file:rename", "Rename", Group::File, "mgr", &["r"], "R-29"),
     row(
         "file:create-dir",
         "New directory",

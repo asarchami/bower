@@ -1,3 +1,5 @@
+//! Key names without a modifier (design section 3.7).
+
 use std::fmt;
 
 /// A key name without a modifier, for example `j`, `Space`, or `F5`.
@@ -53,6 +55,7 @@ impl PlatformKey {
         Err(KeyParseError(format!("unknown key name {name:?}")))
     }
 
+    /// The key name text.
     pub fn as_str(&self) -> &str {
         &self.0
     }

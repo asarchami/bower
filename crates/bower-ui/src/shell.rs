@@ -21,14 +21,17 @@ const DEFAULT_SIDEBAR_SHARE: f32 = 0.18;
 /// The default share of the main pane (R-1).
 const DEFAULT_MAIN_SHARE: f32 = 0.82;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// The regions of the window.
 ///
 /// `Status` is the fixed bottom row. It holds no width share, so `regions`
 /// never answers it (R-135).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionId {
+    /// The sidebar region (R-1).
     Sidebar,
+    /// The main pane region (R-1).
     Main,
+    /// The fixed status row (R-135).
     Status,
 }
 
@@ -43,18 +46,21 @@ impl RegionId {
     }
 }
 
-/// One visible region and its share of the width.
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// One visible region and its share of the width.
 pub struct Region {
+    /// The region of the window.
     pub id: RegionId,
+    /// The width share of the region.
     pub share: f32,
 }
 
-/// The width shares of the two regions (R-1, R-9).
 #[derive(Clone, Debug, PartialEq)]
+/// The width shares of the two regions (R-1, R-9).
 pub struct ShellLayout {
     sidebar: f32,
     main: f32,
+    /// True when the sidebar is open (R-9).
     pub sidebar_open: bool,
 }
 
@@ -117,11 +123,14 @@ impl ShellLayout {
 
 /// The window shell view.
 pub struct Shell {
+    /// The width shares of the window regions.
     pub layout: ShellLayout,
+    /// The theme of the window.
     pub theme: Theme,
 }
 
 impl Shell {
+    /// Build the window shell from one layout and one theme.
     pub fn new(layout: ShellLayout, theme: Theme) -> Self {
         Self { layout, theme }
     }

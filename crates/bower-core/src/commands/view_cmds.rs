@@ -19,8 +19,8 @@ fn set_sort(cx: &mut CmdCtx, key: SortKey) -> Outcome {
     Outcome::Handled
 }
 
-/// Sort the focused pane by name (R-32).
 #[derive(Clone, Copy, Debug, Default)]
+/// Sort the focused pane by name (R-32).
 pub struct SortName;
 
 impl Command for SortName {
@@ -31,8 +31,8 @@ impl Command for SortName {
     }
 }
 
-/// Sort the focused pane by size (R-32).
 #[derive(Clone, Copy, Debug, Default)]
+/// Sort the focused pane by size (R-32).
 pub struct SortSize;
 
 impl Command for SortSize {
@@ -43,8 +43,8 @@ impl Command for SortSize {
     }
 }
 
-/// Sort the focused pane by modification time (R-32).
 #[derive(Clone, Copy, Debug, Default)]
+/// Sort the focused pane by modification time (R-32).
 pub struct SortMtime;
 
 impl Command for SortMtime {
@@ -55,8 +55,8 @@ impl Command for SortMtime {
     }
 }
 
-/// Sort the focused pane by extension (R-32).
 #[derive(Clone, Copy, Debug, Default)]
+/// Sort the focused pane by extension (R-32).
 pub struct SortExt;
 
 impl Command for SortExt {
@@ -67,8 +67,8 @@ impl Command for SortExt {
     }
 }
 
-/// Reverse the order of the focused pane (R-32).
 #[derive(Clone, Copy, Debug, Default)]
+/// Reverse the order of the focused pane (R-32).
 pub struct SortReverse;
 
 impl Command for SortReverse {
@@ -84,8 +84,8 @@ impl Command for SortReverse {
     }
 }
 
-/// Ask for a glob pattern for the focused pane (R-33).
 #[derive(Clone, Copy, Debug, Default)]
+/// Ask for a glob pattern for the focused pane (R-33).
 pub struct ViewFilter;
 
 impl Command for ViewFilter {
@@ -122,8 +122,8 @@ pub fn apply_filter(state: &mut AppState, pattern: &str) -> bower_shared::Result
     Ok(())
 }
 
-/// Show or hide the hidden rows of the focused pane (R-35).
 #[derive(Clone, Copy, Debug, Default)]
+/// Show or hide the hidden rows of the focused pane (R-35).
 pub struct ToggleHidden;
 
 impl Command for ToggleHidden {
@@ -144,8 +144,8 @@ impl Command for ToggleHidden {
     }
 }
 
-/// Walk the row columns of every pane (R-35).
 #[derive(Clone, Copy, Debug, Default)]
+/// Walk the row columns of every pane (R-35).
 pub struct CycleLinemode;
 
 impl Command for CycleLinemode {

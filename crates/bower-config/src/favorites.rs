@@ -15,7 +15,9 @@ use crate::error::ConfigError;
 /// One favorite row: the name and the path that `config.toml` holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FavoriteRow {
+    /// The display name of the row.
     pub name: String,
+    /// The path of the row.
     pub path: String,
 }
 

@@ -12,13 +12,14 @@ use std::path::Path;
 use bower_config::{BindingRow, ConfigError, read_bindings, write_bindings};
 use bower_core::{Bindings, Section, catalog, parse_sequence};
 
-/// One drawn row of the editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One drawn row of the editor.
 pub struct EditorRow {
     /// The focus section that holds the chord.
     pub section: String,
     /// The command id of the registry.
     pub command: &'static str,
+    /// The command title of the row.
     pub title: String,
     /// The chord that the row holds now. An empty chord means no binding.
     pub chord: String,
@@ -28,11 +29,14 @@ pub struct EditorRow {
     pub conflict: Option<String>,
 }
 
-/// The keymap editor screen (design section 11).
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// The keymap editor screen (design section 11).
 pub struct KeymapEditor {
+    /// The rows of the command table, in table order.
     pub rows: Vec<EditorRow>,
+    /// The row under the cursor.
     pub cursor: usize,
+    /// True while the editor records a chord.
     pub recording: bool,
 }
 

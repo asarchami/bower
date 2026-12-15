@@ -1,3 +1,5 @@
+//! The cancel token that tasks and preview requests share.
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

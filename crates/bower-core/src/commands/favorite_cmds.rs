@@ -42,11 +42,11 @@ fn focused_dir_name(state: &AppState) -> Option<String> {
     })
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Ask for a name and add the focused pane directory as a favorite (R-7).
 ///
 /// The default chord `Ctrl+w a` lives in `keymap.toml` and in design section
 /// 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FavoriteAdd;
 
 impl Command for FavoriteAdd {
@@ -76,10 +76,10 @@ impl Command for FavoriteAdd {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Drop the favorite row at the sidebar cursor (R-7).
 ///
 /// The default chord `d` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FavoriteRemove;
 
 impl Command for FavoriteRemove {
@@ -102,10 +102,10 @@ impl Command for FavoriteRemove {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Ask for a new name of the favorite row at the sidebar cursor (R-7).
 ///
 /// The default chord `r` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FavoriteRename;
 
 impl Command for FavoriteRename {
@@ -135,10 +135,10 @@ impl Command for FavoriteRename {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Move the favorite row at the sidebar cursor one place up (R-7).
 ///
 /// The default chord `K` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FavoriteMoveUp;
 
 impl Command for FavoriteMoveUp {
@@ -157,10 +157,10 @@ impl Command for FavoriteMoveUp {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 /// Move the favorite row at the sidebar cursor one place down (R-7).
 ///
 /// The default chord `J` lives in `keymap.toml` and in design section 9.1.
-#[derive(Clone, Copy, Debug, Default)]
 pub struct FavoriteMoveDown;
 
 impl Command for FavoriteMoveDown {

@@ -1,15 +1,21 @@
+//! The config failure type and its line lookup.
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// One config failure with the file and the line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError {
+    /// The file that the failure names.
     pub path: PathBuf,
+    /// The one-based line of the failure when known.
     pub line: Option<usize>,
+    /// The text of the failure.
     pub message: String,
 }
 
 impl ConfigError {
+    /// Build one failure with a path, an optional line, and a message.
     pub fn new(path: PathBuf, line: Option<usize>, message: impl Into<String>) -> Self {
         Self {
             path,
@@ -24,6 +30,7 @@ impl ConfigError {
         Self::new(path.to_path_buf(), line, error.message().to_string())
     }
 
+    /// The file name of the error path, or the full path when it holds no name.
     pub fn file_name(&self) -> String {
         self.path
             .file_name()

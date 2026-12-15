@@ -12,9 +12,13 @@ use bower_shared::Entry;
 /// The sort key of one pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortKey {
+    /// Sort by the entry name.
     Name,
+    /// Sort by the entry size.
     Size,
+    /// Sort by the modification time.
     Mtime,
+    /// Sort by the lowercased extension, then by the name.
     Ext,
 }
 

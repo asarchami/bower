@@ -31,6 +31,7 @@ pub struct Router {
 }
 
 impl Router {
+    /// Build a router with the local and archive backends.
     pub fn new() -> Self {
         Self {
             local: Local::new(),

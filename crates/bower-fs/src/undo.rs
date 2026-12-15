@@ -37,44 +37,64 @@ const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 /// The operation that one record reverts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum JournalKind {
+    /// The plan moved items to the trash.
     Trash,
+    /// The plan moved items.
     Move,
+    /// The plan copied items.
     Copy,
+    /// The plan renamed items.
     Rename,
+    /// The plan created items.
     Create,
+    /// The plan extracted an archive.
     Extract,
+    /// The plan compressed entries.
     Compress,
+    /// The plan changed permission bits.
     SetMode,
+    /// The plan changed owners.
     SetOwner,
+    /// The plan changed times.
     SetTimes,
 }
 
 /// The position of a record in the undo and redo walk (R-128).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum JournalState {
+    /// The plan finished.
     Done,
+    /// The user undid the plan.
     Undone,
 }
 
 /// One completed plan (R-128, R-142).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JournalRecord {
+    /// The record id in the journal.
     pub id: u64,
     /// The seconds since the Unix epoch.
     pub at: i64,
+    /// The operation that the record reverts.
     pub kind: JournalKind,
+    /// The position of the record in the undo and redo walk.
     pub state: JournalState,
+    /// True when the plan ran through the elevated backend.
     pub elevated: bool,
     /// True when the plan failed partway (R-142).
     pub partial: bool,
+    /// The changed paths of the plan.
     pub items: Vec<JournalItem>,
 }
 
 /// The backend of one path (D-117).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SchemeTag {
+    /// The local file system.
     Local,
+    /// An archive file.
     Archive,
+    /// A remote host.
     Ssh,
 }
 
@@ -83,21 +103,28 @@ pub enum SchemeTag {
 /// The path travels as bytes, so a name that is not UTF-8 stays exact.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireLocation {
+    /// The backend that holds the path.
     pub scheme: SchemeTag,
+    /// The archive container path as bytes.
     pub container: Option<Vec<u8>>,
+    /// The path as bytes.
     pub path: Vec<u8>,
 }
 
 /// One changed path of a record (D-99).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JournalItem {
+    /// The path before the operation.
     pub from: WireLocation,
+    /// The path after the operation.
     pub to: Option<WireLocation>,
     /// The old target of a replace (R-141).
     pub backup: Option<WireLocation>,
+    /// The size in bytes.
     pub size: u64,
     /// The nanoseconds of the mtime since the Unix epoch.
     pub mtime_ns: i128,
+    /// The inode number.
     pub inode: u64,
     /// The old metadata of a metadata operation (R-137).
     pub old: Option<OldMeta>,
@@ -111,10 +138,15 @@ pub struct JournalItem {
 /// The metadata before a metadata operation (R-137, D-115).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OldMeta {
+    /// The permission bits.
     pub mode: u32,
+    /// The owner id.
     pub uid: u32,
+    /// The group id.
     pub gid: u32,
+    /// The nanoseconds of the access time since the Unix epoch.
     pub atime_ns: i128,
+    /// The nanoseconds of the modification time since the Unix epoch.
     pub mtime_ns: i128,
 }
 
@@ -123,10 +155,15 @@ pub struct OldMeta {
 /// The journal fills the id and the time (D-100).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewRecord {
+    /// The operation that the record reverts.
     pub kind: JournalKind,
+    /// The position of the record in the undo and redo walk.
     pub state: JournalState,
+    /// True when the plan ran through the elevated backend.
     pub elevated: bool,
+    /// True when the plan failed partway.
     pub partial: bool,
+    /// The changed paths of the plan.
     pub items: Vec<JournalItem>,
 }
 

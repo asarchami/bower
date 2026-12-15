@@ -5,8 +5,8 @@ use bower_shared::{BowerError, ErrorKind, PlatformKey};
 
 use crate::CommandId;
 
-/// The modifier set of one chord.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// The modifier set of one chord.
 pub struct Mods {
     pub ctrl: bool,
     pub alt: bool,
@@ -15,20 +15,21 @@ pub struct Mods {
 }
 
 impl Mods {
+    /// True when all modifier flags are false.
     pub fn is_empty(self) -> bool {
         !self.ctrl && !self.alt && !self.shift && !self.sup
     }
 }
 
-/// One key with its modifiers.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// One key with its modifiers.
 pub struct Chord {
     pub mods: Mods,
     pub key: PlatformKey,
 }
 
-/// The reason that a chord or a sequence does not parse.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// The reason that a chord or a sequence does not parse.
 pub struct ChordError(pub String);
 
 impl fmt::Display for ChordError {
@@ -117,15 +118,17 @@ fn canonical_letter(mut mods: Mods, key: PlatformKey) -> (Mods, PlatformKey) {
     (mods, key)
 }
 
-/// One chord sequence, for example `C-w v` or `gg`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// One chord sequence, for example `C-w v` or `gg`.
 pub struct Sequence(pub Box<[Chord]>);
 
 impl Sequence {
+    /// The chords of the sequence.
     pub fn chords(&self) -> &[Chord] {
         &self.0
     }
 
+    /// True when the sequence holds no chord.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -188,13 +191,14 @@ struct Node {
     children: BTreeMap<Chord, Node>,
 }
 
-/// A trie from a chord sequence to a command id (design section 9).
 #[derive(Debug, Default)]
+/// A trie from a chord sequence to a command id (design section 9).
 pub struct Trie {
     root: Node,
 }
 
 impl Trie {
+    /// An empty trie.
     pub fn new() -> Self {
         Self::default()
     }
@@ -262,6 +266,7 @@ impl Trie {
         count(&self.root)
     }
 
+    /// True when the trie holds no command.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
