@@ -1,0 +1,574 @@
+//! Chmod, chown, touch, and metadata parsers.
+
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use bower_fs::undo::{JournalItem, JournalKind, NewRecord, OldMeta};
+use bower_fs::{ElevatedStorage, Storage};
+use bower_shared::{BowerError, Entry, ErrorKind, Location};
+use nix::unistd::{Gid, Group as UnixGroup, Uid, User};
+
+use crate::register::item_list;
+use crate::task::{Priority, TaskEngine, mtime_ns, wire_of};
+use crate::{CmdCtx, Command, CommandId, Group, Outcome};
+
+use super::common::*;
+
+/// The accepted forms of a chmod value (R-113, D-92).
+pub(crate) const MODE_FORMS: &str = "the mode is not octal or symbolic (use 755 or u+x,go-w)";
+
+/// The accepted forms of a chown value (R-113, D-92).
+pub(crate) const OWNER_FORMS: &str = "the owner is not user:group, user, or :group";
+
+/// The accepted forms of a touch value (R-113).
+const TIME_FORMS: &str = "the time is not now or a date (use now or 2024-02-29 12:34)";
+
+/// Parse one chmod value against the current mode (R-113, D-92).
+///
+/// A text of octal digits sets the mode and keeps no other bit. A symbolic
+/// text holds clauses of who, operator, and permission bits. A clause without
+/// who changes all classes. The result is `None` for a bad value.
+pub fn parse_mode(text: &str, current: u32) -> Option<u32> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.bytes().all(|byte| byte.is_ascii_digit()) {
+        if text.len() > 4 {
+            return None;
+        }
+        let mode = u32::from_str_radix(text, 8).ok()?;
+        return (mode <= 0o7777).then_some(mode);
+    }
+    let mut out = current & 0o7777;
+    for clause in text.split(',') {
+        let clause = clause.trim();
+        if clause.is_empty() {
+            return None;
+        }
+        let bytes = clause.as_bytes();
+        let mut index = 0usize;
+        let mut shifts: Vec<u32> = Vec::new();
+        while index < bytes.len() {
+            match bytes[index] {
+                b'u' => shifts.push(6),
+                b'g' => shifts.push(3),
+                b'o' => shifts.push(0),
+                b'a' => {
+                    shifts.extend([6, 3, 0]);
+                }
+                _ => break,
+            }
+            index += 1;
+        }
+        if shifts.is_empty() {
+            shifts.extend([6, 3, 0]);
+        }
+        let &operator = bytes.get(index)?;
+        if !matches!(operator, b'+' | b'-' | b'=') {
+            return None;
+        }
+        index += 1;
+        let mut perms = 0u32;
+        let mut has_perm = false;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'r' => perms |= 0o4,
+                b'w' => perms |= 0o2,
+                b'x' => perms |= 0o1,
+                _ => return None,
+            }
+            has_perm = true;
+            index += 1;
+        }
+        if !has_perm && operator != b'=' {
+            return None;
+        }
+        let mut target_mask = 0u32;
+        let mut set_bits = 0u32;
+        for shift in shifts {
+            target_mask |= 0o7 << shift;
+            set_bits |= perms << shift;
+        }
+        match operator {
+            b'+' => out |= set_bits,
+            b'-' => out &= !set_bits,
+            b'=' => out = (out & !target_mask) | set_bits,
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Resolve one user name or numeric id with nix (R-113).
+fn resolve_user(text: &str) -> Option<Uid> {
+    if let Ok(Some(user)) = User::from_name(text) {
+        return Some(user.uid);
+    }
+    text.parse::<u32>().ok().map(Uid::from_raw)
+}
+
+/// Resolve one group name or numeric id with nix (R-113).
+fn resolve_group(text: &str) -> Option<Gid> {
+    if let Ok(Some(group)) = UnixGroup::from_name(text) {
+        return Some(group.gid);
+    }
+    text.parse::<u32>().ok().map(Gid::from_raw)
+}
+
+/// Parse one chown value into a user and a group (R-113, D-92).
+///
+/// The value is `user:group`, `user`, or `:group`. A missing side keeps the
+/// old value. A bad value gives `None`.
+pub fn parse_owner_spec(text: &str) -> Option<(Option<Uid>, Option<Gid>)> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (user_text, group_text) = match text.split_once(':') {
+        Some((user, group)) => {
+            if group.contains(':') {
+                return None;
+            }
+            (Some(user), Some(group))
+        }
+        None => (Some(text), None),
+    };
+    let uid = match user_text {
+        Some("") | None => None,
+        Some(name) => Some(resolve_user(name)?),
+    };
+    let gid = match group_text {
+        Some("") | None => None,
+        Some(name) => Some(resolve_group(name)?),
+    };
+    if uid.is_none() && gid.is_none() {
+        return None;
+    }
+    Some((uid, gid))
+}
+
+/// Parse one touch value (R-113).
+///
+/// The value is `now` or a UTC date text `YYYY-MM-DD` with an optional time
+/// `HH:MM` or `HH:MM:SS`. A bad value gives `None`.
+pub fn parse_touch_time(text: &str, now: SystemTime) -> Option<SystemTime> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.eq_ignore_ascii_case("now") {
+        return Some(now);
+    }
+    let (date, clock) = match text.split_once('T').or_else(|| text.split_once(' ')) {
+        Some((date, clock)) => (date, Some(clock)),
+        None => (text, None),
+    };
+    let mut date_parts = date.split('-');
+    let year: i64 = date_parts.next()?.parse().ok()?;
+    let month: i64 = date_parts.next()?.parse().ok()?;
+    let day: i64 = date_parts.next()?.parse().ok()?;
+    if date_parts.next().is_some() {
+        return None;
+    }
+    let (hour, minute, second) = match clock {
+        None => (0i64, 0i64, 0i64),
+        Some(clock) => {
+            let mut parts = clock.split(':');
+            let hour: i64 = parts.next()?.parse().ok()?;
+            let minute: i64 = parts.next()?.parse().ok()?;
+            let second: i64 = match parts.next() {
+                Some(text) => text.parse().ok()?,
+                None => 0,
+            };
+            if parts.next().is_some() {
+                return None;
+            }
+            (hour, minute, second)
+        }
+    };
+    if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
+        return None;
+    }
+    let days = days_from_civil(year, month, day)?;
+    let seconds = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)?;
+    if seconds >= 0 {
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds as u64))
+    } else {
+        Some(SystemTime::UNIX_EPOCH - Duration::from_secs(seconds.unsigned_abs()))
+    }
+}
+
+/// The days from 1970-01-01 to one civil date (R-113).
+fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=days_in_month).contains(&day) {
+        return None;
+    }
+    let adjusted = if month <= 2 { year - 1 } else { year };
+    let era = if adjusted >= 0 {
+        adjusted
+    } else {
+        adjusted - 399
+    } / 400;
+    let year_of_era = adjusted - era * 400;
+    let month_of_year = (month + 9) % 12;
+    let day_of_year = (153 * month_of_year + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Some(era * 146_097 + day_of_era - 719_468)
+}
+
+/// The nanoseconds of one time since the Unix epoch (R-137).
+fn time_ns(at: SystemTime) -> i128 {
+    match at.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since) => since.as_nanos() as i128,
+        Err(error) => -(error.duration().as_nanos() as i128),
+    }
+}
+
+/// The access time of one entry in nanoseconds since the Unix epoch (R-137).
+///
+/// The call keeps the modified time when the entry holds no access time.
+pub(super) fn atime_ns(entry: &Entry) -> i128 {
+    match entry.atime {
+        Some(at) => time_ns(at),
+        None => mtime_ns(entry),
+    }
+}
+
+/// The metadata of one entry as the journal keeps it (R-137, D-115).
+fn meta_of(entry: &Entry) -> OldMeta {
+    OldMeta {
+        mode: entry.perms.map(|perms| perms.mode).unwrap_or(0),
+        uid: entry.uid,
+        gid: entry.gid,
+        atime_ns: atime_ns(entry),
+        mtime_ns: mtime_ns(entry),
+    }
+}
+
+/// The journal item of one metadata change (R-137, D-115).
+///
+/// `entry` gives the old metadata. `new` gives the metadata that the
+/// operation writes.
+fn metadata_item(at: &Location, entry: &Entry, new: OldMeta) -> Option<JournalItem> {
+    let from = wire_of(at)?;
+    let old = meta_of(entry);
+    Some(JournalItem {
+        from,
+        to: None,
+        backup: None,
+        size: entry.size,
+        mtime_ns: old.mtime_ns,
+        inode: 0,
+        old: Some(old),
+        new: Some(new),
+    })
+}
+
+/// Append one metadata journal record (R-137, D-115).
+///
+/// The call runs on a worker, so the UI thread writes no journal file. A
+/// missing journal leaves the write in place with no record.
+fn append_metadata(
+    tasks: &TaskEngine,
+    kind: JournalKind,
+    items: Vec<JournalItem>,
+    partial: bool,
+    elevated: bool,
+) -> bower_shared::Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let new = NewRecord {
+        kind,
+        state: bower_fs::undo::JournalState::Done,
+        elevated,
+        partial,
+        items,
+    };
+    match tasks.with_journal(|journal| journal.append(new)) {
+        Some(result) => result.map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// Change the mode of the item list (R-113, D-92).
+///
+/// The default chord `,p` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileChmod;
+
+impl Command for FileChmod {
+    fn id(&self) -> CommandId {
+        CommandId("file:chmod")
+    }
+
+    fn title(&self) -> &'static str {
+        "Change mode"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",p"]
+    }
+
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
+        change_mode(cx)
+    }
+}
+
+/// The storage of one metadata command (R-139).
+///
+/// A root-mode pane stats and writes through the elevated storage, so it can
+/// act on an entry that the user cannot reach. A normal pane uses the user
+/// storage.
+fn metadata_storage(cx: &CmdCtx) -> Arc<dyn Storage> {
+    if root_mode_pane(cx.state) {
+        Arc::new(ElevatedStorage::new())
+    } else {
+        Arc::clone(cx.storage)
+    }
+}
+
+/// Apply one chmod value to the item list (R-113).
+fn change_mode(cx: &mut CmdCtx) -> Outcome {
+    let sources = item_list(cx.state);
+    if sources.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let value = match cx.ask("Mode", "") {
+        Ok(value) => value,
+        Err(need) => return need,
+    };
+    let text = value.trim().to_string();
+    if parse_mode(&text, 0).is_none() {
+        return Outcome::rejected(MODE_FORMS);
+    }
+    let storage = metadata_storage(cx);
+    let elevated = root_mode_pane(cx.state);
+    let tasks = cx.tasks.clone();
+    cx.tasks.submit_blocking(
+        "file:chmod",
+        Priority::User,
+        Box::new(move || {
+            let mut planned = Vec::with_capacity(sources.len());
+            for at in &sources {
+                let entry = storage.stat(at)?;
+                let current = entry.perms.map(|perms| perms.mode).unwrap_or(0);
+                let Some(mode) = parse_mode(&text, current) else {
+                    return Err(BowerError::new(ErrorKind::Parse, MODE_FORMS));
+                };
+                let new = OldMeta {
+                    mode,
+                    ..meta_of(&entry)
+                };
+                planned.push((at.clone(), entry, new));
+            }
+            let mut recorded = Vec::new();
+            for (at, entry, new) in &planned {
+                if let Err(error) = storage.set_perms(at, new.mode) {
+                    append_metadata(&tasks, JournalKind::SetMode, recorded, true, elevated)?;
+                    return Err(error);
+                }
+                if let Some(item) = metadata_item(at, entry, *new) {
+                    recorded.push(item);
+                }
+            }
+            append_metadata(&tasks, JournalKind::SetMode, recorded, false, elevated)?;
+            Ok("the mode changes".to_string())
+        }),
+    );
+    Outcome::Handled
+}
+
+/// Change the owner and group of the item list (R-113, D-92).
+///
+/// The default chord `,o` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileChown;
+
+impl Command for FileChown {
+    fn id(&self) -> CommandId {
+        CommandId("file:chown")
+    }
+
+    fn title(&self) -> &'static str {
+        "Change owner"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",o"]
+    }
+
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
+        change_owner(cx)
+    }
+}
+
+/// Apply one chown value to the item list (R-113).
+fn change_owner(cx: &mut CmdCtx) -> Outcome {
+    let sources = item_list(cx.state);
+    if sources.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let value = match cx.ask("Owner", "") {
+        Ok(value) => value,
+        Err(need) => return need,
+    };
+    let (uid, gid) = match parse_owner_spec(&value) {
+        Some((uid, gid)) => (uid.map(|id| id.as_raw()), gid.map(|id| id.as_raw())),
+        None => return Outcome::rejected(OWNER_FORMS),
+    };
+    let storage = metadata_storage(cx);
+    let elevated = root_mode_pane(cx.state);
+    let tasks = cx.tasks.clone();
+    cx.tasks.submit_blocking(
+        "file:chown",
+        Priority::User,
+        Box::new(move || {
+            let mut planned = Vec::with_capacity(sources.len());
+            for at in &sources {
+                let entry = storage.stat(at)?;
+                let new = OldMeta {
+                    uid: uid.unwrap_or(entry.uid),
+                    gid: gid.unwrap_or(entry.gid),
+                    ..meta_of(&entry)
+                };
+                planned.push((at.clone(), entry, new));
+            }
+            let mut recorded = Vec::new();
+            for (at, entry, new) in &planned {
+                if let Err(error) = storage.set_owner(at, new.uid, new.gid) {
+                    append_metadata(&tasks, JournalKind::SetOwner, recorded, true, elevated)?;
+                    return Err(error);
+                }
+                if let Some(item) = metadata_item(at, entry, *new) {
+                    recorded.push(item);
+                }
+            }
+            append_metadata(&tasks, JournalKind::SetOwner, recorded, false, elevated)?;
+            Ok("the owner changes".to_string())
+        }),
+    );
+    Outcome::Handled
+}
+
+/// Set both times of the item list (R-113).
+///
+/// The default chord `,t` lives in `keymap.toml` and in design section 9.1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileTouch;
+
+impl Command for FileTouch {
+    fn id(&self) -> CommandId {
+        CommandId("file:touch")
+    }
+
+    fn title(&self) -> &'static str {
+        "Touch"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[",t"]
+    }
+
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if let Some(outcome) = no_archive(cx) {
+            return outcome;
+        }
+        touch_times(cx)
+    }
+}
+
+/// Apply one touch value to the item list (R-113).
+fn touch_times(cx: &mut CmdCtx) -> Outcome {
+    let sources = item_list(cx.state);
+    if sources.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let value = match cx.ask("Time", "") {
+        Ok(value) => value,
+        Err(need) => return need,
+    };
+    let Some(when) = parse_touch_time(&value, SystemTime::now()) else {
+        return Outcome::rejected(TIME_FORMS);
+    };
+    let when_ns = time_ns(when);
+    let storage = metadata_storage(cx);
+    let elevated = root_mode_pane(cx.state);
+    let tasks = cx.tasks.clone();
+    cx.tasks.submit_blocking(
+        "file:touch",
+        Priority::User,
+        Box::new(move || {
+            let mut planned = Vec::with_capacity(sources.len());
+            for at in &sources {
+                let entry = storage.stat(at)?;
+                let new = OldMeta {
+                    atime_ns: when_ns,
+                    mtime_ns: when_ns,
+                    ..meta_of(&entry)
+                };
+                planned.push((at.clone(), entry, new));
+            }
+            let mut recorded = Vec::new();
+            for (at, entry, new) in &planned {
+                if let Err(error) = storage.set_times(at, Some(when), Some(when)) {
+                    append_metadata(&tasks, JournalKind::SetTimes, recorded, true, elevated)?;
+                    return Err(error);
+                }
+                if let Some(item) = metadata_item(at, entry, *new) {
+                    recorded.push(item);
+                }
+            }
+            append_metadata(&tasks, JournalKind::SetTimes, recorded, false, elevated)?;
+            Ok("the times change".to_string())
+        }),
+    );
+    Outcome::Handled
+}

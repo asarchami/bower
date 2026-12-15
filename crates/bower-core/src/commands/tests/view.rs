@@ -1,0 +1,183 @@
+//! Command tests.
+
+use super::*;
+
+#[test]
+fn a_filter_runs_with_the_answered_pattern() {
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let tasks = TaskEngine::new(1, Arc::clone(&storage));
+    let mut state = state();
+    assert_eq!(
+        run_answered(&ViewFilter, &mut state, &tasks, "Filter pattern", "*.txt"),
+        Outcome::Handled
+    );
+    let pane = state.focused_pane().expect("the test focuses a pane");
+    let tab = state.active_tab().expect("the tab is there");
+    assert!(
+        tab.panes
+            .get(&pane)
+            .is_some_and(|pane| pane.filter.is_some())
+    );
+}
+
+#[test]
+fn the_view_list_holds_eight_commands() {
+    let commands = view_commands();
+    let rows = [
+        ("view:sort-name", "Sort by name"),
+        ("view:sort-size", "Sort by size"),
+        ("view:sort-mtime", "Sort by time"),
+        ("view:sort-ext", "Sort by extension"),
+        ("view:sort-reverse", "Reverse the order"),
+        ("view:filter", "Filter"),
+        ("view:toggle-hidden", "Hidden files"),
+        ("view:cycle-linemode", "Row columns"),
+    ];
+    assert_eq!(commands.len(), rows.len());
+    for (command, (id, title)) in commands.iter().zip(rows) {
+        assert_eq!(command.id().as_str(), id);
+        assert_eq!(command.title(), title);
+        assert_eq!(command.group(), Group::View);
+        let chords: &[&str] = if id == "view:toggle-hidden" {
+            &[".", ", h"]
+        } else {
+            &[]
+        };
+        assert_eq!(command.default_keys(), chords, "{id}");
+    }
+}
+
+#[test]
+fn the_five_focus_and_hidden_rows_hold_the_shipped_chords() {
+    let cases: [(&str, &dyn Command, &[&str]); 5] = [
+        ("focus:left", &FocusLeft, &["Ctrl+w h", "Ctrl+h"]),
+        ("focus:right", &FocusRight, &["Ctrl+w l", "Ctrl+l"]),
+        ("focus:up", &FocusUp, &["Ctrl+w k", "Ctrl+k"]),
+        ("focus:down", &FocusDown, &["Ctrl+w j", "Ctrl+j"]),
+        ("view:toggle-hidden", &ToggleHidden, &[".", ", h"]),
+    ];
+    let rows = crate::rows();
+    for (id, command, chords) in cases {
+        assert_eq!(command.default_keys(), chords, "{id}");
+        let row = rows
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap_or_else(|| panic!("the table holds no row for {id}"));
+        assert_eq!(row.chords, chords, "{id}");
+    }
+}
+
+#[test]
+fn each_sort_command_sets_the_pane_key() {
+    let cases: [(&dyn Command, SortKey); 4] = [
+        (&SortName, SortKey::Name),
+        (&SortSize, SortKey::Size),
+        (&SortMtime, SortKey::Mtime),
+        (&SortExt, SortKey::Ext),
+    ];
+    for (command, key) in cases {
+        let mut state = view_state();
+        assert_eq!(run_view(command, &mut state), Outcome::Handled);
+        assert_eq!(pane_of(&state).sort, key);
+        assert_eq!(rows_of(&state).len(), 2);
+    }
+}
+
+#[test]
+fn the_reverse_command_flips_the_pane_order() {
+    let mut state = view_state();
+    assert_eq!(run_view(&SortReverse, &mut state), Outcome::Handled);
+    assert!(pane_of(&state).reverse);
+    assert_eq!(rows_of(&state), ["b.rs", "a.txt"]);
+    assert_eq!(run_view(&SortReverse, &mut state), Outcome::Handled);
+    assert!(!pane_of(&state).reverse);
+    assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+}
+
+#[test]
+fn a_sort_survives_a_tab_switch() {
+    let mut state = view_state();
+    let second = Tab::new(
+        TabId(2),
+        Pane::new(PaneId(2), Listing::empty(Location::new_local("/var"), 0)),
+    );
+    state.tabs.push(second);
+    assert_eq!(run_view(&SortSize, &mut state), Outcome::Handled);
+    assert!(tabs::activate(&mut state, 1));
+    assert!(tabs::activate(&mut state, 0));
+    let pane = state.tabs[0].panes.get(&PaneId(1)).expect("the first pane");
+    assert_eq!(pane.sort, SortKey::Size);
+    assert_eq!(pane.at.path, std::path::Path::new("/tmp"));
+}
+
+#[test]
+fn the_hidden_command_flips_the_pane_and_gives_every_row_back() {
+    let mut state = view_state();
+    assert_eq!(run_view(&ToggleHidden, &mut state), Outcome::Handled);
+    assert!(pane_of(&state).show_hidden);
+    assert_eq!(rows_of(&state), [".hidden", "a.txt", "b.rs"]);
+    assert_eq!(run_view(&ToggleHidden, &mut state), Outcome::Handled);
+    assert!(!pane_of(&state).show_hidden);
+    assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+}
+
+#[test]
+fn the_linemode_command_walks_four_values() {
+    let mut state = view_state();
+    let mut seen = vec![state.linemode];
+    for _ in 0..4 {
+        assert_eq!(run_view(&CycleLinemode, &mut state), Outcome::Handled);
+        seen.push(state.linemode);
+    }
+    assert_eq!(
+        seen,
+        [
+            LineMode::Name,
+            LineMode::Permissions,
+            LineMode::Size,
+            LineMode::Time,
+            LineMode::Name,
+        ]
+    );
+}
+
+#[test]
+fn the_filter_command_asks_for_a_pattern() {
+    let mut state = view_state();
+    assert_eq!(
+        run_view(&ViewFilter, &mut state),
+        Outcome::NeedsInput(InputSpec::with_initial("Filter pattern", ""))
+    );
+    // The boot rows drop the hidden entry, because `show_hidden` is off
+    // until the dot key (R-35).
+    assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+}
+
+#[test]
+fn a_filter_keeps_the_matching_rows() {
+    let mut state = view_state();
+    apply_filter(&mut state, "*.txt").expect("the pattern parses");
+    assert_eq!(
+        pane_of(&state).filter.as_ref().map(Glob::pattern),
+        Some("*.txt")
+    );
+    assert_eq!(rows_of(&state), ["a.txt"]);
+}
+
+#[test]
+fn an_empty_pattern_gives_the_rows_back() {
+    let mut state = view_state();
+    apply_filter(&mut state, "*.txt").expect("the pattern parses");
+    apply_filter(&mut state, "").expect("the empty pattern clears the filter");
+    assert!(pane_of(&state).filter.is_none());
+    assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+}
+
+#[test]
+fn a_bad_pattern_gives_an_error_and_keeps_the_rows() {
+    let mut state = view_state();
+    let error = apply_filter(&mut state, "[").expect_err("the class has no end");
+    assert_eq!(error.kind, ErrorKind::Parse);
+    assert!(pane_of(&state).filter.is_none());
+    assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+}
