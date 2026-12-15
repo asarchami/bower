@@ -15,7 +15,7 @@ Shared interfaces: design "Approach" steps 1 to 3, the module trees, and "Data a
   - Done when: `commands.rs` no longer exists, `cargo test -p bower-core --lib` passes, and `cargo test -p bower-core --test registry --test archive` passes.
   - Watch: `preview.rs` calls `cursor_entry`, `in_archive`, `move_pane`, `root_mode_pane`, `user_can_read`, and `extract_target`. Keep those returns and visibility.
 
-- [ ] W1-T2 Split `root.rs` into submodules | files: `crates/bower-ui/src/root.rs`, `crates/bower-ui/src/root/**` | test: `cargo test -p bower-ui && cargo check -p bower` | commit: `refactor(ui): split root view module`
+- [x] W1-T2 Split `root.rs` into submodules | files: `crates/bower-ui/src/root.rs`, `crates/bower-ui/src/root/**` | test: `cargo test -p bower-ui && cargo check -p bower` | commit: `refactor(ui): split root view module`
   - Why: R-146, R-147, R-149, D-135, D-136
   - Context: `crates/bower-ui/src/root.rs`, design "Approach" step 3 and "Current state". Read the external users in `crates/bower/src/main.rs` and `crates/bower-ui/tests/perf.rs`.
   - Steps:
@@ -27,7 +27,7 @@ Shared interfaces: design "Approach" steps 1 to 3, the module trees, and "Data a
   - Done when: `root.rs` no longer exists, `cargo test -p bower-ui` passes, `cargo check -p bower` passes, and `cargo test -p bower-ui --test perf` passes.
   - Watch: Preserve list entity identity, next-frame scheduling, focus order, notice text, and `BOWER_KEY_LOG` output. Keep root mode channels and generation checks.
 
-- [ ] W1-T3 Add shared time and path helpers | files: `crates/bower-shared/src/{lib,paths,time}.rs`, `crates/bower-fs/src/{lib,wire}.rs` | test: `cargo test -p bower-shared -p bower-fs` | commit: `refactor(shared): add shared time and path helpers`
+- [x] W1-T3 Add shared time and path helpers | files: `crates/bower-shared/src/{lib,paths,time}.rs`, `crates/bower-fs/src/{lib,wire}.rs` | test: `cargo test -p bower-shared -p bower-fs` | commit: `refactor(shared): add shared time and path helpers`
   - Why: R-147, D-141, C-27
   - Context: Design "Approach" steps 5 and 6. Read `mtime_ns` in `crates/bower-core/src/{task,undo}.rs`, `wire_to_time` in `crates/bower-fs/src/elevated.rs`, `wire_time` in `crates/bower/src/main.rs`, and the XDG state helpers in `main.rs`, `undo.rs`, `crash.rs`, and `session.rs`.
   - Steps:
@@ -45,3 +45,4 @@ Shared interfaces: design "Approach" steps 1 to 3, the module trees, and "Data a
 | --- | --- | --- |
 | W1-T1 | Kept test-only re-exports under `#[cfg(test)]` and kept `extract_target` crate-visible with `#[allow(unused_imports)]` | Preserves test and preview access without widening the public API |
 | W1-T1 | Added `commands/test_support.rs` in this task | Moving the command tests needs the shared fixture module at once |
+| W1-T3 | Named the helpers `bower_shared::time::mtime_ns`, `bower_shared::paths::state_home`, and `bower_fs::wire::wire_to_time` | The names match their call sites and keep the pure helpers in the lowest crate |

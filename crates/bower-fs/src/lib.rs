@@ -22,6 +22,7 @@ pub mod testing;
 pub mod trash;
 pub mod undo;
 pub mod walk;
+pub mod wire;
 
 pub use archive::{ArchiveFormat, ArchiveStorage, compress, extract, format_of, list};
 pub use checksum::sha256_stream;
@@ -42,5 +43,6 @@ pub use storage::{
 };
 pub use trash::{FreedesktopTrash, TrashBackend, TrashOutcome, send, send_with};
 pub use walk::{WalkOptions, walk};
+pub use wire::wire_to_time;
 
 pub use bower_shared::{BowerError, ErrorKind, Result};

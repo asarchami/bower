@@ -11,6 +11,8 @@ pub mod ids;
 pub mod keys;
 pub mod listing;
 pub mod location;
+pub mod paths;
+pub mod time;
 
 pub use cancel::CancelToken;
 pub use entry::{Entry, Kind, Perms};
