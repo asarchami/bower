@@ -4,7 +4,7 @@
 //! the word `cancel`, so the panel names the action of `task:cancel`.
 
 use bower_config::Theme;
-use bower_core::{PlanKind, TaskId, TaskState, TaskView};
+use bower_core::{TaskId, TaskState, TaskView};
 use bower_shared::format::size_label;
 
 use crate::accessibility;
@@ -32,22 +32,6 @@ pub fn state_label(view: &TaskView) -> &str {
         TaskState::Done => "done",
         TaskState::Cancelled => "cancelled",
         TaskState::Failed(message) => message,
-    }
-}
-
-/// The short name of one plan kind, for a row.
-fn kind_label(kind: PlanKind) -> &'static str {
-    match kind {
-        PlanKind::Copy => "copy",
-        PlanKind::Move => "move",
-        PlanKind::Trash => "trash",
-        PlanKind::Delete => "delete",
-        PlanKind::Extract => "extract",
-        PlanKind::Compress => "compress",
-        PlanKind::Checksum => "checksum",
-        PlanKind::FolderSize => "folder size",
-        PlanKind::RestoreTrash => "restore trash",
-        PlanKind::EmptyTrash => "empty trash",
     }
 }
 
@@ -86,7 +70,7 @@ impl TaskPanel {
                 id: view.id,
                 text: format!(
                     "{} {} {}",
-                    kind_label(view.kind),
+                    view.kind.label(),
                     byte_row(view),
                     state_label(view)
                 ),
@@ -150,6 +134,7 @@ impl Render for TaskPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bower_core::PlanKind;
 
     const MIB: u64 = 1024 * 1024;
 

@@ -141,18 +141,25 @@ impl KeymapEditor {
 
     /// Move the cursor one row down and wrap at the last row.
     pub fn down(&mut self) {
-        if self.rows.is_empty() {
-            return;
-        }
-        self.cursor = (self.cursor + 1) % self.rows.len();
+        self.move_cursor(true);
     }
 
     /// Move the cursor one row up and wrap at the first row.
     pub fn up(&mut self) {
-        if self.rows.is_empty() {
+        self.move_cursor(false);
+    }
+
+    /// Move the cursor one row forward or back and wrap at either end.
+    fn move_cursor(&mut self, forward: bool) {
+        let len = self.rows.len();
+        if len == 0 {
             return;
         }
-        self.cursor = (self.cursor + self.rows.len() - 1) % self.rows.len();
+        self.cursor = if forward {
+            (self.cursor + 1) % len
+        } else {
+            (self.cursor + len - 1) % len
+        };
     }
 
     /// Give the cursor row a new chord. The old conflict no longer applies.
@@ -207,7 +214,7 @@ fn value_of(current: &[BindingRow], row: &EditorRow) -> String {
 mod tests {
     use bower_config::Keymap;
     use bower_config::defaults::KEYMAP_TEXT;
-    use bower_core::{CmdCtx, Command, CommandId, Group, Outcome, Registry, build_keymap};
+    use bower_core::{build_keymap, full_registry};
 
     use super::*;
 
@@ -236,49 +243,9 @@ mod tests {
         }
     }
 
-    /// One command with a fixed id and fixed chord text.
-    struct Fake {
-        id: CommandId,
-        keys: &'static [&'static str],
-    }
-
-    impl Command for Fake {
-        fn id(&self) -> CommandId {
-            self.id
-        }
-
-        fn title(&self) -> &'static str {
-            "Fake"
-        }
-
-        fn group(&self) -> Group {
-            Group::View
-        }
-
-        fn default_keys(&self) -> &'static [&'static str] {
-            self.keys
-        }
-
-        fn run(&self, _cx: &mut CmdCtx) -> Outcome {
-            Outcome::Handled
-        }
-    }
-
-    /// The bindings of two commands, for the conflict check.
+    /// The bindings of the full registry, for the conflict check.
     fn bindings() -> Bindings {
-        let mut registry = Registry::new();
-        for (id, keys) in [
-            ("sidebar:toggle", &["Ctrl+b"][..]),
-            ("view:split-v", &["Ctrl+w v"][..]),
-        ] {
-            registry
-                .add(Box::new(Fake {
-                    id: CommandId(id),
-                    keys,
-                }))
-                .expect("the id is free");
-        }
-        build_keymap(&Keymap::default(), &registry, "\\").expect("the keymap builds")
+        build_keymap(&Keymap::default(), &full_registry(), "\\").expect("the keymap builds")
     }
 
     #[test]

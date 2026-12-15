@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
+use bower_shared::uri::percent_decode;
 use bower_shared::{Location, Scheme};
 
 /// The one message of a native drag that starts in an archive (R-122, D-133).
@@ -79,38 +80,6 @@ fn hex_digit(value: u8) -> char {
         0..=9 => (b'0' + value) as char,
         _ => (b'a' + (value - 10)) as char,
     }
-}
-
-/// The value of one hex character.
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-/// The bytes of one URI path, with each `%XX` group decoded.
-///
-/// A byte that starts no group stays as it is. A group without two hex
-/// characters gives `None`.
-fn percent_decode(text: &str) -> Option<Vec<u8>> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let high = hex_value(*bytes.get(index + 1)?)?;
-            let low = hex_value(*bytes.get(index + 2)?)?;
-            out.push(high << 4 | low);
-            index += 3;
-        } else {
-            out.push(bytes[index]);
-            index += 1;
-        }
-    }
-    Some(out)
 }
 
 /// The bytes of one path. A byte of a non-UTF-8 name keeps its value on Unix.

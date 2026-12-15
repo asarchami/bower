@@ -14,6 +14,7 @@ use std::fmt::Write as _;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 
+use bower_shared::uri::percent_decode;
 use bower_shared::{BowerError, ErrorKind, Location, Result, Scheme};
 
 use crate::process;
@@ -196,37 +197,6 @@ fn split_authority(rest: &str) -> (&str, &str) {
     }
 }
 
-/// The bytes of one percent-encoded text (R-111).
-///
-/// A `%XX` pair gives one byte. A `%` without two hex digits gives `None`.
-fn percent_decode(text: &str) -> Option<Vec<u8>> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let high = hex_value(*bytes.get(index + 1)?)?;
-            let low = hex_value(*bytes.get(index + 2)?)?;
-            out.push(high * 16 + low);
-            index += 3;
-        } else {
-            out.push(bytes[index]);
-            index += 1;
-        }
-    }
-    Some(out)
-}
-
-/// The value of one hex digit.
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
 /// The system clipboard of the desktop (D-93).
 ///
 /// The trait lets a test use a stub, so no test starts a child.
@@ -339,19 +309,31 @@ mod tests {
                 written: Mutex::new(Vec::new()),
             }
         }
-    }
 
-    impl Clipboard for StubClipboard {
-        fn copy(&self, text: &str) -> Result<Option<()>> {
+        fn push_written(&self, text: &str) {
             self.written
                 .lock()
                 .expect("the written lock")
                 .push(text.to_string());
+        }
+
+        fn written(&self) -> Vec<String> {
+            self.written.lock().expect("the written lock").clone()
+        }
+
+        fn paste_text(&self) -> Option<String> {
+            self.text.clone()
+        }
+    }
+
+    impl Clipboard for StubClipboard {
+        fn copy(&self, text: &str) -> Result<Option<()>> {
+            self.push_written(text);
             Ok(Some(()))
         }
 
         fn paste(&self) -> Result<Option<String>> {
-            Ok(self.text.clone())
+            Ok(self.paste_text())
         }
     }
 
@@ -478,7 +460,7 @@ mod tests {
         let clipboard = StubClipboard::with_text("");
         let text = uri_list(&[Location::new_local("/tmp/a file.txt")]);
         assert_eq!(clipboard.copy(&text).expect("the write"), Some(()));
-        let written = clipboard.written.lock().expect("the written lock").clone();
+        let written = clipboard.written();
         assert_eq!(written, vec!["file:///tmp/a%20file.txt\n".to_string()]);
     }
 }

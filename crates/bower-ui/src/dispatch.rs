@@ -204,25 +204,49 @@ mod tests {
         assert!(dispatcher.hints().is_empty());
     }
 
+    /// One test state with its storage, task engine, notifier, and rules.
+    struct CtxFixture {
+        state: AppState,
+        storage: Arc<dyn Storage>,
+        tasks: TaskEngine,
+        notify: Notifier,
+        preview: bower_core::PreviewRules,
+    }
+
+    impl CtxFixture {
+        fn new() -> Self {
+            let storage: Arc<dyn Storage> = Arc::new(Local::new());
+            let tasks = TaskEngine::new(1, Arc::clone(&storage));
+            Self {
+                state: AppState::default(),
+                storage,
+                tasks,
+                notify: Notifier::new(),
+                preview: bower_core::PreviewRules::default(),
+            }
+        }
+
+        fn ctx(&mut self) -> CmdCtx<'_> {
+            CmdCtx {
+                state: &mut self.state,
+                storage: &self.storage,
+                tasks: &self.tasks,
+                notify: &self.notify,
+                target: FocusId::Sidebar,
+                shell_template: "",
+                terminal_template: "",
+                opener_rules: &[],
+                preview: &self.preview,
+                answer: None,
+            }
+        }
+    }
+
     #[test]
     fn a_missing_command_answers_a_rejected_outcome() {
         let registry = bower_core::full_registry();
-        let storage: Arc<dyn Storage> = Arc::new(Local::new());
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let notify = Notifier::new();
-        let mut state = AppState::default();
-        let mut cx = CmdCtx {
-            state: &mut state,
-            storage: &storage,
-            tasks: &tasks,
-            notify: &notify,
-            target: FocusId::Sidebar,
-            shell_template: "",
-            terminal_template: "",
-            opener_rules: &[],
-            preview: &bower_core::PreviewRules::default(),
-            answer: None,
-        };
+        let mut fixture = CtxFixture::new();
+        let mut cx = fixture.ctx();
         assert_eq!(
             run(&registry, CommandId("no:such"), &mut cx),
             Outcome::rejected("the command is missing")

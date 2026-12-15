@@ -29,15 +29,22 @@ pub struct MenuContext {
     pub is_favorite: bool,
 }
 
+/// The tab commands that need at least two tabs open (R-40, R-95).
+const TWO_TAB_COMMANDS: &[&str] = &[
+    "tab:close",
+    "tab:close-others",
+    "tab:next",
+    "tab:prev",
+    "tab:select",
+    "tab:swap",
+];
+
 /// Whether one tab command can run with `tabs` tabs open (R-40, R-95).
 ///
 /// The context menu and the which-key layer share the rule, so a disabled row
 /// reads the same in both.
 pub fn tab_ready(id: &str, tabs: usize) -> bool {
-    !matches!(
-        id,
-        "tab:close" | "tab:close-others" | "tab:next" | "tab:prev" | "tab:select" | "tab:swap"
-    ) || tabs >= 2
+    !TWO_TAB_COMMANDS.contains(&id) || tabs >= 2
 }
 
 /// Whether one command can run in the context (R-40).
@@ -46,11 +53,11 @@ pub fn tab_ready(id: &str, tabs: usize) -> bool {
 /// favorite row command needs a favorite under the cursor. A selection command
 /// needs a selection. Each other command always runs.
 pub fn can_run(id: &str, context: &MenuContext) -> bool {
+    if TWO_TAB_COMMANDS.contains(&id) {
+        return tab_ready(id, context.tabs);
+    }
     match id {
         "paste:copy" | "paste:move" => context.has_second_pane,
-        "tab:close" | "tab:close-others" | "tab:next" | "tab:prev" | "tab:select" | "tab:swap" => {
-            tab_ready(id, context.tabs)
-        }
         "sidebar:favorite-remove"
         | "sidebar:favorite-rename"
         | "sidebar:favorite-move-up"
@@ -112,27 +119,29 @@ mod tests {
         rows.iter().map(|row| row.id).collect()
     }
 
+    /// The file menu row ids, with or without the two paste rows.
+    fn file_menu_ids(with_paste: bool) -> Vec<&'static str> {
+        let mut row_ids = vec![
+            "file:yank",
+            "file:cut",
+            "file:paste",
+            "clipboard:clear",
+            "file:duplicate",
+            "file:trash",
+            "file:rename",
+        ];
+        if with_paste {
+            row_ids.extend(["paste:copy", "paste:move"]);
+        }
+        row_ids.extend(["file:undo", "file:redo", "undo:history"]);
+        row_ids
+    }
+
     #[test]
     fn a_file_menu_with_a_selection_and_a_second_pane_holds_the_file_and_paste_rows() {
         let registry = registry(file_commands());
         let rows = rows(&registry, &context(Group::File), &PaletteContext::local());
-        assert_eq!(
-            ids(&rows),
-            vec![
-                "file:yank",
-                "file:cut",
-                "file:paste",
-                "clipboard:clear",
-                "file:duplicate",
-                "file:trash",
-                "file:rename",
-                "paste:copy",
-                "paste:move",
-                "file:undo",
-                "file:redo",
-                "undo:history",
-            ]
-        );
+        assert_eq!(ids(&rows), file_menu_ids(true));
         for row in &rows {
             let command = registry
                 .get(CommandId(row.id))
@@ -150,21 +159,7 @@ mod tests {
             ..context(Group::File)
         };
         let rows = rows(&registry, &context, &PaletteContext::local());
-        assert_eq!(
-            ids(&rows),
-            vec![
-                "file:yank",
-                "file:cut",
-                "file:paste",
-                "clipboard:clear",
-                "file:duplicate",
-                "file:trash",
-                "file:rename",
-                "file:undo",
-                "file:redo",
-                "undo:history",
-            ]
-        );
+        assert_eq!(ids(&rows), file_menu_ids(false));
     }
 
     #[test]
@@ -233,6 +228,22 @@ mod tests {
         assert!(ids(&rows).contains(&"cursor:down"));
     }
 
+    /// The select menu row ids, with or without the two selection rows.
+    fn select_menu_ids(with_selection: bool) -> Vec<&'static str> {
+        let mut row_ids = vec![
+            "select:all",
+            "select:none",
+            "select:invert",
+            "select:glob",
+            "select:same-ext",
+            "select:toggle",
+        ];
+        if with_selection {
+            row_ids.extend(["select:visual", "select:clear"]);
+        }
+        row_ids
+    }
+
     #[test]
     fn a_select_menu_with_no_selection_drops_the_two_select_rows() {
         let registry = full_registry();
@@ -242,14 +253,7 @@ mod tests {
         };
         assert_eq!(
             ids(&rows(&registry, &without, &PaletteContext::local())),
-            vec![
-                "select:all",
-                "select:none",
-                "select:invert",
-                "select:glob",
-                "select:same-ext",
-                "select:toggle",
-            ]
+            select_menu_ids(false)
         );
         assert_eq!(
             ids(&rows(
@@ -257,16 +261,7 @@ mod tests {
                 &context(Group::Select),
                 &PaletteContext::local()
             )),
-            vec![
-                "select:all",
-                "select:none",
-                "select:invert",
-                "select:glob",
-                "select:same-ext",
-                "select:toggle",
-                "select:visual",
-                "select:clear",
-            ]
+            select_menu_ids(true)
         );
     }
 

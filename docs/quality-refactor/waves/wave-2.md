@@ -126,7 +126,7 @@ Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "
   - Done when: `cargo test -p bower-config` passes and the three duplicate loader blocks no longer remain.
   - Watch: Keep missing-file defaults and error messages unchanged. Keep old config keys accepted.
 
-- [ ] W2-T11 Unify cross-crate UI and URI helpers | files: `crates/bower-shared/src/{lib,uri}.rs`, `crates/bower-core/src/{keymap,register}.rs`, `crates/bower-ui/src/{keymap_editor,native_drag,menu,tasks,dispatch}.rs` | test: `cargo test -p bower-shared -p bower-core -p bower-ui` | commit: `refactor(shared): share URI and UI helpers`
+- [x] W2-T11 Unify cross-crate UI and URI helpers | files: `crates/bower-shared/src/{lib,uri}.rs`, `crates/bower-core/src/{keymap,register}.rs`, `crates/bower-ui/src/{keymap_editor,native_drag,menu,tasks,dispatch}.rs` | test: `cargo test -p bower-shared -p bower-core -p bower-ui` | commit: `refactor(shared): share URI and UI helpers`
   - Why: R-147, R-149, D-141
   - Context: Design "Approach" steps 6, 9, and 10 and the duplicate blocks in keymap, register, and UI modules.
   - Steps:

@@ -28,33 +28,33 @@ pub enum Section {
 }
 
 impl Section {
+    /// The name and value of every focus section, in design order.
+    const ALL: [(Section, &'static str); 8] = [
+        (Section::Mgr, "mgr"),
+        (Section::Sidebar, "sidebar"),
+        (Section::Tab, "tab"),
+        (Section::Task, "task"),
+        (Section::Drag, "drag"),
+        (Section::Input, "input"),
+        (Section::Keymap, "keymap"),
+        (Section::Preview, "preview"),
+    ];
+
     /// Read one section name of a `keymap.toml` table.
     pub fn from_name(name: &str) -> Option<Section> {
-        Some(match name {
-            "mgr" => Section::Mgr,
-            "sidebar" => Section::Sidebar,
-            "tab" => Section::Tab,
-            "task" => Section::Task,
-            "drag" => Section::Drag,
-            "input" => Section::Input,
-            "keymap" => Section::Keymap,
-            "preview" => Section::Preview,
-            _ => return None,
-        })
+        Self::ALL
+            .iter()
+            .find(|(_, text)| *text == name)
+            .map(|(section, _)| *section)
     }
 
     /// The name of the section in `keymap.toml`.
     pub fn name(self) -> &'static str {
-        match self {
-            Section::Mgr => "mgr",
-            Section::Sidebar => "sidebar",
-            Section::Tab => "tab",
-            Section::Task => "task",
-            Section::Drag => "drag",
-            Section::Input => "input",
-            Section::Keymap => "keymap",
-            Section::Preview => "preview",
-        }
+        Self::ALL
+            .iter()
+            .find(|(section, _)| *section == self)
+            .map(|(_, text)| *text)
+            .expect("every section holds one name")
     }
 }
 
@@ -219,19 +219,31 @@ fn default_rows(commands: &Registry, leader: &str) -> Result<SectionRows, Keymap
                 own
             };
             let chord = sequence.chords().to_vec();
-            let section_rows = rows.entry(section).or_default();
-            if let Some(held) = section_rows.get(&chord) {
-                return Err(KeymapError::DuplicateChord {
-                    section,
-                    chord: text_of(&chord),
-                    first: *held,
-                    second: id,
-                });
-            }
-            section_rows.insert(chord, id);
+            insert_row(&mut rows, section, ChordRow { chord, id })?;
         }
     }
     Ok(rows)
+}
+
+/// One chord row for `insert_row`.
+struct ChordRow {
+    chord: ChordKey,
+    id: CommandId,
+}
+
+/// Add one chord row and reject a chord that another command holds.
+fn insert_row(rows: &mut SectionRows, section: Section, row: ChordRow) -> Result<(), KeymapError> {
+    let section_rows = rows.entry(section).or_default();
+    if let Some(held) = section_rows.get(&row.chord) {
+        return Err(KeymapError::DuplicateChord {
+            section,
+            chord: text_of(&row.chord),
+            first: *held,
+            second: row.id,
+        });
+    }
+    section_rows.insert(row.chord, row.id);
+    Ok(())
 }
 
 /// The command ids that left the registry, with the replacement of each one
@@ -289,49 +301,55 @@ fn user_rows(
             let id = CommandId(found);
             let sequence = read_sequence(text, leader, section)?;
             let chord = sequence.chords().to_vec();
-            let section_rows = rows.entry(section).or_default();
-            if let Some(held) = section_rows.get(&chord) {
-                return Err(KeymapError::DuplicateChord {
-                    section,
-                    chord: text_of(&chord),
-                    first: *held,
-                    second: id,
-                });
-            }
-            section_rows.insert(chord, id);
+            insert_row(&mut rows, section, ChordRow { chord, id })?;
         }
     }
     Ok((rows, warnings))
 }
 
+/// The command ids whose default chords live in a fixed section (design 9.1).
+///
+/// Design 9.1 puts these rows in `mgr`, though their area differs. The
+/// `preview:open` row sits in `mgr` too, because `l` must reach the command
+/// from a focused pane (R-97, D-80).
+const FIXED_SECTIONS: &[(&str, Section)] = &[
+    ("sidebar:toggle", Section::Mgr),
+    ("sidebar:favorite-add", Section::Mgr),
+    ("tab:new", Section::Mgr),
+    ("tab:next", Section::Mgr),
+    ("tab:prev", Section::Mgr),
+    ("tab:select", Section::Mgr),
+    ("input:context-menu", Section::Mgr),
+    ("preview:open", Section::Mgr),
+    ("task:list", Section::Mgr),
+    ("task:cancel", Section::Task),
+    ("file:keymap-reset", Section::Keymap),
+    ("file:keymap-reset-all", Section::Keymap),
+    ("app:open-config", Section::Keymap),
+];
+
+/// The section of each command area (design 9.1).
+const AREA_SECTIONS: &[(&str, Section)] = &[
+    ("sidebar", Section::Sidebar),
+    ("tab", Section::Tab),
+    ("task", Section::Task),
+    ("drag", Section::Drag),
+    ("input", Section::Input),
+    ("preview", Section::Preview),
+];
+
 /// The section that holds the default chords of one command (design 9.1).
 fn section_of(id: CommandId) -> Section {
-    match id.as_str() {
-        // Design 9.1 puts these rows in `mgr`, though their area differs. The
-        // `preview:open` row sits in `mgr` too, because `l` must reach the
-        // command from a focused pane (R-97, D-80).
-        "sidebar:toggle"
-        | "sidebar:favorite-add"
-        | "tab:new"
-        | "tab:next"
-        | "tab:prev"
-        | "tab:select"
-        | "input:context-menu"
-        | "preview:open"
-        | "task:list" => Section::Mgr,
-        "task:cancel" => Section::Task,
-        "file:keymap-reset" | "file:keymap-reset-all" | "app:open-config" => Section::Keymap,
-        _ => match id.area() {
-            "sidebar" => Section::Sidebar,
-            "tab" => Section::Tab,
-            "task" => Section::Task,
-            "drag" => Section::Drag,
-            "input" => Section::Input,
-            "preview" => Section::Preview,
-            // pane, cursor, focus, view, select, paste, file, find, app
-            _ => Section::Mgr,
-        },
+    let name = id.as_str();
+    if let Some((_, section)) = FIXED_SECTIONS.iter().find(|(text, _)| *text == name) {
+        return *section;
     }
+    let area = id.area();
+    AREA_SECTIONS
+        .iter()
+        .find(|(text, _)| *text == area)
+        .map(|(_, section)| *section)
+        .unwrap_or(Section::Mgr)
 }
 
 /// True when the first chord is `Ctrl+w`.
@@ -374,19 +392,19 @@ mod tests {
     use super::*;
     use crate::command::{CmdCtx, Command, Group, Outcome};
 
-    /// One command with a fixed id and fixed chord text.
-    struct Fake {
+    /// One command with fixed default keys.
+    struct Fixed {
         id: CommandId,
         keys: &'static [&'static str],
     }
 
-    impl Command for Fake {
+    impl Command for Fixed {
         fn id(&self) -> CommandId {
             self.id
         }
 
         fn title(&self) -> &'static str {
-            "Fake"
+            "Fixed"
         }
 
         fn group(&self) -> Group {
@@ -402,8 +420,8 @@ mod tests {
         }
     }
 
-    fn fake(id: &'static str, keys: &'static [&'static str]) -> Box<dyn Command> {
-        Box::new(Fake {
+    fn fixed(id: &'static str, keys: &'static [&'static str]) -> Box<dyn Command> {
+        Box::new(Fixed {
             id: CommandId(id),
             keys,
         })
@@ -412,8 +430,8 @@ mod tests {
     /// `sidebar:toggle` with `Ctrl+b`, and `view:split-v` with `Ctrl+w v`.
     fn registry() -> Registry {
         let mut registry = Registry::new();
-        registry.add(fake("sidebar:toggle", &["Ctrl+b"])).unwrap();
-        registry.add(fake("view:split-v", &["Ctrl+w v"])).unwrap();
+        registry.add(fixed("sidebar:toggle", &["Ctrl+b"])).unwrap();
+        registry.add(fixed("view:split-v", &["Ctrl+w v"])).unwrap();
         registry
     }
 
@@ -443,7 +461,7 @@ mod tests {
     fn the_leader_expands_before_the_parse() {
         let mut registry = registry();
         registry
-            .add(fake("app:keymap-editor", &["<leader>e"]))
+            .add(fixed("app:keymap-editor", &["<leader>e"]))
             .unwrap();
         let bindings = build(&empty(), &registry, "\\").unwrap();
         assert_eq!(
@@ -499,7 +517,7 @@ mod tests {
     #[test]
     fn an_old_file_delete_row_warns_and_keeps_the_default() {
         let mut registry = registry();
-        registry.add(fake("file:trash", &["d", "D"])).unwrap();
+        registry.add(fixed("file:trash", &["d", "D"])).unwrap();
         let text = "[mgr]\n\"D\" = \"file:delete\"\n";
         let bindings = build(&keymap("/tmp/keymap.toml", text), &registry, "\\").unwrap();
         assert_eq!(bindings.warnings().len(), 1);
@@ -542,7 +560,7 @@ mod tests {
     #[test]
     fn a_value_with_an_argument_binds_the_command() {
         let mut registry = registry();
-        registry.add(fake("tab:select", &["1"])).unwrap();
+        registry.add(fixed("tab:select", &["1"])).unwrap();
         let text = "[tab]\n\"1\" = \"tab:select 1\"\n";
         let bindings = build(&keymap("/tmp/keymap.toml", text), &registry, "\\").unwrap();
         assert_eq!(
