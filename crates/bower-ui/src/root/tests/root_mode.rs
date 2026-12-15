@@ -208,7 +208,7 @@ fn root_mode_retry_row_appears_and_retry_runs() {
     root.input_text = "yes".to_string();
     assert_eq!(root.input_key("Enter"), Some(true));
     assert!(
-        wait_until(|| elevated.copied().contains(&"source-1.bin".to_string())),
+        wait_until(|| elevated.copied().iter().any(|item| item == "source-1.bin")),
         "the retry copies the failed and unstarted items"
     );
     assert_eq!(base.copied(), vec!["source-0.bin"]);

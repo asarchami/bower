@@ -120,6 +120,28 @@ fn entered_state(dir: &tempfile::TempDir) -> AppState {
     AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)))
 }
 
+/// One root over `entered_state`, with the cursor on the `sub` directory.
+fn entered_root(dir: &tempfile::TempDir) -> Root {
+    let mut root = Root::new(entered_state(dir), Theme::default(), handles());
+    let index = root
+        .state
+        .active_tab()
+        .and_then(Tab::focused)
+        .and_then(|pane| {
+            pane.listing
+                .entries
+                .iter()
+                .position(|entry| entry.name_lossy() == "sub")
+        })
+        .expect("the listing holds the subdirectory");
+    root.state
+        .active_tab_mut()
+        .and_then(Tab::focused_mut)
+        .expect("the tab holds a pane")
+        .cursor = index;
+    root
+}
+
 /// One root over a folder with one file, and `rules` as the preview rules
 /// (R-100).
 fn preview_root(dir: &tempfile::TempDir, rules: bower_core::PreviewRules) -> Root {

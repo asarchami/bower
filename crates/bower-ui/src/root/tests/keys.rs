@@ -145,35 +145,30 @@ fn the_q_key_asks_the_app_to_quit() {
     assert!(root.state.quit_requested, "q sets the quit flag");
 }
 
+/// Open one empty-trash confirm row over `root`.
+fn confirm_row(root: &mut Root, id: &bower_core::CommandId) {
+    root.input = Some(bower_core::InputSpec::confirm(
+        "Empty the trash? [y/N]",
+        false,
+    ));
+    root.input_origin = Some(*id);
+    root.overlay = Overlay::Input;
+}
+
 #[test]
 fn a_confirm_row_takes_y_and_any_other_key_cancels() {
     let id = bower_core::CommandId("trash:empty");
     let mut root = root();
-    root.input = Some(bower_core::InputSpec::confirm(
-        "Empty the trash? [y/N]",
-        false,
-    ));
-    root.input_origin = Some(id.clone());
-    root.overlay = Overlay::Input;
+    confirm_row(&mut root, &id);
     assert!(root.on_key("n", false, false, false));
     assert!(root.input.is_none());
     assert!(root.tasks.snapshot().is_empty(), "n cancels");
 
-    root.input = Some(bower_core::InputSpec::confirm(
-        "Empty the trash? [y/N]",
-        false,
-    ));
-    root.input_origin = Some(id.clone());
-    root.overlay = Overlay::Input;
+    confirm_row(&mut root, &id);
     assert!(root.on_key("x", false, false, false));
     assert!(root.tasks.snapshot().is_empty(), "any other key cancels");
 
-    root.input = Some(bower_core::InputSpec::confirm(
-        "Empty the trash? [y/N]",
-        false,
-    ));
-    root.input_origin = Some(id);
-    root.overlay = Overlay::Input;
+    confirm_row(&mut root, &id);
     assert!(root.on_key("Y", false, false, false));
     assert_eq!(root.tasks.snapshot().len(), 1, "Y runs the confirm");
 }

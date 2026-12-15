@@ -42,7 +42,7 @@ Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "
   - Done when: `cargo test -p bower-ui` passes, `cargo test -p bower-ui --test perf` passes, and every removed helper block has one shared replacement.
   - Watch: Preserve list entity identity, next-frame scheduling, focus order, notice text, and `BOWER_KEY_LOG` output. Keep root mode generation checks and channels.
 
-- [ ] W2-T4 Share root test fixtures | files: `crates/bower-ui/src/root/tests/**` | test: `cargo test -p bower-ui` | commit: `test(ui): share root test fixtures`
+- [x] W2-T4 Share root test fixtures | files: `crates/bower-ui/src/root/tests/**` | test: `cargo test -p bower-ui` | commit: `test(ui): share root test fixtures`
   - Why: R-147, N-28, A-44, D-136
   - Context: Design "Approach" step 10 and the duplicate `entered_state` and confirm setup blocks in the root tests.
   - Steps:

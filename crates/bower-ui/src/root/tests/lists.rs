@@ -164,23 +164,7 @@ fn a_pane_click_sets_the_app_cursor_and_the_focus() {
 #[test]
 fn one_enter_run_changes_the_rows_of_the_list() {
     let dir = tempfile::tempdir().unwrap();
-    let mut root = Root::new(entered_state(&dir), Theme::default(), handles());
-    let index = root
-        .state
-        .active_tab()
-        .and_then(Tab::focused)
-        .and_then(|pane| {
-            pane.listing
-                .entries
-                .iter()
-                .position(|entry| entry.name_lossy() == "sub")
-        })
-        .expect("the listing holds the subdirectory");
-    root.state
-        .active_tab_mut()
-        .and_then(Tab::focused_mut)
-        .expect("the tab holds a pane")
-        .cursor = index;
+    let mut root = entered_root(&dir);
     assert!(root.on_key("l", false, false, false));
     assert_eq!(boot_rows(&root.state), ["inner.txt"]);
     // A handled command marks the views stale, so the next frame draws
@@ -219,23 +203,7 @@ fn a_thousand_cursor_keys_stay_under_a_tenth_of_a_millisecond_each() {
 #[test]
 fn a_parent_run_after_an_enter_returns_to_the_outer_rows() {
     let dir = tempfile::tempdir().unwrap();
-    let mut root = Root::new(entered_state(&dir), Theme::default(), handles());
-    let index = root
-        .state
-        .active_tab()
-        .and_then(Tab::focused)
-        .and_then(|pane| {
-            pane.listing
-                .entries
-                .iter()
-                .position(|entry| entry.name_lossy() == "sub")
-        })
-        .expect("the listing holds the subdirectory");
-    root.state
-        .active_tab_mut()
-        .and_then(Tab::focused_mut)
-        .expect("the tab holds a pane")
-        .cursor = index;
+    let mut root = entered_root(&dir);
     assert!(root.on_key("l", false, false, false));
     assert_eq!(boot_rows(&root.state), ["inner.txt"]);
     assert!(root.on_key("h", false, false, false));
@@ -315,11 +283,7 @@ fn the_clip_flag_survives_a_directory_change() {
         pane.move_to(Location::new_local(dir.path()), listing);
     }
     let pane = focus_pane(&root.state).unwrap();
-    assert!(
-        clip_rows(&root.state, pane)
-            .iter()
-            .any(|flag| *flag == Some(ClipFlag::Copy))
-    );
+    assert!(clip_rows(&root.state, pane).contains(&Some(ClipFlag::Copy)));
 }
 
 #[test]

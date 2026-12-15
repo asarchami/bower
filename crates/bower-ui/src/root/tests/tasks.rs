@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn a_finished_paste_task_clears_the_cut_register_with_one_notice() {
     let dir = tempfile::tempdir().unwrap();
-    let mut root = Root::new(entered_state(&dir), Theme::default(), handles());
+    let mut root = entered_root(&dir);
     let from = Location::new_local(dir.path().join("top.txt"));
     let to = Location::new_local(dir.path().join("copy.txt"));
     let plan = bower_core::Plan {

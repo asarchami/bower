@@ -200,7 +200,7 @@ fn esc_closes_the_input_row() {
 #[test]
 fn the_answered_input_row_creates_the_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let mut root = Root::new(entered_state(&dir), Theme::default(), handles());
+    let mut root = entered_root(&dir);
     root.state.focus = FocusId::Pane(PaneId(1));
     let id = bower_core::CommandId("file:create-dir");
     assert!(root.run_command(id, None));
@@ -218,7 +218,7 @@ fn the_answered_input_row_creates_the_directory() {
 #[test]
 fn the_colon_line_passes_its_argument() {
     let dir = tempfile::tempdir().unwrap();
-    let mut root = Root::new(entered_state(&dir), Theme::default(), handles());
+    let mut root = entered_root(&dir);
     root.state.focus = FocusId::Pane(PaneId(1));
     open_palette(&mut root);
     for character in ":file:create-dir beta".chars() {
