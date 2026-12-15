@@ -4,7 +4,7 @@ Depends on: W10
 Delivers: A proven prompt extension with all checks green and the manual check done.
 Shared interfaces: none
 
-- [ ] W11-T1 Run the prompt extension gate and manual check | files: docs/persistence/tasks.md, docs/persistence/requirements.md, docs/README.md | test: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check` | commit: `chore(persistence): close favorite prompt extension`
+- [x] W11-T1 Run the prompt extension gate and manual check | files: docs/persistence/tasks.md, docs/persistence/requirements.md, docs/README.md | test: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check` | commit: `chore(persistence): close favorite prompt extension`
   - Why: R-168 to R-170, all prompt extension tasks
   - Context: Read `design.md` Favorite prompt extension Testing. Read the current task files.
   - Steps:

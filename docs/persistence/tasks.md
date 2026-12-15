@@ -1,6 +1,6 @@
 # persistence: tasks
 
-**Progress:** 17/18 tasks across 11 waves
+**Progress:** 18/18 tasks across 11 waves
 
 - [x] W1 4/4 [wave-1.md](waves/wave-1.md) Shared path, atomic write, favorites schema, and sidebar expansion
 - [x] W2 3/3 [wave-2.md](waves/wave-2.md) File adapter, UI persistence seam, and README locations
@@ -14,4 +14,4 @@
 - [x] W9 1/1 [wave-9.md](waves/wave-9.md) Extension verification gate and manual check
 
 - [x] W10 2/2 [wave-10.md](waves/wave-10.md) Separate hidden-by-default prompt settings
-- [ ] W11 0/1 [wave-11.md](waves/wave-11.md) Prompt extension verification gate and manual check
+- [x] W11 1/1 [wave-11.md](waves/wave-11.md) Prompt extension verification gate and manual check
