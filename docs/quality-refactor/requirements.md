@@ -12,9 +12,9 @@ Bower passes its tests, but codescan scores the workspace at 80.7/100. The score
 | --- | --- |
 | R-145 | Split `crates/bower-core/src/commands.rs` into cohesive submodules under `commands/`. Keep every existing public command path and re-export. |
 | R-146 | Split `crates/bower-ui/src/root.rs` into cohesive submodules under `root/`. Keep the `Root`, `WindowHandles`, `Overlay`, and public helper interfaces. |
-| R-147 | Remove duplicated production code in the archive reader and the root overlay builders. Extract duplicated test helpers into shared test support. |
+| R-147 | Remove duplicated production code across core, config, fs, and UI modules. Extract duplicated test helpers into shared test support. |
 | R-148 | Replace long parameter lists in the production helpers of this feature with context or request structs. |
-| R-149 | Split long functions at named hotspots in commands, task, fs, UI, and binary startup into smaller helpers with unchanged behavior. |
+| R-149 | Split long functions at named hotspots in commands, task, config, fs, UI, and binary startup into smaller helpers with unchanged behavior. |
 | R-150 | Add doc comments to public declarations in the refactored modules so codescan documentation coverage reaches at least 85%. |
 
 ## Quality attributes
