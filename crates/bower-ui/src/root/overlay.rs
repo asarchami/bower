@@ -86,11 +86,11 @@ impl Root {
         if self.state.properties_open {
             return Overlay::Properties;
         }
-        if !self.state.checksums.is_empty() {
-            return Overlay::Checksum;
-        }
         if self.state.favorite_files_open {
             return Overlay::FavoriteFiles;
+        }
+        if !self.state.checksums.is_empty() {
+            return Overlay::Checksum;
         }
         if !self.dispatcher.pending.is_empty() && self.hint.is_open() {
             return Overlay::Hints;
