@@ -15,7 +15,7 @@ Shared interfaces: `design.md` Favorite-file extension Data and interfaces.
     5. Re-export `FavoritesData`, `parse_favorites`, and `favorites_text` in `crates/bower-config/src/lib.rs`.
   - Done when: Old text loads with empty files, round-trip preserves both arrays, and the crate tests pass.
 
-- [ ] W5-T2 Add the core file-favorite model and commands | files: crates/bower-core/src/state.rs, crates/bower-core/src/sidebar.rs, crates/bower-core/src/lib.rs, crates/bower-core/src/commands/favorite_cmds.rs, crates/bower-core/src/commands/sidebar_cmds.rs, crates/bower-core/src/commands/mod.rs, crates/bower-core/src/catalog.rs, crates/bower-core/src/commands/tests | test: `cargo test -p bower-core favorite` and `cargo test -p bower-core sidebar` | commit: `feat(core): add favorite files and list commands`
+- [x] W5-T2 Add the core file-favorite model and commands | files: crates/bower-core/src/state.rs, crates/bower-core/src/sidebar.rs, crates/bower-core/src/lib.rs, crates/bower-core/src/commands/favorite_cmds.rs, crates/bower-core/src/commands/sidebar_cmds.rs, crates/bower-core/src/commands/mod.rs, crates/bower-core/src/catalog.rs, crates/bower-core/src/commands/tests | test: `cargo test -p bower-core favorite` and `cargo test -p bower-core sidebar` | commit: `feat(core): add favorite files and list commands`
   - Why: R-161 to R-167, A-56, A-58, A-59, A-61, D-159, D-163
   - Context: Read `design.md` Favorite-file extension Approach steps 13 to 16 and Data and interfaces. Read `crates/bower-core/src/state.rs`, `sidebar.rs`, `commands/favorite_cmds.rs`, and `commands/sidebar_cmds.rs`.
   - Steps:

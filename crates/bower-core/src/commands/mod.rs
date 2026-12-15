@@ -30,7 +30,7 @@ pub use create_cmds::{
     apply_create, opener_action,
 };
 pub use favorite_cmds::{
-    FavoriteAdd, FavoriteMoveDown, FavoriteMoveUp, FavoriteRemove, FavoriteRename,
+    FavoriteAdd, FavoriteFileAdd, FavoriteMoveDown, FavoriteMoveUp, FavoriteRemove, FavoriteRename,
 };
 pub use file_cmds::{
     ClipboardClear, FileCut, FileDuplicate, FilePaste, FileRename, FileTrash, FileYank, PasteCopy,
@@ -166,6 +166,7 @@ pub fn tab_commands() -> Vec<Box<dyn Command>> {
 pub fn sidebar_commands() -> Vec<Box<dyn Command>> {
     vec![
         Box::new(FavoriteAdd),
+        Box::new(FavoriteFileAdd),
         Box::new(FavoriteRemove),
         Box::new(FavoriteRename),
         Box::new(FavoriteMoveUp),

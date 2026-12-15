@@ -70,6 +70,7 @@ const ADDED_IDS: &[&str] = &[
     "trash:browse",
     "trash:restore",
     "trash:empty",
+    "file:favorite-add",
 ];
 
 /// The ids of the table in design section 9.1, in table order.

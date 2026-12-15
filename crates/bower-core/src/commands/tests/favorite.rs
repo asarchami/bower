@@ -7,6 +7,7 @@ fn the_favorite_commands_hold_their_ids_and_groups() {
     let commands = sidebar_commands();
     let rows = [
         ("sidebar:favorite-add", "Add a favorite", Group::File),
+        ("file:favorite-add", "Add file favorite", Group::File),
         ("sidebar:favorite-remove", "Remove a favorite", Group::File),
         ("sidebar:favorite-rename", "Rename a favorite", Group::File),
         ("sidebar:favorite-move-up", "Move up", Group::File),
@@ -97,5 +98,223 @@ fn a_favorite_move_up_reorders_two_rows() {
             ("Notes".to_string(), "/notes".to_string()),
             ("Work".to_string(), "/work".to_string()),
         ]
+    );
+}
+
+/// One state with a fixed row, the folder rows, and the file rows.
+fn sidebar_with_files(folders: &[(&str, &str)], files: &[(&str, &str)]) -> AppState {
+    let mut state = sidebar_state(folders);
+    let rows: Vec<(String, String)> = files
+        .iter()
+        .map(|(name, path)| (name.to_string(), path.to_string()))
+        .collect();
+    crate::sidebar::set_favorite_files(
+        &mut state.sidebar,
+        &rows,
+        std::path::Path::new("/home/ada"),
+    );
+    state
+}
+
+#[test]
+fn the_file_favorite_add_row_holds_the_catalog_metadata() {
+    let row = crate::rows()
+        .iter()
+        .find(|row| row.id == "file:favorite-add")
+        .expect("the catalog holds the file favorite add row");
+    assert_eq!(row.title, "Add file favorite");
+    assert_eq!(row.group, Group::File);
+    assert_eq!(row.section, "mgr");
+    assert_eq!(row.chords, &["Ctrl+w A"]);
+    assert_eq!(row.requirement, "R-161");
+    assert_eq!(FavoriteFileAdd.default_keys(), &["Ctrl+w A"]);
+}
+
+#[test]
+fn a_file_favorite_add_rejects_a_directory() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    sub_dir(&*storage, dir.path(), "sub");
+    let state = local_state(dir.path(), &storage);
+    let mut run = TestRun::with_storage(state, storage);
+    assert_eq!(
+        run.run(&FavoriteFileAdd),
+        Outcome::rejected("a directory is not a file favorite")
+    );
+    assert!(run.state.sidebar.favorite_files.is_empty());
+}
+
+#[test]
+fn a_file_favorite_add_asks_with_the_file_name_and_adds_the_row() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let mut run = TestRun::new(pane_state(dir.path(), &["notes.txt"]));
+    assert_eq!(
+        run.run(&FavoriteFileAdd),
+        Outcome::NeedsInput(InputSpec::with_initial("Favorite file name", "notes.txt"))
+    );
+    assert_eq!(
+        run.with_answer(&FavoriteFileAdd, "Favorite file name", "My notes"),
+        Outcome::Handled
+    );
+    let at = Location::new_local(dir.path().join("notes.txt"));
+    assert_eq!(
+        crate::sidebar::favorite_file_rows(&run.state.sidebar),
+        vec![("My notes".to_string(), at.to_string())]
+    );
+    assert_eq!(run.state.sidebar.places.len(), 1);
+    assert_eq!(run.state.sidebar.places[0].kind, PlaceKind::FavoriteFile);
+    assert_eq!(
+        run.state.sidebar.places[0].icon,
+        bower_shared::IconId::new("file")
+    );
+}
+
+#[test]
+fn a_file_favorite_add_rejects_a_duplicate_path() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let mut run = TestRun::new(pane_state(dir.path(), &["notes.txt"]));
+    assert_eq!(
+        run.with_answer(&FavoriteFileAdd, "Favorite file name", "First"),
+        Outcome::Handled
+    );
+    assert_eq!(
+        run.with_answer(&FavoriteFileAdd, "Favorite file name", "Second"),
+        Outcome::rejected("the file is already a favorite")
+    );
+    let rows = crate::sidebar::favorite_file_rows(&run.state.sidebar);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "First");
+}
+
+#[test]
+fn a_favorite_remove_drops_a_file_row_at_the_cursor() {
+    let mut run = TestRun::new(sidebar_with_files(
+        &[("Work", "/work")],
+        &[("a.txt", "/home/ada/a.txt"), ("b.txt", "/home/ada/b.txt")],
+    ));
+    run.state.sidebar.cursor = 3;
+    assert_eq!(run.run(&FavoriteRemove), Outcome::Handled);
+    assert_eq!(
+        crate::sidebar::favorite_file_rows(&run.state.sidebar),
+        vec![("a.txt".to_string(), "/home/ada/a.txt".to_string())]
+    );
+    assert_eq!(
+        crate::sidebar::favorite_rows(&run.state.sidebar),
+        vec![("Work".to_string(), "/work".to_string())]
+    );
+}
+
+#[test]
+fn a_favorite_remove_drops_a_folder_row_when_file_rows_follow() {
+    let mut run = TestRun::new(sidebar_with_files(
+        &[("Work", "/work")],
+        &[("a.txt", "/home/ada/a.txt")],
+    ));
+    run.state.sidebar.cursor = 1;
+    assert_eq!(run.run(&FavoriteRemove), Outcome::Handled);
+    assert!(crate::sidebar::favorite_rows(&run.state.sidebar).is_empty());
+    assert_eq!(
+        crate::sidebar::favorite_file_rows(&run.state.sidebar).len(),
+        1
+    );
+}
+
+#[test]
+fn a_favorite_rename_renames_a_file_row_at_the_cursor() {
+    let mut run = TestRun::new(sidebar_with_files(
+        &[],
+        &[("a.txt", "/home/ada/a.txt"), ("b.txt", "/home/ada/b.txt")],
+    ));
+    run.state.sidebar.cursor = 1;
+    assert_eq!(
+        run.run(&FavoriteRename),
+        Outcome::NeedsInput(InputSpec::with_initial("Favorite name", "a.txt"))
+    );
+    assert_eq!(
+        run.with_answer(&FavoriteRename, "Favorite name", "Alpha"),
+        Outcome::Handled
+    );
+    assert_eq!(
+        crate::sidebar::favorite_file_rows(&run.state.sidebar)[0].0,
+        "Alpha"
+    );
+    assert_eq!(run.state.sidebar.places[1].name, "Alpha");
+}
+
+#[test]
+fn a_favorite_move_down_reorders_two_file_rows() {
+    let mut run = TestRun::new(sidebar_with_files(
+        &[],
+        &[("a.txt", "/home/ada/a.txt"), ("b.txt", "/home/ada/b.txt")],
+    ));
+    run.state.sidebar.cursor = 1;
+    assert_eq!(run.run(&FavoriteMoveDown), Outcome::Handled);
+    assert_eq!(
+        crate::sidebar::favorite_file_rows(&run.state.sidebar),
+        vec![
+            ("b.txt".to_string(), "/home/ada/b.txt".to_string()),
+            ("a.txt".to_string(), "/home/ada/a.txt".to_string()),
+        ]
+    );
+    assert_eq!(run.state.sidebar.places[1].name, "b.txt");
+}
+
+#[test]
+fn a_favorite_move_up_reorders_two_file_rows() {
+    let mut run = TestRun::new(sidebar_with_files(
+        &[],
+        &[("a.txt", "/home/ada/a.txt"), ("b.txt", "/home/ada/b.txt")],
+    ));
+    run.state.sidebar.cursor = 2;
+    assert_eq!(run.run(&FavoriteMoveUp), Outcome::Handled);
+    assert_eq!(
+        crate::sidebar::favorite_file_rows(&run.state.sidebar),
+        vec![
+            ("b.txt".to_string(), "/home/ada/b.txt".to_string()),
+            ("a.txt".to_string(), "/home/ada/a.txt".to_string()),
+        ]
+    );
+    assert_eq!(run.state.sidebar.places[1].name, "b.txt");
+}
+
+#[test]
+fn the_more_row_rejects_the_favorite_commands() {
+    let six = [
+        ("f0.txt", "/home/ada/f0.txt"),
+        ("f1.txt", "/home/ada/f1.txt"),
+        ("f2.txt", "/home/ada/f2.txt"),
+        ("f3.txt", "/home/ada/f3.txt"),
+        ("f4.txt", "/home/ada/f4.txt"),
+        ("f5.txt", "/home/ada/f5.txt"),
+    ];
+    let mut run = TestRun::new(sidebar_with_files(&[], &six));
+    let more = run
+        .state
+        .sidebar
+        .places
+        .iter()
+        .position(|place| place.kind == PlaceKind::FavoriteFilesMore)
+        .expect("the sidebar holds the more row");
+    run.state.sidebar.cursor = more;
+    let before = crate::sidebar::favorite_file_rows(&run.state.sidebar);
+    assert_eq!(
+        run.run(&FavoriteRemove),
+        Outcome::rejected("the sidebar row is not a favorite")
+    );
+    assert_eq!(
+        run.run(&FavoriteRename),
+        Outcome::rejected("the sidebar row is not a favorite")
+    );
+    assert_eq!(
+        run.run(&FavoriteMoveUp),
+        Outcome::rejected("the sidebar row is not a favorite")
+    );
+    assert_eq!(
+        run.run(&FavoriteMoveDown),
+        Outcome::rejected("the sidebar row is not a favorite")
+    );
+    assert_eq!(
+        crate::sidebar::favorite_file_rows(&run.state.sidebar),
+        before
     );
 }

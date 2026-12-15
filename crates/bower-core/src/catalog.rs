@@ -320,6 +320,14 @@ const ROWS: &[CommandRow] = &[
         "R-7",
     ),
     row(
+        "file:favorite-add",
+        "Add file favorite",
+        Group::File,
+        "mgr",
+        &["Ctrl+w A"],
+        "R-161",
+    ),
+    row(
         "sidebar:favorite-remove",
         "Remove a favorite",
         Group::File,

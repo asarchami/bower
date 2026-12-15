@@ -30,7 +30,12 @@ pub use bower_shared::CancelToken;
 pub enum PlaceKind {
     Fixed,
     Favorite,
+    FavoriteFile,
+    FavoriteFilesMore,
 }
+
+/// The number of file favorite rows that the sidebar shows (R-162, D-159).
+pub const SIDEBAR_FILE_ROWS: usize = 5;
 
 #[derive(Clone, Debug, PartialEq)]
 /// One sidebar row (design section 7).
@@ -47,6 +52,8 @@ pub struct SidebarState {
     pub places: Vec<Place>,
     pub cursor: usize,
     pub collapsed: bool,
+    /// The full list of file favorites (R-162, D-163).
+    pub favorite_files: Vec<Place>,
 }
 
 impl SidebarState {
@@ -172,6 +179,10 @@ pub struct AppState {
     pub menu_open: bool,
     /// The row under the context menu cursor.
     pub menu_cursor: usize,
+    /// True while the full favorite-file list overlay draws (R-164).
+    pub favorite_files_open: bool,
+    /// The row under the favorite-file list cursor (R-164).
+    pub favorite_files_cursor: usize,
     /// The columns of every pane row (R-35).
     pub linemode: bower_config::LineMode,
     /// The visible row count of one page step (R-3).
@@ -229,6 +240,8 @@ impl Default for AppState {
             palette_cursor: 0,
             menu_open: false,
             menu_cursor: 0,
+            favorite_files_open: false,
+            favorite_files_cursor: 0,
             linemode: bower_config::LineMode::default(),
             page_rows: PAGE_ROWS,
             visual_start: None,
