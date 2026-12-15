@@ -91,7 +91,7 @@ Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "
   - Done when: `cargo test -p bower` passes and `cargo test -p bower --features portal` passes.
   - Watch: Keep `bound` and both request receivers alive in `main`. Preserve first write error, last progress count, and frame writes before join.
 
-- [ ] W2-T8 Group UI component inputs and split list delegate | files: `crates/bower-ui/src/{pane,hints,dropzone}.rs` | test: `cargo test -p bower-ui` | commit: `refactor(ui): group pane and row inputs`
+- [x] W2-T8 Group UI component inputs and split list delegate | files: `crates/bower-ui/src/{pane,hints,dropzone}.rs` | test: `cargo test -p bower-ui` | commit: `refactor(ui): group pane and row inputs`
   - Why: R-148, R-149, D-137, D-140
   - Context: Design "Approach" steps 6 to 8 and the long parameter findings in `pane.rs`, `hints.rs::rows`, and `dropzone.rs::zone_answer`.
   - Steps:

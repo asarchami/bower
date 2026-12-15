@@ -45,6 +45,15 @@ fn title_of(key: &str, id: Option<CommandId>, registry: &Registry) -> String {
         .unwrap_or_default()
 }
 
+/// The inputs of one rows call (R-148).
+struct RowsContext<'a> {
+    bindings: &'a Bindings,
+    registry: &'a Registry,
+    section: Section,
+    pending: &'a [Chord],
+    tabs: usize,
+}
+
 /// The rows below one pending prefix, capped at `MAX_ROWS` (R-67, R-68).
 ///
 /// The function reads the current bindings. A caller shows a new chord after a
@@ -56,16 +65,28 @@ pub fn rows(
     pending: &[Chord],
     tabs: usize,
 ) -> Vec<HintRow> {
-    bindings
-        .children(section, pending)
+    rows_from(RowsContext {
+        bindings,
+        registry,
+        section,
+        pending,
+        tabs,
+    })
+}
+
+/// The rows below one pending prefix from one context (R-67, R-68).
+fn rows_from(context: RowsContext<'_>) -> Vec<HintRow> {
+    context
+        .bindings
+        .children(context.section, context.pending)
         .into_iter()
         .take(MAX_ROWS)
         .map(|(chord, id)| {
             let key = chord.to_string();
             HintRow {
-                section: section.name().to_string(),
-                title: title_of(&key, id, registry),
-                disabled: id.is_some_and(|id| !crate::menu::tab_ready(id.as_str(), tabs)),
+                section: context.section.name().to_string(),
+                title: title_of(&key, id, context.registry),
+                disabled: id.is_some_and(|id| !crate::menu::tab_ready(id.as_str(), context.tabs)),
                 key,
             }
         })
@@ -96,7 +117,13 @@ impl HintPanel {
 
     /// Read the keymap again, so a hot reload shows a new chord at once (R-68).
     pub fn refresh(&mut self, bindings: &Bindings, registry: &Registry, tabs: usize) {
-        self.rows = rows(bindings, registry, self.section, &self.pending, tabs);
+        self.rows = rows_from(RowsContext {
+            bindings,
+            registry,
+            section: self.section,
+            pending: &self.pending,
+            tabs,
+        });
     }
 
     /// Add one timer step.

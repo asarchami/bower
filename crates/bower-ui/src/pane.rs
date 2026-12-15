@@ -15,7 +15,7 @@ use crate::colour::token;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListState};
 use crate::gpui_prelude::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Window, div, px,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Rgba, Styled, Window, div, px,
 };
 
 /// The height of one row at the default text size, in logical pixels.
@@ -70,7 +70,29 @@ pub struct RowSource {
     pub clip: Vec<Option<ClipFlag>>,
 }
 
+/// The inputs of one row source (R-148).
+struct RowInput<'a> {
+    pane: &'a Pane,
+    linemode: LineMode,
+    marked: Vec<bool>,
+    sizes: HashMap<Location, u64>,
+    at: Location,
+}
+
 impl RowSource {
+    /// Build the row source from one input group (R-148).
+    fn from_input(input: RowInput<'_>) -> Self {
+        Self {
+            entries: input.pane.listing.entries.clone(),
+            linemode: input.linemode,
+            cursor: input.pane.cursor,
+            marked: input.marked,
+            sizes: input.sizes,
+            at: input.at,
+            clip: Vec::new(),
+        }
+    }
+
     pub fn new(
         pane: &Pane,
         linemode: LineMode,
@@ -78,15 +100,13 @@ impl RowSource {
         sizes: HashMap<Location, u64>,
         at: Location,
     ) -> Self {
-        Self {
-            entries: pane.listing.entries.clone(),
+        Self::from_input(RowInput {
+            pane,
             linemode,
-            cursor: pane.cursor,
             marked,
             sizes,
             at,
-            clip: Vec::new(),
-        }
+        })
     }
 
     /// Add the cut or copy flag of each row (R-109).
@@ -150,6 +170,21 @@ impl RowSource {
     }
 }
 
+/// The inputs of one pane delegate (R-148).
+struct DelegateInput {
+    source: RowSource,
+    theme: Theme,
+    focused: bool,
+}
+
+/// The state of one row that sets its colours (D-57).
+#[derive(Clone, Copy)]
+struct RowState {
+    current: bool,
+    marked: bool,
+    clip: Option<ClipFlag>,
+}
+
 /// The list delegate of one pane. The row set stays stable across a frame.
 pub struct PaneDelegate {
     pub source: RowSource,
@@ -159,6 +194,112 @@ pub struct PaneDelegate {
     pub focused: bool,
     /// The row under the pointer (D-57).
     pub hover: Option<usize>,
+}
+
+impl PaneDelegate {
+    /// Build the pane delegate from one input group (R-148).
+    fn new(input: DelegateInput) -> Self {
+        let selected = Some(input.source.cursor);
+        Self {
+            source: input.source,
+            selected,
+            theme: input.theme,
+            focused: input.focused,
+            hover: None,
+        }
+    }
+
+    /// The state of one row (D-57).
+    fn row_state(&self, index: usize) -> RowState {
+        RowState {
+            current: index == self.source.cursor,
+            marked: self.source.is_marked(index),
+            clip: self.source.clip_at(index),
+        }
+    }
+
+    /// The background colour of one row (D-57).
+    fn row_background(&self, state: RowState) -> Rgba {
+        let marked = (state.current && !self.focused) || state.marked || state.clip.is_some();
+        if marked {
+            token(&self.theme, "row", "marked_bg")
+        } else {
+            token(&self.theme, "region", "pane_bg")
+        }
+    }
+
+    /// The left border colour of one row (D-57).
+    fn row_border(&self, state: RowState, background: Rgba) -> Rgba {
+        if state.current && self.focused {
+            token(&self.theme, "palette", "accent")
+        } else {
+            background
+        }
+    }
+
+    /// The inner content of one row (R-109).
+    fn row_content(&self, index: usize, entry: &Entry) -> impl IntoElement {
+        let text = token(&self.theme, "row", "name");
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .w_full()
+            .text_color(text)
+            .child(self.row_icon(entry))
+            .child(self.row_tag(self.source.clip_at(index)))
+            .child(self.row_name(entry))
+            .child(self.row_columns(index))
+    }
+
+    /// The icon cell of one row.
+    fn row_icon(&self, entry: &Entry) -> impl IntoElement {
+        let icon = bower_shared::icon::kind_icon(entry).to_string();
+        div()
+            .w(px(14.0))
+            .text_color(token(&self.theme, "icon", &icon))
+            .child(crate::icons::entry_icon(entry))
+    }
+
+    /// The cut or copy tag of one row (R-109).
+    fn row_tag(&self, clip: Option<ClipFlag>) -> impl IntoElement {
+        div()
+            .text_color(token(&self.theme, "palette", "accent"))
+            .child(clip_tag(clip))
+    }
+
+    /// The name cell of one row.
+    fn row_name(&self, entry: &Entry) -> impl IntoElement {
+        let name = entry.name_lossy().into_owned();
+        let text = if entry.hidden {
+            div()
+                .text_color(token(&self.theme, "row", "hidden"))
+                .child(name)
+        } else {
+            div().child(name)
+        };
+        div().flex_1().overflow_hidden().child(text)
+    }
+
+    /// The extra column cell of one row.
+    fn row_columns(&self, index: usize) -> impl IntoElement {
+        match self.source.columns(index) {
+            Some(columns) => div()
+                .text_color(token(&self.theme, "row", "meta"))
+                .child(columns),
+            None => div(),
+        }
+    }
+}
+
+/// The cut or copy tag text of one row (R-109).
+fn clip_tag(clip: Option<ClipFlag>) -> &'static str {
+    match clip {
+        Some(ClipFlag::Cut) => "cut",
+        Some(ClipFlag::Copy) => "copy",
+        None => "",
+    }
 }
 
 impl ListDelegate for PaneDelegate {
@@ -176,76 +317,29 @@ impl ListDelegate for PaneDelegate {
     ) -> Option<Self::Item> {
         let index = ix.row;
         let entry = self.source.entry(index)?;
-        let marked = self.source.is_marked(index);
-        let clip = self.source.clip_at(index);
         // The app cursor names the current row. The kit selection is separate,
         // because an unfocused pane holds no kit selection (D-57).
-        let current = index == self.source.cursor;
-        let label = accessibility::row_label(&self.source.label(index), marked, current);
+        let state = self.row_state(index);
+        let label =
+            accessibility::row_label(&self.source.label(index), state.marked, state.current);
         let theme = &self.theme;
         let text = token(theme, "row", "name");
-        let meta = token(theme, "row", "meta");
-        let accent = token(theme, "palette", "accent");
         // One element holds the row, so the kit hover, the cursor tint, and the
         // surface meet at the same edge (D-57).
         // The kit paints the selected row from `list_active`, and the root
         // sets that token to the cursor tint. The row paints the other states
         // itself, so two layers never stack (D-57).
-        let background = if (current && !self.focused) || marked || clip.is_some() {
-            token(theme, "row", "marked_bg")
-        } else {
-            token(theme, "region", "pane_bg")
-        };
+        let background = self.row_background(state);
         let row = ListItem::new(("row", index))
             .accessibility_label(label)
             .h(px(row_height(theme)))
             .text_size(px(theme.text.size))
             .text_color(text)
             .bg(background)
-            .selected(current && self.focused)
+            .selected(state.current && self.focused)
             .border_l(px(2.0))
-            .border_color(if current && self.focused {
-                accent
-            } else {
-                background
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .w_full()
-                    .text_color(text)
-                    .child(
-                        div()
-                            .w(px(14.0))
-                            .text_color(token(
-                                theme,
-                                "icon",
-                                &bower_shared::icon::kind_icon(entry).to_string(),
-                            ))
-                            .child(crate::icons::entry_icon(entry)),
-                    )
-                    // A cut or copy item shows one short tag right after the
-                    // icon, so the tag stays visible (R-109).
-                    .child(div().text_color(accent).child(match clip {
-                        Some(ClipFlag::Cut) => "cut",
-                        Some(ClipFlag::Copy) => "copy",
-                        None => "",
-                    }))
-                    .child(div().flex_1().overflow_hidden().child(if entry.hidden {
-                        div()
-                            .text_color(token(theme, "row", "hidden"))
-                            .child(entry.name_lossy().into_owned())
-                    } else {
-                        div().child(entry.name_lossy().into_owned())
-                    }))
-                    .child(match self.source.columns(index) {
-                        Some(columns) => div().text_color(meta).child(columns),
-                        None => div(),
-                    }),
-            );
+            .border_color(self.row_border(state, background))
+            .child(self.row_content(index, entry));
         Some(row)
     }
 
@@ -259,6 +353,14 @@ impl ListDelegate for PaneDelegate {
     }
 }
 
+/// The inputs of one pane view (R-148).
+struct PaneConfig<'a> {
+    rows: RowInput<'a>,
+    clip: Vec<Option<ClipFlag>>,
+    theme: Theme,
+    focused: bool,
+}
+
 /// The pane view: one list over one listing.
 pub struct PaneView {
     pub rows: RowSource,
@@ -267,6 +369,16 @@ pub struct PaneView {
 }
 
 impl PaneView {
+    /// Build the pane view from one input group (R-148).
+    fn from_config(config: PaneConfig<'_>) -> Self {
+        let rows = RowSource::from_input(config.rows).with_clip(config.clip);
+        Self {
+            rows,
+            theme: config.theme,
+            focused: config.focused,
+        }
+    }
+
     pub fn new(
         pane: &Pane,
         linemode: LineMode,
@@ -277,11 +389,18 @@ impl PaneView {
         theme: Theme,
         focused: bool,
     ) -> Self {
-        Self {
-            rows: RowSource::new(pane, linemode, marked, sizes, at).with_clip(clip),
+        Self::from_config(PaneConfig {
+            rows: RowInput {
+                pane,
+                linemode,
+                marked,
+                sizes,
+                at,
+            },
+            clip,
             theme,
             focused,
-        }
+        })
     }
 
     /// Build the list state for one window.
@@ -290,14 +409,11 @@ impl PaneView {
         window: &mut Window,
         cx: &mut impl AppContext,
     ) -> Entity<ListState<PaneDelegate>> {
-        let selected = Some(self.rows.cursor);
-        let delegate = PaneDelegate {
+        let delegate = PaneDelegate::new(DelegateInput {
             source: self.rows,
-            selected,
             theme: self.theme,
             focused: self.focused,
-            hover: None,
-        };
+        });
         // A press on a row sets the kit selection, and the root mirrors that
         // selection into the app cursor (R-72, D-47).
         cx.new(|cx| ListState::new(delegate, window, cx).selectable(true))

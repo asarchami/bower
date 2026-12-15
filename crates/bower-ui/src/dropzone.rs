@@ -54,16 +54,25 @@ fn archive_drag(session: &DragSession) -> bool {
     session.entries.iter().any(in_archive)
 }
 
+/// The inputs of one drop zone answer (R-148).
+struct ZoneRequest<'a> {
+    kind: ZoneKind,
+    session: &'a DragSession,
+    target: &'a Location,
+    shift: bool,
+}
+
 /// The answer of one zone, with the source directory rule applied (R-64).
 ///
 /// A drop on an archive target is rejected with one message (R-122). A drag
 /// from an archive copies out, so the action stays `Copy` (D-133).
-fn zone_answer(
-    kind: ZoneKind,
-    session: &DragSession,
-    target: &Location,
-    shift: bool,
-) -> ZoneAnswer {
+fn zone_answer(request: ZoneRequest<'_>) -> ZoneAnswer {
+    let ZoneRequest {
+        kind,
+        session,
+        target,
+        shift,
+    } = request;
     let archive_target = in_archive(target);
     let zone = zone_for(session, target.clone(), source_dir(session).as_ref());
     let mut answer = ZoneAnswer {
@@ -87,14 +96,24 @@ fn zone_answer(
 /// The target is the directory of the pane. A drag from a pane over its own
 /// directory gives a rejected answer (design section 17).
 pub fn pane_zone(session: &DragSession, pane_at: &Location, shift: bool) -> ZoneAnswer {
-    zone_answer(ZoneKind::Pane, session, pane_at, shift)
+    zone_answer(ZoneRequest {
+        kind: ZoneKind::Pane,
+        session,
+        target: pane_at,
+        shift,
+    })
 }
 
 /// The answer of one sidebar place row (R-61).
 ///
 /// The target is the place directory. `Shift` at the drop gives a move.
 pub fn place_zone(session: &DragSession, place_at: &Location, shift: bool) -> ZoneAnswer {
-    zone_answer(ZoneKind::Place, session, place_at, shift)
+    zone_answer(ZoneRequest {
+        kind: ZoneKind::Place,
+        session,
+        target: place_at,
+        shift,
+    })
 }
 
 /// The answer of one tab chip (R-62, D-21).
@@ -103,7 +122,12 @@ pub fn place_zone(session: &DragSession, place_at: &Location, shift: bool) -> Zo
 /// tab directory is the target. A drag from a pane accepts and lands in the
 /// tab directory.
 pub fn tab_zone(session: &DragSession, tab_dir: &Location, shift: bool) -> ZoneAnswer {
-    let mut answer = zone_answer(ZoneKind::Tab, session, tab_dir, shift);
+    let mut answer = zone_answer(ZoneRequest {
+        kind: ZoneKind::Tab,
+        session,
+        target: tab_dir,
+        shift,
+    });
     if session.origin == DragOrigin::Tab {
         answer.accepts = false;
     }
