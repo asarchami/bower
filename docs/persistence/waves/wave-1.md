@@ -31,7 +31,7 @@ Shared interfaces: `design.md` Data and interfaces.
     4. Drop the `[favorites]` table from `defaults::CONFIG_TEXT`. Update default config tests.
   - Done when: Old config text with `[favorites]` still loads, new default config has no favorites table, and the new data schema round-trips.
 
-- [ ] W1-T4 Add `favorite_places` to the sidebar core | files: crates/bower-core/src/sidebar.rs, crates/bower-core/src/lib.rs | test: `cargo test -p bower-core favorite_places` | commit: `feat(core): expand stored favorite rows`
+- [x] W1-T4 Add `favorite_places` to the sidebar core | files: crates/bower-core/src/sidebar.rs, crates/bower-core/src/lib.rs | test: `cargo test -p bower-core favorite_places` | commit: `feat(core): expand stored favorite rows`
   - Why: R-154, R-157, D-148
   - Context: Read `crates/bower-core/src/sidebar.rs` around `add_favorite`, `load_into`, and `favorite_rows`.
   - Steps:

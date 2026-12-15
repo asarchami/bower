@@ -157,6 +157,39 @@ pub fn favorite_rows(state: &SidebarState) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Expand the stored favorite rows into favorite places, in row order (R-154, R-157).
+///
+/// A path that is `~` or starts with `~/` expands from `home`. Other paths
+/// stay as given. The call reads no file system, so a missing path stays in
+/// the list. A duplicate location drops after the first row (D-148).
+pub fn favorite_places(rows: &[(String, String)], home: &Path) -> Vec<Place> {
+    let mut places: Vec<Place> = Vec::new();
+    for (name, path) in rows {
+        let at = favorite_location(path, home);
+        if places.iter().any(|place| place.at == at) {
+            continue;
+        }
+        places.push(Place {
+            name: name.clone(),
+            icon: IconId::new("dir"),
+            at,
+            kind: PlaceKind::Favorite,
+        });
+    }
+    places
+}
+
+/// Turn one stored favorite path into a location.
+fn favorite_location(path: &str, home: &Path) -> Location {
+    if path == "~" {
+        return Location::new_local(home);
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return Location::new_local(home.join(rest));
+    }
+    Location::new_local(path)
+}
+
 /// The place index of each favorite row, in draw order.
 fn favorite_positions(state: &SidebarState) -> Vec<usize> {
     state
@@ -457,6 +490,51 @@ mod tests {
         assert!(rename_favorite(&mut state, 0, "Office"));
         assert_eq!(state.places[1].name, "Office");
         assert!(!rename_favorite(&mut state, 3, "Missing"));
+    }
+
+    #[test]
+    fn favorite_places_expands_tilde_and_tilde_slash_from_home() {
+        let rows = vec![
+            ("Home".to_string(), "~".to_string()),
+            ("Work".to_string(), "~/work".to_string()),
+            ("Data".to_string(), "/mnt/data".to_string()),
+        ];
+        let places = favorite_places(&rows, Path::new("/home/ada"));
+        assert_eq!(place_names(&places), vec!["Home", "Work", "Data"]);
+        assert_eq!(places[0].at, at("/home/ada"));
+        assert_eq!(places[1].at, at("/home/ada/work"));
+        assert_eq!(places[2].at, at("/mnt/data"));
+        assert!(places.iter().all(|place| place.kind == PlaceKind::Favorite));
+        assert!(places.iter().all(|place| place.icon == IconId::new("dir")));
+    }
+
+    #[test]
+    fn favorite_places_keeps_a_row_when_its_path_is_missing() {
+        let rows = vec![
+            ("Gone".to_string(), "/home/ada/gone".to_string()),
+            ("Missing home".to_string(), "~/missing".to_string()),
+        ];
+        let places = favorite_places(&rows, Path::new("/home/ada"));
+        assert_eq!(place_names(&places), vec!["Gone", "Missing home"]);
+        assert_eq!(places[0].at, at("/home/ada/gone"));
+        assert_eq!(places[1].at, at("/home/ada/missing"));
+    }
+
+    #[test]
+    fn favorite_places_drops_duplicate_locations_after_the_first_row() {
+        let rows = vec![
+            ("Home".to_string(), "~".to_string()),
+            ("Home absolute".to_string(), "/home/ada".to_string()),
+            ("Data".to_string(), "/mnt/data".to_string()),
+            ("Data again".to_string(), "/mnt/data".to_string()),
+            ("Work".to_string(), "~/work".to_string()),
+            ("Work absolute".to_string(), "/home/ada/work".to_string()),
+        ];
+        let places = favorite_places(&rows, Path::new("/home/ada"));
+        assert_eq!(place_names(&places), vec!["Home", "Data", "Work"]);
+        assert_eq!(places[0].at, at("/home/ada"));
+        assert_eq!(places[1].at, at("/mnt/data"));
+        assert_eq!(places[2].at, at("/home/ada/work"));
     }
 
     #[test]

@@ -55,8 +55,8 @@ pub use register::{
 pub use registry::Registry;
 pub use search::{SearchState, filter_rows, score, search_entries};
 pub use sidebar::{
-    FixedFolders, add_favorite, favorite_rows, fixed_places, mount_places, move_favorite,
-    remove_favorite, rename_favorite,
+    FixedFolders, add_favorite, favorite_places, favorite_rows, fixed_places, mount_places,
+    move_favorite, remove_favorite, rename_favorite,
 };
 pub use state::{AppState, MarkSet, Place, PlaceKind, SidebarState};
 pub use tabs::{activate, close, duplicate, next, prev, rename, swap};
