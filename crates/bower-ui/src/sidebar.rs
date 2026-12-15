@@ -143,6 +143,21 @@ impl SidebarView {
         }
     }
 
+    /// The glyph of one row. A file favorite takes the same icon as the main
+    /// pane row for its file name (R-58, R-162).
+    pub fn row_icon(&self, row: &SidebarRow) -> crate::gpui_prelude::assets::IconName {
+        if row.file_favorite {
+            let name = row
+                .at
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| row.name.clone());
+            crate::icons::file_name_icon(&name)
+        } else {
+            crate::icons::place_icon(&row.icon)
+        }
+    }
+
     /// The heading rows before the favorite blocks (R-7, R-162).
     ///
     /// The folder favorites follow the fixed rows and the file favorites
@@ -217,7 +232,7 @@ impl SidebarView {
                     div()
                         .w(px(16.0))
                         .text_color(icon_colour)
-                        .child(crate::icons::place_icon(&row.icon)),
+                        .child(self.row_icon(&row)),
                 )
                 .child(row.name);
             if current {
@@ -342,6 +357,20 @@ mod tests {
         assert!(rows[2].file_favorite);
         assert!(!rows[3].favorite);
         assert!(!rows[3].file_favorite);
+    }
+
+    #[test]
+    fn a_file_favorite_row_takes_the_main_pane_file_icon() {
+        let view = file_view();
+        let rows = view.rows();
+        assert_eq!(
+            view.row_icon(&rows[2]),
+            crate::icons::entry_icon(&bower_shared::Entry::file("notes.txt"))
+        );
+        assert_eq!(
+            view.row_icon(&rows[2]),
+            crate::gpui_prelude::assets::IconName::FileText
+        );
     }
 
     #[test]
