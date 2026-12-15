@@ -94,82 +94,100 @@ fn format_or_error(archive: &Location) -> Result<ArchiveFormat> {
 }
 
 fn list_zip(archive: &Location) -> Result<Vec<String>> {
-    let file = File::open(&archive.path).map_err(|error| io_error(archive, error))?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|error| parse_error(archive, error))?;
+    let mut zip = open_zip(&archive.path, archive)?;
     let mut names = Vec::new();
     for index in 0..zip.len() {
-        let entry = zip
-            .by_index(index)
-            .map_err(|error| parse_error(archive, error))?;
-        names.push(
-            entry
-                .name()
-                .map_err(|error| parse_error(archive, error))?
-                .to_string(),
-        );
+        let (_entry, name) = zip_entry(&mut zip, index, archive)?;
+        names.push(name);
     }
     Ok(names)
 }
 
 fn list_tar(archive: &Location, format: ArchiveFormat) -> Result<Vec<String>> {
-    let file = File::open(&archive.path).map_err(|error| io_error(archive, error))?;
-    let mut tar = tar::Archive::new(tar_reader(file, format));
+    let mut tar = open_tar(&archive.path, format, archive)?;
     let entries = tar.entries().map_err(|error| parse_error(archive, error))?;
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| parse_error(archive, error))?;
-        let name = entry.path().map_err(|error| parse_error(archive, error))?;
-        names.push(name.to_string_lossy().into_owned());
+        names.push(tar_entry_name(&entry, archive)?);
     }
     Ok(names)
 }
 
+/// Open the zip container at `container`.
+fn open_zip(container: &Path, at: &Location) -> Result<zip::ZipArchive<File>> {
+    let file = File::open(container).map_err(|error| io_error(at, error))?;
+    zip::ZipArchive::new(file).map_err(|error| parse_error(at, error))
+}
+
+/// One zip entry at `index` and its entry name.
+fn zip_entry<'a>(
+    zip: &'a mut zip::ZipArchive<File>,
+    index: usize,
+    at: &Location,
+) -> Result<(zip::read::ZipFile<'a, File>, String)> {
+    let entry = zip
+        .by_index(index)
+        .map_err(|error| parse_error(at, error))?;
+    let name = entry
+        .name()
+        .map_err(|error| parse_error(at, error))?
+        .into_owned();
+    Ok((entry, name))
+}
+
+/// Open the tar container at `container`.
+fn open_tar(
+    container: &Path,
+    format: ArchiveFormat,
+    at: &Location,
+) -> Result<tar::Archive<Box<dyn std::io::Read>>> {
+    let file = File::open(container).map_err(|error| io_error(at, error))?;
+    Ok(tar::Archive::new(tar_reader(file, format)))
+}
+
+/// The name of one tar entry.
+fn tar_entry_name<R: Read>(entry: &tar::Entry<'_, R>, at: &Location) -> Result<String> {
+    let path = entry.path().map_err(|error| parse_error(at, error))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Extract one archive entry into `path`.
+fn extract_entry(path: &Path, target: &Location, is_dir: bool, source: impl Read) -> Result<()> {
+    if is_dir {
+        std::fs::create_dir_all(path).map_err(|error| io_error(target, error))?;
+    } else {
+        create_parent(path, target)?;
+        let mut source = source;
+        let mut out = File::create(path).map_err(|error| io_error(target, error))?;
+        std::io::copy(&mut source, &mut out).map_err(|error| io_error(target, error))?;
+    }
+    Ok(())
+}
+
 fn extract_zip(archive: &Location, target: &Location) -> Result<usize> {
-    let file = File::open(&archive.path).map_err(|error| io_error(archive, error))?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|error| parse_error(archive, error))?;
+    let mut zip = open_zip(&archive.path, archive)?;
     let mut count = 0;
     for index in 0..zip.len() {
-        let mut entry = zip
-            .by_index(index)
-            .map_err(|error| parse_error(archive, error))?;
-        let name = entry
-            .name()
-            .map_err(|error| parse_error(archive, error))?
-            .to_string();
+        let (entry, name) = zip_entry(&mut zip, index, archive)?;
         let path = target.path.join(safe_name(&name)?);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&path).map_err(|error| io_error(target, error))?;
-        } else {
-            create_parent(&path, target)?;
-            let mut out = File::create(&path).map_err(|error| io_error(target, error))?;
-            std::io::copy(&mut entry, &mut out).map_err(|error| io_error(target, error))?;
-        }
+        let is_dir = entry.is_dir();
+        extract_entry(&path, target, is_dir, entry)?;
         count += 1;
     }
     Ok(count)
 }
 
 fn extract_tar(archive: &Location, target: &Location, format: ArchiveFormat) -> Result<usize> {
-    let file = File::open(&archive.path).map_err(|error| io_error(archive, error))?;
-    let mut tar = tar::Archive::new(tar_reader(file, format));
+    let mut tar = open_tar(&archive.path, format, archive)?;
     let entries = tar.entries().map_err(|error| parse_error(archive, error))?;
     let mut count = 0;
     for entry in entries {
-        let mut entry = entry.map_err(|error| parse_error(archive, error))?;
-        let name = entry
-            .path()
-            .map_err(|error| parse_error(archive, error))?
-            .to_string_lossy()
-            .into_owned();
+        let entry = entry.map_err(|error| parse_error(archive, error))?;
+        let name = tar_entry_name(&entry, archive)?;
         let is_dir = matches!(entry.header().entry_type(), tar::EntryType::Directory);
         let path = target.path.join(safe_name(&name)?);
-        if is_dir {
-            std::fs::create_dir_all(&path).map_err(|error| io_error(target, error))?;
-        } else {
-            create_parent(&path, target)?;
-            let mut out = File::create(&path).map_err(|error| io_error(target, error))?;
-            std::io::copy(&mut entry, &mut out).map_err(|error| io_error(target, error))?;
-        }
+        extract_entry(&path, target, is_dir, entry)?;
         count += 1;
     }
     Ok(count)
@@ -586,6 +604,14 @@ fn names_match(stored: &str, parts: &[OsString]) -> bool {
             .all(|(name, want)| OsStr::new(*name) == want.as_os_str())
 }
 
+/// The bounded read of one archive entry (R-124).
+struct TarRead<'a> {
+    container: &'a Path,
+    parts: &'a [OsString],
+    at: &'a Location,
+    limit: u64,
+}
+
 /// Read the bytes of one entry, and stop at `limit` (R-124).
 fn read_entry(at: &Location, limit: u64) -> Result<Vec<u8>> {
     let (container, format) = ArchiveStorage::container(at)?;
@@ -593,85 +619,59 @@ fn read_entry(at: &Location, limit: u64) -> Result<Vec<u8>> {
     if parts.is_empty() {
         return Err(not_found(at));
     }
+    let read = TarRead {
+        container: &container,
+        parts: &parts,
+        at,
+        limit,
+    };
     match format {
-        ArchiveFormat::Zip => read_zip_entry(&container, &parts, at, limit),
-        ArchiveFormat::Tar | ArchiveFormat::TarGz => {
-            read_tar_entry(&container, format, &parts, at, limit)
-        }
+        ArchiveFormat::Zip => read_zip_entry(&read),
+        ArchiveFormat::Tar | ArchiveFormat::TarGz => read_tar_entry(&read, format),
     }
 }
 
-fn read_zip_entry(
-    container: &Path,
-    parts: &[OsString],
-    at: &Location,
-    limit: u64,
-) -> Result<Vec<u8>> {
-    let file = File::open(container).map_err(|error| io_error(at, error))?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|error| parse_error(at, error))?;
+/// The bounded read of one entry from `source`.
+fn read_limited(source: impl Read, limit: u64, at: &Location) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    source
+        .take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|error| parse_error(at, error))?;
+    Ok(bytes)
+}
+
+fn read_zip_entry(read: &TarRead) -> Result<Vec<u8>> {
+    let mut zip = open_zip(read.container, read.at)?;
     for index in 0..zip.len() {
-        let entry = zip
-            .by_index(index)
-            .map_err(|error| parse_error(at, error))?;
-        let name = entry
-            .name()
-            .map_err(|error| parse_error(at, error))?
-            .to_string();
-        if !names_match(&name, parts) {
+        let (entry, name) = zip_entry(&mut zip, index, read.at)?;
+        if !names_match(&name, read.parts) {
             continue;
         }
-        let mut bytes = Vec::new();
-        entry
-            .take(limit)
-            .read_to_end(&mut bytes)
-            .map_err(|error| parse_error(at, error))?;
-        return Ok(bytes);
+        return read_limited(entry, read.limit, read.at);
     }
-    Err(not_found(at))
+    Err(not_found(read.at))
 }
 
-fn read_tar_entry(
-    container: &Path,
-    format: ArchiveFormat,
-    parts: &[OsString],
-    at: &Location,
-    limit: u64,
-) -> Result<Vec<u8>> {
-    let file = File::open(container).map_err(|error| io_error(at, error))?;
-    let mut tar = tar::Archive::new(tar_reader(file, format));
-    let entries = tar.entries().map_err(|error| parse_error(at, error))?;
+fn read_tar_entry(read: &TarRead, format: ArchiveFormat) -> Result<Vec<u8>> {
+    let mut tar = open_tar(read.container, format, read.at)?;
+    let entries = tar.entries().map_err(|error| parse_error(read.at, error))?;
     for entry in entries {
-        let entry = entry.map_err(|error| parse_error(at, error))?;
-        let name = entry
-            .path()
-            .map_err(|error| parse_error(at, error))?
-            .to_string_lossy()
-            .into_owned();
-        if !names_match(&name, parts) {
+        let entry = entry.map_err(|error| parse_error(read.at, error))?;
+        let name = tar_entry_name(&entry, read.at)?;
+        if !names_match(&name, read.parts) {
             continue;
         }
-        let mut bytes = Vec::new();
-        entry
-            .take(limit)
-            .read_to_end(&mut bytes)
-            .map_err(|error| parse_error(at, error))?;
-        return Ok(bytes);
+        return read_limited(entry, read.limit, read.at);
     }
-    Err(not_found(at))
+    Err(not_found(read.at))
 }
 
 fn read_zip(container: &Path, at: &Location) -> Result<Node> {
-    let file = File::open(container).map_err(|error| io_error(at, error))?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|error| parse_error(at, error))?;
+    let mut zip = open_zip(container, at)?;
     let mut root = Node::dir();
     for index in 0..zip.len() {
-        let entry = zip
-            .by_index(index)
-            .map_err(|error| parse_error(at, error))?;
-        let name = entry
-            .name()
-            .map_err(|error| parse_error(at, error))?
-            .to_string();
+        let (entry, name) = zip_entry(&mut zip, index, at)?;
         let kind = if entry.is_dir() {
             Kind::Dir
         } else {
@@ -683,14 +683,12 @@ fn read_zip(container: &Path, at: &Location) -> Result<Node> {
 }
 
 fn read_tar(container: &Path, format: ArchiveFormat, at: &Location) -> Result<Node> {
-    let file = File::open(container).map_err(|error| io_error(at, error))?;
-    let mut tar = tar::Archive::new(tar_reader(file, format));
+    let mut tar = open_tar(container, format, at)?;
     let entries = tar.entries().map_err(|error| parse_error(at, error))?;
     let mut root = Node::dir();
     for entry in entries {
         let entry = entry.map_err(|error| parse_error(at, error))?;
-        let path = entry.path().map_err(|error| parse_error(at, error))?;
-        let name = path.to_string_lossy();
+        let name = tar_entry_name(&entry, at)?;
         let kind = kind_of_tar(entry.header().entry_type());
         insert(&mut root, &name, kind, entry.size());
     }
@@ -767,34 +765,54 @@ mod tests {
         builder.into_inner().unwrap()
     }
 
-    /// Write one archive with two files in the asked format.
-    fn sample(dir: &Path, format: ArchiveFormat) -> PathBuf {
+    /// The entries of one archive fixture.
+    type Entries<'a> = &'a [(&'a str, &'a [u8])];
+
+    /// Write one archive with the given entries in the asked format.
+    fn write_fixture(dir: &Path, stem: &str, format: ArchiveFormat, data: Entries<'_>) -> PathBuf {
         let path = match format {
-            ArchiveFormat::Zip => dir.join("sample.zip"),
-            ArchiveFormat::Tar => dir.join("sample.tar"),
-            ArchiveFormat::TarGz => dir.join("sample.tar.gz"),
+            ArchiveFormat::Zip => dir.join(format!("{stem}.zip")),
+            ArchiveFormat::Tar => dir.join(format!("{stem}.tar")),
+            ArchiveFormat::TarGz => dir.join(format!("{stem}.tar.gz")),
         };
-        let data = [("one.txt", FIRST), ("two.txt", SECOND)];
         match format {
             ArchiveFormat::Zip => {
                 let file = File::create(&path).unwrap();
                 let mut zip = zip::ZipWriter::new(file);
-                for (name, bytes) in data {
+                for &(name, bytes) in data {
                     zip.start_file(name, SimpleFileOptions::default()).unwrap();
                     zip.write_all(bytes).unwrap();
                 }
                 zip.finish().unwrap();
             }
-            ArchiveFormat::Tar => std::fs::write(&path, tar_bytes(&data)).unwrap(),
+            ArchiveFormat::Tar => std::fs::write(&path, tar_bytes(data)).unwrap(),
             ArchiveFormat::TarGz => {
                 let file = File::create(&path).unwrap();
                 let mut encoder =
                     flate2::write::GzEncoder::new(file, flate2::Compression::default());
-                encoder.write_all(&tar_bytes(&data)).unwrap();
+                encoder.write_all(&tar_bytes(data)).unwrap();
                 encoder.finish().unwrap();
             }
         }
         path
+    }
+
+    /// Write one archive with two files in the asked format.
+    fn sample(dir: &Path, format: ArchiveFormat) -> PathBuf {
+        write_fixture(
+            dir,
+            "sample",
+            format,
+            &[("one.txt", FIRST), ("two.txt", SECOND)],
+        )
+    }
+
+    /// Extract one archive and check the two sample files.
+    fn assert_two_files(archive: &Path, target: &Path) {
+        let count = extract(&Location::new_local(archive), &Location::new_local(target)).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(std::fs::read(target.join("one.txt")).unwrap(), FIRST);
+        assert_eq!(std::fs::read(target.join("two.txt")).unwrap(), SECOND);
     }
 
     #[test]
@@ -822,14 +840,7 @@ mod tests {
         for format in [ArchiveFormat::Zip, ArchiveFormat::Tar, ArchiveFormat::TarGz] {
             let archive = sample(dir.path(), format);
             let target = dir.path().join("out");
-            let count = extract(
-                &Location::new_local(&archive),
-                &Location::new_local(&target),
-            )
-            .unwrap();
-            assert_eq!(count, 2);
-            assert_eq!(std::fs::read(target.join("one.txt")).unwrap(), FIRST);
-            assert_eq!(std::fs::read(target.join("two.txt")).unwrap(), SECOND);
+            assert_two_files(&archive, &target);
             std::fs::remove_dir_all(&target).unwrap();
         }
     }
@@ -858,14 +869,7 @@ mod tests {
             let count = compress(&Location::new_local(&archive), &sources).unwrap();
             assert_eq!(count, 2);
             let target = dir.path().join(format!("into-{name}"));
-            let count = extract(
-                &Location::new_local(&archive),
-                &Location::new_local(&target),
-            )
-            .unwrap();
-            assert_eq!(count, 2);
-            assert_eq!(std::fs::read(target.join("one.txt")).unwrap(), FIRST);
-            assert_eq!(std::fs::read(target.join("two.txt")).unwrap(), SECOND);
+            assert_two_files(&archive, &target);
         }
     }
 
@@ -907,47 +911,25 @@ mod tests {
 
     /// Build one archive with a nested folder and a hidden file.
     fn nested(dir: &Path, format: ArchiveFormat) -> PathBuf {
-        let path = match format {
-            ArchiveFormat::Zip => dir.join("nested.zip"),
-            ArchiveFormat::Tar => dir.join("nested.tar"),
-            ArchiveFormat::TarGz => dir.join("nested.tar.gz"),
-        };
-        let data = [
-            ("dir/one.txt", FIRST),
-            ("dir/sub/two.txt", NESTED),
-            ("top.txt", SECOND),
-            (".dot", FIRST),
-        ];
-        match format {
-            ArchiveFormat::Zip => {
-                let file = File::create(&path).unwrap();
-                let mut zip = zip::ZipWriter::new(file);
-                for (name, bytes) in data {
-                    zip.start_file(name, SimpleFileOptions::default()).unwrap();
-                    zip.write_all(bytes).unwrap();
-                }
-                zip.finish().unwrap();
-            }
-            ArchiveFormat::Tar => std::fs::write(&path, tar_bytes(&data)).unwrap(),
-            ArchiveFormat::TarGz => {
-                let file = File::create(&path).unwrap();
-                let mut encoder =
-                    flate2::write::GzEncoder::new(file, flate2::Compression::default());
-                encoder.write_all(&tar_bytes(&data)).unwrap();
-                encoder.finish().unwrap();
-            }
-        }
-        path
+        write_fixture(
+            dir,
+            "nested",
+            format,
+            &[
+                ("dir/one.txt", FIRST),
+                ("dir/sub/two.txt", NESTED),
+                ("top.txt", SECOND),
+                (".dot", FIRST),
+            ],
+        )
     }
 
     /// One location inside the archive at `container`.
     fn archive_at(container: &Path, inner: &str) -> Location {
-        Location::from_parts(
-            Scheme::Archive {
-                container: container.to_path_buf(),
-            },
-            PathBuf::from(inner),
-        )
+        let scheme = Scheme::Archive {
+            container: container.to_path_buf(),
+        };
+        Location::from_parts(scheme, PathBuf::from(inner))
     }
 
     fn names_of(listing: &Listing) -> Vec<String> {
@@ -1073,11 +1055,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("link.tar");
         let mut builder = tar::Builder::new(Vec::new());
-        let mut header = tar::Header::new_gnu();
-        header.set_entry_type(tar::EntryType::Symlink);
-        header.set_size(0);
-        header.set_mode(0o777);
-        header.set_cksum();
+        let mut header = tar_header(tar::EntryType::Symlink, 0o777);
         builder
             .append_link(&mut header, "link", "/etc/passwd")
             .unwrap();
@@ -1087,6 +1065,16 @@ mod tests {
         assert_eq!(names_of(&listing), vec!["link"]);
         assert_eq!(listing.entries[0].kind, Kind::File);
         assert_eq!(listing.entries[0].link_to, None);
+    }
+
+    /// A tar header with one entry type and mode.
+    fn tar_header(kind: tar::EntryType, mode: u32) -> tar::Header {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_size(0);
+        header.set_mode(mode);
+        header.set_cksum();
+        header
     }
 
     #[test]
@@ -1130,6 +1118,19 @@ mod tests {
                 .kind,
             ErrorKind::NotSupported
         );
+
+        assert_eq!(std::fs::read(&archive).unwrap(), before);
+    }
+
+    #[test]
+    fn every_link_and_metadata_call_answers_not_supported() {
+        let dir = tempdir().unwrap();
+        let archive = nested(dir.path(), ArchiveFormat::Zip);
+        let before = std::fs::read(&archive).unwrap();
+        let at = archive_at(&archive, "/top.txt");
+        let new = archive_at(&archive, "/new.txt");
+        let backend = ArchiveStorage;
+
         assert_eq!(
             backend.symlink(&at, &new).unwrap_err().kind,
             ErrorKind::NotSupported

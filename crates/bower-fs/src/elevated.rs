@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::storage::{
     BatchItem, BatchOp, BoxReader, Mount, Progress, ProgressMsg, Storage, WatchSink, WatcherHandle,
 };
+use crate::wire::wire_to_time;
 
 /// The hidden argument that selects the helper mode (R-105).
 pub const ELEVATED_ARG: &str = "__elevated";
@@ -35,6 +36,9 @@ const DEFAULT_TIMEOUT_SECS: u64 = 120;
 
 /// The bytes of one frame header (D-84).
 const FRAME_HEADER: usize = 4;
+
+/// The optional system time of one call.
+type TimeValue = Option<SystemTime>;
 
 /// The poll step of a child wait.
 const POLL: Duration = Duration::from_millis(10);
@@ -171,7 +175,7 @@ impl WireEntry {
             name: OsString::from_vec(self.name),
             kind: kind_from_u8(self.kind),
             size: self.size,
-            modified: self.modified.and_then(wire_to_time),
+            modified: self.modified.and_then(|value| wire_to_time(value).ok()),
             atime: None,
             ctime: None,
             perms: self.mode.map(Perms::new),
@@ -263,6 +267,23 @@ pub fn frame(bytes: &[u8]) -> Vec<u8> {
 /// The call answers `None` at a clean end of input. A short header or a short
 /// body gives `ErrorKind::Parse`.
 pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>> {
+    let Some(header) = read_frame_header(reader)? else {
+        return Ok(None);
+    };
+    let len = u32::from_le_bytes(header) as usize;
+    let mut body = vec![0u8; len];
+    match reader.read_exact(&mut body) {
+        Ok(()) => Ok(Some(body)),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Err(BowerError::new(
+            ErrorKind::Parse,
+            "the frame body is incomplete",
+        )),
+        Err(error) => Err(BowerError::from(error)),
+    }
+}
+
+/// Read one full frame header, or `None` at a clean end of input.
+fn read_frame_header<R: Read>(reader: &mut R) -> Result<Option<[u8; FRAME_HEADER]>> {
     let mut header = [0u8; FRAME_HEADER];
     let mut filled = 0;
     while filled < FRAME_HEADER {
@@ -279,16 +300,7 @@ pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>> {
             Err(error) => return Err(BowerError::from(error)),
         }
     }
-    let len = u32::from_le_bytes(header) as usize;
-    let mut body = vec![0u8; len];
-    match reader.read_exact(&mut body) {
-        Ok(()) => Ok(Some(body)),
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Err(BowerError::new(
-            ErrorKind::Parse,
-            "the frame body is incomplete",
-        )),
-        Err(error) => Err(BowerError::from(error)),
-    }
+    Ok(Some(header))
 }
 
 /// The storage that reaches the helper through `pkexec` (R-105, D-85).
@@ -348,13 +360,42 @@ impl ElevatedStorage {
             .map(|path| path.as_os_str().as_bytes().to_vec())
     }
 
+    /// One request for `op` on one local source.
+    fn source_request(&self, op: ElevatedOp, at: &Location) -> Result<Request> {
+        ensure_local(at)?;
+        let mut request = self.request(op);
+        request.sources = vec![location_bytes(at)];
+        Ok(request)
+    }
+
+    /// One request for `op` from one local source to one local target.
+    fn pair_request(&self, op: ElevatedOp, from: &Location, to: &Location) -> Result<Request> {
+        ensure_local(from)?;
+        ensure_local(to)?;
+        let mut request = self.request(op);
+        request.sources = vec![location_bytes(from)];
+        request.target = Some(location_bytes(to));
+        Ok(request)
+    }
+
     /// Start one helper, pass one request, and collect the reply frames.
     ///
     /// The timeout kills the child. The call waits on the caller thread, which
     /// is a worker (N-16). A helper error reply gives the mapped error.
     fn exchange(&self, request: &Request, watch: Option<&Progress>) -> Result<Vec<Reply>> {
-        let payload = encode(request)?;
-        let framed = frame(&payload);
+        let framed = frame(&encode(request)?);
+        let (mut child, io) = self.spawn_helper(framed)?;
+        let deadline = Deadline::start(self.timeout);
+        let (sender, receiver) = mpsc::channel::<Result<Reply>>();
+        std::thread::scope(|scope| {
+            pump_frames(scope, io, sender);
+            let collected = collect_replies(&receiver, deadline, watch);
+            finish_exchange(&mut child, deadline, collected)
+        })
+    }
+
+    /// Start one helper with piped stdin and stdout.
+    fn spawn_helper(&self, framed: Vec<u8>) -> Result<(Child, HelperIo)> {
         let mut command = Command::new(&self.program);
         command
             .arg(&self.exe)
@@ -378,121 +419,215 @@ impl ElevatedStorage {
             let _ = child.wait();
             return Err(BowerError::new(ErrorKind::Io, "the helper holds no pipes"));
         };
-        let deadline = self.timeout.map(|limit| Instant::now() + limit);
-        let (sender, receiver) = mpsc::channel::<Result<Reply>>();
-        let mut replies = Vec::new();
-        let mut failure: Option<BowerError> = None;
-        let mut timed_out = false;
-        let mut status: Option<ExitStatus> = None;
-
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                let mut stdin = stdin;
-                let _ = stdin.write_all(&framed);
-                let _ = stdin.flush();
-            });
-            scope.spawn(move || {
-                let mut stdout = stdout;
-                loop {
-                    match read_frame(&mut stdout) {
-                        Ok(Some(bytes)) => match decode::<Reply>(&bytes) {
-                            Ok(reply) => {
-                                if sender.send(Ok(reply)).is_err() {
-                                    return;
-                                }
-                            }
-                            Err(error) => {
-                                let _ = sender.send(Err(error));
-                                return;
-                            }
-                        },
-                        Ok(None) => return,
-                        Err(error) => {
-                            let _ = sender.send(Err(error));
-                            return;
-                        }
-                    }
-                }
-            });
-
-            loop {
-                let received = match deadline {
-                    Some(_) => {
-                        let left = deadline
-                            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-                            .unwrap_or(Duration::ZERO);
-                        match receiver.recv_timeout(left) {
-                            Ok(value) => value,
-                            Err(RecvTimeoutError::Timeout) => {
-                                timed_out = true;
-                                break;
-                            }
-                            Err(RecvTimeoutError::Disconnected) => break,
-                        }
-                    }
-                    None => match receiver.recv() {
-                        Ok(value) => value,
-                        Err(_) => break,
-                    },
-                };
-                match received {
-                    Ok(Reply::Progress { done, .. }) => {
-                        if let Some(watch) = watch {
-                            watch.send(ProgressMsg::Bytes(done));
-                        }
-                    }
-                    Ok(Reply::Failed {
-                        kind,
-                        message,
-                        item,
-                    }) => {
-                        failure = Some(failure_of_reply(kind, message, item));
-                        break;
-                    }
-                    Ok(reply) => {
-                        let done = matches!(reply, Reply::Done { .. });
-                        replies.push(reply);
-                        if done {
-                            break;
-                        }
-                    }
-                    Err(error) => {
-                        failure = Some(error);
-                        break;
-                    }
-                }
-            }
-
-            match wait_child(&mut child, deadline) {
-                Some(exit) => status = Some(exit),
-                None => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    timed_out = true;
-                }
-            }
-        });
-
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        if timed_out {
-            return Err(BowerError::new(ErrorKind::Io, "the helper wait timed out"));
-        }
-        let Some(status) = status else {
-            return Err(BowerError::new(
-                ErrorKind::Io,
-                "the helper gave no exit status",
-            ));
-        };
-        if !status.success() {
-            return Err(BowerError::new(
-                ErrorKind::Denied,
-                format!("the helper exits with {status}"),
-            ));
-        }
-        Ok(replies)
+        Ok((
+            child,
+            HelperIo {
+                framed,
+                stdin,
+                stdout,
+            },
+        ))
     }
+}
+
+/// The request frame and pipes of one started helper.
+struct HelperIo {
+    framed: Vec<u8>,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+}
+
+/// The state of one helper exchange while replies arrive.
+struct Exchange {
+    replies: Vec<Reply>,
+    failure: Option<BowerError>,
+    timed_out: bool,
+    status: Option<ExitStatus>,
+}
+
+impl Exchange {
+    fn new() -> Self {
+        Self {
+            replies: Vec::new(),
+            failure: None,
+            timed_out: false,
+            status: None,
+        }
+    }
+}
+
+/// The wait limit of one helper exchange.
+#[derive(Clone, Copy)]
+struct Deadline {
+    at: Option<Instant>,
+}
+
+impl Deadline {
+    /// Start the wait limit from one optional duration.
+    fn start(limit: Option<Duration>) -> Self {
+        Self {
+            at: limit.map(|limit| Instant::now() + limit),
+        }
+    }
+
+    /// The time left before the limit, or `None` when there is no limit.
+    fn left(&self) -> Option<Duration> {
+        self.at
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+}
+
+/// Write the request frame and forward every reply frame on `sender`.
+fn pump_frames<'scope, 'env>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    io: HelperIo,
+    sender: mpsc::Sender<Result<Reply>>,
+) {
+    scope.spawn(move || {
+        let mut stdin = io.stdin;
+        let _ = stdin.write_all(&io.framed);
+        let _ = stdin.flush();
+    });
+    scope.spawn(move || {
+        forward_frames(io.stdout, sender);
+    });
+}
+
+/// Decode every reply frame from `stdout` and send it to the collector.
+fn forward_frames(mut stdout: ChildStdout, sender: mpsc::Sender<Result<Reply>>) {
+    loop {
+        let bytes = match read_frame(&mut stdout) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return,
+            Err(error) => {
+                let _ = sender.send(Err(error));
+                return;
+            }
+        };
+        let reply = match decode::<Reply>(&bytes) {
+            Ok(reply) => reply,
+            Err(error) => {
+                let _ = sender.send(Err(error));
+                return;
+            }
+        };
+        if sender.send(Ok(reply)).is_err() {
+            return;
+        }
+    }
+}
+
+/// The result of one wait for a reply frame.
+enum Wait {
+    Reply(Result<Reply>),
+    Timeout,
+    Closed,
+}
+
+/// Wait for one reply frame until the deadline.
+fn wait_reply(receiver: &mpsc::Receiver<Result<Reply>>, deadline: Deadline) -> Wait {
+    match deadline.left() {
+        Some(left) => match receiver.recv_timeout(left) {
+            Ok(value) => Wait::Reply(value),
+            Err(RecvTimeoutError::Timeout) => Wait::Timeout,
+            Err(RecvTimeoutError::Disconnected) => Wait::Closed,
+        },
+        None => match receiver.recv() {
+            Ok(value) => Wait::Reply(value),
+            Err(_) => Wait::Closed,
+        },
+    }
+}
+
+/// Collect the replies until `Done`, a failure, or the deadline.
+fn collect_replies(
+    receiver: &mpsc::Receiver<Result<Reply>>,
+    deadline: Deadline,
+    watch: Option<&Progress>,
+) -> Exchange {
+    let mut exchange = Exchange::new();
+    loop {
+        let received = match wait_reply(receiver, deadline) {
+            Wait::Reply(value) => value,
+            Wait::Timeout => {
+                exchange.timed_out = true;
+                break;
+            }
+            Wait::Closed => break,
+        };
+        if handle_reply(received, watch, &mut exchange) {
+            break;
+        }
+    }
+    exchange
+}
+
+/// Apply one reply to `exchange`, and answer true when collection ends.
+fn handle_reply(
+    received: Result<Reply>,
+    watch: Option<&Progress>,
+    exchange: &mut Exchange,
+) -> bool {
+    match received {
+        Ok(Reply::Progress { done, .. }) => {
+            if let Some(watch) = watch {
+                watch.send(ProgressMsg::Bytes(done));
+            }
+            false
+        }
+        Ok(Reply::Failed {
+            kind,
+            message,
+            item,
+        }) => {
+            exchange.failure = Some(failure_of_reply(kind, message, item));
+            true
+        }
+        Ok(reply) => {
+            let done = matches!(reply, Reply::Done { .. });
+            exchange.replies.push(reply);
+            done
+        }
+        Err(error) => {
+            exchange.failure = Some(error);
+            true
+        }
+    }
+}
+
+/// Wait for the child and apply the exchange error precedence.
+fn finish_exchange(
+    child: &mut Child,
+    deadline: Deadline,
+    mut exchange: Exchange,
+) -> Result<Vec<Reply>> {
+    match wait_child(child, deadline) {
+        Some(exit) => exchange.status = Some(exit),
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            exchange.timed_out = true;
+        }
+    }
+    if let Some(error) = exchange.failure {
+        return Err(error);
+    }
+    if exchange.timed_out {
+        return Err(BowerError::new(ErrorKind::Io, "the helper wait timed out"));
+    }
+    let Some(status) = exchange.status else {
+        return Err(BowerError::new(
+            ErrorKind::Io,
+            "the helper gave no exit status",
+        ));
+    };
+    if !status.success() {
+        return Err(BowerError::new(
+            ErrorKind::Denied,
+            format!("the helper exits with {status}"),
+        ));
+    }
+    Ok(exchange.replies)
 }
 
 impl Default for ElevatedStorage {
@@ -503,17 +638,9 @@ impl Default for ElevatedStorage {
 
 impl Storage for ElevatedStorage {
     fn read_dir(&self, at: &Location) -> Result<Listing> {
-        ensure_local(at)?;
-        let mut request = self.request(ElevatedOp::ReadDir);
-        request.sources = vec![location_bytes(at)];
+        let request = self.source_request(ElevatedOp::ReadDir, at)?;
         let replies = self.exchange(&request, None)?;
-        let (listing_at, entries) = replies
-            .into_iter()
-            .find_map(|reply| match reply {
-                Reply::Listing { at, entries } => Some((at, entries)),
-                _ => None,
-            })
-            .ok_or_else(|| BowerError::new(ErrorKind::Io, "the helper gave no listing"))?;
+        let (listing_at, entries) = listing_of(replies)?;
         let entries: Vec<Entry> = entries.into_iter().map(WireEntry::into_entry).collect();
         Ok(Listing {
             at: location_from_bytes(&listing_at),
@@ -525,117 +652,75 @@ impl Storage for ElevatedStorage {
     }
 
     fn stat(&self, at: &Location) -> Result<Entry> {
-        ensure_local(at)?;
-        let mut request = self.request(ElevatedOp::Stat);
-        request.sources = vec![location_bytes(at)];
+        let request = self.source_request(ElevatedOp::Stat, at)?;
         let replies = self.exchange(&request, None)?;
-        let entry = replies
-            .into_iter()
-            .find_map(|reply| match reply {
-                Reply::Entry(entry) => Some(entry),
-                _ => None,
-            })
-            .ok_or_else(|| BowerError::new(ErrorKind::Io, "the helper gave no entry"))?;
-        Ok(entry.into_entry())
+        Ok(entry_of(replies)?.into_entry())
     }
 
     fn read_prefix(&self, at: &Location, _max: u64) -> Result<Vec<u8>> {
-        Err(BowerError::at(
-            ErrorKind::NotSupported,
+        Err(not_supported_at(
+            at,
             "the elevated storage holds no read call",
-            at.clone(),
         ))
     }
 
     fn read(&self, at: &Location, _range: Range<u64>) -> Result<BoxReader> {
-        Err(BowerError::at(
-            ErrorKind::NotSupported,
+        Err(not_supported_at(
+            at,
             "the elevated storage holds no stream call",
-            at.clone(),
         ))
     }
 
     fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
-        ensure_local(at)?;
-        let mut request = self.request(ElevatedOp::Write);
-        request.sources = vec![location_bytes(at)];
+        let mut request = self.source_request(ElevatedOp::Write, at)?;
         request.data = Some(data.to_vec());
         self.exchange(&request, None)?;
         Ok(())
     }
 
     fn create_dir(&self, at: &Location) -> Result<()> {
-        ensure_local(at)?;
-        let mut request = self.request(ElevatedOp::CreateDir);
-        request.sources = vec![location_bytes(at)];
+        let request = self.source_request(ElevatedOp::CreateDir, at)?;
         self.exchange(&request, None)?;
         Ok(())
     }
 
     fn create_file(&self, at: &Location) -> Result<()> {
-        ensure_local(at)?;
-        let mut request = self.request(ElevatedOp::CreateFile);
-        request.sources = vec![location_bytes(at)];
+        let request = self.source_request(ElevatedOp::CreateFile, at)?;
         self.exchange(&request, None)?;
         Ok(())
     }
 
     fn remove(&self, at: &Location) -> Result<()> {
-        ensure_local(at)?;
-        let mut request = self.request(ElevatedOp::Delete);
-        request.sources = vec![location_bytes(at)];
+        let request = self.source_request(ElevatedOp::Delete, at)?;
         self.exchange(&request, None)?;
         Ok(())
     }
 
     fn trash(&self, at: &Location) -> Result<()> {
-        ensure_local(at)?;
-        let mut request = self.request(ElevatedOp::Trash);
-        request.sources = vec![location_bytes(at)];
+        let mut request = self.source_request(ElevatedOp::Trash, at)?;
         request.trash_dir = self.trash_dir_bytes();
         self.exchange(&request, None)?;
         Ok(())
     }
 
     fn rename(&self, from: &Location, to: &Location) -> Result<()> {
-        ensure_local(from)?;
-        ensure_local(to)?;
-        let mut request = self.request(ElevatedOp::Move);
-        request.sources = vec![location_bytes(from)];
-        request.target = Some(location_bytes(to));
+        let request = self.pair_request(ElevatedOp::Move, from, to)?;
         self.exchange(&request, None)?;
         Ok(())
     }
 
     fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
-        ensure_local(from)?;
-        ensure_local(to)?;
-        let mut request = self.request(ElevatedOp::Copy);
-        request.sources = vec![location_bytes(from)];
-        request.target = Some(location_bytes(to));
+        let request = self.pair_request(ElevatedOp::Copy, from, to)?;
         self.exchange(&request, Some(&watch))?;
         watch.send(ProgressMsg::Done);
         Ok(())
     }
 
     fn run_batch(&self, op: BatchOp, items: &[BatchItem], watch: Progress) -> Result<u64> {
-        let elevated_op = match op {
-            BatchOp::Copy => ElevatedOp::Copy,
-            BatchOp::Move => ElevatedOp::Move,
-            BatchOp::Trash => ElevatedOp::Trash,
-        };
-        let mut request = self.request(elevated_op);
+        let mut request = self.request(elevated_op(op));
         let mut pairs = Vec::with_capacity(items.len());
         for item in items {
-            ensure_local(&item.from)?;
-            let to = match &item.to {
-                Some(at) => {
-                    ensure_local(at)?;
-                    Some(location_bytes(at))
-                }
-                None => None,
-            };
-            pairs.push((location_bytes(&item.from), to));
+            pairs.push(batch_pair(item)?);
         }
         request.items = pairs;
         if matches!(op, BatchOp::Trash) {
@@ -647,52 +732,33 @@ impl Storage for ElevatedStorage {
     }
 
     fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
-        ensure_local(target)?;
-        ensure_local(at)?;
-        let mut request = self.request(ElevatedOp::Symlink);
-        request.sources = vec![location_bytes(target)];
-        request.target = Some(location_bytes(at));
+        let request = self.pair_request(ElevatedOp::Symlink, target, at)?;
         self.exchange(&request, None)?;
         Ok(())
     }
 
     fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
-        ensure_local(from)?;
-        ensure_local(to)?;
-        let mut request = self.request(ElevatedOp::HardLink);
-        request.sources = vec![location_bytes(from)];
-        request.target = Some(location_bytes(to));
+        let request = self.pair_request(ElevatedOp::HardLink, from, to)?;
         self.exchange(&request, None)?;
         Ok(())
     }
 
     fn set_perms(&self, at: &Location, mode: u32) -> Result<()> {
-        ensure_local(at)?;
-        let mut request = self.request(ElevatedOp::SetPerms);
-        request.sources = vec![location_bytes(at)];
+        let mut request = self.source_request(ElevatedOp::SetPerms, at)?;
         request.mode = Some(mode);
         self.exchange(&request, None)?;
         Ok(())
     }
 
     fn set_owner(&self, at: &Location, uid: u32, gid: u32) -> Result<()> {
-        ensure_local(at)?;
-        let mut request = self.request(ElevatedOp::SetOwner);
-        request.sources = vec![location_bytes(at)];
+        let mut request = self.source_request(ElevatedOp::SetOwner, at)?;
         request.owner = Some((uid, gid));
         self.exchange(&request, None)?;
         Ok(())
     }
 
-    fn set_times(
-        &self,
-        at: &Location,
-        atime: Option<SystemTime>,
-        mtime: Option<SystemTime>,
-    ) -> Result<()> {
-        ensure_local(at)?;
-        let mut request = self.request(ElevatedOp::SetTimes);
-        request.sources = vec![location_bytes(at)];
+    fn set_times(&self, at: &Location, atime: TimeValue, mtime: TimeValue) -> Result<()> {
+        let mut request = self.source_request(ElevatedOp::SetTimes, at)?;
         request.atime = atime.and_then(time_to_wire);
         request.mtime = mtime.and_then(time_to_wire);
         self.exchange(&request, None)?;
@@ -718,27 +784,76 @@ impl Storage for ElevatedStorage {
     }
 
     fn free_space(&self, at: &Location) -> Result<Option<u64>> {
-        Err(BowerError::at(
-            ErrorKind::NotSupported,
+        Err(not_supported_at(
+            at,
             "the elevated storage holds no free space call",
-            at.clone(),
         ))
     }
 
     fn mounts(&self) -> Result<Vec<Mount>> {
-        Err(BowerError::new(
-            ErrorKind::NotSupported,
-            "the elevated storage holds no mount call",
-        ))
+        Err(not_supported("the elevated storage holds no mount call"))
     }
 
     fn watch(&self, at: &Location, _sink: WatchSink) -> Result<WatcherHandle> {
-        Err(BowerError::at(
-            ErrorKind::NotSupported,
+        Err(not_supported_at(
+            at,
             "the elevated storage holds no watch call",
-            at.clone(),
         ))
     }
+}
+
+/// The listing reply of one exchange.
+fn listing_of(replies: Vec<Reply>) -> Result<(Vec<u8>, Vec<WireEntry>)> {
+    replies
+        .into_iter()
+        .find_map(|reply| match reply {
+            Reply::Listing { at, entries } => Some((at, entries)),
+            _ => None,
+        })
+        .ok_or_else(|| BowerError::new(ErrorKind::Io, "the helper gave no listing"))
+}
+
+/// The entry reply of one exchange.
+fn entry_of(replies: Vec<Reply>) -> Result<WireEntry> {
+    replies
+        .into_iter()
+        .find_map(|reply| match reply {
+            Reply::Entry(entry) => Some(entry),
+            _ => None,
+        })
+        .ok_or_else(|| BowerError::new(ErrorKind::Io, "the helper gave no entry"))
+}
+
+/// The elevated operation of one batch operation.
+fn elevated_op(op: BatchOp) -> ElevatedOp {
+    match op {
+        BatchOp::Copy => ElevatedOp::Copy,
+        BatchOp::Move => ElevatedOp::Move,
+        BatchOp::Trash => ElevatedOp::Trash,
+    }
+}
+
+/// The local source and optional target bytes of one batch item.
+fn batch_pair(item: &BatchItem) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+    ensure_local(&item.from)?;
+    let to = match &item.to {
+        Some(at) => {
+            ensure_local(at)?;
+            Some(location_bytes(at))
+        }
+        None => None,
+    };
+    Ok((location_bytes(&item.from), to))
+}
+
+/// A not-supported error at one location.
+fn not_supported_at(at: &Location, what: &str) -> BowerError {
+    BowerError::at(ErrorKind::NotSupported, what, at.clone())
+}
+
+/// A not-supported error with no location.
+fn not_supported(what: &str) -> BowerError {
+    BowerError::new(ErrorKind::NotSupported, what)
 }
 
 /// Keep two paths on the local scheme, because the helper is local (R-104).
@@ -814,16 +929,6 @@ fn time_to_wire(time: SystemTime) -> Option<(i64, u32)> {
     }
 }
 
-/// The system time from one wire pair of seconds and nanoseconds.
-fn wire_to_time((seconds, nanos): (i64, u32)) -> Option<SystemTime> {
-    let base = if seconds >= 0 {
-        UNIX_EPOCH.checked_add(Duration::from_secs(seconds as u64))?
-    } else {
-        UNIX_EPOCH.checked_sub(Duration::from_secs(seconds.unsigned_abs()))?
-    };
-    base.checked_add(Duration::from_nanos(u64::from(nanos)))
-}
-
 /// The user and group of the window process (D-128).
 fn current_owner() -> Option<(u32, u32)> {
     let meta = std::fs::metadata("/proc/self")
@@ -847,14 +952,14 @@ fn user_trash_dir() -> Option<PathBuf> {
 }
 
 /// Wait for one child until the deadline. A `None` answer means no exit yet.
-fn wait_child(child: &mut Child, deadline: Option<Instant>) -> Option<ExitStatus> {
+fn wait_child(child: &mut Child, deadline: Deadline) -> Option<ExitStatus> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
             Ok(None) => {}
             Err(_) => return None,
         }
-        match deadline {
+        match deadline.at {
             Some(deadline) => {
                 let now = Instant::now();
                 if now >= deadline {

@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -14,6 +15,9 @@ use crate::storage::{BoxReader, Mount, Progress, Storage, TrashItem, WatchSink, 
 
 /// The entry cap of one directory read.
 pub const READ_CAP: usize = 100_000;
+
+/// The optional system time of one call.
+type TimeValue = Option<SystemTime>;
 
 /// The local file system.
 #[derive(Clone, Debug, Default)]
@@ -34,21 +38,7 @@ impl Storage for Local {
             }
             Err(_) => return Ok(Listing::unreadable(at.clone(), 0)),
         };
-        let mut entries = Vec::new();
-        let mut truncated = false;
-        for row in read {
-            let row = match row {
-                Ok(row) => row,
-                Err(_) => continue,
-            };
-            if entries.len() == READ_CAP {
-                truncated = true;
-                break;
-            }
-            if let Some(entry) = entry_of(at, &row) {
-                entries.push(entry);
-            }
-        }
+        let (entries, truncated) = read_entries(at, read);
         Ok(Listing {
             at: at.clone(),
             entries: Arc::from(entries),
@@ -64,26 +54,8 @@ impl Storage for Local {
             .file_name()
             .map(|name| name.to_os_string())
             .unwrap_or_default();
-        let link_to = if meta.file_type().is_symlink() {
-            fs::read_link(&at.path)
-                .ok()
-                .map(|target| Location::new_local(at.path.join(target)))
-        } else {
-            None
-        };
-        Ok(Entry {
-            hidden: name.as_encoded_bytes().first() == Some(&b'.'),
-            name,
-            kind: kind_of(&meta),
-            size: meta.len(),
-            modified: meta.modified().ok(),
-            atime: time_of(meta.atime()),
-            ctime: time_of(meta.ctime()),
-            perms: Some(Perms::new(meta.permissions().mode() & 0o7777)),
-            uid: meta.uid(),
-            gid: meta.gid(),
-            link_to,
-        })
+        let link_to = link_of(&meta, &at.path, &at.path);
+        Ok(entry_of_meta(name, &meta, link_to))
     }
 
     fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
@@ -136,16 +108,7 @@ impl Storage for Local {
 
     fn trash_items(&self) -> Result<Vec<TrashItem>> {
         let items = trash::os_limited::list().map_err(trash_fail)?;
-        Ok(items
-            .iter()
-            .filter_map(|item| {
-                let path = trashed_path(Path::new(&item.id))?;
-                Some(TrashItem {
-                    path: Location::new_local(path),
-                    original: Some(Location::new_local(item.original_path())),
-                })
-            })
-            .collect())
+        Ok(items.iter().filter_map(visible_trash_item).collect())
     }
 
     fn restore_trash(&self, items: &[Location]) -> Result<usize> {
@@ -154,20 +117,7 @@ impl Storage for Local {
         for at in items {
             // A mark in the trash names the trashed path, and an undo record
             // names the original path. Both match one item (R-115, R-128).
-            let item = listed
-                .iter()
-                .find(|item| {
-                    trashed_path(Path::new(&item.id)).as_deref() == Some(at.path.as_path())
-                        || item.original_path() == at.path
-                })
-                .ok_or_else(|| {
-                    BowerError::at(
-                        ErrorKind::NotFound,
-                        "the mark names no trash item",
-                        at.clone(),
-                    )
-                })?;
-            matched.push(item.clone());
+            matched.push(trash_match(&listed, at)?.clone());
         }
         let count = matched.len();
         // The crate keeps its own message, so a cross-device restore reads the
@@ -213,30 +163,13 @@ impl Storage for Local {
     fn set_owner(&self, at: &Location, uid: u32, gid: u32) -> Result<()> {
         let meta = fs::symlink_metadata(&at.path).map_err(|error| fail(at, error))?;
         // A symlink call changes the link, so the target keeps its owner.
-        let result = if meta.file_type().is_symlink() {
-            lchown(&at.path, Some(uid), Some(gid))
-        } else {
-            chown(&at.path, Some(uid), Some(gid))
-        };
-        result.map_err(|error| fail(at, error))
+        change_owner(&meta, &at.path, uid, gid).map_err(|error| fail(at, error))
     }
 
-    fn set_times(
-        &self,
-        at: &Location,
-        atime: Option<SystemTime>,
-        mtime: Option<SystemTime>,
-    ) -> Result<()> {
-        let mut times = fs::FileTimes::new();
-        if let Some(atime) = atime {
-            times = times.set_accessed(atime);
-        }
-        if let Some(mtime) = mtime {
-            times = times.set_modified(mtime);
-        }
+    fn set_times(&self, at: &Location, atime: TimeValue, mtime: TimeValue) -> Result<()> {
         open_for_times(&at.path)
             .map_err(|error| fail(at, error))?
-            .set_times(times)
+            .set_times(file_times(atime, mtime))
             .map_err(|error| fail(at, error))
     }
 
@@ -283,6 +216,100 @@ fn trashed_path(info: &Path) -> Option<PathBuf> {
     Some(folder.join("files").join(info.file_stem()?))
 }
 
+/// One visible trash item from the trash crate item.
+fn visible_trash_item(item: &trash::TrashItem) -> Option<TrashItem> {
+    let path = trashed_path(Path::new(&item.id))?;
+    Some(TrashItem {
+        path: Location::new_local(path),
+        original: Some(Location::new_local(item.original_path())),
+    })
+}
+
+/// Find the trash item that one mark or undo path names (R-115, R-128).
+fn trash_match<'a>(listed: &'a [trash::TrashItem], at: &Location) -> Result<&'a trash::TrashItem> {
+    listed
+        .iter()
+        .find(|item| {
+            trashed_path(Path::new(&item.id)).as_deref() == Some(at.path.as_path())
+                || item.original_path() == at.path
+        })
+        .ok_or_else(|| {
+            BowerError::at(
+                ErrorKind::NotFound,
+                "the mark names no trash item",
+                at.clone(),
+            )
+        })
+}
+
+/// Collect the entries of one directory up to the cap.
+fn read_entries(at: &Location, read: fs::ReadDir) -> (Vec<Entry>, bool) {
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    for row in read {
+        let row = match row {
+            Ok(row) => row,
+            Err(_) => continue,
+        };
+        if entries.len() == READ_CAP {
+            truncated = true;
+            break;
+        }
+        if let Some(entry) = entry_of(at, &row) {
+            entries.push(entry);
+        }
+    }
+    (entries, truncated)
+}
+
+/// The target of one symlink entry, when the entry is a symlink.
+fn link_of(meta: &fs::Metadata, path: &Path, base: &Path) -> Option<Location> {
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    fs::read_link(path)
+        .ok()
+        .map(|target| Location::new_local(base.join(target)))
+}
+
+/// Build one local entry from its metadata and link target.
+fn entry_of_meta(name: OsString, meta: &fs::Metadata, link_to: Option<Location>) -> Entry {
+    Entry {
+        hidden: name.as_encoded_bytes().first() == Some(&b'.'),
+        name,
+        kind: kind_of(meta),
+        size: meta.len(),
+        modified: meta.modified().ok(),
+        atime: time_of(meta.atime()),
+        ctime: time_of(meta.ctime()),
+        perms: Some(Perms::new(meta.permissions().mode() & 0o7777)),
+        uid: meta.uid(),
+        gid: meta.gid(),
+        link_to,
+    }
+}
+
+/// The file times of one time change.
+fn file_times(atime: Option<SystemTime>, mtime: Option<SystemTime>) -> fs::FileTimes {
+    let mut times = fs::FileTimes::new();
+    if let Some(atime) = atime {
+        times = times.set_accessed(atime);
+    }
+    if let Some(mtime) = mtime {
+        times = times.set_modified(mtime);
+    }
+    times
+}
+
+/// Change the owner of one entry, and of a symlink itself.
+fn change_owner(meta: &fs::Metadata, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+    if meta.file_type().is_symlink() {
+        lchown(path, Some(uid), Some(gid))
+    } else {
+        chown(path, Some(uid), Some(gid))
+    }
+}
+
 /// Open one entry for a time change.
 ///
 /// A write handle fails on a directory, and a read handle fails on a file with
@@ -321,26 +348,8 @@ fn kind_of(meta: &fs::Metadata) -> Kind {
 fn entry_of(at: &Location, row: &fs::DirEntry) -> Option<Entry> {
     let meta = row.metadata().ok()?;
     let name = row.file_name();
-    let link_to = if meta.file_type().is_symlink() {
-        fs::read_link(row.path())
-            .ok()
-            .map(|target| Location::new_local(at.path.join(target)))
-    } else {
-        None
-    };
-    Some(Entry {
-        hidden: name.as_encoded_bytes().first() == Some(&b'.'),
-        name,
-        kind: kind_of(&meta),
-        size: meta.len(),
-        modified: meta.modified().ok(),
-        atime: time_of(meta.atime()),
-        ctime: time_of(meta.ctime()),
-        perms: Some(Perms::new(meta.mode() & 0o7777)),
-        uid: meta.uid(),
-        gid: meta.gid(),
-        link_to,
-    })
+    let link_to = link_of(&meta, &row.path(), &at.path);
+    Some(entry_of_meta(name, &meta, link_to))
 }
 
 #[cfg(test)]
@@ -446,7 +455,7 @@ mod tests {
         // An undo record names the original path, and the restore finds it.
         local.trash(&at).expect("the second trash call succeeds");
         let count = local
-            .restore_trash(&[at.clone()])
+            .restore_trash(std::slice::from_ref(&at))
             .expect("the restore by the original path succeeds");
         assert_eq!(count, 1, "the restore answers one item");
         assert_eq!(

@@ -66,7 +66,7 @@ Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "
   - Done when: `cargo test -p bower-core --lib` passes and no local `mtime_ns` copy remains in `bower-core`.
   - Watch: Preserve `clear_results`, `record`, token cloning, queue order, the copy placeholder view, partial journal records, and notice text.
 
-- [ ] W2-T6 Split archive, elevation, and storage helpers | files: `crates/bower-fs/src/{archive,elevated,local,router,copy_stream,undo}.rs` | test: `cargo test -p bower-fs` | commit: `refactor(fs): split archive and storage helpers`
+- [x] W2-T6 Split archive, elevation, and storage helpers | files: `crates/bower-fs/src/{archive,elevated,local,router,copy_stream,undo}.rs` | test: `cargo test -p bower-fs` | commit: `refactor(fs): split archive and storage helpers`
   - Why: R-147, R-148, R-149, D-137, D-141
   - Context: Design "Approach" steps 5 to 9, the fs hotspots in "Current state", and the shared wire helper from W1-T3.
   - Steps:

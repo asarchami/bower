@@ -12,6 +12,39 @@ use crate::storage::{Progress, ProgressMsg};
 /// The chunk size of a copy. A cancel stops the loop inside one chunk.
 pub const CHUNK: usize = 1024 * 1024;
 
+/// The stream ends and controls of one chunked move.
+struct MoveChunked<'a, R: Read, W: Write> {
+    from: &'a mut R,
+    to: &'a mut W,
+    cancel: &'a CancelToken,
+    progress: &'a Progress,
+}
+
+impl<R: Read, W: Write> MoveChunked<'_, R, W> {
+    /// Copy every byte of the source into the target.
+    fn copy_chunks(&mut self) -> Result<u64> {
+        let mut buffer = vec![0u8; CHUNK];
+        let mut done = 0u64;
+        loop {
+            if self.cancel.is_cancelled() {
+                return Err(BowerError::new(
+                    ErrorKind::Cancelled,
+                    "the transfer stopped",
+                ));
+            }
+            let read = self.from.read(&mut buffer).map_err(io_error)?;
+            if read == 0 {
+                break;
+            }
+            self.to.write_all(&buffer[..read]).map_err(io_error)?;
+            done += read as u64;
+            self.progress.send(ProgressMsg::Bytes(done));
+        }
+        self.progress.send(ProgressMsg::Done);
+        Ok(done)
+    }
+}
+
 /// Copy every byte of `from` into `to`.
 ///
 /// A `Bytes` message follows each chunk, and a `Done` message closes a whole
@@ -23,25 +56,13 @@ pub fn copy_chunked<R: Read, W: Write>(
     cancel: &CancelToken,
     progress: &Progress,
 ) -> Result<u64> {
-    let mut buffer = vec![0u8; CHUNK];
-    let mut done = 0u64;
-    loop {
-        if cancel.is_cancelled() {
-            return Err(BowerError::new(
-                ErrorKind::Cancelled,
-                "the transfer stopped",
-            ));
-        }
-        let read = from.read(&mut buffer).map_err(io_error)?;
-        if read == 0 {
-            break;
-        }
-        to.write_all(&buffer[..read]).map_err(io_error)?;
-        done += read as u64;
-        progress.send(ProgressMsg::Bytes(done));
-    }
-    progress.send(ProgressMsg::Done);
-    Ok(done)
+    let mut stream = MoveChunked {
+        from,
+        to,
+        cancel,
+        progress,
+    };
+    stream.copy_chunks()
 }
 
 /// Copy every byte of `from` into `to`, then call `remove`.
@@ -55,7 +76,13 @@ pub fn move_chunked<R: Read, W: Write>(
     progress: &Progress,
     remove: impl FnOnce() -> Result<()>,
 ) -> Result<u64> {
-    let done = copy_chunked(from, to, cancel, progress)?;
+    let mut stream = MoveChunked {
+        from,
+        to,
+        cancel,
+        progress,
+    };
+    let done = stream.copy_chunks()?;
     remove()?;
     Ok(done)
 }

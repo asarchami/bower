@@ -17,6 +17,9 @@ use crate::storage::{
     BoxReader, Mount, Progress, ProgressMsg, Storage, TrashItem, WatchSink, WatcherHandle,
 };
 
+/// The optional system time of one call.
+type TimeValue = Option<SystemTime>;
+
 /// The router over the backends (D-134, A-25).
 pub struct Router {
     local: Local,
@@ -76,13 +79,7 @@ impl Router {
         if !self.use_elevated {
             return self.backend(&at.scheme);
         }
-        if !matches!(at.scheme, Scheme::Local) {
-            return Err(BowerError::at(
-                ErrorKind::NotSupported,
-                "root mode is local only",
-                at.clone(),
-            ));
-        }
+        require_local_for_elevated(at)?;
         self.elevated.as_deref().ok_or_else(|| {
             BowerError::at(
                 ErrorKind::NotSupported,
@@ -91,6 +88,18 @@ impl Router {
             )
         })
     }
+}
+
+/// Refuse a location of another scheme when root mode reads it.
+fn require_local_for_elevated(at: &Location) -> Result<()> {
+    if matches!(at.scheme, Scheme::Local) {
+        return Ok(());
+    }
+    Err(BowerError::at(
+        ErrorKind::NotSupported,
+        "root mode is local only",
+        at.clone(),
+    ))
 }
 
 /// The storage wrapper of a root-mode pane (R-104, D-88).
@@ -110,13 +119,7 @@ impl ElevatedRouter {
 
     /// The elevated backend for one local location.
     fn read_backend(&self, at: &Location) -> Result<&dyn Storage> {
-        if !matches!(at.scheme, Scheme::Local) {
-            return Err(BowerError::at(
-                ErrorKind::NotSupported,
-                "root mode is local only",
-                at.clone(),
-            ));
-        }
+        require_local_for_elevated(at)?;
         Ok(self.elevated.as_ref())
     }
 }
@@ -194,12 +197,7 @@ impl Storage for ElevatedRouter {
         self.base.set_owner(at, uid, gid)
     }
 
-    fn set_times(
-        &self,
-        at: &Location,
-        atime: Option<SystemTime>,
-        mtime: Option<SystemTime>,
-    ) -> Result<()> {
+    fn set_times(&self, at: &Location, atime: TimeValue, mtime: TimeValue) -> Result<()> {
         self.base.set_times(at, atime, mtime)
     }
 
@@ -296,12 +294,7 @@ impl Storage for Router {
         self.backend(&at.scheme)?.set_owner(at, uid, gid)
     }
 
-    fn set_times(
-        &self,
-        at: &Location,
-        atime: Option<SystemTime>,
-        mtime: Option<SystemTime>,
-    ) -> Result<()> {
+    fn set_times(&self, at: &Location, atime: TimeValue, mtime: TimeValue) -> Result<()> {
         self.backend(&at.scheme)?.set_times(at, atime, mtime)
     }
 
@@ -324,6 +317,20 @@ impl Default for Router {
     }
 }
 
+/// One copy route between a source and a target location.
+struct CopyRoute<'a> {
+    source: &'a Location,
+    target: &'a Location,
+    watch: &'a Progress,
+}
+
+/// The two backends of one cross-scheme copy and its route.
+struct CopyEnds<'a> {
+    source: &'a dyn Storage,
+    target: &'a dyn Storage,
+    route: CopyRoute<'a>,
+}
+
 /// Copy one entry across two schemes (A-25).
 ///
 /// A file goes through one `read` call and one `write` call. A folder walks
@@ -336,64 +343,70 @@ fn stream_copy(router: &Router, from: &Location, to: &Location, watch: &Progress
         return Err(symlink_error(from));
     }
     let target = router.backend(&to.scheme)?;
+    let ends = CopyEnds {
+        source,
+        target,
+        route: CopyRoute {
+            source: from,
+            target: to,
+            watch,
+        },
+    };
     if entry.kind == Kind::Dir {
-        copy_dir(source, target, from, to, watch)?;
-        watch.send(ProgressMsg::Done);
-        return Ok(());
+        copy_dir(&ends)?;
+    } else {
+        stream_file(&ends, entry.size)?;
     }
-    stream_file(source, target, from, to, entry.size, watch)?;
     watch.send(ProgressMsg::Done);
     Ok(())
 }
 
 /// Copy one folder and its children across two schemes (R-122, A-25).
-fn copy_dir(
-    source: &dyn Storage,
-    target: &dyn Storage,
-    from: &Location,
-    to: &Location,
-    watch: &Progress,
-) -> Result<()> {
-    let listing = source.read_dir(from)?;
+fn copy_dir(ends: &CopyEnds) -> Result<()> {
+    let listing = ends.source.read_dir(ends.route.source)?;
     if !listing.readable {
         return Err(BowerError::at(
             ErrorKind::Denied,
             "the source folder is not readable",
-            from.clone(),
+            ends.route.source.clone(),
         ));
     }
-    target.create_dir(to)?;
+    ends.target.create_dir(ends.route.target)?;
     for entry in listing.entries.iter() {
-        let child_from = from.join(&entry.name);
-        let child_to = to.join(&entry.name);
+        let child_from = ends.route.source.join(&entry.name);
+        let child_to = ends.route.target.join(&entry.name);
         if entry.kind == Kind::Symlink {
             return Err(symlink_error(&child_from));
         }
+        let child = CopyEnds {
+            source: ends.source,
+            target: ends.target,
+            route: CopyRoute {
+                source: &child_from,
+                target: &child_to,
+                watch: ends.route.watch,
+            },
+        };
         if entry.kind == Kind::Dir {
-            copy_dir(source, target, &child_from, &child_to, watch)?;
+            copy_dir(&child)?;
         } else {
-            stream_file(source, target, &child_from, &child_to, entry.size, watch)?;
+            stream_file(&child, entry.size)?;
         }
     }
     Ok(())
 }
 
 /// Copy one file across two schemes through `read` and `write` (A-25).
-fn stream_file(
-    source: &dyn Storage,
-    target: &dyn Storage,
-    from: &Location,
-    to: &Location,
-    size: u64,
-    watch: &Progress,
-) -> Result<()> {
-    let mut reader = source.read(from, 0..size)?;
+fn stream_file(ends: &CopyEnds, size: u64) -> Result<()> {
+    let mut reader = ends.source.read(ends.route.source, 0..size)?;
     let mut bytes = Vec::new();
-    reader
-        .read_to_end(&mut bytes)
-        .map_err(|error| BowerError::at(ErrorKind::Io, error.to_string(), from.clone()))?;
-    target.write(to, &bytes)?;
-    watch.send(ProgressMsg::Bytes(bytes.len() as u64));
+    reader.read_to_end(&mut bytes).map_err(|error| {
+        BowerError::at(ErrorKind::Io, error.to_string(), ends.route.source.clone())
+    })?;
+    ends.target.write(ends.route.target, &bytes)?;
+    ends.route
+        .watch
+        .send(ProgressMsg::Bytes(bytes.len() as u64));
     Ok(())
 }
 

@@ -180,26 +180,9 @@ pub fn unframe(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 /// A `None` value reads `$XDG_STATE_HOME`. A missing value falls back to
 /// `$HOME/.local/state`. The rule matches `crash::log_path`.
 pub fn undo_dir(state_home: Option<PathBuf>) -> PathBuf {
-    state_home
-        .unwrap_or_else(state_home_from_env)
+    bower_shared::paths::state_home(state_home)
         .join("bower")
         .join("undo")
-}
-
-/// The state directory from the environment.
-fn state_home_from_env() -> PathBuf {
-    match std::env::var_os("XDG_STATE_HOME") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => user_home().join(".local").join("state"),
-    }
-}
-
-/// The user home directory from the environment.
-fn user_home() -> PathBuf {
-    match std::env::var_os("HOME") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => PathBuf::from("/"),
-    }
 }
 
 /// The append-only journal of one user (R-128).
@@ -223,46 +206,9 @@ impl Journal {
         let path = undo_dir.join(JOURNAL_FILE);
         let bytes = read_or_empty(&path)?;
 
-        let mut warnings = Vec::new();
-        let mut decoded = Vec::new();
-        let mut clean = true;
-        let mut rest = &bytes[..];
-        while let Some((payload, after)) = unframe(rest) {
-            rest = after;
-            match postcard::from_bytes::<JournalRecord>(payload) {
-                Ok(record) => decoded.push(record),
-                Err(error) => {
-                    clean = false;
-                    warnings.push(format!("the journal skips a bad record: {error}"));
-                }
-            }
-        }
-        if !rest.is_empty() {
-            clean = false;
-            warnings.push("the journal ends inside a record".to_string());
-        }
-
-        let oldest = unix_now() - MAX_AGE_DAYS * SECONDS_PER_DAY;
-        let mut dropped = Vec::new();
-        let mut kept = Vec::new();
-        for record in decoded.iter() {
-            if record.at >= oldest {
-                kept.push(record.clone());
-            } else {
-                dropped.push(record.id);
-            }
-        }
-        if kept.len() > KEEP_RECORDS {
-            let over = kept.len() - KEEP_RECORDS;
-            dropped.extend(kept.drain(..over).map(|record| record.id));
-        }
-
-        let next_id = kept
-            .iter()
-            .map(|record| record.id)
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1);
+        let (decoded, warnings, clean) = decode_records(&bytes);
+        let (kept, dropped) = keep_recent(&decoded);
+        let next_id = next_record_id(&kept);
         let mut journal = Journal {
             undo_dir,
             next_id,
@@ -332,8 +278,7 @@ impl Journal {
             partial: new.partial,
             items: new.items,
         };
-        let payload = postcard::to_allocvec(&record).map_err(encode_error)?;
-        let bytes = frame(&payload)?;
+        let bytes = record_frame(&record)?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -369,8 +314,7 @@ impl Journal {
     fn rewrite(&self) -> Result<()> {
         let mut bytes = Vec::new();
         for record in &self.records {
-            let payload = postcard::to_allocvec(record).map_err(encode_error)?;
-            bytes.extend_from_slice(&frame(&payload)?);
+            bytes.extend_from_slice(&record_frame(record)?);
         }
         let path = self.path();
         let temp = path.with_file_name(format!("{JOURNAL_FILE}.tmp"));
@@ -406,6 +350,64 @@ fn read_or_empty(path: &Path) -> Result<Vec<u8>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(io_error(error)),
     }
+}
+
+/// The decoded records, the load warnings, and true when every byte decoded.
+fn decode_records(bytes: &[u8]) -> (Vec<JournalRecord>, Vec<String>, bool) {
+    let mut warnings = Vec::new();
+    let mut decoded = Vec::new();
+    let mut clean = true;
+    let mut rest = bytes;
+    while let Some((payload, after)) = unframe(rest) {
+        rest = after;
+        match postcard::from_bytes::<JournalRecord>(payload) {
+            Ok(record) => decoded.push(record),
+            Err(error) => {
+                clean = false;
+                warnings.push(format!("the journal skips a bad record: {error}"));
+            }
+        }
+    }
+    if !rest.is_empty() {
+        clean = false;
+        warnings.push("the journal ends inside a record".to_string());
+    }
+    (decoded, warnings, clean)
+}
+
+/// The recent records and the ids of the records that drop.
+fn keep_recent(decoded: &[JournalRecord]) -> (Vec<JournalRecord>, Vec<u64>) {
+    let oldest = unix_now() - MAX_AGE_DAYS * SECONDS_PER_DAY;
+    let mut dropped = Vec::new();
+    let mut kept = Vec::new();
+    for record in decoded {
+        if record.at >= oldest {
+            kept.push(record.clone());
+        } else {
+            dropped.push(record.id);
+        }
+    }
+    if kept.len() > KEEP_RECORDS {
+        let over = kept.len() - KEEP_RECORDS;
+        dropped.extend(kept.drain(..over).map(|record| record.id));
+    }
+    (kept, dropped)
+}
+
+/// The id above the highest kept record.
+fn next_record_id(records: &[JournalRecord]) -> u64 {
+    records
+        .iter()
+        .map(|record| record.id)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+}
+
+/// One framed record.
+fn record_frame(record: &JournalRecord) -> Result<Vec<u8>> {
+    let payload = postcard::to_allocvec(record).map_err(encode_error)?;
+    frame(&payload)
 }
 
 /// The seconds since the Unix epoch.
