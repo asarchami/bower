@@ -68,7 +68,9 @@ a favorites schema module in `bower-config`.
    writes the data file. This makes the data file portable across machines with
    the same home layout (R-157).
 10. Wire boot and CLI paths. When `config.session.restore` is true and the
-    session loads, `build_state` starts from `session::to_state`. An explicit
+    session loads, `build_state` starts from `session::to_state`. Read each
+    restored pane directory through the storage seam, set the listing and full
+    rows, then resort and clamp the stored cursor (D-155). An explicit
     command-line path replaces the first tab with one pane at that directory and
     keeps the other restored tabs. An explicit file path also sets the cursor to
     that file name (R-159). With no explicit path, the restored session is used
@@ -91,7 +93,7 @@ a favorites schema module in `bower-config`.
 | `crates/bower-ui/src/root/mod.rs` | `Persist` trait and `WindowHandles` fields | changed | R-151, R-152, R-155 |
 | `crates/bower-ui/src/root/render.rs` | Save session before quit and on drop | changed | R-152 |
 | `crates/bower-ui/src/root/commands.rs` | Save favorites after favorite commands | changed | R-155 |
-| `crates/bower/src/main.rs` | Load session and favorites at boot | changed | R-151 to R-154 |
+| `crates/bower/src/main.rs` | Load, hydrate, and override boot state plus the `Persist` adapter | changed | R-151 to R-154, R-159, D-155, D-156 |
 | `README.md` | Write location and config docs | changed | R-158 |
 
 ## Data and interfaces
@@ -140,6 +142,7 @@ items = [
 | Session file absent | Start one tab at the CLI path or cwd | R-151 |
 | Session file malformed | Log one line, start one tab | N-29 |
 | Stored session directory missing | Fall back to home for that pane | R-151 |
+| Restored pane starts with an empty listing | Boot reads the directory and sets the listing before the first frame | R-151, D-155 |
 | Favorites file absent, old config table present | Import rows, write data file | R-154 |
 | Favorites file absent, no old table | Use the default Home and Downloads rows | R-153 |
 | Favorites file malformed | Log one line, show no favorite rows | N-29 |
@@ -169,12 +172,14 @@ items = [
 | D-152 | Remove the old config favorite edit helpers | No caller remains after the move to the data file | Keep unused public helpers | R-153, R-156 |
 | D-153 | Use a sibling temporary file with `create_new` | Keeps the rename on one file system and blocks a stale temp file | A fixed temp name in a shared directory | N-30 |
 | D-154 | Migration never rewrites a user config | Editing config at boot is surprising | Remove `[favorites]` from old files on first start | R-156, A-54 |
+| D-155 | Hydrate every restored pane at boot | `to_state` creates empty listings, and the first frame draws state directly | Let the first frame read directories | R-151 |
+| D-156 | Put the `Persist` wrapper in `main.rs` | Keeps the W2 file adapter free of view code and gives one thin adapter | Implement the UI trait inside `persist.rs` | N-31 |
 
 ## Testing
 
 | Requirement | How it is proven | Command or check |
 | --- | --- | --- |
-| R-151, R-159 | Unit test for restore, CLI override, and file cursor in `main` helpers | `cargo test -p bower session` |
+| R-151, R-159 | Unit test for restore, hydration, CLI override, and file cursor in `main` helpers | `cargo test -p bower` and `cargo test -p bower session` |
 | R-152 | Unit test for atomic save and root quit hook | `cargo test -p bower atomic` and `cargo test -p bower-ui persistence` |
 | R-153, R-154, R-156 | Unit tests for load, migration, malformed file, duplicate row | `cargo test -p bower favorites` |
 | R-155 | UI test with a recording `Persist` after a favorite command | `cargo test -p bower-ui persistence` |

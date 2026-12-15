@@ -16,10 +16,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "portal")]
 use bower::portal;
-use bower::{cli, file_manager, instance};
+use bower::{cli, favorites, file_manager, instance, persist, session};
 use bower_config::{Config, Keymap, Theme, defaults};
 use bower_core::{
-    AppState, Bindings, Notifier, Pane, Registry, Tab, TaskEngine, build_keymap, full_registry,
+    AppState, Bindings, FocusId, Notifier, Pane, Registry, Tab, TaskEngine, build_keymap,
+    full_registry,
 };
 use bower_fs::elevated::{ElevatedOp, ElevatedStorage, Reply, Request, WireEntry};
 use bower_fs::trash::{empty_at, restore_at};
@@ -35,7 +36,7 @@ use bower_ui::gpui_prelude::{
     AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, application, init,
     open_window, point, px, size,
 };
-use bower_ui::root::{Root, WindowHandles};
+use bower_ui::root::{Persist, Root, WindowHandles};
 
 /// The time that the app waits for the file manager service (R-55).
 const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(2);
@@ -45,14 +46,6 @@ fn home_dir() -> PathBuf {
     match std::env::var_os("HOME") {
         Some(value) if !value.is_empty() => PathBuf::from(value),
         _ => PathBuf::from("/"),
-    }
-}
-
-/// The base directory of the user data: `$XDG_DATA_HOME` or `~/.local/share`.
-fn data_home() -> PathBuf {
-    match std::env::var_os("XDG_DATA_HOME") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => home_dir().join(".local").join("share"),
     }
 }
 
@@ -123,7 +116,8 @@ fn main() -> ExitCode {
         eprintln!("cannot read the current directory");
         return ExitCode::from(1);
     };
-    let (at, _cursor) = cli::first_tab(args.path.as_deref(), &cwd, |path| {
+    let paths = BootPaths::resolve();
+    let (at, cli_cursor) = cli::first_tab(args.path.as_deref(), &cwd, |path| {
         std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
     });
     let (storage, listing) = boot_storage(&at);
@@ -147,7 +141,22 @@ fn main() -> ExitCode {
     print_meta(false);
     let settings = load_settings(&storage);
     let theme = settings.theme.clone();
-    let (state, handles) = build_state(&storage, listing, settings);
+    let restore = settings.config.session.restore;
+    let restored = load_session(restore, &paths.session_path);
+    let favorite_rows =
+        favorites::load_or_migrate(&paths.favorites_path, &settings.config.favorites.items);
+    let (state, handles) = build_state(
+        &storage,
+        listing,
+        settings,
+        Boot {
+            paths,
+            restored,
+            favorite_rows,
+            cli_path: args.path.is_some(),
+            cli_cursor,
+        },
+    );
     // The window runs the event loop until the user closes it.
     run_window(state, theme, handles);
     ExitCode::SUCCESS
@@ -255,6 +264,120 @@ fn start_service<Request: Send + 'static>(
     received
 }
 
+/// The paths and session facts of one boot (R-151, R-153).
+struct Boot {
+    paths: BootPaths,
+    restored: Option<session::Session>,
+    favorite_rows: Vec<(String, String)>,
+    cli_path: bool,
+    cli_cursor: Option<String>,
+}
+
+/// The home and file paths that one boot resolves once.
+struct BootPaths {
+    home: Location,
+    data_home: PathBuf,
+    session_path: PathBuf,
+    favorites_path: PathBuf,
+}
+
+impl BootPaths {
+    /// Resolve the home, data, favorites, and session paths (R-151, R-153).
+    fn resolve() -> Self {
+        let home = Location::new_local(home_dir());
+        let data_home = bower_shared::paths::data_home(None);
+        let state_home = bower_shared::paths::state_home(None);
+        Self {
+            home,
+            session_path: session::session_path(Some(state_home)),
+            favorites_path: favorites::favorites_path(Some(data_home.clone())),
+            data_home,
+        }
+    }
+}
+
+/// Load the session file when restore is on (R-151, D-151).
+///
+/// A missing file gives `None`. A bad file prints one line and gives `None`.
+fn load_session(restore: bool, path: &Path) -> Option<session::Session> {
+    if !restore {
+        return None;
+    }
+    let (session, reason) = session::load(path);
+    if let Some(reason) = reason {
+        let line = reason.replace(['\n', '\r'], " ");
+        eprintln!("the session file does not load: {line}");
+    }
+    session
+}
+
+/// Append the favorite places after the fixed and mount rows (R-154, R-157).
+fn append_favorite_places(
+    places: &mut Vec<bower_core::Place>,
+    rows: &[(String, String)],
+    home: &Path,
+) {
+    places.extend(bower_core::sidebar::favorite_places(rows, home));
+}
+
+/// The index of the CLI file name in one listing, or zero (R-159).
+fn cursor_of_name(listing: &Listing, name: Option<&str>) -> usize {
+    name.and_then(|name| {
+        listing
+            .entries
+            .iter()
+            .position(|entry| entry.name_lossy().as_ref() == name)
+    })
+    .unwrap_or(0)
+}
+
+/// One fresh tab at the CLI path with its file cursor (R-159).
+fn cli_tab(listing: Listing, cursor_name: Option<&str>) -> Tab {
+    let mut pane = Pane::new(PaneId(1), listing);
+    pane.cursor = cursor_of_name(&pane.listing, cursor_name);
+    Tab::new(TabId(1), pane)
+}
+
+/// Replace the first tab with one pane at the CLI path and keep the rest
+/// (D-146, R-159).
+fn replace_first_tab(state: &mut AppState, listing: Listing, cursor_name: Option<&str>) {
+    let id = state.tabs.first().map_or(TabId(1), |tab| tab.id);
+    let mut pane = Pane::new(PaneId(1), listing);
+    pane.cursor = cursor_of_name(&pane.listing, cursor_name);
+    let focus = pane.id;
+    let tab = Tab::new(id, pane);
+    match state.tabs.first_mut() {
+        Some(first) => *first = tab,
+        None => state.tabs.push(tab),
+    }
+    if state.active == 0 {
+        state.focus = FocusId::Pane(focus);
+    }
+}
+
+/// Read each restored pane directory and clamp the stored cursor (R-151).
+fn hydrate_restored(state: &mut AppState, storage: &Arc<dyn Storage>) {
+    for tab in &mut state.tabs {
+        for pane in tab.panes.values_mut() {
+            match storage.read_dir(&pane.at) {
+                Ok(listing) => {
+                    pane.listing = listing;
+                    pane.full = Arc::clone(&pane.listing.entries);
+                    pane.resort();
+                    pane.clamp_cursor();
+                }
+                Err(error) => {
+                    eprintln!("cannot read {}: {error}", pane.at);
+                    pane.listing = Listing::unreadable(pane.at.clone(), 0);
+                    pane.full = Arc::clone(&pane.listing.entries);
+                    pane.resort();
+                    pane.clamp_cursor();
+                }
+            }
+        }
+    }
+}
+
 /// The settings that the boot loads before the window starts.
 struct Settings {
     theme: Theme,
@@ -314,12 +437,39 @@ fn load_settings(storage: &Arc<dyn Storage>) -> Settings {
     }
 }
 
+/// The `bower-ui` persistence hook over the disk adapter (N-31, D-150).
+struct AppPersist(persist::DiskPersist);
+
+impl Persist for AppPersist {
+    fn session(&self, state: &AppState) {
+        self.0.session(state);
+    }
+
+    fn favorites(&self, rows: &[(String, String)]) {
+        self.0.favorites(rows);
+    }
+}
+
 /// Build the window handles and the initial app state.
 fn build_state(
     storage: &Arc<dyn Storage>,
     listing: Listing,
     settings: Settings,
+    boot: Boot,
 ) -> (AppState, WindowHandles) {
+    let Boot {
+        paths,
+        restored,
+        favorite_rows,
+        cli_path,
+        cli_cursor,
+    } = boot;
+    let restore = settings.config.session.restore;
+    let disk = persist::DiskPersist {
+        session_path: paths.session_path.clone(),
+        favorites_path: paths.favorites_path.clone(),
+        home: paths.home.path.clone(),
+    };
     let handles = WindowHandles {
         dispatcher: Dispatcher::new(settings.bindings, settings.registry),
         tasks: settings.tasks,
@@ -330,20 +480,33 @@ fn build_state(
         opener_rules: settings.config.opener.rules.clone(),
         preview: bower_core::PreviewRules::from(&settings.config.preview),
         hint_delay: settings.config.general.hint_delay,
+        persist: Arc::new(AppPersist(disk)),
+        session_restore: restore,
     };
-    let pane = Pane::new(PaneId(1), listing);
-    // The sidebar holds the fixed places and the mounts at boot (R-6).
-    let home = Location::new_local(home_dir());
+    // The sidebar holds the fixed places, the mounts, and the favorites at boot
+    // (R-6, R-154, R-157).
     let mounts = handles.storage.mounts().unwrap_or_default();
-    let exists = |at: &Location| std::fs::metadata(&at.path).is_ok();
-    let places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
-        home: &home,
-        data_home: &data_home(),
+    let exists_location = |at: &Location| std::fs::metadata(&at.path).is_ok();
+    let mut places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
+        home: &paths.home,
+        data_home: &paths.data_home,
         dirs: &user_dirs(),
         mounts: &mounts,
-        exists: &exists,
+        exists: &exists_location,
     });
-    let mut state = AppState::new(Tab::new(TabId(1), pane));
+    append_favorite_places(&mut places, &favorite_rows, &paths.home.path);
+    let mut state = match restored {
+        Some(session) => {
+            let exists_path = |path: &Path| path.is_dir();
+            let mut state = session::to_state(&session, exists_path, &paths.home);
+            hydrate_restored(&mut state, storage);
+            if cli_path {
+                replace_first_tab(&mut state, listing, cli_cursor.as_deref());
+            }
+            state
+        }
+        None => AppState::new(cli_tab(listing, cli_cursor.as_deref())),
+    };
     state.sidebar.places = places;
     if let Err(error) = state.load_undo(None) {
         eprintln!("the undo journal does not load: {error}");
@@ -1280,5 +1443,214 @@ mod elevated_tests {
             .expect("the trash record");
         assert!(record.contains("[Trash Info]"));
         assert!(record.contains("old%20file.txt"));
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use std::fs;
+
+    use bower_core::{Place, PlaceKind};
+    use bower_shared::{Entry, IconId};
+
+    use super::*;
+
+    /// One listing over `at` with the named file rows.
+    fn listing_at(at: &str, names: &[&str]) -> Listing {
+        Listing {
+            at: Location::new_local(at),
+            entries: Arc::from(
+                names
+                    .iter()
+                    .map(|name| Entry::file(*name))
+                    .collect::<Vec<Entry>>(),
+            ),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        }
+    }
+
+    /// One state with two tabs. The first tab holds a split with the focus on
+    /// the second pane.
+    fn split_two_tab_state() -> AppState {
+        let mut first = Tab::new(
+            TabId(1),
+            Pane::new(
+                PaneId(1),
+                Listing::empty(Location::new_local("/old/one"), 0),
+            ),
+        );
+        let second = first
+            .split(bower_core::Axis::Horizontal, 0.5)
+            .expect("one split");
+        first.focus = second;
+        let mut state = AppState::new(first);
+        let other = Tab::new(
+            TabId(2),
+            Pane::new(
+                PaneId(3),
+                Listing::empty(Location::new_local("/old/two"), 0),
+            ),
+        );
+        state.tabs.push(other);
+        state.focus = FocusId::Pane(second);
+        state
+    }
+
+    #[test]
+    fn a_cli_directory_replaces_the_first_tab_and_keeps_the_other_tabs() {
+        let mut state = split_two_tab_state();
+        let listing = listing_at("/new/dir", &["a.txt", "b.txt"]);
+        replace_first_tab(&mut state, listing, None);
+        assert_eq!(state.tabs.len(), 2);
+        assert_eq!(state.tabs[0].id, TabId(1));
+        assert_eq!(state.tabs[0].len(), 1);
+        assert_eq!(state.tabs[0].root, bower_core::Node::Leaf(PaneId(1)));
+        let first = state.tabs[0].focused().expect("the first pane");
+        assert_eq!(first.at, Location::new_local("/new/dir"));
+        assert_eq!(first.listing.len(), 2);
+        assert_eq!(first.cursor, 0);
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
+        let second = state.tabs[1].focused().expect("the second pane");
+        assert_eq!(second.at, Location::new_local("/old/two"));
+    }
+
+    #[test]
+    fn a_cli_file_puts_the_cursor_on_that_file() {
+        let mut state = split_two_tab_state();
+        let listing = listing_at("/new/dir", &["alpha.txt", "beta.txt", "gamma.txt"]);
+        replace_first_tab(&mut state, listing, Some("beta.txt"));
+        let first = state.tabs[0].focused().expect("the first pane");
+        assert_eq!(first.cursor, 1);
+        assert_eq!(
+            first.current().map(|entry| entry.name_lossy().into_owned()),
+            Some("beta.txt".to_string())
+        );
+        assert_eq!(first.at, Location::new_local("/new/dir"));
+    }
+
+    #[test]
+    fn a_missing_cli_file_name_keeps_the_cursor_at_zero() {
+        let mut state = split_two_tab_state();
+        let listing = listing_at("/new/dir", &["alpha.txt", "beta.txt"]);
+        replace_first_tab(&mut state, listing, Some("absent.txt"));
+        let first = state.tabs[0].focused().expect("the first pane");
+        assert_eq!(first.cursor, 0);
+    }
+
+    #[test]
+    fn restore_off_skips_the_session_load() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let path = dir.path().join("session.toml");
+        let at = Location::new_local(dir.path());
+        let state = AppState::new(Tab::new(
+            TabId(1),
+            Pane::new(PaneId(1), Listing::empty(at, 0)),
+        ));
+        session::save(&state, &path).expect("the session write");
+        assert!(load_session(true, &path).is_some());
+        assert!(load_session(false, &path).is_none());
+    }
+
+    #[test]
+    fn a_missing_or_bad_session_gives_no_restore() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        assert!(load_session(true, &dir.path().join("absent.toml")).is_none());
+        let bad = dir.path().join("session.toml");
+        fs::write(&bad, "[[tabs]]\nactive = \"yes\"\n").expect("the bad session");
+        assert!(load_session(true, &bad).is_none());
+    }
+
+    #[test]
+    fn probe_bad_session_report() {
+        let Ok(path) = std::env::var("BOWER_SESSION_PROBE") else {
+            return;
+        };
+        let _ = load_session(true, Path::new(&path));
+    }
+
+    #[test]
+    fn a_bad_session_reports_one_line() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let path = dir.path().join("session.toml");
+        fs::write(&path, "[[tabs]]\nactive = \"yes\"\n").expect("the bad session");
+        let output = std::process::Command::new(current_exe())
+            .args([
+                "--exact",
+                "persistence_tests::probe_bad_session_report",
+                "--nocapture",
+            ])
+            .env("BOWER_SESSION_PROBE", &path)
+            .output()
+            .expect("the probe process");
+        assert!(output.status.success(), "the probe test must pass");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+        assert!(stderr.contains("session.toml"), "{stderr:?}");
+    }
+
+    #[test]
+    fn favorite_places_are_appended_after_the_fixed_and_mount_rows() {
+        let home = Path::new("/home/ada");
+        let mut places = vec![
+            Place {
+                name: "Home".to_string(),
+                icon: IconId::new("home"),
+                at: Location::new_local(home),
+                kind: PlaceKind::Fixed,
+            },
+            Place {
+                name: "disk".to_string(),
+                icon: IconId::new("mount"),
+                at: Location::new_local("/mnt"),
+                kind: PlaceKind::Fixed,
+            },
+        ];
+        let rows = vec![
+            ("Home".to_string(), "~".to_string()),
+            ("Work".to_string(), "~/work".to_string()),
+            ("Again".to_string(), "~".to_string()),
+        ];
+        append_favorite_places(&mut places, &rows, home);
+        let names: Vec<&str> = places.iter().map(|place| place.name.as_str()).collect();
+        assert_eq!(names, vec!["Home", "disk", "Home", "Work"]);
+        assert_eq!(places[2].kind, PlaceKind::Favorite);
+        assert_eq!(places[2].at, Location::new_local(home));
+        assert_eq!(places[3].at, Location::new_local(home.join("work")));
+    }
+
+    #[test]
+    fn restored_panes_read_their_listings_and_clamp_the_cursor() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let at = dir.path();
+        fs::write(at.join("a.txt"), b"x").expect("the first file");
+        fs::write(at.join("b.txt"), b"x").expect("the second file");
+        let session = session::Session {
+            tabs: vec![session::SessionTab {
+                title: "work".to_string(),
+                active: true,
+                root: at.to_string_lossy().into_owned(),
+                panes: vec![session::SessionPane {
+                    path: at.to_string_lossy().into_owned(),
+                    cursor: 99,
+                }],
+                ..session::SessionTab::default()
+            }],
+        };
+        let home = Location::new_local(at);
+        let mut state = session::to_state(&session, |path| path.is_dir(), &home);
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        hydrate_restored(&mut state, &storage);
+        let pane = state.tabs[0].focused().expect("the pane");
+        assert_eq!(pane.at, home);
+        assert_eq!(pane.listing.len(), 2);
+        assert_eq!(pane.full.len(), 2);
+        assert_eq!(pane.cursor, 1);
+    }
+
+    /// The path of the current test binary.
+    fn current_exe() -> PathBuf {
+        std::env::current_exe().expect("the test binary")
     }
 }

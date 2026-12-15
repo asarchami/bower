@@ -1,8 +1,8 @@
 # persistence: tasks
 
-**Progress:** 7/9 tasks across 4 waves
+**Progress:** 8/9 tasks across 4 waves
 
 - [x] W1 4/4 [wave-1.md](waves/wave-1.md) Shared path, atomic write, favorites schema, and sidebar expansion
 - [x] W2 3/3 [wave-2.md](waves/wave-2.md) File adapter, UI persistence seam, and README locations
-- [ ] W3 0/1 [wave-3.md](waves/wave-3.md) Boot load, migration, session restore, and CLI path wiring
+- [x] W3 1/1 [wave-3.md](waves/wave-3.md) Boot load, migration, session restore, and CLI path wiring
 - [ ] W4 0/1 [wave-4.md](waves/wave-4.md) Full verification gate and manual restart check
