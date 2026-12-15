@@ -17,21 +17,7 @@ use super::common::*;
 pub struct AppPalette;
 
 impl Command for AppPalette {
-    fn id(&self) -> CommandId {
-        CommandId("app:palette")
-    }
-
-    fn title(&self) -> &'static str {
-        "Command palette"
-    }
-
-    fn group(&self) -> Group {
-        Group::App
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[":"]
-    }
+    command_meta!("app:palette", "Command palette", Group::App, &[":"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.palette_open = !cx.state.palette_open;
@@ -53,21 +39,12 @@ impl Command for AppPalette {
 pub struct InputContextMenu;
 
 impl Command for InputContextMenu {
-    fn id(&self) -> CommandId {
-        CommandId("input:context-menu")
-    }
-
-    fn title(&self) -> &'static str {
-        "Context menu"
-    }
-
-    fn group(&self) -> Group {
-        Group::App
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "input:context-menu",
+        "Context menu",
+        Group::App,
         &["Ctrl+Shift+M"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.menu_open = true;
@@ -83,21 +60,7 @@ impl Command for InputContextMenu {
 pub struct AppQuit;
 
 impl Command for AppQuit {
-    fn id(&self) -> CommandId {
-        CommandId("app:quit")
-    }
-
-    fn title(&self) -> &'static str {
-        "Quit"
-    }
-
-    fn group(&self) -> Group {
-        Group::App
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["q"]
-    }
+    command_meta!("app:quit", "Quit", Group::App, &["q"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.quit_requested = true;
@@ -114,21 +77,7 @@ impl Command for AppQuit {
 pub struct AppShell;
 
 impl Command for AppShell {
-    fn id(&self) -> CommandId {
-        CommandId("app:shell")
-    }
-
-    fn title(&self) -> &'static str {
-        "Shell command"
-    }
-
-    fn group(&self) -> Group {
-        Group::App
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("app:shell", "Shell command", Group::App, &[]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         if root_mode_pane(cx.state) {
@@ -160,21 +109,7 @@ impl Command for AppShell {
 pub struct AppTerminal;
 
 impl Command for AppTerminal {
-    fn id(&self) -> CommandId {
-        CommandId("app:terminal")
-    }
-
-    fn title(&self) -> &'static str {
-        "Terminal"
-    }
-
-    fn group(&self) -> Group {
-        Group::App
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("app:terminal", "Terminal", Group::App, &[]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         if root_mode_pane(cx.state) {

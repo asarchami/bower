@@ -1,5 +1,6 @@
 //! Properties, checksum, folder size, copy path and name, follow link, execute, and device commands.
 
+use bower_fs::Storage;
 use bower_shared::{Kind, Location};
 
 use crate::FocusId;
@@ -21,21 +22,7 @@ use super::nav_cmds::{cursor_entry, move_pane};
 pub struct FileProperties;
 
 impl Command for FileProperties {
-    fn id(&self) -> CommandId {
-        CommandId("file:properties")
-    }
-
-    fn title(&self) -> &'static str {
-        "Properties"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+i"]
-    }
+    command_meta!("file:properties", "Properties", Group::File, &["Ctrl+i"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let items = item_list(cx.state);
@@ -73,21 +60,7 @@ pub(super) fn item_plan(kind: PlanKind, sources: Vec<Location>) -> Plan {
 pub struct FileChecksum;
 
 impl Command for FileChecksum {
-    fn id(&self) -> CommandId {
-        CommandId("file:checksum")
-    }
-
-    fn title(&self) -> &'static str {
-        "Checksum"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",C"]
-    }
+    command_meta!("file:checksum", "Checksum", Group::File, &[",C"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let sources = item_list(cx.state);
@@ -129,21 +102,7 @@ impl Command for FileChecksum {
 pub struct FileFolderSize;
 
 impl Command for FileFolderSize {
-    fn id(&self) -> CommandId {
-        CommandId("file:folder-size")
-    }
-
-    fn title(&self) -> &'static str {
-        "Folder size"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",z"]
-    }
+    command_meta!("file:folder-size", "Folder size", Group::File, &[",z"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let sources = item_list(cx.state);
@@ -244,21 +203,12 @@ pub(crate) fn copy_names(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome 
 pub struct FileCopyPath;
 
 impl Command for FileCopyPath {
-    fn id(&self) -> CommandId {
-        CommandId("file:copy-path")
-    }
-
-    fn title(&self) -> &'static str {
-        "Copy path"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "file:copy-path",
+        "Copy path",
+        Group::File,
         &["Ctrl+Shift+C"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         copy_paths(cx, &WaylandClipboard)
@@ -272,30 +222,12 @@ impl Command for FileCopyPath {
 pub struct FileCopyName;
 
 impl Command for FileCopyName {
-    fn id(&self) -> CommandId {
-        CommandId("file:copy-name")
-    }
-
-    fn title(&self) -> &'static str {
-        "Copy name"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",N"]
-    }
+    command_meta!("file:copy-name", "Copy name", Group::File, &[",N"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         copy_names(cx, &WaylandClipboard)
     }
 }
-
-/// Copy the `text/uri-list` of the item list to the clipboard (R-119).
-///
-/// The default chord `,L` lives in `keymap.toml` and in design section 9.1.
 
 /// Move the pane to the target of the cursor symlink (R-120).
 ///
@@ -304,21 +236,7 @@ impl Command for FileCopyName {
 pub struct PaneFollowLink;
 
 impl Command for PaneFollowLink {
-    fn id(&self) -> CommandId {
-        CommandId("pane:follow-link")
-    }
-
-    fn title(&self) -> &'static str {
-        "Follow link"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",l"]
-    }
+    command_meta!("pane:follow-link", "Follow link", Group::View, &[",l"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         follow_link(cx)
@@ -333,21 +251,9 @@ fn follow_link(cx: &mut CmdCtx) -> Outcome {
     if kind != Kind::Symlink {
         return Outcome::rejected("the cursor entry is no symlink");
     }
-    let entry = match cx.storage.stat(&at) {
-        Ok(entry) => entry,
-        Err(error) => return Outcome::rejected(error.to_string()),
-    };
-    let Some(link_to) = entry.link_to else {
-        return Outcome::rejected("the symlink holds no target");
-    };
-    let target = match cx.storage.stat(&link_to) {
-        Ok(_) => link_to,
-        Err(error) => match relative_link_target(&at, &link_to) {
-            Some(candidate) if cx.storage.stat(&candidate).is_ok() => candidate,
-            _ => {
-                return Outcome::rejected(format!("the symlink target is gone: {}", error.message));
-            }
-        },
+    let target = match link_target(cx.storage.as_ref(), &at) {
+        Ok(target) => target,
+        Err(outcome) => return outcome,
     };
     let target_entry = match cx.storage.stat(&target) {
         Ok(entry) => entry,
@@ -356,6 +262,29 @@ fn follow_link(cx: &mut CmdCtx) -> Outcome {
     if target_entry.kind == Kind::Dir {
         return move_pane(cx, target);
     }
+    focus_link_file(cx, &target)
+}
+
+/// The target location of the symlink at `at` (R-120).
+fn link_target(storage: &dyn Storage, at: &Location) -> std::result::Result<Location, Outcome> {
+    let entry = storage
+        .stat(at)
+        .map_err(|error| Outcome::rejected(error.to_string()))?;
+    let Some(link_to) = entry.link_to else {
+        return Err(Outcome::rejected("the symlink holds no target"));
+    };
+    match storage.stat(&link_to) {
+        Ok(_) => Ok(link_to),
+        Err(error) => relative_link_target(at, &link_to)
+            .filter(|candidate| storage.stat(candidate).is_ok())
+            .ok_or_else(|| {
+                Outcome::rejected(format!("the symlink target is gone: {}", error.message))
+            }),
+    }
+}
+
+/// Move to the folder of a link file and put the cursor on it (R-120).
+fn focus_link_file(cx: &mut CmdCtx, target: &Location) -> Outcome {
     let parent = target.parent().unwrap_or_else(|| target.clone());
     let outcome = move_pane(cx, parent);
     if outcome != Outcome::Handled {
@@ -401,21 +330,7 @@ fn relative_link_target(link: &Location, target: &Location) -> Option<Location> 
 pub struct FileExecute;
 
 impl Command for FileExecute {
-    fn id(&self) -> CommandId {
-        CommandId("file:execute")
-    }
-
-    fn title(&self) -> &'static str {
-        "Execute"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",R"]
-    }
+    command_meta!("file:execute", "Execute", Group::File, &[",R"]);
 
     /// An archive rejects execute (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -423,10 +338,7 @@ impl Command for FileExecute {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        execute_file(cx)
+        guarded(cx, execute_file)
     }
 }
 
@@ -493,6 +405,21 @@ fn device_target(cx: &CmdCtx) -> std::result::Result<Location, Outcome> {
         .ok_or_else(|| Outcome::rejected("the pane holds no entry to act on"))
 }
 
+/// Run one device action on a worker (R-116).
+fn device_action(
+    cx: &mut CmdCtx,
+    label: &'static str,
+    action: impl FnOnce(&Location) -> bower_shared::Result<String> + Send + 'static,
+) -> Outcome {
+    let at = match device_target(cx) {
+        Ok(at) => at,
+        Err(outcome) => return outcome,
+    };
+    cx.tasks
+        .submit_blocking(label, Priority::User, Box::new(move || action(&at)));
+    Outcome::Handled
+}
+
 /// Mount the file system of the mount row or mount point (R-116).
 ///
 /// The default chord `,M` lives in `keymap.toml` and in design section 9.1.
@@ -500,36 +427,13 @@ fn device_target(cx: &CmdCtx) -> std::result::Result<Location, Outcome> {
 pub struct DeviceMount;
 
 impl Command for DeviceMount {
-    fn id(&self) -> CommandId {
-        CommandId("device:mount")
-    }
-
-    fn title(&self) -> &'static str {
-        "Mount"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",M"]
-    }
+    command_meta!("device:mount", "Mount", Group::File, &[",M"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let at = match device_target(cx) {
-            Ok(at) => at,
-            Err(outcome) => return outcome,
-        };
-        cx.tasks.submit_blocking(
-            "device:mount",
-            Priority::User,
-            Box::new(move || {
-                bower_fs::device::mount(&at)?;
-                Ok("the file system mounts".to_string())
-            }),
-        );
-        Outcome::Handled
+        device_action(cx, "device:mount", |at| {
+            bower_fs::device::mount(at)?;
+            Ok("the file system mounts".to_string())
+        })
     }
 }
 
@@ -540,36 +444,13 @@ impl Command for DeviceMount {
 pub struct DeviceUnmount;
 
 impl Command for DeviceUnmount {
-    fn id(&self) -> CommandId {
-        CommandId("device:unmount")
-    }
-
-    fn title(&self) -> &'static str {
-        "Unmount"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",U"]
-    }
+    command_meta!("device:unmount", "Unmount", Group::File, &[",U"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let at = match device_target(cx) {
-            Ok(at) => at,
-            Err(outcome) => return outcome,
-        };
-        cx.tasks.submit_blocking(
-            "device:unmount",
-            Priority::User,
-            Box::new(move || {
-                bower_fs::device::unmount(&at)?;
-                Ok("the file system unmounts".to_string())
-            }),
-        );
-        Outcome::Handled
+        device_action(cx, "device:unmount", |at| {
+            bower_fs::device::unmount(at)?;
+            Ok("the file system unmounts".to_string())
+        })
     }
 }
 
@@ -580,35 +461,12 @@ impl Command for DeviceUnmount {
 pub struct DeviceEject;
 
 impl Command for DeviceEject {
-    fn id(&self) -> CommandId {
-        CommandId("device:eject")
-    }
-
-    fn title(&self) -> &'static str {
-        "Eject"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",X"]
-    }
+    command_meta!("device:eject", "Eject", Group::File, &[",X"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let at = match device_target(cx) {
-            Ok(at) => at,
-            Err(outcome) => return outcome,
-        };
-        cx.tasks.submit_blocking(
-            "device:eject",
-            Priority::User,
-            Box::new(move || {
-                bower_fs::device::eject(&at)?;
-                Ok("the drive ejects".to_string())
-            }),
-        );
-        Outcome::Handled
+        device_action(cx, "device:eject", |at| {
+            bower_fs::device::eject(at)?;
+            Ok("the drive ejects".to_string())
+        })
     }
 }

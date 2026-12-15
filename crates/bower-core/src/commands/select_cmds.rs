@@ -9,6 +9,7 @@ use crate::layout::{Pane, Tab};
 use crate::state::AppState;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
+use super::common::command_meta;
 use super::nav_cmds::{CursorStep, cursor_entry, step_cursor};
 
 /// Toggle the mark of the entry under the cursor (R-25, R-133).
@@ -19,21 +20,7 @@ use super::nav_cmds::{CursorStep, cursor_entry, step_cursor};
 pub struct SelectToggle;
 
 impl Command for SelectToggle {
-    fn id(&self) -> CommandId {
-        CommandId("select:toggle")
-    }
-
-    fn title(&self) -> &'static str {
-        "Toggle a mark"
-    }
-
-    fn group(&self) -> Group {
-        Group::Select
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Space"]
-    }
+    command_meta!("select:toggle", "Toggle a mark", Group::Select, &["Space"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some((at, _)) = cursor_entry(cx.state) else {
@@ -73,21 +60,7 @@ fn mark_rows(cx: &mut CmdCtx, rows: Vec<Location>) -> Outcome {
 pub struct SelectAll;
 
 impl Command for SelectAll {
-    fn id(&self) -> CommandId {
-        CommandId("select:all")
-    }
-
-    fn title(&self) -> &'static str {
-        "Mark every row"
-    }
-
-    fn group(&self) -> Group {
-        Group::Select
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+a"]
-    }
+    command_meta!("select:all", "Mark every row", Group::Select, &["Ctrl+a"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let rows = rows_where(cx.state, |_| true);
@@ -100,21 +73,7 @@ impl Command for SelectAll {
 pub struct SelectNone;
 
 impl Command for SelectNone {
-    fn id(&self) -> CommandId {
-        CommandId("select:none")
-    }
-
-    fn title(&self) -> &'static str {
-        "Drop every mark"
-    }
-
-    fn group(&self) -> Group {
-        Group::Select
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+n"]
-    }
+    command_meta!("select:none", "Drop every mark", Group::Select, &["Ctrl+n"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.marks.clear();
@@ -127,21 +86,7 @@ impl Command for SelectNone {
 pub struct SelectInvert;
 
 impl Command for SelectInvert {
-    fn id(&self) -> CommandId {
-        CommandId("select:invert")
-    }
-
-    fn title(&self) -> &'static str {
-        "Invert the marks"
-    }
-
-    fn group(&self) -> Group {
-        Group::Select
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",v"]
-    }
+    command_meta!("select:invert", "Invert the marks", Group::Select, &[",v"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let rows = rows_where(cx.state, |_| true);
@@ -160,21 +105,7 @@ impl Command for SelectInvert {
 pub struct SelectGlob;
 
 impl Command for SelectGlob {
-    fn id(&self) -> CommandId {
-        CommandId("select:glob")
-    }
-
-    fn title(&self) -> &'static str {
-        "Mark a glob"
-    }
-
-    fn group(&self) -> Group {
-        Group::Select
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",g"]
-    }
+    command_meta!("select:glob", "Mark a glob", Group::Select, &[",g"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let pattern = match cx.ask("Select pattern", "") {
@@ -196,21 +127,12 @@ impl Command for SelectGlob {
 pub struct SelectSameExt;
 
 impl Command for SelectSameExt {
-    fn id(&self) -> CommandId {
-        CommandId("select:same-ext")
-    }
-
-    fn title(&self) -> &'static str {
-        "Mark the same suffix"
-    }
-
-    fn group(&self) -> Group {
-        Group::Select
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "select:same-ext",
+        "Mark the same suffix",
+        Group::Select,
         &[",x"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some(wanted) = cursor_extension(cx.state) else {
@@ -256,21 +178,7 @@ fn rows_between(pane: &Pane, start: usize, end: usize) -> Vec<Location> {
 pub struct SelectVisual;
 
 impl Command for SelectVisual {
-    fn id(&self) -> CommandId {
-        CommandId("select:visual")
-    }
-
-    fn title(&self) -> &'static str {
-        "Range select"
-    }
-
-    fn group(&self) -> Group {
-        Group::Select
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["v"]
-    }
+    command_meta!("select:visual", "Range select", Group::Select, &["v"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let start = cx.state.visual_start;
@@ -299,21 +207,12 @@ impl Command for SelectVisual {
 pub struct SelectClear;
 
 impl Command for SelectClear {
-    fn id(&self) -> CommandId {
-        CommandId("select:clear")
-    }
-
-    fn title(&self) -> &'static str {
-        "Clear the marks"
-    }
-
-    fn group(&self) -> Group {
-        Group::Select
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "select:clear",
+        "Clear the marks",
+        Group::Select,
         &["Ctrl+Shift+Space"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.marks.clear();
@@ -326,21 +225,7 @@ impl Command for SelectClear {
 pub struct InputCancel;
 
 impl Command for InputCancel {
-    fn id(&self) -> CommandId {
-        CommandId("input:cancel")
-    }
-
-    fn title(&self) -> &'static str {
-        "Cancel the input"
-    }
-
-    fn group(&self) -> Group {
-        Group::App
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Esc"]
-    }
+    command_meta!("input:cancel", "Cancel the input", Group::App, &["Esc"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.visual_start = None;

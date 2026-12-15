@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
+use bower_fs::Storage;
 use bower_shared::{ErrorKind, Location};
 
 use crate::notifier::{Notice, NoticeKind};
@@ -21,21 +22,7 @@ use super::operation_cmds::item_plan;
 pub struct FileYank;
 
 impl Command for FileYank {
-    fn id(&self) -> CommandId {
-        CommandId("file:yank")
-    }
-
-    fn title(&self) -> &'static str {
-        "Yank"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["y"]
-    }
+    command_meta!("file:yank", "Yank", Group::File, &["y"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         fill_register(cx, false, &WaylandClipboard)
@@ -49,21 +36,7 @@ impl Command for FileYank {
 pub struct FileCut;
 
 impl Command for FileCut {
-    fn id(&self) -> CommandId {
-        CommandId("file:cut")
-    }
-
-    fn title(&self) -> &'static str {
-        "Cut"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["x"]
-    }
+    command_meta!("file:cut", "Cut", Group::File, &["x"]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -71,10 +44,7 @@ impl Command for FileCut {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        fill_register(cx, true, &WaylandClipboard)
+        guarded(cx, |cx| fill_register(cx, true, &WaylandClipboard))
     }
 }
 
@@ -122,21 +92,7 @@ fn write_uri_list(items: &[Location], clipboard: &dyn Clipboard) -> Outcome {
 pub struct FileTrash;
 
 impl Command for FileTrash {
-    fn id(&self) -> CommandId {
-        CommandId("file:trash")
-    }
-
-    fn title(&self) -> &'static str {
-        "Move to trash"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["d", "D"]
-    }
+    command_meta!("file:trash", "Move to trash", Group::File, &["d", "D"]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -144,24 +100,26 @@ impl Command for FileTrash {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        let count = item_list(cx.state).len();
-        if count == 0 {
-            return Outcome::rejected("the pane holds no entry to act on");
-        }
-        // A delete asks one centered yes/no question (R-130).
-        let prompt = trash_prompt(count);
-        let answer = match cx.confirm(&prompt, false) {
-            Ok(answer) => answer,
-            Err(outcome) => return outcome,
-        };
-        if !answer {
-            return Outcome::Handled;
-        }
-        submit_plan(cx, PlanKind::Trash, false)
+        guarded(cx, trash_items)
     }
+}
+
+/// Ask the trash confirm row and submit the trash plan (R-27, R-130).
+fn trash_items(cx: &mut CmdCtx) -> Outcome {
+    let count = item_list(cx.state).len();
+    if count == 0 {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    // A delete asks one centered yes/no question (R-130).
+    let prompt = trash_prompt(count);
+    let answer = match cx.confirm(&prompt, false) {
+        Ok(answer) => answer,
+        Err(outcome) => return outcome,
+    };
+    if !answer {
+        return Outcome::Handled;
+    }
+    submit_plan(cx, PlanKind::Trash, false)
 }
 
 /// The question of one trash confirm row (R-130).
@@ -180,21 +138,7 @@ fn trash_prompt(count: usize) -> String {
 pub struct FileRename;
 
 impl Command for FileRename {
-    fn id(&self) -> CommandId {
-        CommandId("file:rename")
-    }
-
-    fn title(&self) -> &'static str {
-        "Rename"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["r"]
-    }
+    command_meta!("file:rename", "Rename", Group::File, &["r"]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -202,79 +146,125 @@ impl Command for FileRename {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        let items = item_list(cx.state);
-        if items.is_empty() {
-            return Outcome::rejected("the pane holds no entry to act on");
-        }
-        let Some(first_name) = items[0]
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-        else {
-            return Outcome::rejected("the entry holds no name");
-        };
-        let prompt = if items.len() == 1 {
-            format!("Rename {first_name} to:")
-        } else {
-            format!("Rename {} items to:", items.len())
-        };
-        let value = match cx.ask(&prompt, &first_name) {
-            Ok(value) => value,
-            Err(outcome) => return outcome,
-        };
-        let new_name = value.trim();
-        if new_name.is_empty() || new_name == "." || new_name == ".." || new_name.contains('/') {
-            return Outcome::rejected("the new name must be one path part");
-        }
-        let mut plan_items = Vec::new();
-        if items.len() == 1 {
-            let from = items[0].clone();
-            let Some(parent) = from.parent() else {
-                return Outcome::rejected("the entry has no folder");
-            };
-            let to = parent.join(new_name);
-            if to == from {
-                return Outcome::Handled;
-            }
-            if cx.storage.stat(&to).is_ok() {
-                return Outcome::rejected("the target holds an entry with this name");
-            }
-            plan_items.push(PlanItem {
-                from,
-                to,
-                policy: ConflictPolicy::Replace,
-            });
-        } else {
-            // A mark set renames with numbered names in item order (R-29).
-            for (index, from) in items.iter().enumerate() {
-                let Some(parent) = from.parent() else {
-                    return Outcome::rejected("the entry has no folder");
-                };
-                let numbered = numbered_name(new_name, index + 1);
-                let mut to = parent.join(&numbered);
-                let mut number = index + 1;
-                while cx.storage.stat(&to).is_ok() {
-                    number += 1;
-                    to = parent.join(numbered_name(new_name, number));
-                }
-                plan_items.push(PlanItem {
-                    from: from.clone(),
-                    to,
-                    policy: ConflictPolicy::Replace,
-                });
-            }
-        }
-        let plan = Plan {
-            kind: PlanKind::Move,
-            items: plan_items,
-            total_bytes: None,
-        };
-        cx.state.marks.clear();
-        cx.tasks.submit(plan, Priority::User);
-        Outcome::Handled
+        guarded(cx, rename_entry)
     }
+}
+
+/// Rename the item list under the cursor or the single mark (R-29).
+fn rename_entry(cx: &mut CmdCtx) -> Outcome {
+    let items = item_list(cx.state);
+    if items.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let Some(first_name) = items[0]
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+    else {
+        return Outcome::rejected("the entry holds no name");
+    };
+    let prompt = rename_prompt(&first_name, items.len());
+    let value = match cx.ask(&prompt, &first_name) {
+        Ok(value) => value,
+        Err(outcome) => return outcome,
+    };
+    let new_name = value.trim();
+    if !valid_rename_name(new_name) {
+        return Outcome::rejected("the new name must be one path part");
+    }
+    let plan_items = match rename_plan_items(cx.storage.as_ref(), &items, new_name) {
+        Ok(items) => items,
+        Err(outcome) => return outcome,
+    };
+    if plan_items.is_empty() {
+        return Outcome::Handled;
+    }
+    let plan = Plan {
+        kind: PlanKind::Move,
+        items: plan_items,
+        total_bytes: None,
+    };
+    cx.state.marks.clear();
+    cx.tasks.submit(plan, Priority::User);
+    Outcome::Handled
+}
+
+/// The question of one rename row (R-29).
+fn rename_prompt(first_name: &str, count: usize) -> String {
+    if count == 1 {
+        format!("Rename {first_name} to:")
+    } else {
+        format!("Rename {count} items to:")
+    }
+}
+
+/// True when the new name is one path part (R-29).
+fn valid_rename_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/')
+}
+
+/// Build the move items of one rename (R-29).
+///
+/// An empty list means that the single item keeps its name.
+fn rename_plan_items(
+    storage: &dyn Storage,
+    items: &[Location],
+    new_name: &str,
+) -> std::result::Result<Vec<PlanItem>, Outcome> {
+    if items.len() == 1 {
+        return rename_single_item(storage, &items[0], new_name);
+    }
+    rename_many_items(storage, items, new_name)
+}
+
+/// Build the move item of one single rename (R-29).
+fn rename_single_item(
+    storage: &dyn Storage,
+    from: &Location,
+    new_name: &str,
+) -> std::result::Result<Vec<PlanItem>, Outcome> {
+    let Some(parent) = from.parent() else {
+        return Err(Outcome::rejected("the entry has no folder"));
+    };
+    let to = parent.join(new_name);
+    if to == *from {
+        return Ok(Vec::new());
+    }
+    if storage.stat(&to).is_ok() {
+        return Err(Outcome::rejected(
+            "the target holds an entry with this name",
+        ));
+    }
+    Ok(vec![PlanItem {
+        from: from.clone(),
+        to,
+        policy: ConflictPolicy::Replace,
+    }])
+}
+
+/// Build the numbered move items of one bulk rename (R-29).
+fn rename_many_items(
+    storage: &dyn Storage,
+    items: &[Location],
+    new_name: &str,
+) -> std::result::Result<Vec<PlanItem>, Outcome> {
+    let mut plan_items = Vec::new();
+    for (index, from) in items.iter().enumerate() {
+        let Some(parent) = from.parent() else {
+            return Err(Outcome::rejected("the entry has no folder"));
+        };
+        let mut to = parent.join(numbered_name(new_name, index + 1));
+        let mut number = index + 1;
+        while storage.stat(&to).is_ok() {
+            number += 1;
+            to = parent.join(numbered_name(new_name, number));
+        }
+        plan_items.push(PlanItem {
+            from: from.clone(),
+            to,
+            policy: ConflictPolicy::Replace,
+        });
+    }
+    Ok(plan_items)
 }
 
 /// The numbered name of one bulk rename: `base (n).ext` (R-29).
@@ -297,21 +287,7 @@ fn numbered_name(name: &str, number: usize) -> String {
 pub struct TrashBrowse;
 
 impl Command for TrashBrowse {
-    fn id(&self) -> CommandId {
-        CommandId("trash:browse")
-    }
-
-    fn title(&self) -> &'static str {
-        "Browse the trash"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",T"]
-    }
+    command_meta!("trash:browse", "Browse the trash", Group::File, &[",T"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some(at) = trash_files_dir() else {
@@ -361,21 +337,7 @@ pub(crate) fn trash_files_dir_of(xdg: Option<&OsStr>, home: Option<&OsStr>) -> O
 pub struct TrashRestore;
 
 impl Command for TrashRestore {
-    fn id(&self) -> CommandId {
-        CommandId("trash:restore")
-    }
-
-    fn title(&self) -> &'static str {
-        "Restore from trash"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",u"]
-    }
+    command_meta!("trash:restore", "Restore from trash", Group::File, &[",u"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let items = item_list(cx.state);
@@ -396,21 +358,7 @@ impl Command for TrashRestore {
 pub struct TrashEmpty;
 
 impl Command for TrashEmpty {
-    fn id(&self) -> CommandId {
-        CommandId("trash:empty")
-    }
-
-    fn title(&self) -> &'static str {
-        "Empty the trash"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",E"]
-    }
+    command_meta!("trash:empty", "Empty the trash", Group::File, &[",E"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let answer = match cx.confirm("Empty the trash? [y/N]", false) {
@@ -437,21 +385,7 @@ impl Command for TrashEmpty {
 pub struct FilePaste;
 
 impl Command for FilePaste {
-    fn id(&self) -> CommandId {
-        CommandId("file:paste")
-    }
-
-    fn title(&self) -> &'static str {
-        "Paste"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["p"]
-    }
+    command_meta!("file:paste", "Paste", Group::File, &["p"]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -459,10 +393,7 @@ impl Command for FilePaste {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        paste(cx, &WaylandClipboard)
+        guarded(cx, |cx| paste(cx, &WaylandClipboard))
     }
 }
 
@@ -510,7 +441,15 @@ fn paste_system(cx: &mut CmdCtx, clipboard: &dyn Clipboard, target: Location) ->
 /// so `AppState::finish_paste` clears the register (R-110).
 fn submit_paste(cx: &mut CmdCtx, items: Vec<Location>, cut: bool, target: Location) -> Outcome {
     let kind = if cut { PlanKind::Move } else { PlanKind::Copy };
-    let plan = match paste_plan(cx, kind, &items, &target, paste_policy(kind)) {
+    let plan = match paste_plan(
+        cx,
+        PasteCall {
+            kind,
+            sources: &items,
+            target: &target,
+            policy: paste_policy(kind),
+        },
+    ) {
         Ok(plan) => plan,
         Err(outcome) => return outcome,
     };
@@ -530,21 +469,12 @@ fn submit_paste(cx: &mut CmdCtx, items: Vec<Location>, cut: bool, target: Locati
 pub struct ClipboardClear;
 
 impl Command for ClipboardClear {
-    fn id(&self) -> CommandId {
-        CommandId("clipboard:clear")
-    }
-
-    fn title(&self) -> &'static str {
-        "Clear the clipboard"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "clipboard:clear",
+        "Clear the clipboard",
+        Group::File,
         &[",k"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         clear_clipboard(cx, &WaylandClipboard)
@@ -568,21 +498,7 @@ fn clear_clipboard(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
 pub struct FileDuplicate;
 
 impl Command for FileDuplicate {
-    fn id(&self) -> CommandId {
-        CommandId("file:duplicate")
-    }
-
-    fn title(&self) -> &'static str {
-        "Duplicate"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",d"]
-    }
+    command_meta!("file:duplicate", "Duplicate", Group::File, &[",d"]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -590,10 +506,7 @@ impl Command for FileDuplicate {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        duplicate(cx)
+        guarded(cx, duplicate)
     }
 }
 
@@ -642,21 +555,7 @@ fn duplicate(cx: &mut CmdCtx) -> Outcome {
 pub struct PasteCopy;
 
 impl Command for PasteCopy {
-    fn id(&self) -> CommandId {
-        CommandId("paste:copy")
-    }
-
-    fn title(&self) -> &'static str {
-        "Copy to the other pane"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["yc"]
-    }
+    command_meta!("paste:copy", "Copy to the other pane", Group::File, &["yc"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         submit_plan(cx, PlanKind::Copy, true)
@@ -670,21 +569,7 @@ impl Command for PasteCopy {
 pub struct PasteMove;
 
 impl Command for PasteMove {
-    fn id(&self) -> CommandId {
-        CommandId("paste:move")
-    }
-
-    fn title(&self) -> &'static str {
-        "Move to the other pane"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["ym"]
-    }
+    command_meta!("paste:move", "Move to the other pane", Group::File, &["ym"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         submit_plan(cx, PlanKind::Move, true)

@@ -13,6 +13,28 @@ use crate::state::AppState;
 use crate::task::{Priority, TaskId};
 use crate::{CmdCtx, Outcome};
 
+// The shared `Command` metadata methods for the command modules.
+macro_rules! command_meta {
+    ($id:expr, $title:expr, $group:expr, $keys:expr) => {
+        fn id(&self) -> CommandId {
+            CommandId($id)
+        }
+
+        fn title(&self) -> &'static str {
+            $title
+        }
+
+        fn group(&self) -> Group {
+            $group
+        }
+
+        fn default_keys(&self) -> &'static [&'static str] {
+            $keys
+        }
+    };
+}
+pub(super) use command_meta;
+
 /// True when the focused pane shows an archive (R-122, R-132).
 pub(crate) fn in_archive(state: &AppState) -> bool {
     state
@@ -50,6 +72,24 @@ pub(crate) fn user_can_read(storage: &dyn Storage, at: &Location) -> bool {
 /// rejects the key of `keymap.toml` too, so an archive changes no file.
 pub(super) fn no_archive(cx: &CmdCtx) -> Option<Outcome> {
     in_archive(cx.state).then(|| Outcome::rejected("not supported inside an archive"))
+}
+
+/// Run one write command after the archive guard (R-122, D-107).
+pub(super) fn guarded(cx: &mut CmdCtx, run: impl FnOnce(&mut CmdCtx) -> Outcome) -> Outcome {
+    if let Some(outcome) = no_archive(cx) {
+        return outcome;
+    }
+    run(cx)
+}
+
+/// Submit one metadata worker and answer at once (R-137).
+pub(super) fn write_metadata(
+    cx: &CmdCtx,
+    label: &'static str,
+    write: impl FnOnce() -> bower_shared::Result<String> + Send + 'static,
+) {
+    cx.tasks
+        .submit_blocking(label, Priority::User, Box::new(write));
 }
 
 /// The directory that receives the plan items.
@@ -133,7 +173,15 @@ pub(super) fn submit_plan(cx: &mut CmdCtx, kind: PlanKind, other_target: bool) -
     let Some(target) = target_dir(cx.state, other_target) else {
         return Outcome::rejected("the tab holds no second pane");
     };
-    let plan = match paste_plan(cx, kind, &sources, &target, paste_policy(kind)) {
+    let plan = match paste_plan(
+        cx,
+        PasteCall {
+            kind,
+            sources: &sources,
+            target: &target,
+            policy: paste_policy(kind),
+        },
+    ) {
         Ok(plan) => plan,
         Err(outcome) => return outcome,
     };
@@ -152,25 +200,38 @@ pub(super) fn paste_policy(kind: PlanKind) -> ConflictPolicy {
     }
 }
 
+/// One paste or plan request on the item list (R-27, R-110).
+pub(super) struct PasteCall<'a> {
+    pub(super) kind: PlanKind,
+    pub(super) sources: &'a [Location],
+    pub(super) target: &'a Location,
+    pub(super) policy: ConflictPolicy,
+}
+
+/// Build one plan for the call (R-27, R-110).
+fn build_paste_plan(
+    call: &PasteCall<'_>,
+    storage: &dyn Storage,
+) -> std::result::Result<Plan, Outcome> {
+    let request = PlanRequest {
+        kind: call.kind,
+        sources: call.sources.to_vec(),
+        target: call.target.clone(),
+        policy: call.policy,
+        storage,
+    };
+    build_plan(&request).map_err(|error| Outcome::rejected(error.to_string()))
+}
+
 /// The plan of one paste or one other operation on the item list (R-27, R-110).
 ///
 /// A target that holds a name applies the given policy. The `Ask` policy asks
 /// once for the whole plan. The call builds the plan again with the answer.
 pub(super) fn paste_plan(
     cx: &mut CmdCtx,
-    kind: PlanKind,
-    sources: &[Location],
-    target: &Location,
-    policy: ConflictPolicy,
+    call: PasteCall<'_>,
 ) -> std::result::Result<Plan, Outcome> {
-    let request = PlanRequest {
-        kind,
-        sources: sources.to_vec(),
-        target: target.clone(),
-        policy,
-        storage: &**cx.storage,
-    };
-    let plan = build_plan(&request).map_err(|error| Outcome::rejected(error.to_string()))?;
+    let plan = build_paste_plan(&call, &**cx.storage)?;
     if !plan
         .items
         .iter()
@@ -182,14 +243,8 @@ pub(super) fn paste_plan(
     let Some(policy) = conflict_policy_of(&value) else {
         return Err(Outcome::rejected("the answer names no conflict policy"));
     };
-    let request = PlanRequest {
-        kind,
-        sources: sources.to_vec(),
-        target: target.clone(),
-        policy,
-        storage: &**cx.storage,
-    };
-    build_plan(&request).map_err(|error| Outcome::rejected(error.to_string()))
+    let call = PasteCall { policy, ..call };
+    build_paste_plan(&call, &**cx.storage)
 }
 
 /// Submit one plan and drop the marks of the entries that it removes.

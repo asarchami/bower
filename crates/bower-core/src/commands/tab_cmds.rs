@@ -3,6 +3,7 @@
 use crate::tabs;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
+use super::common::command_meta;
 use super::nav_cmds::read_pane;
 
 /// Open a tab at the directory of the active pane (R-43).
@@ -12,21 +13,7 @@ use super::nav_cmds::read_pane;
 pub struct TabNew;
 
 impl Command for TabNew {
-    fn id(&self) -> CommandId {
-        CommandId("tab:new")
-    }
-
-    fn title(&self) -> &'static str {
-        "New tab"
-    }
-
-    fn group(&self) -> Group {
-        Group::Tab
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["t", "Ctrl+w t n"]
-    }
+    command_meta!("tab:new", "New tab", Group::Tab, &["t", "Ctrl+w t n"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let id = tabs::next_id(cx.state);
@@ -48,21 +35,7 @@ impl Command for TabNew {
 pub struct TabClose;
 
 impl Command for TabClose {
-    fn id(&self) -> CommandId {
-        CommandId("tab:close")
-    }
-
-    fn title(&self) -> &'static str {
-        "Close tab"
-    }
-
-    fn group(&self) -> Group {
-        Group::Tab
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["q", "Ctrl+w t q"]
-    }
+    command_meta!("tab:close", "Close tab", Group::Tab, &["q", "Ctrl+w t q"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let active = cx.state.active;
@@ -79,21 +52,12 @@ impl Command for TabClose {
 pub struct TabCloseOthers;
 
 impl Command for TabCloseOthers {
-    fn id(&self) -> CommandId {
-        CommandId("tab:close-others")
-    }
-
-    fn title(&self) -> &'static str {
-        "Close other tabs"
-    }
-
-    fn group(&self) -> Group {
-        Group::Tab
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "tab:close-others",
+        "Close other tabs",
+        Group::Tab,
         &["Ctrl+w t Q"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         tabs::close_others(cx.state);
@@ -108,21 +72,7 @@ impl Command for TabCloseOthers {
 pub struct TabRename;
 
 impl Command for TabRename {
-    fn id(&self) -> CommandId {
-        CommandId("tab:rename")
-    }
-
-    fn title(&self) -> &'static str {
-        "Rename tab"
-    }
-
-    fn group(&self) -> Group {
-        Group::Tab
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["r", "Ctrl+w t r"]
-    }
+    command_meta!("tab:rename", "Rename tab", Group::Tab, &["r", "Ctrl+w t r"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let title = cx
@@ -150,21 +100,7 @@ impl Command for TabRename {
 pub struct TabSwap;
 
 impl Command for TabSwap {
-    fn id(&self) -> CommandId {
-        CommandId("tab:swap")
-    }
-
-    fn title(&self) -> &'static str {
-        "Swap tabs"
-    }
-
-    fn group(&self) -> Group {
-        Group::Tab
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["x", "Ctrl+w x"]
-    }
+    command_meta!("tab:swap", "Swap tabs", Group::Tab, &["x", "Ctrl+w x"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let len = cx.state.tabs.len();
@@ -185,21 +121,7 @@ impl Command for TabSwap {
 pub struct TabNext;
 
 impl Command for TabNext {
-    fn id(&self) -> CommandId {
-        CommandId("tab:next")
-    }
-
-    fn title(&self) -> &'static str {
-        "Next tab"
-    }
-
-    fn group(&self) -> Group {
-        Group::Tab
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["]", "Ctrl+Shift+L"]
-    }
+    command_meta!("tab:next", "Next tab", Group::Tab, &["]", "Ctrl+Shift+L"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         tabs::next(cx.state);
@@ -214,21 +136,12 @@ impl Command for TabNext {
 pub struct TabPrev;
 
 impl Command for TabPrev {
-    fn id(&self) -> CommandId {
-        CommandId("tab:prev")
-    }
-
-    fn title(&self) -> &'static str {
-        "Previous tab"
-    }
-
-    fn group(&self) -> Group {
-        Group::Tab
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "tab:prev",
+        "Previous tab",
+        Group::Tab,
         &["[", "Ctrl+Shift+H"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         tabs::prev(cx.state);
@@ -244,24 +157,15 @@ impl Command for TabPrev {
 pub struct TabSelect;
 
 impl Command for TabSelect {
-    fn id(&self) -> CommandId {
-        CommandId("tab:select")
-    }
-
-    fn title(&self) -> &'static str {
-        "Select a tab"
-    }
-
-    fn group(&self) -> Group {
-        Group::Tab
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "tab:select",
+        "Select a tab",
+        Group::Tab,
         &[
             "1", "2", "3", "4", "5", "6", "7", "8", "9", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4",
             "Ctrl+5", "Ctrl+6", "Ctrl+7", "Ctrl+8", "Ctrl+9",
         ]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let index = cx.state.tab_select;

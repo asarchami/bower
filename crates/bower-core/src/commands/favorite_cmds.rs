@@ -50,21 +50,12 @@ fn focused_dir_name(state: &AppState) -> Option<String> {
 pub struct FavoriteAdd;
 
 impl Command for FavoriteAdd {
-    fn id(&self) -> CommandId {
-        CommandId("sidebar:favorite-add")
-    }
-
-    fn title(&self) -> &'static str {
-        "Add a favorite"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "sidebar:favorite-add",
+        "Add a favorite",
+        Group::File,
         &["Ctrl+w a"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some(name) = focused_dir_name(cx.state) else {
@@ -92,21 +83,12 @@ impl Command for FavoriteAdd {
 pub struct FavoriteRemove;
 
 impl Command for FavoriteRemove {
-    fn id(&self) -> CommandId {
-        CommandId("sidebar:favorite-remove")
-    }
-
-    fn title(&self) -> &'static str {
-        "Remove a favorite"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "sidebar:favorite-remove",
+        "Remove a favorite",
+        Group::File,
         &["d"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some((index, _)) = favorite_at_cursor(cx.state) else {
@@ -127,21 +109,12 @@ impl Command for FavoriteRemove {
 pub struct FavoriteRename;
 
 impl Command for FavoriteRename {
-    fn id(&self) -> CommandId {
-        CommandId("sidebar:favorite-rename")
-    }
-
-    fn title(&self) -> &'static str {
-        "Rename a favorite"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "sidebar:favorite-rename",
+        "Rename a favorite",
+        Group::File,
         &["r"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some((_, name)) = favorite_at_cursor(cx.state) else {
@@ -169,21 +142,7 @@ impl Command for FavoriteRename {
 pub struct FavoriteMoveUp;
 
 impl Command for FavoriteMoveUp {
-    fn id(&self) -> CommandId {
-        CommandId("sidebar:favorite-move-up")
-    }
-
-    fn title(&self) -> &'static str {
-        "Move up"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["K"]
-    }
+    command_meta!("sidebar:favorite-move-up", "Move up", Group::File, &["K"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some((index, _)) = favorite_at_cursor(cx.state) else {
@@ -205,21 +164,12 @@ impl Command for FavoriteMoveUp {
 pub struct FavoriteMoveDown;
 
 impl Command for FavoriteMoveDown {
-    fn id(&self) -> CommandId {
-        CommandId("sidebar:favorite-move-down")
-    }
-
-    fn title(&self) -> &'static str {
-        "Move down"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "sidebar:favorite-move-down",
+        "Move down",
+        Group::File,
         &["J"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some((index, _)) = favorite_at_cursor(cx.state) else {

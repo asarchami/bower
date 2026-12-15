@@ -4,14 +4,17 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bower_fs::{ElevatedStorage, Storage};
+use bower_shared::Location;
 
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
 use crate::state::AppState;
 use crate::task::{Priority, TaskId, TaskState};
 use crate::undo::{
-    ModeChange, OwnerChange, TimesChange, UndoAction, UndoState, redo_last, undo_last,
+    ModeChange, OwnerChange, TimesChange, UndoAction, UndoState, UndoStep, redo_last, undo_last,
 };
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
+
+use super::common::{command_meta, write_metadata};
 
 /// Revert the newest completed operation (R-128).
 ///
@@ -20,21 +23,7 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 pub struct FileUndo;
 
 impl Command for FileUndo {
-    fn id(&self) -> CommandId {
-        CommandId("file:undo")
-    }
-
-    fn title(&self) -> &'static str {
-        "Undo"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["u"]
-    }
+    command_meta!("file:undo", "Undo", Group::File, &["u"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         undo_step(cx, false)
@@ -49,21 +38,7 @@ impl Command for FileUndo {
 pub struct FileRedo;
 
 impl Command for FileRedo {
-    fn id(&self) -> CommandId {
-        CommandId("file:redo")
-    }
-
-    fn title(&self) -> &'static str {
-        "Redo"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+Shift+Z"]
-    }
+    command_meta!("file:redo", "Redo", Group::File, &["Ctrl+Shift+Z"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         undo_step(cx, true)
@@ -78,21 +53,7 @@ impl Command for FileRedo {
 pub struct UndoHistory;
 
 impl Command for UndoHistory {
-    fn id(&self) -> CommandId {
-        CommandId("undo:history")
-    }
-
-    fn title(&self) -> &'static str {
-        "Undo history"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",H"]
-    }
+    command_meta!("undo:history", "Undo history", Group::File, &[",H"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         if !refresh_undo(cx) {
@@ -163,16 +124,30 @@ pub(crate) fn undo_step_with_elevated(
         return Outcome::rejected("the app holds no undo journal");
     }
     if cx.state.pending_undo_walk.is_empty() {
-        return one_undo_step(cx, redo, None, elevated_storage.as_ref()).0;
+        let call = UndoCall {
+            redo,
+            expected: None,
+            elevated: elevated_storage.as_ref(),
+        };
+        return one_undo_step(cx, call).0;
     }
     let walk_redo = cx.state.pending_undo_redo;
-    let storage = elevated_storage;
+    run_undo_walk(cx, walk_redo, elevated_storage)
+}
+
+/// Run the next steps of an open history walk (R-129).
+fn run_undo_walk(cx: &mut CmdCtx, redo: bool, storage: Option<Arc<dyn Storage>>) -> Outcome {
     loop {
         let Some(expected) = cx.state.pending_undo_walk.first().copied() else {
             clear_undo_walk(cx.state);
             return Outcome::Handled;
         };
-        let (outcome, task) = one_undo_step(cx, walk_redo, Some(expected), storage.as_ref());
+        let call = UndoCall {
+            redo,
+            expected: Some(expected),
+            elevated: storage.as_ref(),
+        };
+        let (outcome, task) = one_undo_step(cx, call);
         if !matches!(outcome, Outcome::Handled) {
             clear_undo_walk(cx.state);
             return outcome;
@@ -192,106 +167,135 @@ pub(crate) fn undo_step_with_elevated(
     }
 }
 
+/// One undo or redo step call (R-128, R-129).
+#[derive(Clone, Copy)]
+struct UndoCall<'a> {
+    redo: bool,
+    expected: Option<u64>,
+    elevated: Option<&'a Arc<dyn Storage>>,
+}
+
 /// Run one undo or redo step and answer its outcome and its plan task
 /// (R-128, R-129).
 ///
 /// `expected` is the record id of a history walk. A different record stops
 /// the walk, because the journal changed during the walk.
-fn one_undo_step(
-    cx: &mut CmdCtx,
-    redo: bool,
-    expected: Option<u64>,
-    elevated_storage: Option<&Arc<dyn Storage>>,
-) -> (Outcome, Option<TaskId>) {
-    let step = if redo {
+fn one_undo_step(cx: &mut CmdCtx, call: UndoCall<'_>) -> (Outcome, Option<TaskId>) {
+    let step = match next_undo_step(cx, &call) {
+        Ok(step) => step,
+        Err(outcome) => return (outcome, None),
+    };
+    let (outcome, task) = run_undo_action(cx, &call, &step);
+    if !matches!(outcome, Outcome::Handled) {
+        return (outcome, task);
+    }
+    (mark_undo_step(cx, step.id, call.redo), task)
+}
+
+/// The next record and action of one undo or redo call (R-128, R-129).
+fn next_undo_step(cx: &CmdCtx, call: &UndoCall<'_>) -> std::result::Result<UndoStep, Outcome> {
+    let step = if call.redo {
         redo_last(&cx.state.undo, &**cx.storage)
     } else {
         undo_last(&cx.state.undo, &**cx.storage)
     };
     let Some(step) = step else {
-        let outcome = Outcome::rejected(if redo {
+        let outcome = Outcome::rejected(if call.redo {
             "the journal holds no operation to redo"
         } else {
             "the journal holds no operation to undo"
         });
-        return (outcome, None);
+        return Err(outcome);
     };
-    if let Some(expected) = expected
+    if let Some(expected) = call.expected
         && step.id != expected
     {
-        return (
-            Outcome::rejected("the journal changed during the history walk"),
-            None,
-        );
+        return Err(Outcome::rejected(
+            "the journal changed during the history walk",
+        ));
     }
-    let mut task = None;
-    let label = if redo { "file:redo" } else { "file:undo" };
-    let outcome = match &step.action {
+    Ok(step)
+}
+
+/// Run the action of one undo or redo step (R-128, R-129).
+fn run_undo_action(
+    cx: &mut CmdCtx,
+    call: &UndoCall<'_>,
+    step: &UndoStep,
+) -> (Outcome, Option<TaskId>) {
+    let label = if call.redo { "file:redo" } else { "file:undo" };
+    match &step.action {
         UndoAction::Plan(plan) => {
-            let storage = undo_step_storage(cx, elevated_storage, step.id);
-            task = Some(
-                cx.tasks
-                    .submit_step_with_storage(plan.clone(), Priority::User, storage),
-            );
-            Outcome::Handled
+            let storage = undo_step_storage(cx, call.elevated, step.id);
+            let task = cx
+                .tasks
+                .submit_step_with_storage(plan.clone(), Priority::User, storage);
+            (Outcome::Handled, Some(task))
         }
         UndoAction::RestoreTrash { items } => {
             // The restore runs on a task, so the pane reload and the notice
             // follow the task path (R-128, N-16).
-            let plan = Plan {
-                kind: PlanKind::RestoreTrash,
-                items: items
-                    .iter()
-                    .map(|at| PlanItem {
-                        from: at.clone(),
-                        to: at.clone(),
-                        policy: ConflictPolicy::Replace,
-                    })
-                    .collect(),
-                total_bytes: None,
-            };
-            let storage = undo_step_storage(cx, elevated_storage, step.id);
-            task = Some(
-                cx.tasks
-                    .submit_step_with_storage(plan, Priority::User, storage),
-            );
-            Outcome::Handled
+            let plan = restore_trash_plan(items);
+            let storage = undo_step_storage(cx, call.elevated, step.id);
+            let task = cx
+                .tasks
+                .submit_step_with_storage(plan, Priority::User, storage);
+            (Outcome::Handled, Some(task))
         }
         UndoAction::SetMode { items } => {
-            let storage = undo_step_storage(cx, elevated_storage, step.id);
+            let storage = undo_step_storage(cx, call.elevated, step.id);
             write_modes(cx, label, items, storage);
-            Outcome::Handled
+            (Outcome::Handled, None)
         }
         UndoAction::SetOwner { items } => {
-            let storage = undo_step_storage(cx, elevated_storage, step.id);
+            let storage = undo_step_storage(cx, call.elevated, step.id);
             write_owners(cx, label, items, storage);
-            Outcome::Handled
+            (Outcome::Handled, None)
         }
         UndoAction::SetTimes { items } => {
-            let storage = undo_step_storage(cx, elevated_storage, step.id);
+            let storage = undo_step_storage(cx, call.elevated, step.id);
             write_times(cx, label, items, storage);
-            Outcome::Handled
+            (Outcome::Handled, None)
         }
-        UndoAction::Refused { reason } => Outcome::rejected(reason.clone()),
-        UndoAction::None => Outcome::rejected("the record holds no path that the step can act on"),
-    };
-    if !matches!(outcome, Outcome::Handled) {
-        return (outcome, task);
+        UndoAction::Refused { reason } => (Outcome::rejected(reason.clone()), None),
+        UndoAction::None => (
+            Outcome::rejected("the record holds no path that the step can act on"),
+            None,
+        ),
     }
+}
+
+/// The restore-trash plan of one undo or redo step (R-128, R-130).
+fn restore_trash_plan(items: &[Location]) -> Plan {
+    Plan {
+        kind: PlanKind::RestoreTrash,
+        items: items
+            .iter()
+            .map(|at| PlanItem {
+                from: at.clone(),
+                to: at.clone(),
+                policy: ConflictPolicy::Replace,
+            })
+            .collect(),
+        total_bytes: None,
+    }
+}
+
+/// Move the record state of one handled step (R-128).
+fn mark_undo_step(cx: &mut CmdCtx, id: u64, redo: bool) -> Outcome {
     let state = &mut *cx.state;
     let moved = cx.tasks.with_journal(|journal| {
         if redo {
-            state.undo.mark_done(journal, step.id)
+            state.undo.mark_done(journal, id)
         } else {
-            state.undo.mark_undone(journal, step.id)
+            state.undo.mark_undone(journal, id)
         }
     });
-    let outcome = match moved {
+    match moved {
         None => Outcome::rejected("the app holds no undo journal"),
         Some(Ok(())) => Outcome::Handled,
         Some(Err(error)) => Outcome::rejected(error.to_string()),
-    };
-    (outcome, task)
+    }
 }
 
 /// The storage of one undo or redo step (R-128, R-139).
@@ -348,16 +352,12 @@ pub(super) fn refresh_undo(cx: &mut CmdCtx) -> bool {
 /// The write runs on a worker, so the UI thread waits for no file call.
 fn write_modes(cx: &CmdCtx, label: &'static str, items: &[ModeChange], storage: Arc<dyn Storage>) {
     let items = items.to_vec();
-    cx.tasks.submit_blocking(
-        label,
-        Priority::User,
-        Box::new(move || {
-            for item in &items {
-                storage.set_perms(&item.at, item.old)?;
-            }
-            Ok(String::new())
-        }),
-    );
+    write_metadata(cx, label, move || {
+        for item in &items {
+            storage.set_perms(&item.at, item.old)?;
+        }
+        Ok(String::new())
+    });
 }
 
 /// Write the owners and groups of one record on a worker (R-137).
@@ -370,16 +370,12 @@ fn write_owners(
     storage: Arc<dyn Storage>,
 ) {
     let items = items.to_vec();
-    cx.tasks.submit_blocking(
-        label,
-        Priority::User,
-        Box::new(move || {
-            for item in &items {
-                storage.set_owner(&item.at, item.uid, item.gid)?;
-            }
-            Ok(String::new())
-        }),
-    );
+    write_metadata(cx, label, move || {
+        for item in &items {
+            storage.set_owner(&item.at, item.uid, item.gid)?;
+        }
+        Ok(String::new())
+    });
 }
 
 /// Write the times of one record on a worker (R-137).
@@ -387,18 +383,14 @@ fn write_owners(
 /// The write runs on a worker, so the UI thread waits for no file call.
 fn write_times(cx: &CmdCtx, label: &'static str, items: &[TimesChange], storage: Arc<dyn Storage>) {
     let items = items.to_vec();
-    cx.tasks.submit_blocking(
-        label,
-        Priority::User,
-        Box::new(move || {
-            for item in &items {
-                let atime = time_of(item.atime_ns);
-                let mtime = time_of(item.mtime_ns);
-                storage.set_times(&item.at, atime, mtime)?;
-            }
-            Ok(String::new())
-        }),
-    );
+    write_metadata(cx, label, move || {
+        for item in &items {
+            let atime = time_of(item.atime_ns);
+            let mtime = time_of(item.mtime_ns);
+            storage.set_times(&item.at, atime, mtime)?;
+        }
+        Ok(String::new())
+    });
 }
 
 /// The time of one journal value (R-137).

@@ -53,21 +53,7 @@ pub(super) fn step_cursor(cx: &mut CmdCtx, step: CursorStep) -> Outcome {
 pub struct CursorDown;
 
 impl Command for CursorDown {
-    fn id(&self) -> CommandId {
-        CommandId("cursor:down")
-    }
-
-    fn title(&self) -> &'static str {
-        "Down"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["j", "Down"]
-    }
+    command_meta!("cursor:down", "Down", Group::Navigate, &["j", "Down"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_cursor(cx, CursorStep::Down)
@@ -79,21 +65,7 @@ impl Command for CursorDown {
 pub struct CursorUp;
 
 impl Command for CursorUp {
-    fn id(&self) -> CommandId {
-        CommandId("cursor:up")
-    }
-
-    fn title(&self) -> &'static str {
-        "Up"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["k", "Up"]
-    }
+    command_meta!("cursor:up", "Up", Group::Navigate, &["k", "Up"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_cursor(cx, CursorStep::Up)
@@ -105,21 +77,7 @@ impl Command for CursorUp {
 pub struct CursorTop;
 
 impl Command for CursorTop {
-    fn id(&self) -> CommandId {
-        CommandId("cursor:top")
-    }
-
-    fn title(&self) -> &'static str {
-        "Top"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["gg"]
-    }
+    command_meta!("cursor:top", "Top", Group::Navigate, &["gg"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_cursor(cx, CursorStep::Top)
@@ -131,21 +89,7 @@ impl Command for CursorTop {
 pub struct CursorBottom;
 
 impl Command for CursorBottom {
-    fn id(&self) -> CommandId {
-        CommandId("cursor:bottom")
-    }
-
-    fn title(&self) -> &'static str {
-        "Bottom"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["G"]
-    }
+    command_meta!("cursor:bottom", "Bottom", Group::Navigate, &["G"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_cursor(cx, CursorStep::Bottom)
@@ -157,21 +101,12 @@ impl Command for CursorBottom {
 pub struct CursorPageDown;
 
 impl Command for CursorPageDown {
-    fn id(&self) -> CommandId {
-        CommandId("cursor:page-down")
-    }
-
-    fn title(&self) -> &'static str {
-        "Page down"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "cursor:page-down",
+        "Page down",
+        Group::Navigate,
         &["Ctrl+d", "PageDown"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_cursor(cx, CursorStep::PageDown)
@@ -183,21 +118,12 @@ impl Command for CursorPageDown {
 pub struct CursorPageUp;
 
 impl Command for CursorPageUp {
-    fn id(&self) -> CommandId {
-        CommandId("cursor:page-up")
-    }
-
-    fn title(&self) -> &'static str {
-        "Page up"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "cursor:page-up",
+        "Page up",
+        Group::Navigate,
         &["Ctrl+u", "PageUp"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_cursor(cx, CursorStep::PageUp)
@@ -369,39 +295,30 @@ pub(crate) fn extract_target(at: &Location) -> Location {
 pub struct PaneEnter;
 
 impl Command for PaneEnter {
-    fn id(&self) -> CommandId {
-        CommandId("pane:enter")
-    }
-
-    fn title(&self) -> &'static str {
-        "Enter"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Enter"]
-    }
+    command_meta!("pane:enter", "Enter", Group::Navigate, &["Enter"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some((at, kind)) = cursor_entry(cx.state) else {
-            return Outcome::rejected("the pane holds no entry at the cursor");
-        };
-        if matches!(kind, Kind::Dir | Kind::Symlink) {
-            return move_pane(cx, at);
-        }
-        // An entry inside an archive has no real path, so the open goes
-        // through a runtime temp file (R-124, R-138).
-        if in_archive(cx.state) {
-            return open_archive_entry(cx, &at);
-        }
-        if preview::is_archive(&at) {
-            return extract_archive(cx, at);
-        }
-        open_entry(cx, &at, false)
+        enter_pane(cx)
     }
+}
+
+/// Enter the entry under the cursor of the focused pane (R-4, R-36, R-98).
+fn enter_pane(cx: &mut CmdCtx) -> Outcome {
+    let Some((at, kind)) = cursor_entry(cx.state) else {
+        return Outcome::rejected("the pane holds no entry at the cursor");
+    };
+    if matches!(kind, Kind::Dir | Kind::Symlink) {
+        return move_pane(cx, at);
+    }
+    // An entry inside an archive has no real path, so the open goes
+    // through a runtime temp file (R-124, R-138).
+    if in_archive(cx.state) {
+        return open_archive_entry(cx, &at);
+    }
+    if preview::is_archive(&at) {
+        return extract_archive(cx, at);
+    }
+    open_entry(cx, &at, false)
 }
 
 /// Leave to the parent directory of the focused pane (R-4).
@@ -409,21 +326,7 @@ impl Command for PaneEnter {
 pub struct PaneParent;
 
 impl Command for PaneParent {
-    fn id(&self) -> CommandId {
-        CommandId("pane:parent")
-    }
-
-    fn title(&self) -> &'static str {
-        "Parent"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["h"]
-    }
+    command_meta!("pane:parent", "Parent", Group::Navigate, &["h"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some(pane) = cx.state.active_tab().and_then(|tab| tab.focused()) else {
@@ -473,21 +376,12 @@ fn move_to_container(cx: &mut CmdCtx, folder: Location, container: &Path) -> Out
 pub struct PaneElevate;
 
 impl Command for PaneElevate {
-    fn id(&self) -> CommandId {
-        CommandId("pane:elevate")
-    }
-
-    fn title(&self) -> &'static str {
-        "Elevate the pane"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "pane:elevate",
+        "Elevate the pane",
+        Group::View,
         &["Ctrl+w r"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some(pane) = cx.state.active_tab().and_then(Tab::focused) else {
@@ -506,21 +400,12 @@ impl Command for PaneElevate {
 pub struct PaneDropElevation;
 
 impl Command for PaneDropElevation {
-    fn id(&self) -> CommandId {
-        CommandId("pane:drop-elevation")
-    }
-
-    fn title(&self) -> &'static str {
-        "Drop root mode"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "pane:drop-elevation",
+        "Drop root mode",
+        Group::View,
         &["Ctrl+w R"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some(pane) = cx.state.active_tab_mut().and_then(Tab::focused_mut) else {
@@ -536,21 +421,7 @@ impl Command for PaneDropElevation {
 pub struct PaneClose;
 
 impl Command for PaneClose {
-    fn id(&self) -> CommandId {
-        CommandId("pane:close")
-    }
-
-    fn title(&self) -> &'static str {
-        "Close pane"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w p q"]
-    }
+    command_meta!("pane:close", "Close pane", Group::View, &["Ctrl+w p q"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         // A sidebar focus closes the focused pane of the tab, so the close
@@ -581,21 +452,7 @@ impl Command for PaneClose {
 pub struct PaneHistoryBack;
 
 impl Command for PaneHistoryBack {
-    fn id(&self) -> CommandId {
-        CommandId("pane:history-back")
-    }
-
-    fn title(&self) -> &'static str {
-        "Back"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["H"]
-    }
+    command_meta!("pane:history-back", "Back", Group::Navigate, &["H"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let place = match cx.state.active_tab_mut().and_then(|tab| tab.focused_mut()) {
@@ -614,21 +471,7 @@ impl Command for PaneHistoryBack {
 pub struct PaneHistoryForward;
 
 impl Command for PaneHistoryForward {
-    fn id(&self) -> CommandId {
-        CommandId("pane:history-forward")
-    }
-
-    fn title(&self) -> &'static str {
-        "Forward"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["L"]
-    }
+    command_meta!("pane:history-forward", "Forward", Group::Navigate, &["L"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let place = match cx.state.active_tab_mut().and_then(|tab| tab.focused_mut()) {
@@ -647,21 +490,7 @@ impl Command for PaneHistoryForward {
 pub struct FocusNext;
 
 impl Command for FocusNext {
-    fn id(&self) -> CommandId {
-        CommandId("focus:next")
-    }
-
-    fn title(&self) -> &'static str {
-        "Next region"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w f"]
-    }
+    command_meta!("focus:next", "Next region", Group::View, &["Ctrl+w f"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.focus_next();
@@ -725,21 +554,12 @@ fn step_region(cx: &mut CmdCtx, crossing: Crossing, forward: bool) -> Outcome {
 pub struct FocusLeft;
 
 impl Command for FocusLeft {
-    fn id(&self) -> CommandId {
-        CommandId("focus:left")
-    }
-
-    fn title(&self) -> &'static str {
-        "Focus left"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "focus:left",
+        "Focus left",
+        Group::View,
         &["Ctrl+w h", "Ctrl+h"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_region(cx, Crossing::LeftRight, false)
@@ -751,21 +571,12 @@ impl Command for FocusLeft {
 pub struct FocusRight;
 
 impl Command for FocusRight {
-    fn id(&self) -> CommandId {
-        CommandId("focus:right")
-    }
-
-    fn title(&self) -> &'static str {
-        "Focus right"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "focus:right",
+        "Focus right",
+        Group::View,
         &["Ctrl+w l", "Ctrl+l"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_region(cx, Crossing::LeftRight, true)
@@ -777,21 +588,7 @@ impl Command for FocusRight {
 pub struct FocusUp;
 
 impl Command for FocusUp {
-    fn id(&self) -> CommandId {
-        CommandId("focus:up")
-    }
-
-    fn title(&self) -> &'static str {
-        "Focus up"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w k", "Ctrl+k"]
-    }
+    command_meta!("focus:up", "Focus up", Group::View, &["Ctrl+w k", "Ctrl+k"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_focus(cx, Crossing::UpDown, false)
@@ -803,21 +600,12 @@ impl Command for FocusUp {
 pub struct FocusDown;
 
 impl Command for FocusDown {
-    fn id(&self) -> CommandId {
-        CommandId("focus:down")
-    }
-
-    fn title(&self) -> &'static str {
-        "Focus down"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "focus:down",
+        "Focus down",
+        Group::View,
         &["Ctrl+w j", "Ctrl+j"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_focus(cx, Crossing::UpDown, true)
@@ -878,21 +666,12 @@ fn split_pane(cx: &mut CmdCtx, axis: Axis) -> Outcome {
 pub struct SplitV;
 
 impl Command for SplitV {
-    fn id(&self) -> CommandId {
-        CommandId("view:split-v")
-    }
-
-    fn title(&self) -> &'static str {
-        "Split vertical"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "view:split-v",
+        "Split vertical",
+        Group::View,
         &["Ctrl+w p v"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         // The divider runs down the window, so the two panes sit side by side.
@@ -905,21 +684,12 @@ impl Command for SplitV {
 pub struct SplitH;
 
 impl Command for SplitH {
-    fn id(&self) -> CommandId {
-        CommandId("view:split-h")
-    }
-
-    fn title(&self) -> &'static str {
-        "Split horizontal"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "view:split-h",
+        "Split horizontal",
+        Group::View,
         &["Ctrl+w p s"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         // The divider runs across the window, so the two panes stack.
@@ -932,21 +702,7 @@ impl Command for SplitH {
 pub struct PaneSwap;
 
 impl Command for PaneSwap {
-    fn id(&self) -> CommandId {
-        CommandId("pane:swap")
-    }
-
-    fn title(&self) -> &'static str {
-        "Swap panes"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["Ctrl+w p x"]
-    }
+    command_meta!("pane:swap", "Swap panes", Group::View, &["Ctrl+w p x"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         match cx.state.active_tab_mut().map(Tab::swap_panes) {

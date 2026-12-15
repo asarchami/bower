@@ -24,21 +24,7 @@ fn set_sort(cx: &mut CmdCtx, key: SortKey) -> Outcome {
 pub struct SortName;
 
 impl Command for SortName {
-    fn id(&self) -> CommandId {
-        CommandId("view:sort-name")
-    }
-
-    fn title(&self) -> &'static str {
-        "Sort by name"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("view:sort-name", "Sort by name", Group::View, &[]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         set_sort(cx, SortKey::Name)
@@ -50,21 +36,7 @@ impl Command for SortName {
 pub struct SortSize;
 
 impl Command for SortSize {
-    fn id(&self) -> CommandId {
-        CommandId("view:sort-size")
-    }
-
-    fn title(&self) -> &'static str {
-        "Sort by size"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("view:sort-size", "Sort by size", Group::View, &[]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         set_sort(cx, SortKey::Size)
@@ -76,21 +48,7 @@ impl Command for SortSize {
 pub struct SortMtime;
 
 impl Command for SortMtime {
-    fn id(&self) -> CommandId {
-        CommandId("view:sort-mtime")
-    }
-
-    fn title(&self) -> &'static str {
-        "Sort by time"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("view:sort-mtime", "Sort by time", Group::View, &[]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         set_sort(cx, SortKey::Mtime)
@@ -102,21 +60,7 @@ impl Command for SortMtime {
 pub struct SortExt;
 
 impl Command for SortExt {
-    fn id(&self) -> CommandId {
-        CommandId("view:sort-ext")
-    }
-
-    fn title(&self) -> &'static str {
-        "Sort by extension"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("view:sort-ext", "Sort by extension", Group::View, &[]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         set_sort(cx, SortKey::Ext)
@@ -128,21 +72,7 @@ impl Command for SortExt {
 pub struct SortReverse;
 
 impl Command for SortReverse {
-    fn id(&self) -> CommandId {
-        CommandId("view:sort-reverse")
-    }
-
-    fn title(&self) -> &'static str {
-        "Reverse the order"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("view:sort-reverse", "Reverse the order", Group::View, &[]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some(pane) = focused_pane(cx.state) else {
@@ -159,21 +89,7 @@ impl Command for SortReverse {
 pub struct ViewFilter;
 
 impl Command for ViewFilter {
-    fn id(&self) -> CommandId {
-        CommandId("view:filter")
-    }
-
-    fn title(&self) -> &'static str {
-        "Filter"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("view:filter", "Filter", Group::View, &[]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let pattern = match cx.ask("Filter pattern", "") {
@@ -211,21 +127,12 @@ pub fn apply_filter(state: &mut AppState, pattern: &str) -> bower_shared::Result
 pub struct ToggleHidden;
 
 impl Command for ToggleHidden {
-    fn id(&self) -> CommandId {
-        CommandId("view:toggle-hidden")
-    }
-
-    fn title(&self) -> &'static str {
-        "Hidden files"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "view:toggle-hidden",
+        "Hidden files",
+        Group::View,
         &[".", ", h"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some(pane) = focused_pane(cx.state) else {
@@ -242,21 +149,7 @@ impl Command for ToggleHidden {
 pub struct CycleLinemode;
 
 impl Command for CycleLinemode {
-    fn id(&self) -> CommandId {
-        CommandId("view:cycle-linemode")
-    }
-
-    fn title(&self) -> &'static str {
-        "Row columns"
-    }
-
-    fn group(&self) -> Group {
-        Group::View
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("view:cycle-linemode", "Row columns", Group::View, &[]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.linemode = match cx.state.linemode {

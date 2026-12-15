@@ -40,18 +40,39 @@ pub fn apply_create(
     name: &str,
     link_from: Option<&Location>,
 ) -> bower_shared::Result<Location> {
-    let at = dir.join(name);
-    match kind {
+    create_entry(
+        storage,
+        CreateSpec {
+            kind,
+            dir,
+            name,
+            link_from,
+        },
+    )
+}
+
+/// One entry that a create command makes (R-28, design section 21).
+struct CreateSpec<'a> {
+    kind: CreateKind,
+    dir: &'a Location,
+    name: &'a str,
+    link_from: Option<&'a Location>,
+}
+
+/// Build one entry from the spec through the `Storage` seam (R-28).
+fn create_entry(storage: &dyn Storage, spec: CreateSpec<'_>) -> bower_shared::Result<Location> {
+    let at = spec.dir.join(spec.name);
+    match spec.kind {
         CreateKind::Dir => storage.create_dir(&at)?,
         CreateKind::File => storage.create_file(&at)?,
         CreateKind::Symlink => {
-            let Some(source) = link_from else {
+            let Some(source) = spec.link_from else {
                 return Err(link_without_source());
             };
             storage.symlink(source, &at)?;
         }
         CreateKind::HardLink => {
-            let Some(source) = link_from else {
+            let Some(source) = spec.link_from else {
                 return Err(link_without_source());
             };
             storage.hard_link(source, &at)?;
@@ -82,7 +103,15 @@ fn ask_create(cx: &mut CmdCtx, kind: CreateKind, prompt: &str) -> Outcome {
         }),
         CreateKind::Dir | CreateKind::File => None,
     };
-    match apply_create(cx.storage.as_ref(), kind, &dir, &name, link_from.as_ref()) {
+    match create_entry(
+        cx.storage.as_ref(),
+        CreateSpec {
+            kind,
+            dir: &dir,
+            name: &name,
+            link_from: link_from.as_ref(),
+        },
+    ) {
         Ok(at) => match append_create(cx, &at) {
             Ok(()) => Outcome::Handled,
             Err(message) => Outcome::rejected(message),
@@ -131,21 +160,7 @@ fn append_create(cx: &mut CmdCtx, at: &Location) -> std::result::Result<(), Stri
 pub struct FileCreateDir;
 
 impl Command for FileCreateDir {
-    fn id(&self) -> CommandId {
-        CommandId("file:create-dir")
-    }
-
-    fn title(&self) -> &'static str {
-        "New directory"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("file:create-dir", "New directory", Group::File, &[]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -153,10 +168,9 @@ impl Command for FileCreateDir {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        ask_create(cx, CreateKind::Dir, "New directory name")
+        guarded(cx, |cx| {
+            ask_create(cx, CreateKind::Dir, "New directory name")
+        })
     }
 }
 
@@ -165,21 +179,7 @@ impl Command for FileCreateDir {
 pub struct FileCreateFile;
 
 impl Command for FileCreateFile {
-    fn id(&self) -> CommandId {
-        CommandId("file:create-file")
-    }
-
-    fn title(&self) -> &'static str {
-        "New file"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("file:create-file", "New file", Group::File, &[]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -187,10 +187,7 @@ impl Command for FileCreateFile {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        ask_create(cx, CreateKind::File, "New file name")
+        guarded(cx, |cx| ask_create(cx, CreateKind::File, "New file name"))
     }
 }
 
@@ -199,21 +196,7 @@ impl Command for FileCreateFile {
 pub struct FileCreateSymlink;
 
 impl Command for FileCreateSymlink {
-    fn id(&self) -> CommandId {
-        CommandId("file:create-symlink")
-    }
-
-    fn title(&self) -> &'static str {
-        "New symlink"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("file:create-symlink", "New symlink", Group::File, &[]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -221,10 +204,9 @@ impl Command for FileCreateSymlink {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        ask_create(cx, CreateKind::Symlink, "New symlink name")
+        guarded(cx, |cx| {
+            ask_create(cx, CreateKind::Symlink, "New symlink name")
+        })
     }
 }
 
@@ -233,21 +215,7 @@ impl Command for FileCreateSymlink {
 pub struct FileCreateHardlink;
 
 impl Command for FileCreateHardlink {
-    fn id(&self) -> CommandId {
-        CommandId("file:create-hardlink")
-    }
-
-    fn title(&self) -> &'static str {
-        "New hard link"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("file:create-hardlink", "New hard link", Group::File, &[]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -255,10 +223,9 @@ impl Command for FileCreateHardlink {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        ask_create(cx, CreateKind::HardLink, "New hard link name")
+        guarded(cx, |cx| {
+            ask_create(cx, CreateKind::HardLink, "New hard link name")
+        })
     }
 }
 
@@ -270,21 +237,7 @@ impl Command for FileCreateHardlink {
 pub struct FileOpenWith;
 
 impl Command for FileOpenWith {
-    fn id(&self) -> CommandId {
-        CommandId("file:open-with")
-    }
-
-    fn title(&self) -> &'static str {
-        "Open with"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[]
-    }
+    command_meta!("file:open-with", "Open with", Group::File, &[]);
 
     /// An archive rejects every write (R-138, R-132).
     fn archive_ok(&self) -> bool {
@@ -292,10 +245,9 @@ impl Command for FileOpenWith {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        Outcome::NeedsInput(InputSpec::with_initial("Open with", ""))
+        guarded(cx, |_| {
+            Outcome::NeedsInput(InputSpec::with_initial("Open with", ""))
+        })
     }
 }
 

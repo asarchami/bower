@@ -6,7 +6,7 @@ Delivers: Production helpers extracted, duplicated blocks removed, long paramete
 
 Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "Edge cases and errors". Decisions D-136, D-137, D-140, D-141.
 
-- [ ] W2-T1 Extract command helpers and contexts | files: `crates/bower-core/src/commands/{mod,common,task_cmds,file_cmds,undo_cmds,create_cmds,tab_cmds,favorite_cmds,app_cmds,sidebar_cmds,view_cmds,nav_cmds,select_cmds,metadata_cmds,operation_cmds}.rs` | test: `cargo test -p bower-core --lib` | commit: `refactor(core): extract command helpers and contexts`
+- [x] W2-T1 Extract command helpers and contexts | files: `crates/bower-core/src/commands/{mod,common,task_cmds,file_cmds,undo_cmds,create_cmds,tab_cmds,favorite_cmds,app_cmds,sidebar_cmds,view_cmds,nav_cmds,select_cmds,metadata_cmds,operation_cmds}.rs` | test: `cargo test -p bower-core --lib` | commit: `refactor(core): extract command helpers and contexts`
   - Why: R-147, R-148, R-149, D-137, D-140
   - Context: Design "Approach" steps 4, 6, and 8. Read the moved command modules from W1-T1 and the command helper names in W1-T1 context.
   - Steps:
@@ -137,3 +137,17 @@ Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "
     5. Keep every test assertion and UI text.
   - Done when: `cargo test -p bower-shared -p bower-core -p bower-ui` passes and the duplicate decode and keymap fixture blocks no longer remain.
   - Watch: Keep URI decode errors equal. Keep layer rules: `bower-shared` holds no file system call.
+
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W2-T1 | Kept the public `apply_create` and `opener_action` signatures through wrappers | D-140 keeps the public paths stable |
+| W2-T2 | Kept one shared command test fixture module in `commands/test_support.rs` | The command tests need one fixture set with no assertion loss |
+| W2-T5 | Kept the public `submit_step_with_storage` signature and used the shared `mtime_ns` helper | D-140 keeps the public path, and D-141 shares the pure helper |
+| W2-T6 | Kept the public `copy_chunked` and `move_chunked` wrappers and added `forward_frames` | D-140 keeps the public paths, and the extra helper lowers the exchange complexity |
+| W2-T7 | Added `crates/bower/tests/common/mod.rs` for the shared startup fixture | Integration test crates need one common module file |
+| W2-T8 | Kept the public `RowSource::new`, `PaneView::new`, and `hints::rows` wrappers | D-140 keeps the public signatures, and W3 handles the remaining `PaneView::new` finding |
+| W2-T9 | Kept the public `Node::split`, `boot_places`, and `backup_target` wrappers | D-140 keeps the public paths stable |
+| W2-T11 | Used real commands in keymap editor tests and added one shared URI decode helper | This removes the duplicate test command without a cross-crate test module |

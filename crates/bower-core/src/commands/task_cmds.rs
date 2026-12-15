@@ -3,6 +3,8 @@
 use crate::task::TaskState;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
+use super::common::command_meta;
+
 /// Show or hide the task list panel (R-30).
 ///
 /// Opening the list closes the palette, because one overlay holds the keyboard
@@ -14,21 +16,7 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 pub struct TaskList;
 
 impl Command for TaskList {
-    fn id(&self) -> CommandId {
-        CommandId("task:list")
-    }
-
-    fn title(&self) -> &'static str {
-        "Task list"
-    }
-
-    fn group(&self) -> Group {
-        Group::App
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["?"]
-    }
+    command_meta!("task:list", "Task list", Group::App, &["?"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.tasks_open = !cx.state.tasks_open;
@@ -48,21 +36,7 @@ impl Command for TaskList {
 pub struct TaskCancel;
 
 impl Command for TaskCancel {
-    fn id(&self) -> CommandId {
-        CommandId("task:cancel")
-    }
-
-    fn title(&self) -> &'static str {
-        "Cancel a task"
-    }
-
-    fn group(&self) -> Group {
-        Group::App
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["d"]
-    }
+    command_meta!("task:cancel", "Cancel a task", Group::App, &["d"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let views = cx.tasks.snapshot();

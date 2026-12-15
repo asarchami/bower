@@ -3,6 +3,8 @@
 use crate::FocusId;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
+use super::common::command_meta;
+
 /// The sidebar commands that wave 5 ships (design section 9.1).
 ///
 /// The full registry table of design section 9.1 joins here in W6.
@@ -14,21 +16,7 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 pub struct SidebarCursorDown;
 
 impl Command for SidebarCursorDown {
-    fn id(&self) -> CommandId {
-        CommandId("sidebar:cursor-down")
-    }
-
-    fn title(&self) -> &'static str {
-        "Next place"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &["j"]
-    }
+    command_meta!("sidebar:cursor-down", "Next place", Group::Navigate, &["j"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_sidebar(cx, 1)
@@ -40,21 +28,12 @@ impl Command for SidebarCursorDown {
 pub struct SidebarCursorUp;
 
 impl Command for SidebarCursorUp {
-    fn id(&self) -> CommandId {
-        CommandId("sidebar:cursor-up")
-    }
-
-    fn title(&self) -> &'static str {
-        "Previous place"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "sidebar:cursor-up",
+        "Previous place",
+        Group::Navigate,
         &["k"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         step_sidebar(cx, -1)
@@ -76,21 +55,12 @@ fn step_sidebar(cx: &mut CmdCtx, step: i32) -> Outcome {
 pub struct SidebarGoto;
 
 impl Command for SidebarGoto {
-    fn id(&self) -> CommandId {
-        CommandId("sidebar:goto")
-    }
-
-    fn title(&self) -> &'static str {
-        "Open the place"
-    }
-
-    fn group(&self) -> Group {
-        Group::Navigate
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
+    command_meta!(
+        "sidebar:goto",
+        "Open the place",
+        Group::Navigate,
         &["l", "Enter"]
-    }
+    );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some(place) = cx.state.sidebar.current() else {

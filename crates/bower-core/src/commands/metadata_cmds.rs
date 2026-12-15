@@ -9,7 +9,7 @@ use bower_shared::{BowerError, Entry, ErrorKind, Location};
 use nix::unistd::{Gid, Group as UnixGroup, Uid, User};
 
 use crate::register::item_list;
-use crate::task::{Priority, TaskEngine, mtime_ns, wire_of};
+use crate::task::{TaskEngine, mtime_ns, wire_of};
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::*;
@@ -34,70 +34,103 @@ pub fn parse_mode(text: &str, current: u32) -> Option<u32> {
         return None;
     }
     if text.bytes().all(|byte| byte.is_ascii_digit()) {
-        if text.len() > 4 {
-            return None;
-        }
-        let mode = u32::from_str_radix(text, 8).ok()?;
-        return (mode <= 0o7777).then_some(mode);
+        return parse_octal_mode(text);
     }
     let mut out = current & 0o7777;
     for clause in text.split(',') {
-        let clause = clause.trim();
-        if clause.is_empty() {
-            return None;
-        }
-        let bytes = clause.as_bytes();
-        let mut index = 0usize;
-        let mut shifts: Vec<u32> = Vec::new();
-        while index < bytes.len() {
-            match bytes[index] {
-                b'u' => shifts.push(6),
-                b'g' => shifts.push(3),
-                b'o' => shifts.push(0),
-                b'a' => {
-                    shifts.extend([6, 3, 0]);
-                }
-                _ => break,
-            }
-            index += 1;
-        }
-        if shifts.is_empty() {
-            shifts.extend([6, 3, 0]);
-        }
-        let &operator = bytes.get(index)?;
-        if !matches!(operator, b'+' | b'-' | b'=') {
-            return None;
-        }
-        index += 1;
-        let mut perms = 0u32;
-        let mut has_perm = false;
-        while index < bytes.len() {
-            match bytes[index] {
-                b'r' => perms |= 0o4,
-                b'w' => perms |= 0o2,
-                b'x' => perms |= 0o1,
-                _ => return None,
-            }
-            has_perm = true;
-            index += 1;
-        }
-        if !has_perm && operator != b'=' {
-            return None;
-        }
-        let mut target_mask = 0u32;
-        let mut set_bits = 0u32;
-        for shift in shifts {
-            target_mask |= 0o7 << shift;
-            set_bits |= perms << shift;
-        }
-        match operator {
-            b'+' => out |= set_bits,
-            b'-' => out &= !set_bits,
-            b'=' => out = (out & !target_mask) | set_bits,
-            _ => return None,
-        }
+        out = apply_mode_clause(out, clause.trim())?;
     }
     Some(out)
+}
+
+/// Parse one octal mode value (R-113, D-92).
+fn parse_octal_mode(text: &str) -> Option<u32> {
+    if text.len() > 4 {
+        return None;
+    }
+    let mode = u32::from_str_radix(text, 8).ok()?;
+    (mode <= 0o7777).then_some(mode)
+}
+
+/// Apply one symbolic mode clause to the current mode (R-113, D-92).
+fn apply_mode_clause(current: u32, clause: &str) -> Option<u32> {
+    if clause.is_empty() {
+        return None;
+    }
+    let (operator, shifts, perms) = parse_mode_clause(clause)?;
+    let (target_mask, set_bits) = mode_bits(&shifts, perms);
+    match operator {
+        b'+' => Some(current | set_bits),
+        b'-' => Some(current & !set_bits),
+        b'=' => Some((current & !target_mask) | set_bits),
+        _ => None,
+    }
+}
+
+/// Parse one symbolic mode clause into its parts (R-113, D-92).
+fn parse_mode_clause(clause: &str) -> Option<(u8, Vec<u32>, u32)> {
+    let bytes = clause.as_bytes();
+    let mut index = 0usize;
+    let shifts = parse_mode_shifts(bytes, &mut index);
+    let operator = *bytes.get(index)?;
+    if !matches!(operator, b'+' | b'-' | b'=') {
+        return None;
+    }
+    index += 1;
+    let (has_perm, perms) = parse_mode_perms(bytes, &mut index)?;
+    if !has_perm && operator != b'=' {
+        return None;
+    }
+    Some((operator, shifts, perms))
+}
+
+/// Parse the who classes of one symbolic mode clause (R-113, D-92).
+fn parse_mode_shifts(bytes: &[u8], index: &mut usize) -> Vec<u32> {
+    let mut shifts: Vec<u32> = Vec::new();
+    while *index < bytes.len() {
+        match bytes[*index] {
+            b'u' => shifts.push(6),
+            b'g' => shifts.push(3),
+            b'o' => shifts.push(0),
+            b'a' => {
+                shifts.extend([6, 3, 0]);
+            }
+            _ => break,
+        }
+        *index += 1;
+    }
+    if shifts.is_empty() {
+        shifts.extend([6, 3, 0]);
+    }
+    shifts
+}
+
+/// Parse the permission bits of one symbolic mode clause (R-113, D-92).
+fn parse_mode_perms(bytes: &[u8], index: &mut usize) -> Option<(bool, u32)> {
+    let mut perms = 0u32;
+    let mut has_perm = false;
+    while *index < bytes.len() {
+        match bytes[*index] {
+            b'r' => perms |= 0o4,
+            b'w' => perms |= 0o2,
+            b'x' => perms |= 0o1,
+            _ => return None,
+        }
+        has_perm = true;
+        *index += 1;
+    }
+    Some((has_perm, perms))
+}
+
+/// The target mask and set bits of one mode clause (R-113, D-92).
+fn mode_bits(shifts: &[u32], perms: u32) -> (u32, u32) {
+    let mut target_mask = 0u32;
+    let mut set_bits = 0u32;
+    for shift in shifts {
+        target_mask |= 0o7 << shift;
+        set_bits |= perms << shift;
+    }
+    (target_mask, set_bits)
 }
 
 /// Resolve one user name or numeric id with nix (R-113).
@@ -160,33 +193,9 @@ pub fn parse_touch_time(text: &str, now: SystemTime) -> Option<SystemTime> {
     if text.eq_ignore_ascii_case("now") {
         return Some(now);
     }
-    let (date, clock) = match text.split_once('T').or_else(|| text.split_once(' ')) {
-        Some((date, clock)) => (date, Some(clock)),
-        None => (text, None),
-    };
-    let mut date_parts = date.split('-');
-    let year: i64 = date_parts.next()?.parse().ok()?;
-    let month: i64 = date_parts.next()?.parse().ok()?;
-    let day: i64 = date_parts.next()?.parse().ok()?;
-    if date_parts.next().is_some() {
-        return None;
-    }
-    let (hour, minute, second) = match clock {
-        None => (0i64, 0i64, 0i64),
-        Some(clock) => {
-            let mut parts = clock.split(':');
-            let hour: i64 = parts.next()?.parse().ok()?;
-            let minute: i64 = parts.next()?.parse().ok()?;
-            let second: i64 = match parts.next() {
-                Some(text) => text.parse().ok()?,
-                None => 0,
-            };
-            if parts.next().is_some() {
-                return None;
-            }
-            (hour, minute, second)
-        }
-    };
+    let (date, clock) = split_touch_text(text);
+    let (year, month, day) = parse_touch_date(date)?;
+    let (hour, minute, second) = parse_touch_clock(clock)?;
     if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
         return None;
     }
@@ -194,10 +203,53 @@ pub fn parse_touch_time(text: &str, now: SystemTime) -> Option<SystemTime> {
     let seconds = days
         .checked_mul(86_400)?
         .checked_add(hour * 3600 + minute * 60 + second)?;
+    Some(unix_time(seconds))
+}
+
+/// Split one touch text into its date and optional clock (R-113).
+fn split_touch_text(text: &str) -> (&str, Option<&str>) {
+    match text.split_once('T').or_else(|| text.split_once(' ')) {
+        Some((date, clock)) => (date, Some(clock)),
+        None => (text, None),
+    }
+}
+
+/// Parse one touch date into its parts (R-113).
+fn parse_touch_date(date: &str) -> Option<(i64, i64, i64)> {
+    let mut date_parts = date.split('-');
+    let year: i64 = date_parts.next()?.parse().ok()?;
+    let month: i64 = date_parts.next()?.parse().ok()?;
+    let day: i64 = date_parts.next()?.parse().ok()?;
+    if date_parts.next().is_some() {
+        return None;
+    }
+    Some((year, month, day))
+}
+
+/// Parse one optional touch clock into its parts (R-113).
+fn parse_touch_clock(clock: Option<&str>) -> Option<(i64, i64, i64)> {
+    let Some(clock) = clock else {
+        return Some((0, 0, 0));
+    };
+    let mut parts = clock.split(':');
+    let hour: i64 = parts.next()?.parse().ok()?;
+    let minute: i64 = parts.next()?.parse().ok()?;
+    let second: i64 = match parts.next() {
+        Some(text) => text.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((hour, minute, second))
+}
+
+/// The system time of one signed Unix time in seconds (R-113).
+fn unix_time(seconds: i64) -> SystemTime {
     if seconds >= 0 {
-        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds as u64))
+        SystemTime::UNIX_EPOCH + Duration::from_secs(seconds as u64)
     } else {
-        Some(SystemTime::UNIX_EPOCH - Duration::from_secs(seconds.unsigned_abs()))
+        SystemTime::UNIX_EPOCH - Duration::from_secs(seconds.unsigned_abs())
     }
 }
 
@@ -278,31 +330,58 @@ fn metadata_item(at: &Location, entry: &Entry, new: OldMeta) -> Option<JournalIt
     })
 }
 
+/// The journal target of one metadata change (R-137, D-115).
+#[derive(Clone, Copy)]
+struct JournalAppend<'a> {
+    tasks: &'a TaskEngine,
+    kind: JournalKind,
+    elevated: bool,
+}
+
 /// Append one metadata journal record (R-137, D-115).
 ///
 /// The call runs on a worker, so the UI thread writes no journal file. A
 /// missing journal leaves the write in place with no record.
 fn append_metadata(
-    tasks: &TaskEngine,
-    kind: JournalKind,
+    append: JournalAppend<'_>,
     items: Vec<JournalItem>,
     partial: bool,
-    elevated: bool,
 ) -> bower_shared::Result<()> {
     if items.is_empty() {
         return Ok(());
     }
     let new = NewRecord {
-        kind,
+        kind: append.kind,
         state: bower_fs::undo::JournalState::Done,
-        elevated,
+        elevated: append.elevated,
         partial,
         items,
     };
-    match tasks.with_journal(|journal| journal.append(new)) {
+    match append.tasks.with_journal(|journal| journal.append(new)) {
         Some(result) => result.map(|_| ()),
         None => Ok(()),
     }
+}
+
+/// Apply planned metadata writes in order and append the journal record
+/// (R-137, D-115).
+fn apply_metadata_items(
+    planned: &[(Location, Entry, OldMeta)],
+    append: JournalAppend<'_>,
+    mut write: impl FnMut(&Location, &OldMeta) -> bower_shared::Result<()>,
+) -> bower_shared::Result<()> {
+    let mut recorded = Vec::new();
+    for (at, entry, new) in planned {
+        if let Err(error) = write(at, new) {
+            append_metadata(append, recorded, true)?;
+            return Err(error);
+        }
+        if let Some(item) = metadata_item(at, entry, *new) {
+            recorded.push(item);
+        }
+    }
+    append_metadata(append, recorded, false)?;
+    Ok(())
 }
 
 /// Change the mode of the item list (R-113, D-92).
@@ -312,21 +391,7 @@ fn append_metadata(
 pub struct FileChmod;
 
 impl Command for FileChmod {
-    fn id(&self) -> CommandId {
-        CommandId("file:chmod")
-    }
-
-    fn title(&self) -> &'static str {
-        "Change mode"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",p"]
-    }
+    command_meta!("file:chmod", "Change mode", Group::File, &[",p"]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -334,10 +399,7 @@ impl Command for FileChmod {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        change_mode(cx)
+        guarded(cx, change_mode)
     }
 }
 
@@ -371,37 +433,28 @@ fn change_mode(cx: &mut CmdCtx) -> Outcome {
     let storage = metadata_storage(cx);
     let elevated = root_mode_pane(cx.state);
     let tasks = cx.tasks.clone();
-    cx.tasks.submit_blocking(
-        "file:chmod",
-        Priority::User,
-        Box::new(move || {
-            let mut planned = Vec::with_capacity(sources.len());
-            for at in &sources {
-                let entry = storage.stat(at)?;
-                let current = entry.perms.map(|perms| perms.mode).unwrap_or(0);
-                let Some(mode) = parse_mode(&text, current) else {
-                    return Err(BowerError::new(ErrorKind::Parse, MODE_FORMS));
-                };
-                let new = OldMeta {
-                    mode,
-                    ..meta_of(&entry)
-                };
-                planned.push((at.clone(), entry, new));
-            }
-            let mut recorded = Vec::new();
-            for (at, entry, new) in &planned {
-                if let Err(error) = storage.set_perms(at, new.mode) {
-                    append_metadata(&tasks, JournalKind::SetMode, recorded, true, elevated)?;
-                    return Err(error);
-                }
-                if let Some(item) = metadata_item(at, entry, *new) {
-                    recorded.push(item);
-                }
-            }
-            append_metadata(&tasks, JournalKind::SetMode, recorded, false, elevated)?;
-            Ok("the mode changes".to_string())
-        }),
-    );
+    write_metadata(cx, "file:chmod", move || {
+        let mut planned = Vec::with_capacity(sources.len());
+        for at in &sources {
+            let entry = storage.stat(at)?;
+            let current = entry.perms.map(|perms| perms.mode).unwrap_or(0);
+            let Some(mode) = parse_mode(&text, current) else {
+                return Err(BowerError::new(ErrorKind::Parse, MODE_FORMS));
+            };
+            let new = OldMeta {
+                mode,
+                ..meta_of(&entry)
+            };
+            planned.push((at.clone(), entry, new));
+        }
+        let append = JournalAppend {
+            tasks: &tasks,
+            kind: JournalKind::SetMode,
+            elevated,
+        };
+        apply_metadata_items(&planned, append, |at, new| storage.set_perms(at, new.mode))?;
+        Ok("the mode changes".to_string())
+    });
     Outcome::Handled
 }
 
@@ -412,21 +465,7 @@ fn change_mode(cx: &mut CmdCtx) -> Outcome {
 pub struct FileChown;
 
 impl Command for FileChown {
-    fn id(&self) -> CommandId {
-        CommandId("file:chown")
-    }
-
-    fn title(&self) -> &'static str {
-        "Change owner"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",o"]
-    }
+    command_meta!("file:chown", "Change owner", Group::File, &[",o"]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -434,10 +473,7 @@ impl Command for FileChown {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        change_owner(cx)
+        guarded(cx, change_owner)
     }
 }
 
@@ -458,34 +494,27 @@ fn change_owner(cx: &mut CmdCtx) -> Outcome {
     let storage = metadata_storage(cx);
     let elevated = root_mode_pane(cx.state);
     let tasks = cx.tasks.clone();
-    cx.tasks.submit_blocking(
-        "file:chown",
-        Priority::User,
-        Box::new(move || {
-            let mut planned = Vec::with_capacity(sources.len());
-            for at in &sources {
-                let entry = storage.stat(at)?;
-                let new = OldMeta {
-                    uid: uid.unwrap_or(entry.uid),
-                    gid: gid.unwrap_or(entry.gid),
-                    ..meta_of(&entry)
-                };
-                planned.push((at.clone(), entry, new));
-            }
-            let mut recorded = Vec::new();
-            for (at, entry, new) in &planned {
-                if let Err(error) = storage.set_owner(at, new.uid, new.gid) {
-                    append_metadata(&tasks, JournalKind::SetOwner, recorded, true, elevated)?;
-                    return Err(error);
-                }
-                if let Some(item) = metadata_item(at, entry, *new) {
-                    recorded.push(item);
-                }
-            }
-            append_metadata(&tasks, JournalKind::SetOwner, recorded, false, elevated)?;
-            Ok("the owner changes".to_string())
-        }),
-    );
+    write_metadata(cx, "file:chown", move || {
+        let mut planned = Vec::with_capacity(sources.len());
+        for at in &sources {
+            let entry = storage.stat(at)?;
+            let new = OldMeta {
+                uid: uid.unwrap_or(entry.uid),
+                gid: gid.unwrap_or(entry.gid),
+                ..meta_of(&entry)
+            };
+            planned.push((at.clone(), entry, new));
+        }
+        let append = JournalAppend {
+            tasks: &tasks,
+            kind: JournalKind::SetOwner,
+            elevated,
+        };
+        apply_metadata_items(&planned, append, |at, new| {
+            storage.set_owner(at, new.uid, new.gid)
+        })?;
+        Ok("the owner changes".to_string())
+    });
     Outcome::Handled
 }
 
@@ -496,21 +525,7 @@ fn change_owner(cx: &mut CmdCtx) -> Outcome {
 pub struct FileTouch;
 
 impl Command for FileTouch {
-    fn id(&self) -> CommandId {
-        CommandId("file:touch")
-    }
-
-    fn title(&self) -> &'static str {
-        "Touch"
-    }
-
-    fn group(&self) -> Group {
-        Group::File
-    }
-
-    fn default_keys(&self) -> &'static [&'static str] {
-        &[",t"]
-    }
+    command_meta!("file:touch", "Touch", Group::File, &[",t"]);
 
     /// An archive rejects every write (R-122, R-132).
     fn archive_ok(&self) -> bool {
@@ -518,10 +533,7 @@ impl Command for FileTouch {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if let Some(outcome) = no_archive(cx) {
-            return outcome;
-        }
-        touch_times(cx)
+        guarded(cx, touch_times)
     }
 }
 
@@ -542,33 +554,26 @@ fn touch_times(cx: &mut CmdCtx) -> Outcome {
     let storage = metadata_storage(cx);
     let elevated = root_mode_pane(cx.state);
     let tasks = cx.tasks.clone();
-    cx.tasks.submit_blocking(
-        "file:touch",
-        Priority::User,
-        Box::new(move || {
-            let mut planned = Vec::with_capacity(sources.len());
-            for at in &sources {
-                let entry = storage.stat(at)?;
-                let new = OldMeta {
-                    atime_ns: when_ns,
-                    mtime_ns: when_ns,
-                    ..meta_of(&entry)
-                };
-                planned.push((at.clone(), entry, new));
-            }
-            let mut recorded = Vec::new();
-            for (at, entry, new) in &planned {
-                if let Err(error) = storage.set_times(at, Some(when), Some(when)) {
-                    append_metadata(&tasks, JournalKind::SetTimes, recorded, true, elevated)?;
-                    return Err(error);
-                }
-                if let Some(item) = metadata_item(at, entry, *new) {
-                    recorded.push(item);
-                }
-            }
-            append_metadata(&tasks, JournalKind::SetTimes, recorded, false, elevated)?;
-            Ok("the times change".to_string())
-        }),
-    );
+    write_metadata(cx, "file:touch", move || {
+        let mut planned = Vec::with_capacity(sources.len());
+        for at in &sources {
+            let entry = storage.stat(at)?;
+            let new = OldMeta {
+                atime_ns: when_ns,
+                mtime_ns: when_ns,
+                ..meta_of(&entry)
+            };
+            planned.push((at.clone(), entry, new));
+        }
+        let append = JournalAppend {
+            tasks: &tasks,
+            kind: JournalKind::SetTimes,
+            elevated,
+        };
+        apply_metadata_items(&planned, append, |at, _| {
+            storage.set_times(at, Some(when), Some(when))
+        })?;
+        Ok("the times change".to_string())
+    });
     Outcome::Handled
 }
