@@ -21,7 +21,7 @@ Shared interfaces: `design.md` Data and interfaces.
     3. Add tests for a new file, replacement of an old file, and an old file that stays when the parent is a file or the write fails.
   - Done when: The tests show a whole file after replace and one preserved old file after a failed write.
 
-- [ ] W1-T3 Replace config favorite edits with the data file schema | files: crates/bower-config/src/favorites.rs, crates/bower-config/src/lib.rs, crates/bower-config/src/defaults.rs, crates/bower-config/src/config.rs, crates/bower-config/tests | test: `cargo test -p bower-config` | commit: `refactor(config): move favorites out of config schema`
+- [x] W1-T3 Replace config favorite edits with the data file schema | files: crates/bower-config/src/favorites.rs, crates/bower-config/src/lib.rs, crates/bower-config/src/defaults.rs, crates/bower-config/src/config.rs, crates/bower-config/tests | test: `cargo test -p bower-config` | commit: `refactor(config): move favorites out of config schema`
   - Why: R-153, R-154, R-156, D-145, D-152
   - Context: Read `crates/bower-config/src/favorites.rs`, `crates/bower-config/src/config.rs` around `Favorites`, and `crates/bower-config/src/defaults.rs` around `[favorites]`.
   - Steps:

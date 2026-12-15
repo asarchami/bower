@@ -55,12 +55,6 @@ max_depth        = 8
 [archive]
 extract_beside = true          # false extracts into the pane directory (R-38)
 
-[favorites]
-items = [
-  { name = "Home",      path = "~" },
-  { name = "Downloads", path = "~/Downloads" },
-]
-
 [opener]
 rules = [
   { mime = "inode/directory", open = "self" },
@@ -213,6 +207,19 @@ mod tests {
             .expect("the default config text parses");
         crate::Theme::from_text(Path::new(THEME_FILE), THEME_TEXT)
             .expect("the default theme text parses");
+    }
+
+    /// The default config text holds no favorite table (R-153, D-147).
+    #[test]
+    fn the_default_config_holds_no_favorites_table() {
+        assert!(!CONFIG_TEXT.contains("[favorites]"), "{CONFIG_TEXT}");
+        let config = crate::Config::from_text(Path::new(CONFIG_FILE), CONFIG_TEXT)
+            .expect("the default config text parses");
+        assert_eq!(
+            config.favorites,
+            crate::config::Favorites::default(),
+            "the legacy default rows serve the migration"
+        );
     }
 
     /// One chord text in a form that ignores the modifier aliases (D-19).

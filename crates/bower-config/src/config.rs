@@ -29,7 +29,10 @@ pub struct Config {
     pub search: Search,
     /// The `[archive]` table.
     pub archive: Archive,
-    /// The `[favorites]` table.
+    /// The legacy `[favorites]` table for migration only (R-154, R-156).
+    ///
+    /// The data file holds the live rows (D-145). The config loader accepts
+    /// an old table without error and boot ignores the table after migration.
     pub favorites: Favorites,
     /// The `[opener]` table.
     pub opener: Opener,
@@ -317,7 +320,10 @@ impl Default for Archive {
     }
 }
 
-/// The `[favorites]` table (R-7).
+/// The legacy `[favorites]` table (R-7, R-154, R-156).
+///
+/// The default rows serve the first-boot migration when the data file is
+/// absent. The shipped default config holds no favorite table (R-153).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Favorites {
@@ -342,7 +348,7 @@ impl Default for Favorites {
     }
 }
 
-/// One favorite row of `config.toml`.
+/// One favorite row of the legacy `config.toml` table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Favorite {
@@ -541,6 +547,17 @@ mod tests {
         let ok = "[[opener.rules]]\nsuffix = \"rs\"\nopen = \"code {path}\"\n";
         let parsed = Config::from_text(&tmp("config.toml"), ok).unwrap();
         assert_eq!(parsed.opener.rules.len(), 1);
+    }
+
+    #[test]
+    fn an_old_favorites_table_still_loads() {
+        let text = "[favorites]\nitems = [\n  { name = \"Notes\", path = \"/notes\" },\n  { name = \"Work\", path = \"/work\" },\n]\n";
+        let parsed = Config::from_text(&tmp("config.toml"), text).unwrap();
+        assert_eq!(parsed.favorites.items.len(), 2);
+        assert_eq!(parsed.favorites.items[0].name, "Notes");
+        assert_eq!(parsed.favorites.items[0].path, "/notes");
+        assert_eq!(parsed.favorites.items[1].name, "Work");
+        assert_eq!(parsed.favorites.items[1].path, "/work");
     }
 
     #[test]

@@ -16,7 +16,7 @@ pub mod theme;
 
 pub use config::{Config, ConfirmDelete, LineMode, SearchEngine, SortName};
 pub use error::ConfigError;
-pub use favorites::{FavoriteRow, add_row, move_row, read_rows, remove_row, rename_row};
+pub use favorites::{FavoriteRow, parse_rows, rows_text};
 pub use keymap::Keymap;
 pub use keymap_edit::{BindingRow, read_bindings, write_bindings};
 pub use theme::Theme;

@@ -30,6 +30,14 @@ fn the_written_files_load() {
 }
 
 #[test]
+fn the_written_config_has_no_favorites_table() {
+    let dir = tempfile::tempdir().unwrap();
+    bower_config::write_defaults(dir.path()).unwrap();
+    let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(!text.contains("[favorites]"), "{text}");
+}
+
+#[test]
 fn a_syntax_error_names_the_file_and_the_line() {
     let dir = tempfile::tempdir().unwrap();
     bower_config::write_defaults(dir.path()).unwrap();
