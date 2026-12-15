@@ -4,7 +4,7 @@ Depends on: none
 Delivers: The shared data path, atomic file write, favorites data schema, and sidebar expansion helper.
 Shared interfaces: `design.md` Data and interfaces.
 
-- [ ] W1-T1 Add `data_home` to `bower_shared::paths` | files: crates/bower-shared/src/paths.rs | test: `cargo test -p bower-shared paths` | commit: `feat(shared): add data home path helper`
+- [x] W1-T1 Add `data_home` to `bower_shared::paths` | files: crates/bower-shared/src/paths.rs | test: `cargo test -p bower-shared paths` | commit: `feat(shared): add data home path helper`
   - Why: R-153, C-29
   - Context: Read `crates/bower-shared/src/paths.rs` and the private `data_home` in `crates/bower/src/main.rs`.
   - Steps:
