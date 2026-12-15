@@ -12,7 +12,7 @@ Shared interfaces: `design.md` Data and interfaces.
     2. Add tests for an explicit path, an XDG value, and the home fallback.
   - Done when: The helper returns `<base>` and tests prove all three resolution cases.
 
-- [ ] W1-T2 Add the atomic text write helper | files: crates/bower/src/atomic.rs, crates/bower/src/lib.rs | test: `cargo test -p bower atomic` | commit: `feat(bower): add atomic text write`
+- [x] W1-T2 Add the atomic text write helper | files: crates/bower/src/atomic.rs, crates/bower/src/lib.rs | test: `cargo test -p bower atomic` | commit: `feat(bower): add atomic text write`
   - Why: R-152, R-155, N-30, D-153
   - Context: Read `crates/bower/src/session.rs::save` and `crates/bower/src/lib.rs`.
   - Steps:

@@ -6,6 +6,7 @@
 // The bower crate writes the session file itself (R-44, D-26).
 #![allow(clippy::disallowed_methods)]
 
+pub mod atomic;
 pub mod cli;
 pub mod crash;
 pub mod file_manager;
