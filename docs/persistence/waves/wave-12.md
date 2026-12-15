@@ -15,7 +15,7 @@ Shared interfaces: `design.md` Favorite remove confirmation Approach.
     5. Update UI persistence tests that call favorite remove to answer the confirm row with yes or no. Confirm no removes nothing when it gets no.
   - Done when: The favorite command tests and UI persistence tests pass.
 
-- [ ] W12-T2 Run the remove confirmation gate and manual check | files: docs/persistence/tasks.md, docs/persistence/requirements.md, docs/README.md | test: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check` | commit: `chore(persistence): close favorite remove confirmation`
+- [x] W12-T2 Run the remove confirmation gate and manual check | files: docs/persistence/tasks.md, docs/persistence/requirements.md, docs/README.md | test: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check` | commit: `chore(persistence): close favorite remove confirmation`
   - Why: R-172, all wave 12 tasks
   - Context: Read `design.md` Favorite remove confirmation Testing.
   - Steps:

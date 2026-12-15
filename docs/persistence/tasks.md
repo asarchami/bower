@@ -1,6 +1,6 @@
 # persistence: tasks
 
-**Progress:** 19/20 tasks across 12 waves
+**Progress:** 20/20 tasks across 12 waves
 
 - [x] W1 4/4 [wave-1.md](waves/wave-1.md) Shared path, atomic write, favorites schema, and sidebar expansion
 - [x] W2 3/3 [wave-2.md](waves/wave-2.md) File adapter, UI persistence seam, and README locations
@@ -16,4 +16,4 @@
 - [x] W10 2/2 [wave-10.md](waves/wave-10.md) Separate hidden-by-default prompt settings
 - [x] W11 1/1 [wave-11.md](waves/wave-11.md) Prompt extension verification gate and manual check
 
-- [ ] W12 1/2 [wave-12.md](waves/wave-12.md) Favorite remove confirmation and Delete key
+- [x] W12 2/2 [wave-12.md](waves/wave-12.md) Favorite remove confirmation and Delete key
