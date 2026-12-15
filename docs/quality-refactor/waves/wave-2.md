@@ -103,7 +103,7 @@ Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "
   - Done when: `cargo test -p bower-ui` passes and these functions take at most four inputs.
   - Watch: Preserve render text, row order, drop zone results, and public paths.
 
-- [ ] W2-T9 Refactor core supporting modules and preview tests | files: `crates/bower-core/src/{layout,sidebar,preview,plan}.rs`, `crates/bower-core/tests/archive.rs` | test: `cargo test -p bower-core` | commit: `refactor(core): split layout and sidebar helpers`
+- [x] W2-T9 Refactor core supporting modules and preview tests | files: `crates/bower-core/src/{layout,sidebar,preview,plan}.rs`, `crates/bower-core/tests/archive.rs` | test: `cargo test -p bower-core` | commit: `refactor(core): split layout and sidebar helpers`
   - Why: R-147, R-148, R-149, D-137, D-141
   - Context: Design "Approach" steps 5 to 10 and the supporting hotspots in "Current state".
   - Steps:

@@ -92,11 +92,25 @@ impl Plan {
     /// The call keeps the original kind and the exact items. It reads no
     /// source, so a retry does not run an item that completed before.
     pub fn retry(kind: PlanKind, items: Vec<PlanItem>) -> Self {
-        Self {
-            kind,
-            items,
-            total_bytes: None,
-        }
+        plan_with(kind, items)
+    }
+}
+
+/// One plan of `kind` over `items`.
+fn plan_with(kind: PlanKind, items: Vec<PlanItem>) -> Plan {
+    Plan {
+        kind,
+        items,
+        total_bytes: None,
+    }
+}
+
+/// One plan item from `from` to `to` with `policy`.
+fn plan_item(from: &Location, to: Location, policy: ConflictPolicy) -> PlanItem {
+    PlanItem {
+        from: from.clone(),
+        to,
+        policy,
     }
 }
 
@@ -181,42 +195,27 @@ pub fn build_plan(req: &PlanRequest) -> Result<Plan> {
         };
         let candidate = req.target.join(name);
         if req.storage.stat(&candidate).is_err() {
-            items.push(PlanItem {
-                from: from.clone(),
-                to: candidate,
-                policy: ConflictPolicy::Replace,
-            });
+            items.push(plan_item(from, candidate, ConflictPolicy::Replace));
             continue;
         }
         match req.policy {
             ConflictPolicy::Skip => {}
-            ConflictPolicy::Replace => items.push(PlanItem {
-                from: from.clone(),
-                to: candidate,
-                policy: ConflictPolicy::Replace,
-            }),
+            ConflictPolicy::Replace => {
+                items.push(plan_item(from, candidate, ConflictPolicy::Replace));
+            }
             ConflictPolicy::KeepBoth => {
                 let target = &req.target;
                 let storage = req.storage;
                 let taken = |name: &OsStr| storage.stat(&target.join(name)).is_ok();
-                items.push(PlanItem {
-                    from: from.clone(),
-                    to: req.target.join(keep_both_name(name, &taken)),
-                    policy: ConflictPolicy::Replace,
-                });
+                let to = req.target.join(keep_both_name(name, &taken));
+                items.push(plan_item(from, to, ConflictPolicy::Replace));
             }
-            ConflictPolicy::Ask => items.push(PlanItem {
-                from: from.clone(),
-                to: candidate,
-                policy: ConflictPolicy::Ask,
-            }),
+            ConflictPolicy::Ask => {
+                items.push(plan_item(from, candidate, ConflictPolicy::Ask));
+            }
         }
     }
-    Ok(Plan {
-        kind: req.kind,
-        items,
-        total_bytes: None,
-    })
+    Ok(plan_with(req.kind, items))
 }
 
 #[cfg(test)]

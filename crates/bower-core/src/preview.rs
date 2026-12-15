@@ -289,6 +289,181 @@ pub fn archive_commands() -> Vec<Box<dyn Command>> {
     vec![Box::new(ArchiveBrowse)]
 }
 
+/// Shared test support for the preview and archive tests (R-147).
+#[doc(hidden)]
+pub mod test_support {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use bower_fs::Storage;
+    use bower_shared::{Location, PaneId, TabId};
+
+    use super::{PreviewRules, ProcessSpec};
+    use crate::command::Command;
+    use crate::notifier::Notifier;
+    use crate::state::AppState;
+    use crate::task::TaskEngine;
+    use crate::{CmdCtx, Outcome, Pane, Tab};
+
+    /// The layout of one test archive.
+    pub enum ArchiveLayout {
+        /// One `sub` folder holds `inner.txt`, `big.bin`, and `nested.zip`.
+        Folder,
+        /// The root holds `big.bin` and `note.txt`.
+        Flat,
+    }
+
+    /// Write `one.zip` with the sources of `layout` in `dir` and give it.
+    pub fn archive_fixture(
+        dir: &Path,
+        storage: &Arc<dyn Storage>,
+        layout: ArchiveLayout,
+    ) -> Location {
+        match layout {
+            ArchiveLayout::Folder => folder_archive(dir, storage),
+            ArchiveLayout::Flat => flat_archive(dir, storage),
+        }
+    }
+
+    /// Write one plain file and the folder archive of a preview test.
+    fn folder_archive(dir: &Path, storage: &Arc<dyn Storage>) -> Location {
+        storage
+            .write(&Location::new_local(dir.join("a.txt")), b"text")
+            .expect("write the plain file");
+        let sub = Location::new_local(dir.join("sub"));
+        storage.create_dir(&sub).expect("the test folder");
+        storage
+            .write(&sub.join("inner.txt"), b"the inner file")
+            .expect("write the inner file");
+        storage
+            .write(&sub.join("big.bin"), &[7u8; 64])
+            .expect("write the large file");
+        storage
+            .write(&sub.join("nested.zip"), b"")
+            .expect("write the nested archive");
+        let archive = Location::new_local(dir.join("one.zip"));
+        bower_fs::compress(&archive, &[sub]).expect("the test archive");
+        archive
+    }
+
+    /// Write two plain files and the flat archive of an archive test.
+    fn flat_archive(dir: &Path, storage: &Arc<dyn Storage>) -> Location {
+        let note = Location::new_local(dir.join("note.txt"));
+        let big = Location::new_local(dir.join("big.bin"));
+        storage.write(&note, b"hello").expect("write the note file");
+        storage.write(&big, &[7u8; 64]).expect("write the big file");
+        let archive = Location::new_local(dir.join("one.zip"));
+        bower_fs::compress(&archive, &[note, big]).expect("make the test archive");
+        archive
+    }
+
+    /// One state with one pane at `at` and the real rows of that place.
+    fn place_state(at: &Location, storage: &Arc<dyn Storage>) -> AppState {
+        let listing = storage.read_dir(at).expect("the test read");
+        AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)))
+    }
+
+    /// One preview command run over the state, storage, and tasks (R-148).
+    pub struct PreviewRun {
+        /// The app state of the test.
+        pub state: AppState,
+        /// The storage backend of the test.
+        pub storage: Arc<dyn Storage>,
+        /// The task engine of the test.
+        pub tasks: TaskEngine,
+        /// The preview rules of the test.
+        pub rules: PreviewRules,
+    }
+
+    impl PreviewRun {
+        /// Build one run for the pane at `at`.
+        pub fn at(at: &Location, storage: Arc<dyn Storage>) -> Self {
+            let state = place_state(at, &storage);
+            Self::with_state(state, storage)
+        }
+
+        /// Build one run over `state` and `storage`.
+        pub fn with_state(state: AppState, storage: Arc<dyn Storage>) -> Self {
+            let tasks = TaskEngine::new(1, Arc::clone(&storage));
+            Self {
+                state,
+                storage,
+                tasks,
+                rules: PreviewRules::default(),
+            }
+        }
+
+        /// Use `rules` for the next run.
+        pub fn with_rules(mut self, rules: &PreviewRules) -> Self {
+            self.rules = rules.clone();
+            self
+        }
+
+        /// Put the cursor of the focused pane on `name`.
+        pub fn cursor_on(&mut self, name: &str) {
+            let pane = self
+                .state
+                .active_tab_mut()
+                .and_then(Tab::focused_mut)
+                .expect("the pane");
+            pane.cursor = pane
+                .listing
+                .entries
+                .iter()
+                .position(|entry| entry.name_lossy().as_ref() == name)
+                .unwrap_or_else(|| panic!("the pane holds no row {name}"));
+        }
+
+        /// The name of the row under the cursor of the focused pane.
+        pub fn cursor_name(&self) -> Option<String> {
+            let pane = self.state.active_tab().and_then(Tab::focused)?;
+            Some(pane.current()?.name_lossy().to_string())
+        }
+
+        /// The focused pane of the active tab.
+        pub fn pane(&self) -> &Pane {
+            self.state
+                .active_tab()
+                .and_then(Tab::focused)
+                .expect("the pane")
+        }
+
+        /// The names of the rows in the focused pane.
+        pub fn names(&self) -> Vec<String> {
+            self.pane()
+                .listing
+                .entries
+                .iter()
+                .map(|entry| entry.name_lossy().into_owned())
+                .collect()
+        }
+
+        /// The open request of the last command, if any.
+        pub fn request(&self) -> Option<&ProcessSpec> {
+            self.state.open_request.as_ref()
+        }
+
+        /// Run `command` and give the outcome.
+        pub fn run(&mut self, command: &dyn Command) -> Outcome {
+            let target = self.state.focus;
+            let notify = Notifier::new();
+            let mut cx = CmdCtx {
+                state: &mut self.state,
+                storage: &self.storage,
+                tasks: &self.tasks,
+                preview: &self.rules,
+                notify: &notify,
+                target,
+                shell_template: "",
+                terminal_template: "",
+                opener_rules: &[],
+                answer: None,
+            };
+            command.run(&mut cx)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ops::Range;
@@ -297,69 +472,85 @@ mod tests {
     use bower_fs::{BoxReader, Local, Mount, Progress, Router, Storage, WatchSink, WatcherHandle};
     use bower_shared::{Entry, Listing, Location, PaneId, TabId};
 
+    use super::test_support::{ArchiveLayout, PreviewRun, archive_fixture};
     use super::*;
     use crate::plan::PlanKind;
     use crate::state::AppState;
-    use crate::task::TaskEngine;
     use crate::{Answer, Notifier, Pane, Tab, commands};
 
-    /// One state with one pane at `at` and the real rows of that directory.
-    fn pane_state(at: &std::path::Path, storage: &Arc<dyn Storage>) -> AppState {
-        let listing = storage
-            .read_dir(&Location::new_local(at))
-            .expect("the test read");
-        AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)))
+    /// Run one command over a preview run and give the outcome.
+    fn run_with_preview(app: &mut PreviewRun, command: &dyn Command) -> Outcome {
+        app.run(command)
+    }
+
+    /// Run `command` and assert that it handles the request.
+    fn assert_handled(app: &mut PreviewRun, command: &dyn Command) {
+        assert_eq!(run_with_preview(app, command), Outcome::Handled);
     }
 
     /// One state with one pane at `at` and one file row for each name.
-    fn file_state(at: &std::path::Path, storage: &Arc<dyn Storage>, names: &[&str]) -> AppState {
+    fn local_pane(dir: &std::path::Path, names: &[&str]) -> PreviewRun {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
         for name in names {
             storage
-                .write(&Location::new_local(at.join(name)), b"")
+                .write(&Location::new_local(dir.join(name)), b"")
                 .expect("write the test row");
         }
-        pane_state(at, storage)
+        PreviewRun::at(&Location::new_local(dir), storage)
     }
 
-    /// Run one command over `state` with `rules` and give the outcome.
-    fn run_with_preview(
-        command: &dyn Command,
-        state: &mut AppState,
-        storage: &Arc<dyn Storage>,
-        tasks: &TaskEngine,
-        rules: &PreviewRules,
-    ) -> Outcome {
-        let target = state.focus;
-        let notify = Notifier::new();
-        let mut cx = CmdCtx {
-            state,
-            storage,
-            tasks,
-            notify: &notify,
-            target,
-            shell_template: "",
-            terminal_template: "",
-            opener_rules: &[],
-            preview: rules,
-            answer: None,
-        };
-        command.run(&mut cx)
+    /// One preview run at `dir` with a `sub` folder that holds `inner.txt`.
+    fn sub_pane(dir: &std::path::Path) -> PreviewRun {
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let sub = Location::new_local(dir.join("sub"));
+        storage.create_dir(&sub).expect("make the test directory");
+        storage
+            .write(&sub.join("inner.txt"), b"")
+            .expect("write the inner row");
+        PreviewRun::at(&Location::new_local(dir), storage)
+    }
+
+    /// One folder archive and its storage for a preview test.
+    fn folder_storage(dir: &std::path::Path) -> (Arc<dyn Storage>, Location) {
+        let storage: Arc<dyn Storage> = Arc::new(Router::new());
+        let archive = archive_fixture(dir, &storage, ArchiveLayout::Folder);
+        (storage, archive)
+    }
+
+    /// One preview run at `dir` with the folder archive beside it.
+    fn folder_pane(dir: &std::path::Path) -> (PreviewRun, Location) {
+        let (storage, archive) = folder_storage(dir);
+        let app = PreviewRun::at(&Location::new_local(dir), storage);
+        (app, archive)
+    }
+
+    /// One preview run at the root of the folder archive.
+    fn archive_root_pane(dir: &std::path::Path) -> (PreviewRun, Location) {
+        let (storage, archive) = folder_storage(dir);
+        let app = PreviewRun::at(&archive_root(&archive), storage);
+        (app, archive)
+    }
+
+    /// One preview run in the `sub` folder of the folder archive.
+    fn archive_sub_pane(dir: &std::path::Path) -> (PreviewRun, Location) {
+        let (storage, archive) = folder_storage(dir);
+        let app = PreviewRun::at(&archive_root(&archive).join("sub"), storage);
+        (app, archive)
+    }
+
+    /// Set the root flag of the focused pane.
+    fn mark_root(state: &mut AppState) {
+        let tab = state.active_tab_mut().expect("the active tab");
+        tab.focused_mut().expect("the focused pane").root = true;
     }
 
     #[test]
     fn a_file_gives_one_waiting_request_for_the_preview_program() {
         let dir = tempfile::tempdir().expect("the pane directory");
-        let storage: Arc<dyn Storage> = Arc::new(Local::new());
         let at = Location::new_local(dir.path().join("a.txt"));
-        storage.write(&at, b"hello").expect("write the test row");
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = file_state(dir.path(), &storage, &["a.txt"]);
-        let rules = PreviewRules::default();
-        assert_eq!(
-            run_with_preview(&PreviewOpen, &mut state, &storage, &tasks, &rules),
-            Outcome::Handled
-        );
-        let request = state.open_request.as_ref().expect("the preview request");
+        let mut app = local_pane(dir.path(), &["a.txt"]);
+        assert_handled(&mut app, &PreviewOpen);
+        let request = app.request().expect("the preview request");
         assert_eq!(request.program, "oxeye");
         assert_eq!(request.args, vec!["--preview".to_string(), at.to_string()]);
         assert_eq!(request.cwd, dir.path());
@@ -369,21 +560,15 @@ mod tests {
     #[test]
     fn the_config_names_another_program_and_arguments() {
         let dir = tempfile::tempdir().expect("the pane directory");
-        let storage: Arc<dyn Storage> = Arc::new(Local::new());
         let at = Location::new_local(dir.path().join("a.png"));
-        storage.write(&at, b"png").expect("write the test row");
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = file_state(dir.path(), &storage, &["a.png"]);
         let rules = PreviewRules {
             program: "my-preview".to_string(),
             overlay_args: vec!["-p".to_string(), "--one".to_string()],
             ..PreviewRules::default()
         };
-        assert_eq!(
-            run_with_preview(&PreviewOpen, &mut state, &storage, &tasks, &rules),
-            Outcome::Handled
-        );
-        let request = state.open_request.as_ref().expect("the preview request");
+        let mut app = local_pane(dir.path(), &["a.png"]).with_rules(&rules);
+        assert_handled(&mut app, &PreviewOpen);
+        let request = app.request().expect("the preview request");
         assert_eq!(request.program, "my-preview");
         assert_eq!(
             request.args,
@@ -395,61 +580,37 @@ mod tests {
     fn a_directory_enters_and_starts_no_preview() {
         let dir = tempfile::tempdir().expect("the pane directory");
         let sub = dir.path().join("sub");
-        let storage: Arc<dyn Storage> = Arc::new(Local::new());
-        storage
-            .create_dir(&Location::new_local(&sub))
-            .expect("make the test directory");
-        storage
-            .write(&Location::new_local(sub.join("inner.txt")), b"")
-            .expect("write the inner row");
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = pane_state(dir.path(), &storage);
-        let rules = PreviewRules::default();
-        assert_eq!(
-            run_with_preview(&PreviewOpen, &mut state, &storage, &tasks, &rules),
-            Outcome::Handled
-        );
-        let pane = state.active_tab().and_then(Tab::focused).expect("the pane");
-        assert_eq!(pane.at, Location::new_local(&sub));
-        assert!(state.open_request.is_none());
+        let mut app = sub_pane(dir.path());
+        assert_handled(&mut app, &PreviewOpen);
+        assert_eq!(app.pane().at, Location::new_local(&sub));
+        assert!(app.request().is_none());
     }
 
     #[test]
     fn a_disabled_preview_is_rejected_and_starts_nothing() {
         let dir = tempfile::tempdir().expect("the pane directory");
-        let storage: Arc<dyn Storage> = Arc::new(Local::new());
-        let at = Location::new_local(dir.path().join("a.txt"));
-        storage.write(&at, b"hello").expect("write the test row");
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = pane_state(dir.path(), &storage);
         let rules = PreviewRules {
             enabled: false,
             ..PreviewRules::default()
         };
+        let mut app = local_pane(dir.path(), &["a.txt"]).with_rules(&rules);
         assert_eq!(
-            run_with_preview(&PreviewOpen, &mut state, &storage, &tasks, &rules),
+            run_with_preview(&mut app, &PreviewOpen),
             Outcome::rejected("the preview is disabled")
         );
-        assert!(state.open_request.is_none());
+        assert!(app.request().is_none());
     }
 
     #[test]
     fn a_missing_program_keeps_the_request_and_names_the_program() {
         let dir = tempfile::tempdir().expect("the pane directory");
-        let storage: Arc<dyn Storage> = Arc::new(Local::new());
-        let at = Location::new_local(dir.path().join("a.txt"));
-        storage.write(&at, b"hello").expect("the write");
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = pane_state(dir.path(), &storage);
         let rules = PreviewRules {
             program: "bower-no-such-program".to_string(),
             ..PreviewRules::default()
         };
-        assert_eq!(
-            run_with_preview(&PreviewOpen, &mut state, &storage, &tasks, &rules),
-            Outcome::Handled
-        );
-        let request = state.open_request.as_ref().expect("the preview request");
+        let mut app = local_pane(dir.path(), &["a.txt"]).with_rules(&rules);
+        assert_handled(&mut app, &PreviewOpen);
+        let request = app.request().expect("the preview request");
         assert_eq!(request.program, "bower-no-such-program");
         assert_eq!(request.mode, SpawnMode::Wait);
     }
@@ -464,26 +625,12 @@ mod tests {
     #[test]
     fn enter_on_an_archive_submits_one_extract_plan() {
         let dir = tempfile::tempdir().expect("the pane directory");
-        let storage: Arc<dyn Storage> = Arc::new(Local::new());
-        storage
-            .write(&Location::new_local(dir.path().join("one.zip")), b"")
-            .expect("write the test archive");
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = pane_state(dir.path(), &storage);
-        assert_eq!(
-            run_with_preview(
-                &commands::PaneEnter,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        let views = tasks.snapshot();
+        let mut app = local_pane(dir.path(), &["one.zip"]);
+        assert_handled(&mut app, &commands::PaneEnter);
+        let views = app.tasks.snapshot();
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].kind, PlanKind::Extract);
-        assert!(state.open_request.is_none());
+        assert!(app.request().is_none());
     }
 
     #[test]
@@ -508,22 +655,9 @@ mod tests {
     #[test]
     fn enter_on_a_text_file_keeps_the_opener_rule() {
         let dir = tempfile::tempdir().expect("the pane directory");
-        let storage: Arc<dyn Storage> = Arc::new(Local::new());
-        let at = Location::new_local(dir.path().join("a.txt"));
-        storage.write(&at, b"hello").expect("write the test row");
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = pane_state(dir.path(), &storage);
-        assert_eq!(
-            run_with_preview(
-                &commands::PaneEnter,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        let request = state.open_request.as_ref().expect("the open request");
+        let mut app = local_pane(dir.path(), &["a.txt"]);
+        assert_handled(&mut app, &commands::PaneEnter);
+        let request = app.request().expect("the open request");
         assert_eq!(request.program, "sh");
         assert_eq!(request.mode, SpawnMode::Detached);
     }
@@ -571,53 +705,14 @@ mod tests {
         assert_eq!(commands::PaneEnter.default_keys(), &["Enter"]);
     }
 
-    /// One zip archive with one folder and three files (R-121).
-    ///
-    /// The folder `sub` holds a text file, a large file, and a nested archive.
-    fn archive_fixture(dir: &Path, storage: &Arc<dyn Storage>) -> Location {
-        storage
-            .write(&Location::new_local(dir.join("a.txt")), b"text")
-            .expect("write the plain file");
-        let sub = Location::new_local(dir.join("sub"));
-        storage.create_dir(&sub).expect("the test folder");
-        storage
-            .write(&sub.join("inner.txt"), b"the inner file")
-            .expect("write the inner file");
-        storage
-            .write(&sub.join("big.bin"), &[7u8; 64])
-            .expect("write the large file");
-        storage
-            .write(&sub.join("nested.zip"), b"")
-            .expect("write the nested archive");
-        let archive = Location::new_local(dir.join("one.zip"));
-        bower_fs::compress(&archive, &[sub]).expect("the test archive");
-        archive
-    }
-
-    /// One state with one pane at `at` and the real rows of that place.
-    fn place_state(at: &Location, storage: &Arc<dyn Storage>) -> AppState {
-        let listing = storage.read_dir(at).expect("the test read");
-        AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)))
-    }
-
-    /// Put the cursor of the focused pane on the row that holds `name`.
-    fn cursor_on(state: &mut AppState, name: &str) {
-        let pane = state
-            .active_tab_mut()
-            .and_then(Tab::focused_mut)
-            .expect("the pane");
-        pane.cursor = pane
-            .listing
-            .entries
-            .iter()
-            .position(|entry| entry.name_lossy().as_ref() == name)
-            .unwrap_or_else(|| panic!("the pane holds no row {name}"));
-    }
-
-    /// The name of the row under the cursor of the focused pane.
-    fn cursor_name(state: &AppState) -> Option<String> {
-        let pane = state.active_tab().and_then(Tab::focused)?;
-        Some(pane.current()?.name_lossy().to_string())
+    /// Check the runtime temp bytes of `temp` and remove the temp file.
+    fn take_temp_bytes(app: &PreviewRun, temp: &std::path::Path) {
+        let at = Location::new_local(temp);
+        assert_eq!(
+            app.storage.read_prefix(&at, 64).expect("the temp bytes"),
+            b"the inner file"
+        );
+        app.storage.remove(&at).expect("remove the temp");
     }
 
     /// The names in the runtime temp folder, or none.
@@ -654,74 +749,34 @@ mod tests {
     #[test]
     fn archive_browse_enters_the_root_of_the_cursor_archive() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = place_state(&Location::new_local(dir.path()), &storage);
-        cursor_on(&mut state, "one.zip");
-        assert_eq!(
-            run_with_preview(
-                &ArchiveBrowse,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        let pane = state.active_tab().and_then(Tab::focused).expect("the pane");
+        let (mut app, archive) = folder_pane(dir.path());
+        app.cursor_on("one.zip");
+        assert_handled(&mut app, &ArchiveBrowse);
+        let pane = app.pane();
         assert_eq!(pane.at, archive_root(&archive));
         assert_eq!(pane.at.path, PathBuf::from("/"));
-        let names: Vec<String> = pane
-            .listing
-            .entries
-            .iter()
-            .map(|entry| entry.name_lossy().to_string())
-            .collect();
-        assert_eq!(names, vec!["sub".to_string()]);
-        assert!(state.open_request.is_none());
+        assert_eq!(app.names(), vec!["sub".to_string()]);
+        assert!(app.request().is_none());
     }
 
     #[test]
     fn archive_preview_key_enters_the_root_and_starts_no_preview() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = place_state(&Location::new_local(dir.path()), &storage);
-        cursor_on(&mut state, "one.zip");
-        assert_eq!(
-            run_with_preview(
-                &PreviewOpen,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        let pane = state.active_tab().and_then(Tab::focused).expect("the pane");
-        assert_eq!(pane.at, archive_root(&archive));
-        assert!(state.open_request.is_none());
+        let (mut app, archive) = folder_pane(dir.path());
+        app.cursor_on("one.zip");
+        assert_handled(&mut app, &PreviewOpen);
+        assert_eq!(app.pane().at, archive_root(&archive));
+        assert!(app.request().is_none());
     }
 
     #[test]
     fn archive_browse_rejects_a_file_and_a_folder() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let _archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = place_state(&Location::new_local(dir.path()), &storage);
+        let (mut app, _archive) = folder_pane(dir.path());
         for name in ["a.txt", "sub"] {
-            cursor_on(&mut state, name);
+            app.cursor_on(name);
             assert_eq!(
-                run_with_preview(
-                    &ArchiveBrowse,
-                    &mut state,
-                    &storage,
-                    &tasks,
-                    &PreviewRules::default()
-                ),
+                run_with_preview(&mut app, &ArchiveBrowse),
                 Outcome::rejected("the entry is no archive"),
                 "{name}"
             );
@@ -731,30 +786,12 @@ mod tests {
     #[test]
     fn archive_browse_rejects_a_nested_archive() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = place_state(&archive_root(&archive), &storage);
-        cursor_on(&mut state, "sub");
+        let (mut app, _archive) = archive_root_pane(dir.path());
+        app.cursor_on("sub");
+        assert_handled(&mut app, &commands::PaneEnter);
+        app.cursor_on("nested.zip");
         assert_eq!(
-            run_with_preview(
-                &commands::PaneEnter,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        cursor_on(&mut state, "nested.zip");
-        assert_eq!(
-            run_with_preview(
-                &ArchiveBrowse,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
+            run_with_preview(&mut app, &ArchiveBrowse),
             Outcome::rejected("a nested archive opens from a local folder")
         );
     }
@@ -762,169 +799,88 @@ mod tests {
     #[test]
     fn archive_enter_moves_into_a_directory_inside() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let (mut app, archive) = archive_root_pane(dir.path());
         let root = archive_root(&archive);
-        let mut state = place_state(&root, &storage);
+        assert_handled(&mut app, &commands::PaneEnter);
+        assert_eq!(app.pane().at, root.join("sub"));
         assert_eq!(
-            run_with_preview(
-                &commands::PaneEnter,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        let pane = state.active_tab().and_then(Tab::focused).expect("the pane");
-        assert_eq!(pane.at, root.join("sub"));
-        let names: Vec<String> = pane
-            .listing
-            .entries
-            .iter()
-            .map(|entry| entry.name_lossy().to_string())
-            .collect();
-        assert_eq!(
-            names,
+            app.names(),
             vec![
                 "big.bin".to_string(),
                 "inner.txt".to_string(),
                 "nested.zip".to_string()
             ]
         );
-        assert!(state.open_request.is_none());
+        assert!(app.request().is_none());
     }
 
     #[test]
     fn archive_parent_at_the_root_returns_to_the_container_file() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = place_state(&archive_root(&archive), &storage);
-        assert_eq!(
-            run_with_preview(
-                &commands::PaneParent,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        let pane = state.active_tab().and_then(Tab::focused).expect("the pane");
-        assert_eq!(pane.at, Location::new_local(dir.path()));
-        assert_eq!(cursor_name(&state), Some("one.zip".to_string()));
+        let (mut app, _archive) = archive_root_pane(dir.path());
+        assert_handled(&mut app, &commands::PaneParent);
+        assert_eq!(app.pane().at, Location::new_local(dir.path()));
+        assert_eq!(app.cursor_name(), Some("one.zip".to_string()));
     }
 
     #[test]
     fn archive_parent_below_the_root_moves_to_the_folder_inside() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let (mut app, archive) = archive_sub_pane(dir.path());
         let root = archive_root(&archive);
-        let mut state = place_state(&root.join("sub"), &storage);
-        assert_eq!(
-            run_with_preview(
-                &commands::PaneParent,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        let pane = state.active_tab().and_then(Tab::focused).expect("the pane");
-        assert_eq!(pane.at, root);
+        assert_handled(&mut app, &commands::PaneParent);
+        assert_eq!(app.pane().at, root);
     }
 
     #[test]
     fn archive_entry_preview_carries_the_temp_path() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = place_state(&archive_root(&archive).join("sub"), &storage);
-        cursor_on(&mut state, "inner.txt");
-        assert_eq!(
-            run_with_preview(
-                &PreviewOpen,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        let request = state.open_request.as_ref().expect("the preview request");
+        let (mut app, _archive) = archive_sub_pane(dir.path());
+        app.cursor_on("inner.txt");
+        assert_handled(&mut app, &PreviewOpen);
+        let request = app.request().expect("the preview request");
         assert_eq!(request.mode, SpawnMode::Wait);
         assert_eq!(request.program, "oxeye");
         let temp = request.temp_path.clone().expect("the temp path");
         assert!(is_runtime_temp(&temp));
         assert_eq!(request.args.last(), Some(&temp.display().to_string()));
         assert_eq!(request.cwd, temp.parent().expect("the temp folder"));
-        let at = Location::new_local(&temp);
-        assert_eq!(
-            storage.read_prefix(&at, 64).expect("the temp bytes"),
-            b"the inner file"
-        );
-        storage.remove(&at).expect("remove the temp");
+        take_temp_bytes(&app, &temp);
     }
 
     #[test]
     fn archive_entry_open_carries_the_temp_path() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = place_state(&archive_root(&archive).join("sub"), &storage);
-        cursor_on(&mut state, "inner.txt");
-        assert_eq!(
-            run_with_preview(
-                &commands::PaneEnter,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        let request = state.open_request.as_ref().expect("the open request");
+        let (mut app, _archive) = archive_sub_pane(dir.path());
+        app.cursor_on("inner.txt");
+        assert_handled(&mut app, &commands::PaneEnter);
+        let request = app.request().expect("the open request");
         assert_eq!(request.program, "sh");
         assert_eq!(request.mode, SpawnMode::Detached);
         let temp = request.temp_path.clone().expect("the temp path");
         assert!(is_runtime_temp(&temp));
         assert_eq!(request.args.last(), Some(&temp.display().to_string()));
-        let at = Location::new_local(&temp);
-        assert_eq!(
-            storage.read_prefix(&at, 64).expect("the temp bytes"),
-            b"the inner file"
-        );
-        storage.remove(&at).expect("remove the temp");
+        take_temp_bytes(&app, &temp);
     }
 
     #[test]
     fn archive_entry_over_the_cap_is_rejected_without_a_temp() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = place_state(&archive_root(&archive).join("sub"), &storage);
-        cursor_on(&mut state, "big.bin");
+        let (app, _archive) = archive_sub_pane(dir.path());
         let rules = PreviewRules {
             archive_max_bytes: 8,
             ..PreviewRules::default()
         };
-        let outcome = run_with_preview(&PreviewOpen, &mut state, &storage, &tasks, &rules);
+        let mut app = app.with_rules(&rules);
+        app.cursor_on("big.bin");
+        let outcome = run_with_preview(&mut app, &PreviewOpen);
         assert!(
             matches!(&outcome, Outcome::Rejected(reason) if reason.contains("preview cap")),
             "{outcome:?}"
         );
-        assert!(state.open_request.is_none());
+        assert!(app.request().is_none());
         assert!(
-            !runtime_names(&storage)
+            !runtime_names(&app.storage)
                 .iter()
                 .any(|name| name.ends_with("-big.bin")),
             "the call wrote a temp file"
@@ -934,53 +890,18 @@ mod tests {
     #[test]
     fn archive_local_requests_carry_no_temp_path() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Local::new());
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = file_state(dir.path(), &storage, &["a.txt"]);
-        assert_eq!(
-            run_with_preview(
-                &PreviewOpen,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        assert_eq!(
-            state
-                .open_request
-                .as_ref()
-                .expect("the preview request")
-                .temp_path,
-            None
-        );
-        assert_eq!(
-            run_with_preview(
-                &commands::PaneEnter,
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default()
-            ),
-            Outcome::Handled
-        );
-        assert_eq!(
-            state
-                .open_request
-                .as_ref()
-                .expect("the open request")
-                .temp_path,
-            None
-        );
+        let mut app = local_pane(dir.path(), &["a.txt"]);
+        assert_handled(&mut app, &PreviewOpen);
+        assert_eq!(app.request().expect("the preview request").temp_path, None);
+        assert_handled(&mut app, &commands::PaneEnter);
+        assert_eq!(app.request().expect("the open request").temp_path, None);
     }
 
     #[test]
     fn archive_write_commands_are_hidden_and_rejected() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let (storage, archive) = folder_storage(dir.path());
+        let root = archive_root(&archive);
         for command in archive_write_commands() {
             let id = command.id();
             assert!(!command.archive_ok(), "{id} keeps the archive");
@@ -988,15 +909,9 @@ mod tests {
                 !command.available(&crate::command::PaletteContext { in_archive: true }),
                 "{id} keeps a palette row"
             );
-            let mut state = place_state(&archive_root(&archive), &storage);
+            let mut app = PreviewRun::at(&root, Arc::clone(&storage));
             assert_eq!(
-                run_with_preview(
-                    command.as_ref(),
-                    &mut state,
-                    &storage,
-                    &tasks,
-                    &PreviewRules::default()
-                ),
+                run_with_preview(&mut app, command.as_ref()),
                 Outcome::rejected("not supported inside an archive"),
                 "{id}"
             );
@@ -1006,23 +921,16 @@ mod tests {
     #[test]
     fn archive_a_local_pane_keeps_the_write_commands() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let _archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let (storage, _archive) = folder_storage(dir.path());
+        let local = Location::new_local(dir.path());
         for command in archive_write_commands() {
             let id = command.id();
             assert!(
                 command.available(&crate::command::PaletteContext::local()),
                 "{id} hides a local row"
             );
-            let mut state = place_state(&Location::new_local(dir.path()), &storage);
-            let outcome = run_with_preview(
-                command.as_ref(),
-                &mut state,
-                &storage,
-                &tasks,
-                &PreviewRules::default(),
-            );
+            let mut app = PreviewRun::at(&local, Arc::clone(&storage));
+            let outcome = run_with_preview(&mut app, command.as_ref());
             assert!(
                 !matches!(&outcome, Outcome::Rejected(reason) if reason.contains("archive")),
                 "{id} rejected a local pane: {outcome:?}"
@@ -1033,24 +941,20 @@ mod tests {
     #[test]
     fn archive_the_shell_starts_in_the_container_folder() {
         let dir = tempfile::tempdir().expect("the pane folder");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = place_state(&archive_root(&archive), &storage);
-        let rules = PreviewRules::default();
+        let (mut app, _archive) = archive_root_pane(dir.path());
         let answer = Answer::new("Shell command", "ls");
         let notify = Notifier::new();
-        let target = state.focus;
+        let target = app.state.focus;
         let mut cx = CmdCtx {
-            state: &mut state,
-            storage: &storage,
-            tasks: &tasks,
+            state: &mut app.state,
+            storage: &app.storage,
+            tasks: &app.tasks,
             notify: &notify,
             target,
             shell_template: "ls",
             terminal_template: "",
             opener_rules: &[],
-            preview: &rules,
+            preview: &app.rules,
             answer: Some(&answer),
         };
         assert_eq!(commands::AppShell.run(&mut cx), Outcome::Handled);
@@ -1179,12 +1083,7 @@ mod tests {
             truncated: false,
         };
         let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
-        state
-            .active_tab_mut()
-            .expect("the active tab")
-            .focused_mut()
-            .expect("the focused pane")
-            .root = true;
+        mark_root(&mut state);
         state
     }
 
@@ -1192,17 +1091,11 @@ mod tests {
     fn root_mode_preview_refuses_a_root_only_entry() {
         let dir = tempfile::tempdir().expect("the pane directory");
         let storage: Arc<dyn Storage> = Arc::new(DeniedStorage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = root_state(dir.path(), &["secret.txt"]);
-        let outcome = run_with_preview(
-            &PreviewOpen,
-            &mut state,
-            &storage,
-            &tasks,
-            &PreviewRules::default(),
-        );
+        let state = root_state(dir.path(), &["secret.txt"]);
+        let mut app = PreviewRun::with_state(state, storage);
+        let outcome = run_with_preview(&mut app, &PreviewOpen);
         assert!(matches!(outcome, Outcome::Rejected(ref reason) if reason.contains("root mode")));
-        assert!(state.open_request.is_none(), "no child starts");
+        assert!(app.request().is_none(), "no child starts");
     }
 
     #[test]
@@ -1211,40 +1104,19 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
         let at = Location::new_local(dir.path().join("a.txt"));
         storage.write(&at, b"hello").expect("write the test row");
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = root_state(dir.path(), &["a.txt"]);
-        let outcome = run_with_preview(
-            &PreviewOpen,
-            &mut state,
-            &storage,
-            &tasks,
-            &PreviewRules::default(),
-        );
-        assert_eq!(outcome, Outcome::Handled);
-        assert!(state.open_request.is_some());
+        let state = root_state(dir.path(), &["a.txt"]);
+        let mut app = PreviewRun::with_state(state, storage);
+        assert_handled(&mut app, &PreviewOpen);
+        assert!(app.request().is_some());
     }
 
     #[test]
     fn root_mode_preview_refuses_an_archive_entry() {
         let dir = tempfile::tempdir().expect("the pane directory");
-        let storage: Arc<dyn Storage> = Arc::new(Router::new());
-        let archive = archive_fixture(dir.path(), &storage);
-        let tasks = TaskEngine::new(1, Arc::clone(&storage));
-        let mut state = place_state(&archive_root(&archive), &storage);
-        state
-            .active_tab_mut()
-            .expect("the active tab")
-            .focused_mut()
-            .expect("the focused pane")
-            .root = true;
-        let outcome = run_with_preview(
-            &PreviewOpen,
-            &mut state,
-            &storage,
-            &tasks,
-            &PreviewRules::default(),
-        );
+        let (mut app, _archive) = archive_root_pane(dir.path());
+        mark_root(&mut app.state);
+        let outcome = run_with_preview(&mut app, &PreviewOpen);
         assert!(matches!(outcome, Outcome::Rejected(ref reason) if reason.contains("root mode")));
-        assert!(state.open_request.is_none());
+        assert!(app.request().is_none());
     }
 }

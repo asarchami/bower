@@ -35,6 +35,15 @@ pub const USER_FOLDERS: [(&str, &str); 4] = [
     ("Pictures", "PICTURES"),
 ];
 
+/// The inputs of one boot place list (R-148).
+struct BootPlaces<'a> {
+    home: &'a Location,
+    data_home: &'a Path,
+    dirs: &'a [(&'a str, PathBuf)],
+    mounts: &'a [Mount],
+    exists: &'a dyn Fn(&Location) -> bool,
+}
+
 /// The fixed places of a boot (R-6, design section 7).
 ///
 /// The call reads `home`, the XDG data home, the `xdg-user-dir` rows, and the
@@ -48,21 +57,37 @@ pub fn boot_places(
     mounts: &[Mount],
     exists: impl Fn(&Location) -> bool,
 ) -> Vec<Place> {
+    let places = BootPlaces {
+        home,
+        data_home,
+        dirs,
+        mounts,
+        exists: &exists,
+    };
+    boot_places_from(&places)
+}
+
+/// Build the boot rows from one input group (R-148).
+fn boot_places_from(places: &BootPlaces<'_>) -> Vec<Place> {
     let [desktop, downloads, documents, pictures] = USER_FOLDERS.map(|(name, _)| name);
     let folder = |name: &str| {
-        dirs.iter()
+        places
+            .dirs
+            .iter()
             .find(|(dir, _)| *dir == name)
             .map(|(_, path)| Location::new_local(path))
     };
     let folders = FixedFolders {
-        home: Some(home.clone()),
+        home: Some(places.home.clone()),
         desktop: folder(desktop),
         downloads: folder(downloads),
         documents: folder(documents),
         pictures: folder(pictures),
-        trash: Some(Location::new_local(data_home.join("Trash").join("files"))),
+        trash: Some(Location::new_local(
+            places.data_home.join("Trash").join("files"),
+        )),
     };
-    fixed_places(&folders, mounts, exists)
+    fixed_places(&folders, places.mounts, places.exists)
 }
 
 /// One row with a token icon and a fixed kind.
@@ -249,6 +274,24 @@ mod tests {
         }
     }
 
+    /// The place names in list order.
+    fn place_names(places: &[Place]) -> Vec<&str> {
+        places.iter().map(|place| place.name.as_str()).collect()
+    }
+
+    /// The names of the seven boot rows in order.
+    fn boot_names() -> Vec<&'static str> {
+        vec![
+            "Home",
+            "Desktop",
+            "Downloads",
+            "Documents",
+            "Pictures",
+            "Trash",
+            "data",
+        ]
+    }
+
     #[test]
     fn a_boot_folder_set_gives_the_seven_rows_in_order() {
         let dirs = [
@@ -265,19 +308,7 @@ mod tests {
             &mounts,
             |_| true,
         );
-        let names: Vec<&str> = places.iter().map(|place| place.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "Home",
-                "Desktop",
-                "Downloads",
-                "Documents",
-                "Pictures",
-                "Trash",
-                "data"
-            ]
-        );
+        assert_eq!(place_names(&places), boot_names());
         assert_eq!(places[0].at, at("/home/ada"));
         assert_eq!(places[5].at, at("/home/ada/.local/share/Trash/files"));
         assert_eq!(places[6].at, at("/mnt/data"));
@@ -290,8 +321,7 @@ mod tests {
         let places = boot_places(&at("/home/ada"), Path::new("/data"), &dirs, &[], |place| {
             place != &at("/home/ada/Documents")
         });
-        let names: Vec<&str> = places.iter().map(|place| place.name.as_str()).collect();
-        assert_eq!(names, vec!["Home", "Trash"]);
+        assert_eq!(place_names(&places), vec!["Home", "Trash"]);
         assert_eq!(places[1].at, at("/data/Trash/files"));
     }
 
@@ -300,19 +330,7 @@ mod tests {
         let folders = full_folders();
         let mounts = vec![mount("data", "/mnt/data")];
         let places = fixed_places(&folders, &mounts, |_| true);
-        let names: Vec<&str> = places.iter().map(|place| place.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "Home",
-                "Desktop",
-                "Downloads",
-                "Documents",
-                "Pictures",
-                "Trash",
-                "data"
-            ]
-        );
+        assert_eq!(place_names(&places), boot_names());
         let icons: Vec<&str> = places.iter().map(|place| place.icon.as_str()).collect();
         assert_eq!(
             icons,
@@ -336,8 +354,10 @@ mod tests {
             ..full_folders()
         };
         let places = fixed_places(&folders, &[], |place| place != &at("/home/ada/Pictures"));
-        let names: Vec<&str> = places.iter().map(|place| place.name.as_str()).collect();
-        assert_eq!(names, vec!["Home", "Downloads", "Documents", "Trash"]);
+        assert_eq!(
+            place_names(&places),
+            vec!["Home", "Downloads", "Documents", "Trash"]
+        );
     }
 
     #[test]

@@ -53,93 +53,125 @@ pub enum Node {
 /// The ratio limit of one split.
 pub const RATIO: std::ops::RangeInclusive<f32> = 0.1..=0.9;
 
+/// One split request for the tree helper (R-148).
+struct SplitRequest {
+    target: PaneId,
+    new: PaneId,
+    axis: Axis,
+    ratio: f32,
+}
+
 impl Node {
     /// The panes under this node, in draw order.
     pub fn leaves(&self) -> Vec<PaneId> {
         let mut out = Vec::new();
-        self.collect(&mut out);
+        collect_leaves(self, &mut out);
         out
-    }
-
-    fn collect(&self, out: &mut Vec<PaneId>) {
-        match self {
-            Node::Leaf(id) => out.push(*id),
-            Node::Split { first, second, .. } => {
-                first.collect(out);
-                second.collect(out);
-            }
-        }
     }
 
     /// Split one leaf. Returns false when the tree holds no split room.
     pub fn split(&mut self, target: PaneId, new: PaneId, axis: Axis, ratio: f32) -> bool {
-        let ratio = ratio.clamp(*RATIO.start(), *RATIO.end());
-        match self {
-            Node::Leaf(id) if *id == target => {
-                let first = Box::new(Node::Leaf(*id));
-                let second = Box::new(Node::Leaf(new));
-                *self = Node::Split {
-                    axis,
-                    ratio,
-                    first,
-                    second,
-                };
-                true
-            }
-            Node::Leaf(_) => false,
-            Node::Split { first, second, .. } => {
-                first.split(target, new, axis, ratio) || second.split(target, new, axis, ratio)
-            }
-        }
+        let request = SplitRequest {
+            target,
+            new,
+            axis,
+            ratio: ratio.clamp(*RATIO.start(), *RATIO.end()),
+        };
+        split_node(self, &request)
     }
 
     /// Drop one leaf and give its space to the other leaf.
     pub fn remove(&mut self, target: PaneId) -> bool {
-        match self {
-            Node::Leaf(_) => false,
-            Node::Split { first, second, .. } => {
-                let first_hit = match first.as_ref() {
-                    Node::Leaf(id) => *id == target,
-                    _ => false,
-                };
-                let second_hit = match second.as_ref() {
-                    Node::Leaf(id) => *id == target,
-                    _ => false,
-                };
-                if first_hit {
-                    let keep = second.as_ref().clone();
-                    *self = keep;
-                    return true;
-                }
-                if second_hit {
-                    let keep = first.as_ref().clone();
-                    *self = keep;
-                    return true;
-                }
-                first.remove(target) || second.remove(target)
-            }
-        }
+        remove_leaf(self, target)
     }
 
     /// The axis of the split that holds one pane.
     pub fn axis_of(&self, target: PaneId) -> Option<Axis> {
-        match self {
-            Node::Leaf(_) => None,
-            Node::Split {
-                axis,
+        axis_of_leaf(self, target)
+    }
+}
+
+/// Add each leaf of `node` to `out` in draw order.
+fn collect_leaves(node: &Node, out: &mut Vec<PaneId>) {
+    match node {
+        Node::Leaf(id) => out.push(*id),
+        Node::Split { first, second, .. } => {
+            collect_leaves(first, out);
+            collect_leaves(second, out);
+        }
+    }
+}
+
+/// Split one leaf in `node` from one request.
+fn split_node(node: &mut Node, request: &SplitRequest) -> bool {
+    match node {
+        Node::Leaf(id) if *id == request.target => {
+            let first = Box::new(Node::Leaf(*id));
+            let second = Box::new(Node::Leaf(request.new));
+            *node = Node::Split {
+                axis: request.axis,
+                ratio: request.ratio,
                 first,
                 second,
-                ..
-            } => {
-                let holds = |node: &Node| node.leaves().contains(&target);
-                if holds(first) || holds(second) {
-                    Some(*axis)
-                } else {
-                    None
-                }
+            };
+            true
+        }
+        Node::Leaf(_) => false,
+        Node::Split { first, second, .. } => {
+            split_node(first, request) || split_node(second, request)
+        }
+    }
+}
+
+/// Drop one leaf in `node` and give its space to the other leaf.
+fn remove_leaf(node: &mut Node, target: PaneId) -> bool {
+    match node {
+        Node::Leaf(_) => false,
+        Node::Split { first, second, .. } => {
+            let first_hit = leaf_matches(first, target);
+            let second_hit = leaf_matches(second, target);
+            if first_hit {
+                let keep = second.as_ref().clone();
+                *node = keep;
+                return true;
+            }
+            if second_hit {
+                let keep = first.as_ref().clone();
+                *node = keep;
+                return true;
+            }
+            remove_leaf(first, target) || remove_leaf(second, target)
+        }
+    }
+}
+
+/// True when `node` is the leaf of `target`.
+fn leaf_matches(node: &Node, target: PaneId) -> bool {
+    matches!(node, Node::Leaf(id) if *id == target)
+}
+
+/// The axis of the split that holds `target` in `node`.
+fn axis_of_leaf(node: &Node, target: PaneId) -> Option<Axis> {
+    match node {
+        Node::Leaf(_) => None,
+        Node::Split {
+            axis,
+            first,
+            second,
+            ..
+        } => {
+            if holds_pane(first, target) || holds_pane(second, target) {
+                Some(*axis)
+            } else {
+                None
             }
         }
     }
+}
+
+/// True when the tree of `node` holds `target`.
+fn holds_pane(node: &Node, target: PaneId) -> bool {
+    node.leaves().contains(&target)
 }
 
 /// The state of one pane (design section 3.4, R-12).
