@@ -48,7 +48,8 @@ rule so later features carry their own pointer work.
    `PaneDelegate::render_item`. Keep kit selection for the single-click visual
    and cursor sync. The row click handler runs `pane:enter` only on
    `click_count == 2` (R-175). The right handler selects the row when the row
-   is not marked and opens `MenuTarget::PaneRow(index)` at the pointer (R-176).
+   is not marked and opens `MenuTarget::PaneFile`, `PaneFolder`, `PaneArchive`,
+   or `PaneExecutable` by row kind at the pointer (R-176).
    Clear the kit right-clicked index after the menu opens so the secondary
    highlight does not stay. On a `Ctrl` left click, set the cursor, focus the
    pane, and toggle the mark of that row. A `Ctrl` press that moves past
@@ -137,8 +138,11 @@ rule so later features carry their own pointer work.
 A right click selects the target first when its commands act on the cursor or
 the active tab. A marked pane row keeps its mark set. A fixed mount row shows
 only Open because no target-aware device command exists yet. Separators sit
-between each named section. Each id drops when the registry lacks it or a
-filter rejects it.
+between each named section and take one row in the window. Cursor movement and
+pointer hover skip separators. Each id drops when the registry lacks it or a
+filter rejects it. `can_run` also drops `pane:close` and `pane:swap` when no
+second pane exists. It drops `view:split-v` and `view:split-h` when a second
+pane already exists.
 
 | Location | Sections and command ids |
 | --- | --- |
@@ -201,8 +205,9 @@ The pointer hover writes `state.menu_cursor`, so the same follow rule runs.
 ```rust
 // crates/bower-ui/src/menu.rs
 pub enum MenuTarget {
-    PaneRow, PaneEmpty, SidebarFolder, SidebarFixed,
-    SidebarFile, SidebarMore, TabChip(usize), TabBar,
+    PaneFile, PaneFolder, PaneArchive, PaneExecutable, PaneEmpty,
+    SidebarFixed, SidebarFolder, SidebarFile, SidebarMore,
+    TabChip(usize), TabBar,
 }
 pub enum MenuEntry {
     Row(MenuRow),
@@ -215,12 +220,11 @@ pub struct MenuRow {
     pub shortcut: Option<String>,
 }
 pub struct MenuContext {
-    pub group: Group,
     pub has_selection: bool,
     pub has_second_pane: bool,
     pub tabs: usize,
     pub is_favorite: bool,
-    pub cursor_kind: crate::bower_shared_kind::Kind,
+    pub cursor_kind: bower_shared::Kind,
     pub is_archive: bool,
     pub is_executable: bool,
     pub is_trash_place: bool,
@@ -297,6 +301,10 @@ it.
 | Mount fixed row menu | Show Open only | R-182 |
 | Pane background menu | Show all five sections in the ten-row window | R-182, R-192 |
 | Cursor moves past the tenth menu row | Move the window so the cursor row stays visible | R-192 |
+| Cursor moves onto a separator | Skip the separator in the same direction | R-192 |
+| More than ten entries count separators | The window counts separators as rows and scrolls | R-192 |
+| Menu has one pane | Hide `pane:close` and `pane:swap`; show both split rows | R-182 |
+| Menu has two panes | Hide both split rows; show close and swap | R-182 |
 | Hover a directory row for 600 ms | Open that directory and keep the drag active | R-187 |
 | Move off the directory before 600 ms | Clear the timer and do not open | R-187 |
 | Press `Esc` during a spring-loaded open | Cancel the drag and restore the original pane directory | R-187, AG-31 |
@@ -337,6 +345,7 @@ it.
 | D-184 | Mount rows show Open only in V1 | No device command accepts a target place yet | Show a command that acts on another pane | R-182 |
 | D-185 | Use the press pane directory as the duplicate source directory | It matches the drag start and handles a mark set from several folders | Use each entry parent or the first mark parent | R-189 |
 | D-186 | Start drags from pane rows only in V1 | Sidebar and tab drag start need separate reorder rules | Start every kind of drag now | R-186, NG-38 |
+| D-187 | Count separators in the menu window and skip them for cursor moves | The drawn list and the cursor order stay predictable | Hide separators from the row count | R-192 |
 
 ## Testing
 
@@ -374,9 +383,11 @@ it.
 
 ## Wave order
 
-W1 adds the menu model and core lookup seams. W2 adds the pointer handlers to
-sidebar, pane, and tab bar. W3 adds the drag model, spring-load navigation, and
-drop modifiers. W4 wires clickable overlays and notifications. W5 adds the
-anchored menu element, shortcut hints, hover, and drag highlight. W6 adds
-tests and the manual mouse check. The details and task count live in
-`tasks.md` after approval.
+W1 adds the core lookup seams, menu model, drag model, and drop answer flag.
+W2 adds sidebar and tab pointer actions plus the root menu state. W3 adds pane
+click, double-click, wheel, Ctrl-click, and right-click targets. W4 wires drag
+start, spring-load navigation, modifiers, duplicate drops, and cancel. W5 adds
+overlay row clicks, backdrop close, and notice dismiss. W6 adds the anchored
+windowed context menu, shortcut hints, target rows, and hover. W7 runs the full
+gate and the manual pointer checks. The task blocks live in `tasks.md` and the
+wave files.
