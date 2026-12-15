@@ -10,7 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use bower_fs::storage::{BatchItem, BatchOp};
 use bower_fs::undo::{
@@ -18,9 +18,8 @@ use bower_fs::undo::{
     WireLocation,
 };
 use bower_fs::{Progress, ProgressMsg, Storage, folder_size, sha256_stream};
-use bower_shared::{
-    BowerError, CancelToken, Entry as SharedEntry, ErrorKind, Location, Result, Scheme,
-};
+pub(crate) use bower_shared::time::mtime_ns;
+use bower_shared::{BowerError, CancelToken, ErrorKind, Location, Result, Scheme};
 
 use crate::notifier::{Notice, NoticeKind};
 use crate::plan::{self, ConflictPolicy, Plan, PlanItem, PlanKind};
@@ -79,6 +78,14 @@ struct Job {
     storage: Option<Arc<dyn Storage>>,
 }
 
+/// One plan submission to the task engine.
+struct SubmitPlan {
+    plan: Plan,
+    priority: Priority,
+    record: bool,
+    storage: Option<Arc<dyn Storage>>,
+}
+
 /// One task in the table.
 struct Entry {
     view: TaskView,
@@ -94,6 +101,16 @@ struct Entry {
 struct Queue {
     user: VecDeque<Job>,
     background: VecDeque<Job>,
+}
+
+impl Queue {
+    /// Add one job behind the jobs of its priority.
+    fn push(&mut self, priority: Priority, job: Job) {
+        match priority {
+            Priority::User => self.user.push_back(job),
+            Priority::Background => self.background.push_back(job),
+        }
+    }
 }
 
 /// The part that the engine and the workers share.
@@ -178,7 +195,12 @@ impl TaskEngine {
         priority: Priority,
         storage: Arc<dyn Storage>,
     ) -> TaskId {
-        self.submit_with_storage(plan, priority, false, Some(storage))
+        self.submit_with_storage(SubmitPlan {
+            plan,
+            priority,
+            record: false,
+            storage: Some(storage),
+        })
     }
 
     /// Add one blocking call to the queue and return its id (N-16).
@@ -193,29 +215,9 @@ impl TaskEngine {
         priority: Priority,
         work: Box<dyn FnOnce() -> bower_shared::Result<String> + Send>,
     ) -> TaskId {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let token = CancelToken::new();
         // A TaskView names a PlanKind. A blocking call runs no plan, so the
         // row takes the first kind and tells its state through the notice.
-        let view = TaskView {
-            id,
-            kind: PlanKind::Copy,
-            done: 0,
-            total: None,
-            state: TaskState::Running,
-        };
-        {
-            let mut tasks = lock(&self.shared.tasks);
-            tasks.insert(
-                id,
-                Entry {
-                    view,
-                    token: token.clone(),
-                    record: false,
-                    failed_items: Vec::new(),
-                },
-            );
-        }
+        let (id, token) = self.start_task(PlanKind::Copy, false);
         let job = Job {
             id,
             token,
@@ -223,35 +225,17 @@ impl TaskEngine {
             record: false,
             storage: None,
         };
-        {
-            let mut queue = lock(&self.shared.queue);
-            match priority {
-                Priority::User => queue.user.push_back(job),
-                Priority::Background => queue.background.push_back(job),
-            }
-        }
-        self.shared.wake.notify_one();
+        self.shared.enqueue(priority, job);
         id
     }
 
-    /// Add one plan to the queue and give its id.
-    fn submit_inner(&self, plan: Plan, priority: Priority, record: bool) -> TaskId {
-        self.submit_with_storage(plan, priority, record, None)
-    }
-
-    /// Add one plan with an optional storage for its items.
-    fn submit_with_storage(
-        &self,
-        plan: Plan,
-        priority: Priority,
-        record: bool,
-        storage: Option<Arc<dyn Storage>>,
-    ) -> TaskId {
+    /// Insert one running task and give its id and cancel token.
+    fn start_task(&self, kind: PlanKind, record: bool) -> (TaskId, CancelToken) {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let token = CancelToken::new();
         let view = TaskView {
             id,
-            kind: plan.kind,
+            kind,
             done: 0,
             total: None,
             state: TaskState::Running,
@@ -268,6 +252,28 @@ impl TaskEngine {
                 },
             );
         }
+        (id, token)
+    }
+
+    /// Add one plan to the queue and give its id.
+    fn submit_inner(&self, plan: Plan, priority: Priority, record: bool) -> TaskId {
+        self.submit_with_storage(SubmitPlan {
+            plan,
+            priority,
+            record,
+            storage: None,
+        })
+    }
+
+    /// Add one plan with an optional storage for its items.
+    fn submit_with_storage(&self, submit: SubmitPlan) -> TaskId {
+        let SubmitPlan {
+            plan,
+            priority,
+            record,
+            storage,
+        } = submit;
+        let (id, token) = self.start_task(plan.kind, record);
         self.shared.clear_results(&plan);
         let job = Job {
             id,
@@ -276,14 +282,7 @@ impl TaskEngine {
             record,
             storage,
         };
-        {
-            let mut queue = lock(&self.shared.queue);
-            match priority {
-                Priority::User => queue.user.push_back(job),
-                Priority::Background => queue.background.push_back(job),
-            }
-        }
-        self.shared.wake.notify_one();
+        self.shared.enqueue(priority, job);
         id
     }
 
@@ -384,7 +383,12 @@ impl TaskEngine {
             let items = std::mem::take(&mut entry.failed_items);
             (Plan::retry(entry.view.kind, items), entry.record)
         };
-        Ok(self.submit_with_storage(plan, Priority::User, record, Some(Arc::clone(elevated))))
+        Ok(self.submit_with_storage(SubmitPlan {
+            plan,
+            priority: Priority::User,
+            record,
+            storage: Some(Arc::clone(elevated)),
+        }))
     }
 
     /// Poll `snapshot` until task `id` leaves `TaskState::Running`.
@@ -509,8 +513,8 @@ impl Shared {
     ///
     /// A record that does not write leaves the task state alone, because the
     /// operation itself completed.
-    fn record(&self, plan: &Plan, items: Vec<JournalItem>, partial: bool, elevated: bool) {
-        let Some(kind) = journal_kind(plan.kind) else {
+    fn record(&self, entry: PlanRecord) {
+        let Some(kind) = journal_kind(entry.plan.kind) else {
             return;
         };
         let mut slot = lock(&self.journal);
@@ -518,9 +522,9 @@ impl Shared {
             let new = NewRecord {
                 kind,
                 state: JournalState::Done,
-                elevated,
-                partial,
-                items,
+                elevated: entry.elevated,
+                partial: entry.partial,
+                items: entry.items,
             };
             let _ = journal.append(new);
         }
@@ -531,7 +535,21 @@ impl Shared {
         if items.is_empty() {
             return;
         }
-        self.record(plan, items, true, elevated);
+        self.record(PlanRecord {
+            plan,
+            items,
+            partial: true,
+            elevated,
+        });
+    }
+
+    /// Push one job onto the queue and wake one worker.
+    fn enqueue(&self, priority: Priority, job: Job) {
+        {
+            let mut queue = lock(&self.queue);
+            queue.push(priority, job);
+        }
+        self.wake.notify_one();
     }
 
     /// The next job of the queue. A user job leaves first.
@@ -552,6 +570,90 @@ impl Shared {
                 .unwrap_or_else(|error| error.into_inner());
         }
     }
+}
+
+/// The journal record of one plan that ended (R-128, R-142).
+struct PlanRecord<'a> {
+    plan: &'a Plan,
+    items: Vec<JournalItem>,
+    partial: bool,
+    elevated: bool,
+}
+
+/// The shared state, task id, and context of one running job.
+struct TaskRun<'a> {
+    shared: &'a Arc<Shared>,
+    id: TaskId,
+    token: &'a CancelToken,
+    record: bool,
+    elevated: bool,
+}
+
+impl TaskRun<'_> {
+    /// True when the job token asks the worker to stop.
+    fn is_cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
+
+    /// Change the view of the running task.
+    fn update(&self, change: impl FnOnce(&mut TaskView)) {
+        self.shared.update(self.id, change);
+    }
+
+    /// Set the state of the running task.
+    fn set_state(&self, state: TaskState) {
+        self.update(|view| view.state = state);
+    }
+
+    /// Set `Failed` with `message`.
+    fn fail(&self, message: String) {
+        self.update(|view| view.state = TaskState::Failed(message));
+    }
+
+    /// Set `Failed` with `message` and push an error notice.
+    fn fail_with_notice(&self, message: String) {
+        self.fail(message.clone());
+        self.shared.push_notice(NoticeKind::Error, message);
+    }
+
+    /// A sink that reports progress for this task.
+    fn progress(&self, base: u64) -> Progress {
+        self.shared.progress(self.id, base)
+    }
+
+    /// Record the completed items and set the final state of a stopped plan.
+    fn stop_partial(&self, plan: &Plan, items: Vec<JournalItem>, state: TaskState) {
+        self.shared.record_partial(plan, items, self.elevated);
+        self.set_state(state);
+    }
+
+    /// Append the completed journal record of one plan.
+    fn record_done(&self, plan: &Plan, items: Vec<JournalItem>) {
+        if self.record {
+            self.shared.record(PlanRecord {
+                plan,
+                items,
+                partial: false,
+                elevated: self.elevated,
+            });
+        }
+    }
+
+    /// One journal item of a plan item that completed.
+    fn journal_item(&self, step: &ItemStep, backup: Option<&Location>) -> Option<JournalItem> {
+        if !self.record {
+            return None;
+        }
+        journal_item(step, backup)
+    }
+}
+
+/// One plan item step with its storage, kind, and progress sink.
+struct ItemStep<'a> {
+    storage: &'a dyn Storage,
+    kind: PlanKind,
+    item: &'a PlanItem,
+    sink: Progress,
 }
 
 /// Lock one mutex. A poisoned lock gives its inner value.
@@ -585,126 +687,159 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
         record,
         storage: job_storage,
     } = job;
+    let elevated = job_storage.is_some();
+    let run = TaskRun {
+        shared,
+        id,
+        token: &token,
+        record,
+        elevated,
+    };
     let plan = match work {
         Work::Plan(plan) => plan,
         Work::Blocking { label, work } => {
-            run_blocking_job(shared, id, &token, label, work);
+            run_blocking_job(&run, label, work);
             return;
         }
     };
-    let elevated = job_storage.is_some();
     let storage: Arc<dyn Storage> = match job_storage {
         Some(storage) => storage,
         None => Arc::clone(&shared.storage),
     };
     if matches!(plan.kind, PlanKind::RestoreTrash | PlanKind::EmptyTrash) {
-        run_trash_job(shared, id, &plan, &token, &*storage);
+        run_trash_job(&run, &plan, &*storage);
         return;
     }
-    if token.is_cancelled() {
-        shared.update(id, |view| view.state = TaskState::Cancelled);
+    if run.is_cancelled() {
+        run.set_state(TaskState::Cancelled);
         return;
     }
-    if let Some(op) = batch_op(plan.kind)
-        && !plan.items.is_empty()
+    if let Some(op) = batch_plan_op(&plan)
+        && run_batch(&run, &plan, &*storage, op)
+    {
+        return;
+    }
+    run_plan_items(&run, &plan, &*storage);
+}
+
+/// The batch operation of one plan when every item keeps both paths (N-15).
+///
+/// Only a plan with no conflict answer and no replace runs as one batch. A
+/// replace needs its backup step (R-141, AG-14).
+fn batch_plan_op(plan: &Plan) -> Option<BatchOp> {
+    let op = batch_op(plan.kind)?;
+    let keep_both = !plan.items.is_empty()
         && plan
             .items
             .iter()
-            // Only a plan with no conflict answer and no replace runs as one
-            // batch. A replace needs its backup step (R-141, AG-14).
-            .all(|item| item.policy == ConflictPolicy::KeepBoth)
-    {
-        let items: Vec<BatchItem> = plan
-            .items
-            .iter()
-            .map(|item| BatchItem {
-                from: item.from.clone(),
-                to: match op {
-                    BatchOp::Trash => None,
-                    BatchOp::Copy | BatchOp::Move => Some(item.to.clone()),
-                },
-            })
-            .collect();
-        let sink = shared.progress(id, 0);
-        match storage.run_batch(op, &items, sink) {
-            Ok(count) => {
-                shared.update(id, |view| {
-                    view.done = count;
-                    view.total = Some(count);
-                    view.state = TaskState::Done;
-                });
-                return;
+            .all(|item| item.policy == ConflictPolicy::KeepBoth);
+    keep_both.then_some(op)
+}
+
+/// Run one whole path plan through the batch seam when the storage supports it.
+///
+/// `false` means that the storage holds no batch call, so the plan falls back
+/// to one call per item (N-15).
+fn run_batch(run: &TaskRun, plan: &Plan, storage: &dyn Storage, op: BatchOp) -> bool {
+    let items: Vec<BatchItem> = plan
+        .items
+        .iter()
+        .map(|item| BatchItem {
+            from: item.from.clone(),
+            to: match op {
+                BatchOp::Trash => None,
+                BatchOp::Copy | BatchOp::Move => Some(item.to.clone()),
+            },
+        })
+        .collect();
+    let sink = run.progress(0);
+    match storage.run_batch(op, &items, sink) {
+        Ok(count) => {
+            run.update(|view| {
+                view.done = count;
+                view.total = Some(count);
+                view.state = TaskState::Done;
+            });
+            true
+        }
+        Err(error) if error.kind == ErrorKind::NotSupported => false,
+        Err(error) => {
+            if error.kind == ErrorKind::Denied {
+                run.shared.set_failed_items(run.id, plan.items.clone());
             }
-            Err(error) if error.kind == ErrorKind::NotSupported => {}
-            Err(error) => {
-                if error.kind == ErrorKind::Denied {
-                    shared.set_failed_items(id, plan.items.clone());
-                }
-                shared.update(id, |view| view.state = TaskState::Failed(error.message));
-                return;
-            }
+            run.fail(error.message);
+            true
         }
     }
-    let total = total_of(&*storage, &plan);
-    shared.update(id, |view| view.total = Some(total));
+}
+
+/// Run every item of one plan through the storage seam.
+///
+/// A cancelled item or a failed item records the items that completed, so the
+/// journal keeps a partial record (R-128, R-142).
+fn run_plan_items(run: &TaskRun, plan: &Plan, storage: &dyn Storage) {
+    let total = total_of(storage, plan);
+    run.update(|view| view.total = Some(total));
     let mut completed = Vec::new();
     // The backup directory of the plan, made on the first replaced target
     // (R-141).
     let mut backup_dir: Option<Location> = None;
     for (index, item) in plan.items.iter().enumerate() {
-        if token.is_cancelled() {
-            shared.record_partial(&plan, completed, elevated);
-            shared.update(id, |view| view.state = TaskState::Cancelled);
+        if run.is_cancelled() {
+            run.stop_partial(plan, completed, TaskState::Cancelled);
             return;
         }
-        let base = shared.done_of(id);
-        let sink = shared.progress(id, base);
-        let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let backup = if record {
-                backup_of_item(shared, &*storage, &plan, item, &mut backup_dir)?
-            } else {
-                None
-            };
-            run_item(shared, &*storage, plan.kind, item, sink)?;
-            Ok::<Option<Location>, BowerError>(backup)
-        }));
-        let outcome = match step {
+        let base = run.shared.done_of(run.id);
+        let step = ItemStep {
+            storage,
+            kind: plan.kind,
+            item,
+            sink: run.progress(base),
+        };
+        let outcome = match run_item_step(run, &step, &mut backup_dir) {
             Ok(outcome) => outcome,
             Err(_payload) => {
-                shared.record_partial(&plan, completed, elevated);
-                shared.update(id, |view| {
-                    view.state = TaskState::Failed(WORKER_PANIC.to_string());
-                });
+                run.stop_partial(plan, completed, TaskState::Failed(WORKER_PANIC.to_string()));
                 return;
             }
         };
         match outcome {
             Ok(backup) => {
-                if record
-                    && let Some(entry) = journal_item(&*storage, plan.kind, item, backup.as_ref())
-                {
-                    completed.push(entry);
-                }
+                completed.extend(run.journal_item(&step, backup.as_ref()));
             }
             Err(error) if error.kind == ErrorKind::Cancelled => {
-                shared.record_partial(&plan, completed, elevated);
-                shared.update(id, |view| view.state = TaskState::Cancelled);
+                run.stop_partial(plan, completed, TaskState::Cancelled);
                 return;
             }
             Err(error) => {
                 if error.kind == ErrorKind::Denied {
-                    shared.set_failed_items(id, plan.items[index..].to_vec());
+                    run.shared
+                        .set_failed_items(run.id, plan.items[index..].to_vec());
                 }
-                shared.record_partial(&plan, completed, elevated);
-                shared.update(id, |view| view.state = TaskState::Failed(error.message));
+                run.stop_partial(plan, completed, TaskState::Failed(error.message));
                 return;
             }
         }
     }
-    if record {
-        shared.record(&plan, completed, false, elevated);
-    }
-    shared.update(id, |view| view.state = TaskState::Done);
+    run.record_done(plan, completed);
+    run.set_state(TaskState::Done);
+}
+
+/// Run one item step inside `catch_unwind`.
+fn run_item_step(
+    run: &TaskRun,
+    step: &ItemStep,
+    backup_dir: &mut Option<Location>,
+) -> std::thread::Result<Result<Option<Location>>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let backup = if run.record {
+            backup_of_item(run, step, backup_dir)?
+        } else {
+            None
+        };
+        run_item(run, step, step.sink.clone())?;
+        Ok(backup)
+    }))
 }
 
 /// Run one blocking call and push its text as a notice (N-16).
@@ -713,37 +848,33 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
 /// call sets the task to `Failed` and pushes an error notice. A panic fails
 /// the task and leaves the worker alive.
 fn run_blocking_job(
-    shared: &Arc<Shared>,
-    id: TaskId,
-    token: &CancelToken,
+    run: &TaskRun,
     label: &'static str,
     work: Box<dyn FnOnce() -> bower_shared::Result<String> + Send>,
 ) {
-    if token.is_cancelled() {
-        shared.update(id, |view| view.state = TaskState::Cancelled);
+    if run.is_cancelled() {
+        run.set_state(TaskState::Cancelled);
         return;
     }
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    finish_blocking(run, label, outcome);
+}
+
+/// Apply the result of one blocking call and push its notice (N-16).
+fn finish_blocking(
+    run: &TaskRun,
+    label: &'static str,
+    outcome: std::thread::Result<bower_shared::Result<String>>,
+) {
     match outcome {
         Ok(Ok(text)) => {
-            shared.update(id, |view| view.state = TaskState::Done);
+            run.set_state(TaskState::Done);
             if !text.is_empty() {
-                shared.push_notice(NoticeKind::Info, text);
+                run.shared.push_notice(NoticeKind::Info, text);
             }
         }
-        Ok(Err(error)) => {
-            shared.update(id, |view| {
-                view.state = TaskState::Failed(error.message.clone());
-            });
-            shared.push_notice(NoticeKind::Error, error.message);
-        }
-        Err(_payload) => {
-            let text = format!("{label}: {WORKER_PANIC}");
-            shared.update(id, |view| {
-                view.state = TaskState::Failed(text.clone());
-            });
-            shared.push_notice(NoticeKind::Error, text);
-        }
+        Ok(Err(error)) => run.fail_with_notice(error.message),
+        Err(_payload) => run.fail_with_notice(format!("{label}: {WORKER_PANIC}")),
     }
 }
 
@@ -753,15 +884,9 @@ fn run_blocking_job(
 /// keeps the whole set in the trash. A completed call pushes one notice with
 /// the count. A failed call pushes one error notice. Neither call appends a
 /// journal record (R-130, NG-16).
-fn run_trash_job(
-    shared: &Arc<Shared>,
-    id: TaskId,
-    plan: &Plan,
-    token: &CancelToken,
-    storage: &dyn Storage,
-) {
-    if token.is_cancelled() {
-        shared.update(id, |view| view.state = TaskState::Cancelled);
+fn run_trash_job(run: &TaskRun, plan: &Plan, storage: &dyn Storage) {
+    if run.is_cancelled() {
+        run.set_state(TaskState::Cancelled);
         return;
     }
     let result = match plan.kind {
@@ -772,26 +897,26 @@ fn run_trash_job(
         PlanKind::EmptyTrash => storage.empty_trash(),
         _ => return,
     };
+    finish_trash(run, plan.kind, result);
+}
+
+/// Apply the result of one trash call and push its notice (R-115).
+fn finish_trash(run: &TaskRun, kind: PlanKind, result: Result<usize>) {
     match result {
         Ok(count) => {
             let done = count as u64;
-            shared.update(id, |view| {
+            run.update(|view| {
                 view.done = done;
                 view.total = Some(done);
                 view.state = TaskState::Done;
             });
-            let text = match plan.kind {
+            let text = match kind {
                 PlanKind::RestoreTrash => format!("restored {count} trash items"),
                 _ => format!("removed {count} trash items"),
             };
-            shared.push_notice(NoticeKind::Info, text);
+            run.shared.push_notice(NoticeKind::Info, text);
         }
-        Err(error) => {
-            shared.update(id, |view| {
-                view.state = TaskState::Failed(error.message.clone());
-            });
-            shared.push_notice(NoticeKind::Error, error.message);
-        }
+        Err(error) => run.fail_with_notice(error.message),
     }
 }
 
@@ -801,17 +926,15 @@ fn run_trash_job(
 /// replaces, so a plan with no replaced target leaves no directory. A failed
 /// backup gives the error, so the item stops before the write.
 fn backup_of_item(
-    shared: &Arc<Shared>,
-    storage: &dyn Storage,
-    plan: &Plan,
-    item: &PlanItem,
+    run: &TaskRun,
+    step: &ItemStep,
     backup_dir: &mut Option<Location>,
 ) -> Result<Option<Location>> {
-    if !needs_backup(plan.kind, item) || storage.stat(&item.to).is_err() {
+    if !needs_backup(step.kind, step.item) || step.storage.stat(&step.item.to).is_err() {
         return Ok(None);
     }
     if backup_dir.is_none() {
-        let Some(dir) = shared.backup_dir()? else {
+        let Some(dir) = run.shared.backup_dir()? else {
             return Ok(None);
         };
         *backup_dir = Some(dir);
@@ -819,7 +942,7 @@ fn backup_of_item(
     let Some(dir) = backup_dir.as_ref() else {
         return Ok(None);
     };
-    plan::backup_target(storage, plan.kind, item, dir)
+    plan::backup_target(step.storage, step.kind, step.item, dir)
 }
 
 /// True when one plan item replaces an existing target (R-141).
@@ -834,25 +957,20 @@ fn needs_backup(kind: PlanKind, item: &PlanItem) -> bool {
 /// The record keeps the scheme and the container of each path (D-117). A
 /// remote path gives no journal item, because the journal holds no alias. The
 /// size and the mtime belong to the path that the undo checks (D-99).
-fn journal_item(
-    storage: &dyn Storage,
-    kind: PlanKind,
-    item: &PlanItem,
-    backup: Option<&Location>,
-) -> Option<JournalItem> {
+fn journal_item(step: &ItemStep, backup: Option<&Location>) -> Option<JournalItem> {
     if matches!(
-        kind,
+        step.kind,
         PlanKind::Checksum | PlanKind::FolderSize | PlanKind::RestoreTrash | PlanKind::EmptyTrash
     ) {
         return None;
     }
-    let from = wire_of(&item.from)?;
-    let (to, checked) = match kind {
+    let from = wire_of(&step.item.from)?;
+    let (to, checked) = match step.kind {
         PlanKind::Trash | PlanKind::Delete => (None, None),
-        _ => (Some(wire_of(&item.to)?), Some(&item.to)),
+        _ => (Some(wire_of(&step.item.to)?), Some(&step.item.to)),
     };
     let (size, mtime_ns) = checked
-        .and_then(|at| storage.stat(at).ok())
+        .and_then(|at| step.storage.stat(at).ok())
         .map(|entry| (entry.size, mtime_ns(&entry)))
         .unwrap_or((0, 0));
     Some(JournalItem {
@@ -882,15 +1000,6 @@ pub(crate) fn wire_of(at: &Location) -> Option<WireLocation> {
         container,
         path: at.path.as_os_str().as_bytes().to_vec(),
     })
-}
-
-/// The mtime of one entry in nanoseconds since the Unix epoch (D-99).
-pub(crate) fn mtime_ns(entry: &SharedEntry) -> i128 {
-    entry
-        .modified
-        .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
-        .map(|since| since.as_nanos() as i128)
-        .unwrap_or(0)
 }
 
 /// The journal kind of one plan, or `None` when the plan records nothing.
@@ -939,38 +1048,33 @@ fn batch_op(kind: PlanKind) -> Option<BatchOp> {
 }
 
 /// Run one item through the storage seam.
-fn run_item(
-    shared: &Arc<Shared>,
-    storage: &dyn Storage,
-    kind: PlanKind,
-    item: &PlanItem,
-    sink: Progress,
-) -> Result<()> {
-    match kind {
-        PlanKind::Copy => storage.copy(&item.from, &item.to, sink),
-        PlanKind::Move => move_item(storage, item, sink),
-        PlanKind::Trash => storage.trash(&item.from),
-        PlanKind::Delete => storage.remove(&item.from),
+fn run_item(run: &TaskRun, step: &ItemStep, sink: Progress) -> Result<()> {
+    match step.kind {
+        PlanKind::Copy => step.storage.copy(&step.item.from, &step.item.to, sink),
+        PlanKind::Move => move_item(step.storage, step.item, sink),
+        PlanKind::Trash => step.storage.trash(&step.item.from),
+        PlanKind::Delete => step.storage.remove(&step.item.from),
         PlanKind::Extract => {
-            let count = bower_fs::archive::extract(&item.from, &item.to)?;
+            let count = bower_fs::archive::extract(&step.item.from, &step.item.to)?;
             report_archive(sink, count);
             Ok(())
         }
         PlanKind::Compress => {
-            let count = bower_fs::archive::compress(&item.to, &[item.from.clone()])?;
+            let count =
+                bower_fs::archive::compress(&step.item.to, std::slice::from_ref(&step.item.from))?;
             report_archive(sink, count);
             Ok(())
         }
         PlanKind::Checksum => {
-            let digest = sha256_stream(storage, &item.from, |done| {
+            let digest = sha256_stream(step.storage, &step.item.from, |done| {
                 sink.send(ProgressMsg::Bytes(done));
             })?;
-            shared.set_checksum(&item.from, digest);
+            run.shared.set_checksum(&step.item.from, digest);
             Ok(())
         }
         PlanKind::FolderSize => {
-            let size = folder_size(storage, &item.from)?;
-            shared.set_folder_size(&item.from, size);
+            let size = folder_size(step.storage, &step.item.from)?;
+            run.shared.set_folder_size(&step.item.from, size);
             Ok(())
         }
         PlanKind::RestoreTrash | PlanKind::EmptyTrash => Err(BowerError::new(
@@ -1020,6 +1124,71 @@ mod tests {
 
     /// The size of the large test file.
     const MIB: u64 = 1024 * 1024;
+
+    /// Forward the common `Storage` methods of a test wrapper to its field.
+    macro_rules! delegate_storage {
+        ($inner:ident) => {
+            fn read_dir(&self, at: &Location) -> Result<Listing> {
+                self.$inner.read_dir(at)
+            }
+
+            fn stat(&self, at: &Location) -> Result<Entry> {
+                self.$inner.stat(at)
+            }
+
+            fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
+                self.$inner.read_prefix(at, max)
+            }
+
+            fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
+                self.$inner.read(at, range)
+            }
+
+            fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
+                self.$inner.write(at, data)
+            }
+
+            fn create_dir(&self, at: &Location) -> Result<()> {
+                self.$inner.create_dir(at)
+            }
+
+            fn create_file(&self, at: &Location) -> Result<()> {
+                self.$inner.create_file(at)
+            }
+
+            fn remove(&self, at: &Location) -> Result<()> {
+                self.$inner.remove(at)
+            }
+
+            fn trash(&self, at: &Location) -> Result<()> {
+                self.$inner.trash(at)
+            }
+
+            fn rename(&self, from: &Location, to: &Location) -> Result<()> {
+                self.$inner.rename(from, to)
+            }
+
+            fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
+                self.$inner.symlink(target, at)
+            }
+
+            fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
+                self.$inner.hard_link(from, to)
+            }
+
+            fn free_space(&self, at: &Location) -> Result<Option<u64>> {
+                self.$inner.free_space(at)
+            }
+
+            fn mounts(&self) -> Result<Vec<Mount>> {
+                self.$inner.mounts()
+            }
+
+            fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
+                self.$inner.watch(at, sink)
+            }
+        };
+    }
 
     fn local_storage() -> Arc<dyn Storage> {
         Arc::new(Local::new())
@@ -1282,45 +1451,7 @@ mod tests {
     }
 
     impl Storage for RetryStorage {
-        fn read_dir(&self, at: &Location) -> Result<Listing> {
-            self.inner.read_dir(at)
-        }
-
-        fn stat(&self, at: &Location) -> Result<Entry> {
-            self.inner.stat(at)
-        }
-
-        fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
-            self.inner.read_prefix(at, max)
-        }
-
-        fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
-            self.inner.read(at, range)
-        }
-
-        fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
-            self.inner.write(at, data)
-        }
-
-        fn create_dir(&self, at: &Location) -> Result<()> {
-            self.inner.create_dir(at)
-        }
-
-        fn create_file(&self, at: &Location) -> Result<()> {
-            self.inner.create_file(at)
-        }
-
-        fn remove(&self, at: &Location) -> Result<()> {
-            self.inner.remove(at)
-        }
-
-        fn trash(&self, at: &Location) -> Result<()> {
-            self.inner.trash(at)
-        }
-
-        fn rename(&self, from: &Location, to: &Location) -> Result<()> {
-            self.inner.rename(from, to)
-        }
+        delegate_storage!(inner);
 
         fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
             let name = from
@@ -1361,26 +1492,6 @@ mod tests {
                 }
             }
             Ok(items.len() as u64)
-        }
-
-        fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
-            self.inner.symlink(target, at)
-        }
-
-        fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
-            self.inner.hard_link(from, to)
-        }
-
-        fn free_space(&self, at: &Location) -> Result<Option<u64>> {
-            self.inner.free_space(at)
-        }
-
-        fn mounts(&self) -> Result<Vec<Mount>> {
-            self.inner.mounts()
-        }
-
-        fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
-            self.inner.watch(at, sink)
         }
     }
 
@@ -1494,17 +1605,35 @@ mod tests {
         assert_eq!(records[1].items.len(), 2);
     }
 
-    #[test]
-    fn a_plan_runs_one_batch_call_when_the_storage_supports_it() {
-        let dir = tempfile::tempdir().expect("the test directory");
-        let storage = Arc::new(RetryStorage::new(None).with_batch());
-        let storage_dyn: Arc<dyn Storage> = storage.clone();
-        let engine = TaskEngine::new(1, storage_dyn);
-        let mut plan = many_items(dir.path(), 3);
+    /// One three-item copy plan that keeps both paths for each item.
+    fn keep_both_plan(dir: &Path) -> Plan {
+        let mut plan = many_items(dir, 3);
         for item in &mut plan.items {
             item.policy = ConflictPolicy::KeepBoth;
         }
-        let id = engine.submit(plan, Priority::User);
+        plan
+    }
+
+    /// One engine over a `RetryStorage` with one three-item `KeepBoth` plan.
+    fn batch_fixture(
+        use_batch: bool,
+    ) -> (tempfile::TempDir, Arc<RetryStorage>, TaskEngine, TaskId) {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = if use_batch {
+            RetryStorage::new(None).with_batch()
+        } else {
+            RetryStorage::new(None)
+        };
+        let storage = Arc::new(storage);
+        let storage_dyn: Arc<dyn Storage> = storage.clone();
+        let engine = TaskEngine::new(1, storage_dyn);
+        let id = engine.submit(keep_both_plan(dir.path()), Priority::User);
+        (dir, storage, engine, id)
+    }
+
+    #[test]
+    fn a_plan_runs_one_batch_call_when_the_storage_supports_it() {
+        let (dir, storage, engine, id) = batch_fixture(true);
 
         let view = engine.wait(id, TIMEOUT).expect("the task ends");
         assert_eq!(view.state, TaskState::Done);
@@ -1519,15 +1648,7 @@ mod tests {
 
     #[test]
     fn a_plan_falls_back_to_per_item_calls_when_a_batch_is_not_supported() {
-        let dir = tempfile::tempdir().expect("the test directory");
-        let storage = Arc::new(RetryStorage::new(None));
-        let storage_dyn: Arc<dyn Storage> = storage.clone();
-        let engine = TaskEngine::new(1, storage_dyn);
-        let mut plan = many_items(dir.path(), 3);
-        for item in &mut plan.items {
-            item.policy = ConflictPolicy::KeepBoth;
-        }
-        let id = engine.submit(plan, Priority::User);
+        let (_dir, storage, engine, id) = batch_fixture(false);
 
         let view = engine.wait(id, TIMEOUT).expect("the task ends");
         assert_eq!(view.state, TaskState::Done);
@@ -1623,68 +1744,10 @@ mod tests {
     }
 
     impl Storage for PanicStorage {
-        fn read_dir(&self, at: &Location) -> Result<Listing> {
-            self.inner.read_dir(at)
-        }
-
-        fn stat(&self, at: &Location) -> Result<Entry> {
-            self.inner.stat(at)
-        }
-
-        fn read_prefix(&self, at: &Location, max: u64) -> Result<Vec<u8>> {
-            self.inner.read_prefix(at, max)
-        }
-
-        fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
-            self.inner.read(at, range)
-        }
-
-        fn write(&self, at: &Location, data: &[u8]) -> Result<()> {
-            self.inner.write(at, data)
-        }
-
-        fn create_dir(&self, at: &Location) -> Result<()> {
-            self.inner.create_dir(at)
-        }
-
-        fn create_file(&self, at: &Location) -> Result<()> {
-            self.inner.create_file(at)
-        }
-
-        fn remove(&self, at: &Location) -> Result<()> {
-            self.inner.remove(at)
-        }
-
-        fn trash(&self, at: &Location) -> Result<()> {
-            self.inner.trash(at)
-        }
-
-        fn rename(&self, from: &Location, to: &Location) -> Result<()> {
-            self.inner.rename(from, to)
-        }
+        delegate_storage!(inner);
 
         fn copy(&self, _from: &Location, _to: &Location, _watch: Progress) -> Result<()> {
             panic!("the test storage panics");
-        }
-
-        fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
-            self.inner.symlink(target, at)
-        }
-
-        fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
-            self.inner.hard_link(from, to)
-        }
-
-        fn free_space(&self, at: &Location) -> Result<Option<u64>> {
-            self.inner.free_space(at)
-        }
-
-        fn mounts(&self) -> Result<Vec<Mount>> {
-            self.inner.mounts()
-        }
-
-        fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
-            self.inner.watch(at, sink)
         }
     }
 

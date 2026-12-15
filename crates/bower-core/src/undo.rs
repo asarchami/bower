@@ -15,10 +15,11 @@ use std::time::{Duration, SystemTime};
 
 use bower_fs::Storage;
 use bower_fs::undo::{
-    Journal, JournalItem, JournalKind, JournalRecord, JournalState, NewRecord, SchemeTag,
+    Journal, JournalItem, JournalKind, JournalRecord, JournalState, NewRecord, OldMeta, SchemeTag,
     WireLocation,
 };
 use bower_shared::format::stamp_label;
+use bower_shared::time::mtime_ns;
 use bower_shared::{Entry, Location, Result, Scheme};
 
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
@@ -252,15 +253,6 @@ fn fingerprint_of(entry: &Entry) -> (u64, i128) {
     (entry.size, mtime_ns(entry))
 }
 
-/// The mtime of one entry in nanoseconds since the Unix epoch (D-99).
-fn mtime_ns(entry: &Entry) -> i128 {
-    entry
-        .modified
-        .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
-        .map(|since| since.as_nanos() as i128)
-        .unwrap_or(0)
-}
-
 /// The path that one record item leaves behind (D-99).
 ///
 /// A trash record leaves no path, so it gives no fingerprint check.
@@ -342,37 +334,49 @@ fn undo_action(record: &JournalRecord) -> UndoAction {
             plan_action(PlanKind::Move, move_undo_items(record))
         }
         JournalKind::Copy | JournalKind::Extract | JournalKind::Compress => {
-            let restore = restore_items(record);
-            if restore.is_empty() {
-                plan_action(PlanKind::Delete, remove_items(locations(record, true)))
-            } else {
-                plan_action(PlanKind::Move, restore)
-            }
+            undo_copy_action(record)
         }
         JournalKind::Create => {
             plan_action(PlanKind::Delete, remove_items(locations(record, false)))
         }
+        JournalKind::SetMode | JournalKind::SetOwner | JournalKind::SetTimes => {
+            undo_metadata_action(record)
+        }
+    }
+}
+
+/// The undo action of one copy, extract, or compress record (R-128, R-141).
+fn undo_copy_action(record: &JournalRecord) -> UndoAction {
+    let restore = restore_items(record);
+    if restore.is_empty() {
+        plan_action(PlanKind::Delete, remove_items(locations(record, true)))
+    } else {
+        plan_action(PlanKind::Move, restore)
+    }
+}
+
+/// The undo action of one metadata record, or `None` when it holds no value (R-137).
+fn undo_metadata_action(record: &JournalRecord) -> UndoAction {
+    match record.kind {
         JournalKind::SetMode => {
-            let items = mode_changes(record);
-            if items.is_empty() {
-                return UndoAction::None;
-            }
-            UndoAction::SetMode { items }
+            metadata_action(mode_changes(record), |items| UndoAction::SetMode { items })
         }
-        JournalKind::SetOwner => {
-            let items = owner_changes(record);
-            if items.is_empty() {
-                return UndoAction::None;
-            }
+        JournalKind::SetOwner => metadata_action(owner_changes(record), |items| {
             UndoAction::SetOwner { items }
-        }
-        JournalKind::SetTimes => {
-            let items = times_changes(record);
-            if items.is_empty() {
-                return UndoAction::None;
-            }
+        }),
+        JournalKind::SetTimes => metadata_action(times_changes(record), |items| {
             UndoAction::SetTimes { items }
-        }
+        }),
+        _ => UndoAction::None,
+    }
+}
+
+/// One metadata action, or `None` when the changes are empty.
+fn metadata_action<T>(items: Vec<T>, action: impl FnOnce(Vec<T>) -> UndoAction) -> UndoAction {
+    if items.is_empty() {
+        UndoAction::None
+    } else {
+        action(items)
     }
 }
 
@@ -393,25 +397,29 @@ fn redo_action(record: &JournalRecord) -> UndoAction {
         JournalKind::Create => UndoAction::Refused {
             reason: "the journal holds no redo for a created path".to_string(),
         },
-        JournalKind::SetMode => match redo_mode_changes(record) {
-            Some(items) => UndoAction::SetMode { items },
-            None => UndoAction::Refused {
-                reason: "the journal holds no new metadata for the redo".to_string(),
-            },
-        },
-        JournalKind::SetOwner => match redo_owner_changes(record) {
-            Some(items) => UndoAction::SetOwner { items },
-            None => UndoAction::Refused {
-                reason: "the journal holds no new metadata for the redo".to_string(),
-            },
-        },
-        JournalKind::SetTimes => match redo_times_changes(record) {
-            Some(items) => UndoAction::SetTimes { items },
-            None => UndoAction::Refused {
-                reason: "the journal holds no new metadata for the redo".to_string(),
-            },
-        },
+        JournalKind::SetMode | JournalKind::SetOwner | JournalKind::SetTimes => {
+            redo_metadata_action(record)
+        }
     }
+}
+
+/// The redo action of one metadata record, or a refusal (R-137).
+fn redo_metadata_action(record: &JournalRecord) -> UndoAction {
+    let action = match record.kind {
+        JournalKind::SetMode => {
+            redo_mode_changes(record).map(|items| UndoAction::SetMode { items })
+        }
+        JournalKind::SetOwner => {
+            redo_owner_changes(record).map(|items| UndoAction::SetOwner { items })
+        }
+        JournalKind::SetTimes => {
+            redo_times_changes(record).map(|items| UndoAction::SetTimes { items })
+        }
+        _ => None,
+    };
+    action.unwrap_or_else(|| UndoAction::Refused {
+        reason: "the journal holds no new metadata for the redo".to_string(),
+    })
 }
 
 /// One plan action, or `None` when the items are empty.
@@ -570,49 +578,55 @@ fn trash_items(record: &JournalRecord) -> Vec<PlanItem> {
     remove_items(locations(record, false))
 }
 
+/// The local items of one record that keep an old metadata value (R-137).
+fn old_metadata(record: &JournalRecord) -> impl Iterator<Item = (Location, OldMeta)> + '_ {
+    record.items.iter().filter_map(|item| {
+        let at = location_of(&item.from)?;
+        let old = item.old?;
+        Some((at, old))
+    })
+}
+
+/// The local items of one record that keep a new metadata value (R-137).
+///
+/// A local item without a new value gives `None`. An empty list gives `None`.
+fn new_metadata(record: &JournalRecord) -> Option<impl Iterator<Item = (Location, OldMeta)> + '_> {
+    let mut items = Vec::new();
+    for item in &record.items {
+        let Some(at) = location_of(&item.from) else {
+            continue;
+        };
+        let new = item.new?;
+        items.push((at, new));
+    }
+    (!items.is_empty()).then_some(items.into_iter())
+}
+
 /// The old modes of one record (R-137).
 fn mode_changes(record: &JournalRecord) -> Vec<ModeChange> {
-    record
-        .items
-        .iter()
-        .filter_map(|item| {
-            let at = location_of(&item.from)?;
-            let old = item.old?;
-            Some(ModeChange { at, old: old.mode })
-        })
+    old_metadata(record)
+        .map(|(at, old)| ModeChange { at, old: old.mode })
         .collect()
 }
 
 /// The old owners and groups of one record (R-137).
 fn owner_changes(record: &JournalRecord) -> Vec<OwnerChange> {
-    record
-        .items
-        .iter()
-        .filter_map(|item| {
-            let at = location_of(&item.from)?;
-            let old = item.old?;
-            Some(OwnerChange {
-                at,
-                uid: old.uid,
-                gid: old.gid,
-            })
+    old_metadata(record)
+        .map(|(at, old)| OwnerChange {
+            at,
+            uid: old.uid,
+            gid: old.gid,
         })
         .collect()
 }
 
 /// The old access and modification times of one record (R-137).
 fn times_changes(record: &JournalRecord) -> Vec<TimesChange> {
-    record
-        .items
-        .iter()
-        .filter_map(|item| {
-            let at = location_of(&item.from)?;
-            let old = item.old?;
-            Some(TimesChange {
-                at,
-                atime_ns: old.atime_ns,
-                mtime_ns: old.mtime_ns,
-            })
+    old_metadata(record)
+        .map(|(at, old)| TimesChange {
+            at,
+            atime_ns: old.atime_ns,
+            mtime_ns: old.mtime_ns,
         })
         .collect()
 }
@@ -621,53 +635,41 @@ fn times_changes(record: &JournalRecord) -> Vec<TimesChange> {
 ///
 /// A record without a new value for one local item gives `None`.
 fn redo_mode_changes(record: &JournalRecord) -> Option<Vec<ModeChange>> {
-    let mut items = Vec::new();
-    for item in &record.items {
-        let Some(at) = location_of(&item.from) else {
-            continue;
-        };
-        let new = item.new?;
-        items.push(ModeChange { at, old: new.mode });
-    }
-    (!items.is_empty()).then_some(items)
+    new_metadata(record).map(|items| {
+        items
+            .map(|(at, new)| ModeChange { at, old: new.mode })
+            .collect()
+    })
 }
 
 /// The new owners and groups of one record (R-137).
 ///
 /// A record without a new value for one local item gives `None`.
 fn redo_owner_changes(record: &JournalRecord) -> Option<Vec<OwnerChange>> {
-    let mut items = Vec::new();
-    for item in &record.items {
-        let Some(at) = location_of(&item.from) else {
-            continue;
-        };
-        let new = item.new?;
-        items.push(OwnerChange {
-            at,
-            uid: new.uid,
-            gid: new.gid,
-        });
-    }
-    (!items.is_empty()).then_some(items)
+    new_metadata(record).map(|items| {
+        items
+            .map(|(at, new)| OwnerChange {
+                at,
+                uid: new.uid,
+                gid: new.gid,
+            })
+            .collect()
+    })
 }
 
 /// The new access and modification times of one record (R-137).
 ///
 /// A record without a new value for one local item gives `None`.
 fn redo_times_changes(record: &JournalRecord) -> Option<Vec<TimesChange>> {
-    let mut items = Vec::new();
-    for item in &record.items {
-        let Some(at) = location_of(&item.from) else {
-            continue;
-        };
-        let new = item.new?;
-        items.push(TimesChange {
-            at,
-            atime_ns: new.atime_ns,
-            mtime_ns: new.mtime_ns,
-        });
-    }
-    (!items.is_empty()).then_some(items)
+    new_metadata(record).map(|items| {
+        items
+            .map(|(at, new)| TimesChange {
+                at,
+                atime_ns: new.atime_ns,
+                mtime_ns: new.mtime_ns,
+            })
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -675,7 +677,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use bower_fs::undo::OldMeta;
     use bower_fs::{Local, Storage};
 
     use crate::task::{Priority, TaskEngine, TaskState};
@@ -705,21 +706,26 @@ mod tests {
         }
     }
 
+    /// One local item with the fingerprint of `entry`.
+    fn fingerprinted_item(from: &str, to: Option<&str>, entry: &Entry) -> JournalItem {
+        JournalItem {
+            from: wire(from),
+            to: to.map(wire),
+            backup: None,
+            size: entry.size,
+            mtime_ns: mtime_ns(entry),
+            inode: 0,
+            old: None,
+            new: None,
+        }
+    }
+
     /// One item with the fingerprint of the file at `to`.
     fn moved_item(from: &str, to: &str) -> JournalItem {
         let entry = Local::new()
             .stat(&Location::new_local(to))
             .expect("the stat of the target");
-        JournalItem {
-            from: wire(from),
-            to: Some(wire(to)),
-            backup: None,
-            size: entry.size,
-            mtime_ns: mtime_ns(&entry),
-            inode: 0,
-            old: None,
-            new: None,
-        }
+        fingerprinted_item(from, Some(to), &entry)
     }
 
     /// One done record with the given kind and items.
@@ -747,6 +753,16 @@ mod tests {
             .write(&Location::new_local(&path), bytes)
             .expect("the test file");
         path.to_string_lossy().into_owned()
+    }
+
+    /// One temp file with a plain journal item and the stat of the file.
+    fn item_with_stat(dir: &std::path::Path, name: &str) -> (String, JournalItem, Entry) {
+        let at = temp_file(dir, name, b"the bytes");
+        let item = plain_item(&at, None);
+        let entry = Local::new()
+            .stat(&Location::new_local(&at))
+            .expect("the stat");
+        (at, item, entry)
     }
 
     #[test]
@@ -1029,11 +1045,7 @@ mod tests {
     #[test]
     fn undo_last_of_a_set_mode_writes_the_old_mode() {
         let dir = tempfile::tempdir().expect("the test directory");
-        let at = temp_file(dir.path(), "a.txt", b"the bytes");
-        let mut item = plain_item(&at, None);
-        let entry = Local::new()
-            .stat(&Location::new_local(&at))
-            .expect("the stat");
+        let (at, mut item, entry) = item_with_stat(dir.path(), "a.txt");
         item.size = entry.size;
         item.mtime_ns = mtime_ns(&entry);
         item.old = Some(OldMeta {
@@ -1063,11 +1075,7 @@ mod tests {
     #[test]
     fn undo_last_of_a_set_time_ignores_a_changed_time() {
         let dir = tempfile::tempdir().expect("the test directory");
-        let at = temp_file(dir.path(), "a.txt", b"the bytes");
-        let mut item = plain_item(&at, None);
-        let entry = Local::new()
-            .stat(&Location::new_local(&at))
-            .expect("the stat");
+        let (_at, mut item, entry) = item_with_stat(dir.path(), "a.txt");
         item.size = entry.size;
         item.mtime_ns = 1;
         item.old = Some(OldMeta {

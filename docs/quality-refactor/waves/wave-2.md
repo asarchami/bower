@@ -53,7 +53,7 @@ Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "
   - Done when: `cargo test -p bower-ui` passes and the test count is equal to or higher than the W1 count.
   - Watch: Do not delete or skip a test. Do not change a test outcome.
 
-- [ ] W2-T5 Split task jobs and undo metadata | files: `crates/bower-core/src/{task,undo}.rs` | test: `cargo test -p bower-core --lib` | commit: `refactor(core): split task jobs and undo metadata`
+- [x] W2-T5 Split task jobs and undo metadata | files: `crates/bower-core/src/{task,undo}.rs` | test: `cargo test -p bower-core --lib` | commit: `refactor(core): split task jobs and undo metadata`
   - Why: R-147, R-148, R-149, D-137, D-141
   - Context: Design "Approach" steps 5, 6, 8, and 10, the `task.rs` hotspots in "Current state", and the shared `mtime_ns` helper from W1-T3.
   - Steps:
