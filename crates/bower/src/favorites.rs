@@ -1,17 +1,26 @@
 //! The favorites data file at `$XDG_DATA_HOME/bower/favorites.toml`
-//! (R-153 to R-157, D-143, D-145).
+//! (R-153 to R-160, D-143, D-145, D-158).
 //!
-//! The file holds one `items` array of `{ name, path }` rows. A save shortens
-//! a path under home to `~/...`. Expansion stays in
-//! `bower_core::sidebar::favorite_places`.
+//! The file holds one `items` array for folder rows and one `files` array for
+//! file rows. A save shortens a path under home to `~/...` in both arrays.
+//! Expansion stays in `bower_core::sidebar`.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use bower_config::config::Favorite;
-use bower_config::{FavoriteRow, parse_rows, rows_text};
+use bower_config::{FavoriteRow, FavoritesData, favorites_text, parse_favorites};
 
 use crate::atomic::write_atomic;
+
+/// The folder rows and the file rows of the data file (R-160, D-158).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FavoriteRows {
+    /// The folder rows from the `items` array.
+    pub folders: Vec<(String, String)>,
+    /// The file rows from the `files` array.
+    pub files: Vec<(String, String)>,
+}
 
 /// The favorites data file path: `<data_home>/bower/favorites.toml` (D-143).
 ///
@@ -23,64 +32,93 @@ pub fn favorites_path(data_home: Option<PathBuf>) -> PathBuf {
         .join("favorites.toml")
 }
 
-/// Load the favorite rows, or migrate the legacy config rows (R-154).
+/// Load both row lists, or migrate the legacy config rows (R-154, R-160).
 ///
-/// A missing file imports `legacy`, writes the data file, and gives the
-/// imported rows. A failed migration write keeps the rows in memory and
-/// prints one line (R-154, N-30). A bad file prints one line and gives no rows
-/// (N-29).
-pub fn load_or_migrate(path: &Path, legacy: &[Favorite]) -> Vec<(String, String)> {
+/// A missing file imports `legacy` into the folder rows and leaves the file
+/// rows empty. The call writes the data file and gives the imported rows. A
+/// failed migration write keeps the rows in memory and prints one line
+/// (R-154, N-30). A bad file prints one line and gives no rows (N-29).
+pub fn load_or_migrate(path: &Path, legacy: &[Favorite]) -> FavoriteRows {
     match std::fs::read_to_string(path) {
-        Ok(text) => match parse_rows(&text, path) {
-            Ok(rows) => rows_to_pairs(rows),
+        Ok(text) => match parse_favorites(&text, path) {
+            Ok(data) => FavoriteRows {
+                folders: rows_to_pairs(data.folders),
+                files: rows_to_pairs(data.files),
+            },
             Err(error) => {
                 report("cannot read the favorites file", path, &error);
-                Vec::new()
+                FavoriteRows::default()
             }
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let rows = legacy_rows(legacy);
-            if let Err(error) = write_rows(path, &rows) {
+            let rows = FavoriteRows {
+                folders: legacy_rows(legacy),
+                files: Vec::new(),
+            };
+            if let Err(error) = write_favorites(path, &rows.folders, &rows.files) {
                 report("cannot write the favorites file", path, &error);
             }
             rows
         }
         Err(error) => {
             report("cannot read the favorites file", path, &error);
-            Vec::new()
+            FavoriteRows::default()
         }
     }
 }
 
-/// Save the favorite rows to the data file (R-154, R-155).
+/// Save both row lists to the data file (R-154, R-155, R-160, R-167).
 ///
-/// A path under `home` becomes `~` or `~/...` before the write (R-157). The
-/// write uses a sibling temporary file and a rename, so a failure keeps the
-/// old file (N-30).
-pub fn save_rows(path: &Path, rows: &[(String, String)], home: &Path) -> io::Result<()> {
-    let shortened: Vec<(String, String)> = rows
-        .iter()
-        .map(|(name, path)| (name.clone(), shorten_path(path, home)))
-        .collect();
-    write_rows(path, &shortened)
+/// A path under `home` becomes `~` or `~/...` in both lists before the write
+/// (R-157). The write uses one sibling temporary file and a rename, so a
+/// failure keeps the old file (N-30, D-162).
+pub fn save_rows(
+    path: &Path,
+    folders: &[(String, String)],
+    files: &[(String, String)],
+    home: &Path,
+) -> io::Result<()> {
+    let folders = shorten_rows(folders, home);
+    let files = shorten_rows(files, home);
+    write_favorites(path, &folders, &files)
 }
 
-/// Write rows with the data file schema through the atomic write (D-145).
-fn write_rows(path: &Path, rows: &[(String, String)]) -> io::Result<()> {
-    let rows: Vec<FavoriteRow> = rows
-        .iter()
-        .map(|(name, path)| FavoriteRow {
-            name: name.clone(),
-            path: path.clone(),
-        })
-        .collect();
-    let text = rows_text(&rows).map_err(|error| {
+/// Shorten the paths of one row list under `home` (R-157).
+fn shorten_rows(rows: &[(String, String)], home: &Path) -> Vec<(String, String)> {
+    rows.iter()
+        .map(|(name, path)| (name.clone(), shorten_path(path, home)))
+        .collect()
+}
+
+/// Write both row lists with the data file schema and one atomic write
+/// (D-145, D-158, D-162).
+fn write_favorites(
+    path: &Path,
+    folders: &[(String, String)],
+    files: &[(String, String)],
+) -> io::Result<()> {
+    let data = FavoritesData {
+        folders: pairs_to_rows(folders),
+        files: pairs_to_rows(files),
+    };
+    let text = favorites_text(&data).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("cannot format the favorite rows: {error}"),
         )
     })?;
     write_atomic(path, &text)
+}
+
+/// Convert `(name, path)` row pairs to schema rows.
+fn pairs_to_rows(pairs: &[(String, String)]) -> Vec<FavoriteRow> {
+    pairs
+        .iter()
+        .map(|(name, path)| FavoriteRow {
+            name: name.clone(),
+            path: path.clone(),
+        })
+        .collect()
 }
 
 /// Convert parsed rows to `(name, path)` pairs.
@@ -141,6 +179,11 @@ mod tests {
     /// One `(name, path)` row pair.
     fn pair(name: &str, path: &str) -> (String, String) {
         (name.to_string(), path.to_string())
+    }
+
+    /// Both row lists for an assertion.
+    fn stored(folders: Vec<(String, String)>, files: Vec<(String, String)>) -> FavoriteRows {
+        FavoriteRows { folders, files }
     }
 
     /// The entry names of `dir` in sorted order.
@@ -214,11 +257,15 @@ mod tests {
         let rows = load_or_migrate(&path, &legacy);
         assert_eq!(
             rows,
-            vec![pair("Home", "~"), pair("Downloads", "~/Downloads")]
+            stored(
+                vec![pair("Home", "~"), pair("Downloads", "~/Downloads")],
+                Vec::new()
+            )
         );
         let text = fs::read_to_string(&path).expect("the data file");
+        let parsed = parse_favorites(&text, &path).expect("the data file text");
         assert_eq!(
-            parse_rows(&text, &path).expect("the data file text"),
+            parsed.folders,
             vec![
                 FavoriteRow {
                     name: "Home".to_string(),
@@ -230,6 +277,10 @@ mod tests {
                 },
             ]
         );
+        assert!(
+            parsed.files.is_empty(),
+            "the migration leaves the files empty"
+        );
     }
 
     #[test]
@@ -237,11 +288,24 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp directory");
         let path = dir.path().join("favorites.toml");
         let rows = load_or_migrate(&path, &[]);
-        assert!(rows.is_empty());
+        assert_eq!(rows, FavoriteRows::default());
         assert_eq!(
             fs::read_to_string(&path).expect("the data file"),
-            "items = []\n"
+            "items = []\nfiles = []\n"
         );
+    }
+
+    #[test]
+    fn an_old_file_with_only_items_loads_with_no_file_rows() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let path = dir.path().join("favorites.toml");
+        fs::write(
+            &path,
+            "items = [\n  { name = \"Home\", path = \"~\" },\n]\n",
+        )
+        .expect("the old file");
+        let rows = load_or_migrate(&path, &[legacy("Other", "/other")]);
+        assert_eq!(rows, stored(vec![pair("Home", "~")], Vec::new()));
     }
 
     #[test]
@@ -249,10 +313,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp directory");
         let path = dir.path().join("bower").join("favorites.toml");
         let first = load_or_migrate(&path, &[legacy("Work", "/work")]);
-        assert_eq!(first, vec![pair("Work", "/work")]);
+        assert_eq!(first, stored(vec![pair("Work", "/work")], Vec::new()));
         let before = fs::read_to_string(&path).expect("the data file");
         let second = load_or_migrate(&path, &[legacy("Other", "/other")]);
-        assert_eq!(second, vec![pair("Work", "/work")]);
+        assert_eq!(second, stored(vec![pair("Work", "/work")], Vec::new()));
         assert_eq!(
             fs::read_to_string(&path).expect("the data file"),
             before,
@@ -272,12 +336,14 @@ mod tests {
                 legacy("Work", "/work"),
             ],
         );
-        assert_eq!(rows, vec![pair("Home", "~"), pair("Work", "/work")]);
-        let text = fs::read_to_string(&path).expect("the data file");
         assert_eq!(
-            parse_rows(&text, &path).expect("the data file text").len(),
-            2
+            rows,
+            stored(vec![pair("Home", "~"), pair("Work", "/work")], Vec::new())
         );
+        let text = fs::read_to_string(&path).expect("the data file");
+        let parsed = parse_favorites(&text, &path).expect("the data file text");
+        assert_eq!(parsed.folders.len(), 2);
+        assert!(parsed.files.is_empty());
     }
 
     #[test]
@@ -287,66 +353,98 @@ mod tests {
         let bad = "items = [\n";
         fs::write(&path, bad).expect("the bad file");
         let rows = load_or_migrate(&path, &[legacy("Home", "~")]);
-        assert!(rows.is_empty());
+        assert_eq!(rows, FavoriteRows::default());
         assert_eq!(fs::read_to_string(&path).expect("the bad file"), bad);
     }
 
     #[test]
-    fn a_duplicate_path_in_the_file_keeps_the_first_row() {
+    fn a_duplicate_path_in_each_array_keeps_the_first_row() {
         let dir = tempfile::tempdir().expect("a temp directory");
         let path = dir.path().join("favorites.toml");
         fs::write(
             &path,
-            "items = [\n  { name = \"Home\", path = \"~\" },\n  { name = \"Start\", path = \"~\" },\n  { name = \"Work\", path = \"/work\" },\n]\n",
+            "items = [\n  { name = \"Home\", path = \"~\" },\n  { name = \"Start\", path = \"~\" },\n  { name = \"Work\", path = \"/work\" },\n]\nfiles = [\n  { name = \"notes.txt\", path = \"~/notes.txt\" },\n  { name = \"Notes\", path = \"~/notes.txt\" },\n  { name = \"todo.md\", path = \"/tmp/todo.md\" },\n]\n",
         )
         .expect("the data file");
         let rows = load_or_migrate(&path, &[]);
-        assert_eq!(rows, vec![pair("Home", "~"), pair("Work", "/work")]);
+        assert_eq!(
+            rows,
+            stored(
+                vec![pair("Home", "~"), pair("Work", "/work")],
+                vec![
+                    pair("notes.txt", "~/notes.txt"),
+                    pair("todo.md", "/tmp/todo.md")
+                ]
+            )
+        );
     }
 
     #[test]
-    fn saving_shortens_paths_under_home() {
+    fn saving_shortens_paths_under_home_for_both_lists() {
         let dir = tempfile::tempdir().expect("a temp directory");
         let path = dir.path().join("favorites.toml");
         let home = Path::new("/home/ada");
-        let rows = vec![
+        let folders = vec![
             pair("Home", "/home/ada"),
             pair("Work", "/home/ada/work"),
             pair("Neighbor", "/home/adam/work"),
             pair("Etc", "/etc"),
             pair("Stored", "~/notes"),
         ];
-        save_rows(&path, &rows, home).expect("the favorites write");
+        let files = vec![
+            pair("Home file", "/home/ada/notes.txt"),
+            pair("Work file", "/home/ada/work/todo.md"),
+            pair("Elsewhere", "/opt/data.txt"),
+            pair("Stored file", "~/keep.txt"),
+        ];
+        save_rows(&path, &folders, &files, home).expect("the favorites write");
         let loaded = load_or_migrate(&path, &[]);
         assert_eq!(
             loaded,
-            vec![
-                pair("Home", "~"),
-                pair("Work", "~/work"),
-                pair("Neighbor", "/home/adam/work"),
-                pair("Etc", "/etc"),
-                pair("Stored", "~/notes"),
-            ]
+            stored(
+                vec![
+                    pair("Home", "~"),
+                    pair("Work", "~/work"),
+                    pair("Neighbor", "/home/adam/work"),
+                    pair("Etc", "/etc"),
+                    pair("Stored", "~/notes"),
+                ],
+                vec![
+                    pair("Home file", "~/notes.txt"),
+                    pair("Work file", "~/work/todo.md"),
+                    pair("Elsewhere", "/opt/data.txt"),
+                    pair("Stored file", "~/keep.txt"),
+                ]
+            )
         );
     }
 
     #[test]
-    fn a_save_then_a_load_round_trips_a_missing_row_name_and_path() {
+    fn a_save_then_a_load_round_trips_both_lists_with_missing_row_fields() {
         let dir = tempfile::tempdir().expect("a temp directory");
         let path = dir.path().join("favorites.toml");
-        let rows = vec![pair("Quoted \"name\"", "/tmp/it's here"), pair("Empty", "")];
-        save_rows(&path, &rows, Path::new("/home/ada")).expect("the favorites write");
-        assert_eq!(load_or_migrate(&path, &[]), rows);
+        let folders = vec![pair("Quoted \"name\"", "/tmp/it's here"), pair("Empty", "")];
+        let files = vec![
+            pair("notes \"one\".txt", "/tmp/it's here.txt"),
+            pair("Empty file", ""),
+        ];
+        save_rows(&path, &folders, &files, Path::new("/home/ada")).expect("the favorites write");
+        assert_eq!(load_or_migrate(&path, &[]), stored(folders, files));
     }
 
     #[test]
     fn a_failed_save_keeps_the_old_file_and_no_temp_file() {
         let dir = tempfile::tempdir().expect("a temp directory");
         let path = dir.path().join("favorites.toml");
-        let old = "items = [\n  { name = \"Old\", path = \"/old\" },\n]\n";
+        let old = "items = [\n  { name = \"Old\", path = \"/old\" },\n]\nfiles = []\n";
         fs::write(&path, old).expect("the old file");
         set_mode(dir.path(), 0o555);
-        let result = save_rows(&path, &[pair("New", "/new")], Path::new("/home/ada"));
+        let result = save_rows(
+            &path,
+            &[pair("New", "/new")],
+            &[pair("New file", "/new.txt")],
+            Path::new("/home/ada"),
+        );
         set_mode(dir.path(), 0o755);
         assert!(result.is_err(), "the save must fail");
         assert_eq!(fs::read_to_string(&path).expect("the old file"), old);
@@ -363,7 +461,10 @@ mod tests {
         let legacy = [legacy("Home", "~"), legacy("Work", "/work")];
         let rows = load_or_migrate(&path, &legacy);
         set_mode(&parent, 0o755);
-        assert_eq!(rows, vec![pair("Home", "~"), pair("Work", "/work")]);
+        assert_eq!(
+            rows,
+            stored(vec![pair("Home", "~"), pair("Work", "/work")], Vec::new())
+        );
         assert!(!path.exists(), "the failed write makes no file");
     }
 

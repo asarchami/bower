@@ -71,8 +71,10 @@ impl Root {
                         | "sidebar:favorite-move-up"
                         | "sidebar:favorite-move-down"
                 ) {
-                    (self.persist)
-                        .favorites(&bower_core::sidebar::favorite_rows(&self.state.sidebar));
+                    (self.persist).favorites(
+                        &bower_core::sidebar::favorite_rows(&self.state.sidebar),
+                        &bower_core::sidebar::favorite_file_rows(&self.state.sidebar),
+                    );
                 }
                 // A create writes on the command thread, so the pane reads
                 // its directory again here (R-29, N-16).

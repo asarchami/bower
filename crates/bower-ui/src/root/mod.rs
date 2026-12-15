@@ -58,8 +58,8 @@ pub use preview::clear_preview_runtime;
 pub trait Persist: Send + Sync {
     /// Save the current app state as the session (R-152).
     fn session(&self, state: &AppState);
-    /// Save the favorite name and path rows (R-155).
-    fn favorites(&self, rows: &[(String, String)]);
+    /// Save the folder and file favorite rows (R-155, R-167, D-162).
+    fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]);
 }
 
 /// The handles that one window gives to the root (design section 3.3).

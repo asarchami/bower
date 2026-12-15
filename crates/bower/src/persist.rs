@@ -30,9 +30,10 @@ impl DiskPersist {
         }
     }
 
-    /// Save the favorite rows once. A failure prints one line (R-155, N-30).
-    pub fn favorites(&self, rows: &[(String, String)]) {
-        if let Err(error) = favorites::save_rows(&self.favorites_path, rows, &self.home) {
+    /// Save the folder and file rows once. A failure prints one line (R-155,
+    /// R-167, N-30, D-162).
+    pub fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]) {
+        if let Err(error) = favorites::save_rows(&self.favorites_path, folders, files, &self.home) {
             report("cannot save the favorites", &self.favorites_path, &error);
         }
     }
@@ -118,7 +119,10 @@ mod tests {
                 fs::create_dir_all(parent).expect("the favorites parent dir");
                 fs::write(&persist.favorites_path, "items = []\n").expect("the old favorites");
                 set_mode(parent, 0o555);
-                persist.favorites(&[("Home".to_string(), "~".to_string())]);
+                persist.favorites(
+                    &[("Home".to_string(), "~".to_string())],
+                    &[("notes.txt".to_string(), "~/notes.txt".to_string())],
+                );
                 set_mode(parent, 0o755);
             }
             other => panic!("unknown probe scenario: {other}"),
@@ -142,11 +146,11 @@ mod tests {
     }
 
     #[test]
-    fn a_favorites_save_shortens_home_paths_once() {
+    fn a_favorites_save_shortens_home_paths_in_both_lists_once() {
         let dir = tempfile::tempdir().expect("a temp directory");
         let home = dir.path().join("home").join("ada");
         let persist = adapter(dir.path(), &home);
-        let rows = vec![
+        let folders = vec![
             ("Home".to_string(), home.to_string_lossy().into_owned()),
             (
                 "Work".to_string(),
@@ -154,15 +158,45 @@ mod tests {
             ),
             ("Etc".to_string(), "/etc".to_string()),
         ];
-        persist.favorites(&rows);
+        let files = vec![
+            (
+                "notes.txt".to_string(),
+                home.join("notes.txt").to_string_lossy().into_owned(),
+            ),
+            (
+                "todo.md".to_string(),
+                home.join("work")
+                    .join("todo.md")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            ("data.txt".to_string(), "/opt/data.txt".to_string()),
+        ];
+        persist.favorites(&folders, &files);
+        let parent = persist
+            .favorites_path
+            .parent()
+            .expect("the favorites parent");
+        assert_eq!(
+            fs::read_dir(parent).expect("the favorites dir").count(),
+            1,
+            "one data file stays"
+        );
         let loaded = favorites::load_or_migrate(&persist.favorites_path, &[]);
         assert_eq!(
             loaded,
-            vec![
-                ("Home".to_string(), "~".to_string()),
-                ("Work".to_string(), "~/work".to_string()),
-                ("Etc".to_string(), "/etc".to_string()),
-            ]
+            favorites::FavoriteRows {
+                folders: vec![
+                    ("Home".to_string(), "~".to_string()),
+                    ("Work".to_string(), "~/work".to_string()),
+                    ("Etc".to_string(), "/etc".to_string()),
+                ],
+                files: vec![
+                    ("notes.txt".to_string(), "~/notes.txt".to_string()),
+                    ("todo.md".to_string(), "~/work/todo.md".to_string()),
+                    ("data.txt".to_string(), "/opt/data.txt".to_string()),
+                ],
+            }
         );
     }
 
@@ -198,7 +232,10 @@ mod tests {
         fs::create_dir_all(parent).expect("the favorites parent dir");
         fs::write(&persist.favorites_path, "items = []\n").expect("the old favorites");
         set_mode(parent, 0o555);
-        persist.favorites(&[("Home".to_string(), "~".to_string())]);
+        persist.favorites(
+            &[("Home".to_string(), "~".to_string())],
+            &[("notes.txt".to_string(), "~/notes.txt".to_string())],
+        );
         set_mode(parent, 0o755);
         assert_eq!(
             fs::read_to_string(&persist.favorites_path).expect("the old favorites"),
@@ -241,11 +278,15 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp directory");
         let home = dir.path().join("ada");
         let path = dir.path().join("favorites.toml");
-        let rows = vec![("Home".to_string(), home.to_string_lossy().into_owned())];
-        save_rows(&path, &rows, &home).expect("the direct write");
+        let folders = vec![("Home".to_string(), home.to_string_lossy().into_owned())];
+        let files = vec![(
+            "notes.txt".to_string(),
+            home.join("notes.txt").to_string_lossy().into_owned(),
+        )];
+        save_rows(&path, &folders, &files, &home).expect("the direct write");
         assert_eq!(
             fs::read_to_string(&path).expect("the data file"),
-            "items = [\n  { name = \"Home\", path = \"~\" },\n]\n"
+            "items = [\n  { name = \"Home\", path = \"~\" },\n]\nfiles = [\n  { name = \"notes.txt\", path = \"~/notes.txt\" },\n]\n"
         );
     }
 }

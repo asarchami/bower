@@ -268,7 +268,7 @@ fn start_service<Request: Send + 'static>(
 struct Boot {
     paths: BootPaths,
     restored: Option<session::Session>,
-    favorite_rows: Vec<(String, String)>,
+    favorite_rows: favorites::FavoriteRows,
     cli_path: bool,
     cli_cursor: Option<String>,
 }
@@ -318,6 +318,17 @@ fn append_favorite_places(
     home: &Path,
 ) {
     places.extend(bower_core::sidebar::favorite_places(rows, home));
+}
+
+/// Set the folder and file favorite rows on the booted sidebar (R-154, R-160,
+/// R-162).
+fn set_boot_favorites(
+    sidebar: &mut bower_core::SidebarState,
+    rows: &favorites::FavoriteRows,
+    home: &Path,
+) {
+    append_favorite_places(&mut sidebar.places, &rows.folders, home);
+    bower_core::sidebar::set_favorite_files(sidebar, &rows.files, home);
 }
 
 /// The index of the CLI file name in one listing, or zero (R-159).
@@ -444,8 +455,8 @@ impl Persist for AppPersist {
         self.0.session(state);
     }
 
-    fn favorites(&self, rows: &[(String, String)]) {
-        self.0.favorites(rows);
+    fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]) {
+        self.0.favorites(folders, files);
     }
 }
 
@@ -493,7 +504,6 @@ fn build_state(
         mounts: &mounts,
         exists: &exists_location,
     });
-    append_favorite_places(&mut places, &favorite_rows, &paths.home.path);
     let mut state = match restored {
         Some(session) => {
             let exists_path = |path: &Path| path.is_dir();
@@ -507,6 +517,7 @@ fn build_state(
         None => AppState::new(cli_tab(listing, cli_cursor.as_deref())),
     };
     state.sidebar.places = places;
+    set_boot_favorites(&mut state.sidebar, &favorite_rows, &paths.home.path);
     if let Err(error) = state.load_undo(None) {
         eprintln!("the undo journal does not load: {error}");
     }
@@ -1627,6 +1638,52 @@ mod persistence_tests {
         assert_eq!(places[2].kind, PlaceKind::Favorite);
         assert_eq!(places[2].at, Location::new_local(home));
         assert_eq!(places[3].at, Location::new_local(home.join("work")));
+    }
+
+    #[test]
+    fn boot_favorites_set_the_folder_and_file_rows_in_order() {
+        let home = Path::new("/home/ada");
+        let mut sidebar = bower_core::SidebarState::default();
+        sidebar.places = vec![Place {
+            name: "Home".to_string(),
+            icon: IconId::new("home"),
+            at: Location::new_local(home),
+            kind: PlaceKind::Fixed,
+        }];
+        let rows = favorites::FavoriteRows {
+            folders: vec![("Work".to_string(), "~/work".to_string())],
+            files: vec![
+                ("notes.txt".to_string(), "~/notes.txt".to_string()),
+                ("todo.md".to_string(), "~/todo.md".to_string()),
+            ],
+        };
+        set_boot_favorites(&mut sidebar, &rows, home);
+        let names: Vec<&str> = sidebar
+            .places
+            .iter()
+            .map(|place| place.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Home", "Work", "notes.txt", "todo.md"]);
+        assert_eq!(sidebar.places[1].kind, PlaceKind::Favorite);
+        assert_eq!(sidebar.places[2].kind, PlaceKind::FavoriteFile);
+        assert_eq!(sidebar.places[3].kind, PlaceKind::FavoriteFile);
+        assert_eq!(
+            sidebar.places[2].at,
+            Location::new_local(home.join("notes.txt"))
+        );
+        assert_eq!(
+            bower_core::sidebar::favorite_file_rows(&sidebar),
+            vec![
+                (
+                    "notes.txt".to_string(),
+                    home.join("notes.txt").to_string_lossy().into_owned(),
+                ),
+                (
+                    "todo.md".to_string(),
+                    home.join("todo.md").to_string_lossy().into_owned(),
+                ),
+            ]
+        );
     }
 
     #[test]

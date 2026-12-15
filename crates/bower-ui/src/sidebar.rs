@@ -250,6 +250,7 @@ mod tests {
             ],
             cursor: 0,
             collapsed: false,
+            favorite_files: Vec::new(),
         }
     }
 

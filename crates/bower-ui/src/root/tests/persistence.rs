@@ -1,10 +1,13 @@
 use super::*;
 
+/// One recorded favorite save: the folder rows and the file rows.
+type FavoriteSave = (Vec<(String, String)>, Vec<(String, String)>);
+
 /// One persistence hook that records each call.
 #[derive(Default)]
 struct RecordingPersist {
     sessions: Mutex<Vec<AppState>>,
-    favorites: Mutex<Vec<Vec<(String, String)>>>,
+    favorites: Mutex<Vec<FavoriteSave>>,
 }
 
 impl RecordingPersist {
@@ -12,11 +15,11 @@ impl RecordingPersist {
         lock_value(&self.sessions).clone()
     }
 
-    fn favorite_saves(&self) -> Vec<Vec<(String, String)>> {
+    fn favorite_saves(&self) -> Vec<FavoriteSave> {
         lock_value(&self.favorites).clone()
     }
 
-    fn last_favorites(&self) -> Option<Vec<(String, String)>> {
+    fn last_favorites(&self) -> Option<FavoriteSave> {
         lock_value(&self.favorites).last().cloned()
     }
 }
@@ -26,8 +29,8 @@ impl Persist for RecordingPersist {
         lock_value(&self.sessions).push(state.clone());
     }
 
-    fn favorites(&self, rows: &[(String, String)]) {
-        lock_value(&self.favorites).push(rows.to_vec());
+    fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]) {
+        lock_value(&self.favorites).push((folders.to_vec(), files.to_vec()));
     }
 }
 
@@ -43,11 +46,14 @@ fn recording_root(state: AppState, session_restore: bool) -> (Arc<RecordingPersi
     (persist, root)
 }
 
-/// Assert that the last favorite save holds the current favorite rows.
+/// Assert that the last favorite save holds both current favorite row lists.
 fn assert_last_favorite_save(persist: &RecordingPersist, root: &Root) {
     assert_eq!(
         persist.last_favorites(),
-        Some(bower_core::sidebar::favorite_rows(&root.state.sidebar))
+        Some((
+            bower_core::sidebar::favorite_rows(&root.state.sidebar),
+            bower_core::sidebar::favorite_file_rows(&root.state.sidebar),
+        ))
     );
 }
 
@@ -90,6 +96,37 @@ fn each_handled_favorite_command_saves_the_rows() {
         persist.sessions().is_empty(),
         "a favorite command saves no session"
     );
+}
+
+#[test]
+fn a_handled_favorite_command_saves_both_row_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(two_places_state(&dir), true);
+    let home = dir.path();
+    let notes = home.join("notes.txt");
+    let notes_text = notes.to_string_lossy().into_owned();
+    bower_core::sidebar::set_favorite_files(
+        &mut root.state.sidebar,
+        &[("notes.txt".to_string(), notes_text.clone())],
+        home,
+    );
+    root.state.sidebar.cursor = 1;
+    let renamed = bower_core::Answer::new("Favorite name", "Renamed");
+    assert!(root.run_command(
+        bower_core::CommandId("sidebar:favorite-rename"),
+        Some(&renamed),
+    ));
+    let (folders, files) = persist.last_favorites().expect("the favorite save");
+    assert_eq!(
+        folders,
+        bower_core::sidebar::favorite_rows(&root.state.sidebar)
+    );
+    assert_eq!(
+        files,
+        bower_core::sidebar::favorite_file_rows(&root.state.sidebar)
+    );
+    assert_eq!(files, vec![("notes.txt".to_string(), notes_text)]);
+    assert_eq!(persist.favorite_saves().len(), 1);
 }
 
 #[test]

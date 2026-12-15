@@ -44,7 +44,7 @@ struct NoopPersist;
 impl Persist for NoopPersist {
     fn session(&self, _state: &AppState) {}
 
-    fn favorites(&self, _rows: &[(String, String)]) {}
+    fn favorites(&self, _folders: &[(String, String)], _files: &[(String, String)]) {}
 }
 
 /// One tab with three entries.
