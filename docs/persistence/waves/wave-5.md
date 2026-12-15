@@ -4,7 +4,7 @@ Depends on: none
 Delivers: The favorites data schema holds files, and the core sidebar and commands manage file favorites.
 Shared interfaces: `design.md` Favorite-file extension Data and interfaces.
 
-- [ ] W5-T1 Add the `files` array to the favorites schema | files: crates/bower-config/src/favorites.rs, crates/bower-config/src/lib.rs, crates/bower-config/tests | test: `cargo test -p bower-config favorites` | commit: `feat(config): add file rows to favorites schema`
+- [x] W5-T1 Add the `files` array to the favorites schema | files: crates/bower-config/src/favorites.rs, crates/bower-config/src/lib.rs, crates/bower-config/tests | test: `cargo test -p bower-config favorites` | commit: `feat(config): add file rows to favorites schema`
   - Why: R-160, N-32, C-32, D-158
   - Context: Read `design.md` Favorite-file extension Approach step 12 and Data and interfaces. Read `crates/bower-config/src/favorites.rs`.
   - Steps:
