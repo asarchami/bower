@@ -15,24 +15,12 @@ pub struct Keymap {
 
 impl Keymap {
     pub fn from_path(path: &Path) -> Result<Self, ConfigError> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                defaults::KEYMAP_TEXT.to_string()
-            }
-            Err(error) => {
-                return Err(ConfigError::new(
-                    path.to_path_buf(),
-                    None,
-                    format!("cannot read the file: {error}"),
-                ));
-            }
-        };
+        let text = crate::read_or_default(path, defaults::KEYMAP_TEXT)?;
         Self::from_text(path, &text)
     }
 
     pub fn from_text(path: &Path, text: &str) -> Result<Self, ConfigError> {
-        toml::from_str(text).map_err(|error| ConfigError::from_toml(path, text, &error))
+        crate::parse_toml(path, text)
     }
 
     /// The section names in file order.

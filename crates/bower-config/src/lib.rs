@@ -23,6 +23,26 @@ pub use theme::Theme;
 
 use std::path::Path;
 
+use serde::de::DeserializeOwned;
+
+/// Read one config file, or return its default text when the file is missing.
+pub(crate) fn read_or_default(path: &Path, default_text: &str) -> Result<String, ConfigError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(default_text.to_string()),
+        Err(error) => Err(ConfigError::new(
+            path.to_path_buf(),
+            None,
+            format!("cannot read the file: {error}"),
+        )),
+    }
+}
+
+/// Parse one config file text and keep the file path and line in any error.
+pub(crate) fn parse_toml<T: DeserializeOwned>(path: &Path, text: &str) -> Result<T, ConfigError> {
+    toml::from_str(text).map_err(|error| ConfigError::from_toml(path, text, &error))
+}
+
 /// The three config files after a read.
 #[derive(Clone, Debug)]
 pub struct Loaded {

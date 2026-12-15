@@ -332,25 +332,12 @@ impl OpenerRule {
 impl Config {
     /// Read one file. A missing file gives the built-in default.
     pub fn from_path(path: &Path) -> Result<Self, ConfigError> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                defaults::CONFIG_TEXT.to_string()
-            }
-            Err(error) => {
-                return Err(ConfigError::new(
-                    path.to_path_buf(),
-                    None,
-                    format!("cannot read the file: {error}"),
-                ));
-            }
-        };
+        let text = crate::read_or_default(path, defaults::CONFIG_TEXT)?;
         Self::from_text(path, &text)
     }
 
     pub fn from_text(path: &Path, text: &str) -> Result<Self, ConfigError> {
-        let value: Self =
-            toml::from_str(text).map_err(|error| ConfigError::from_toml(path, text, &error))?;
+        let value: Self = crate::parse_toml(path, text)?;
         value.validate(path)?;
         Ok(value)
     }

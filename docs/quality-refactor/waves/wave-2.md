@@ -115,7 +115,7 @@ Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "
   - Done when: `cargo test -p bower-core` passes, `preview.rs` and `tests/archive.rs` share one archive fixture, and `Node` has no high-tier complexity finding.
   - Watch: Keep layout split and remove behavior equal. Keep archive entry order and all test names.
 
-- [ ] W2-T10 Refactor config loaders and theme | files: `crates/bower-config/src/{lib,config,theme,keymap}.rs` | test: `cargo test -p bower-config` | commit: `refactor(config): share loader helpers and split theme`
+- [x] W2-T10 Refactor config loaders and theme | files: `crates/bower-config/src/{lib,config,theme,keymap}.rs` | test: `cargo test -p bower-config` | commit: `refactor(config): share loader helpers and split theme`
   - Why: R-147, R-149, D-141
   - Context: Design "Approach" steps 5, 6, and 9 and the duplicate loader blocks in `config.rs`, `theme.rs`, and `keymap.rs`.
   - Steps:

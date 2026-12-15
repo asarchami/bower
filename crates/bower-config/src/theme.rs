@@ -37,31 +37,24 @@ impl Default for ThemeText {
 
 impl Theme {
     pub fn from_path(path: &Path) -> Result<Self, ConfigError> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                defaults::THEME_TEXT.to_string()
-            }
-            Err(error) => {
-                return Err(ConfigError::new(
-                    path.to_path_buf(),
-                    None,
-                    format!("cannot read the file: {error}"),
-                ));
-            }
-        };
+        let text = crate::read_or_default(path, defaults::THEME_TEXT)?;
         Self::from_text(path, &text)
     }
 
     pub fn from_text(path: &Path, text: &str) -> Result<Self, ConfigError> {
-        let value: Self =
-            toml::from_str(text).map_err(|error| ConfigError::from_toml(path, text, &error))?;
+        let value: Self = crate::parse_toml(path, text)?;
         value.validate(path)?;
         Ok(value)
     }
 
     /// Reject a bad colour and a dangling palette reference.
     pub fn validate(&self, path: &Path) -> Result<(), ConfigError> {
+        self.validate_palette(path)?;
+        self.validate_groups(path)?;
+        self.validate_text(path)
+    }
+
+    fn validate_palette(&self, path: &Path) -> Result<(), ConfigError> {
         for (name, value) in &self.palette {
             if !is_hex(value) {
                 return Err(ConfigError::new(
@@ -71,11 +64,14 @@ impl Theme {
                 ));
             }
         }
-        for (group, values) in [
-            ("region", &self.region),
-            ("row", &self.row),
-            ("icon", &self.icon),
-        ] {
+        Ok(())
+    }
+
+    fn validate_groups(&self, path: &Path) -> Result<(), ConfigError> {
+        for group in ["region", "row", "icon"] {
+            let Some(values) = self.group(group) else {
+                continue;
+            };
             for (name, value) in values {
                 if self.resolve(value).is_none() {
                     return Err(ConfigError::new(
@@ -86,6 +82,10 @@ impl Theme {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn validate_text(&self, path: &Path) -> Result<(), ConfigError> {
         if self.text.size <= 0.0 {
             return Err(ConfigError::new(
                 path.to_path_buf(),
@@ -94,6 +94,15 @@ impl Theme {
             ));
         }
         Ok(())
+    }
+
+    fn group(&self, name: &str) -> Option<&BTreeMap<String, String>> {
+        match name {
+            "region" => Some(&self.region),
+            "row" => Some(&self.row),
+            "icon" => Some(&self.icon),
+            _ => None,
+        }
     }
 
     /// Resolve a token value to a hex colour.
@@ -107,13 +116,7 @@ impl Theme {
 
     /// Resolve a token by its group and name, for example `row`, `cursor_bg`.
     pub fn color(&self, group: &str, name: &str) -> Option<&str> {
-        let values = match group {
-            "region" => &self.region,
-            "row" => &self.row,
-            "icon" => &self.icon,
-            _ => return None,
-        };
-        self.resolve(values.get(name)?)
+        self.resolve(self.group(group)?.get(name)?)
     }
 }
 
