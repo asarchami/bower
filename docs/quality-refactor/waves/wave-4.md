@@ -28,7 +28,7 @@ Shared interfaces: design "Current state" medium findings, "Approach" step 13, a
   - Done when: `cargo test -p bower-ui` and clippy pass, and the four medium findings in these files no longer appear in a fresh codescan.
   - Watch: Preserve list order, task polling, hint row order, and window behavior. Update every caller of the two public signatures.
 
-- [ ] W4-T3 Remove fs medium finding | files: `crates/bower-fs/src/copy_stream.rs` | test: `cargo test -p bower-fs` | commit: `refactor(fs): clear medium-tier copy finding`
+- [x] W4-T3 Remove fs medium finding | files: `crates/bower-fs/src/copy_stream.rs` | test: `cargo test -p bower-fs` | commit: `refactor(fs): clear medium-tier copy finding`
   - Why: R-148, R-149, D-142
   - Context: Design "Current state" medium findings and "Approach" step 13. The `move_chunked` function carries the medium parameter finding.
   - Steps:

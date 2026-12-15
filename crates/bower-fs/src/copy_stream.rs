@@ -65,17 +65,34 @@ pub fn copy_chunked<R: Read, W: Write>(
     stream.copy_chunks()
 }
 
+/// The source, sink, controls, and cleanup of one chunked move.
+pub struct MoveRequest<'a, R: Read, W: Write, F: FnOnce() -> Result<()>> {
+    /// The source reader.
+    pub from: &'a mut R,
+    /// The target writer.
+    pub to: &'a mut W,
+    /// The token that stops the copy before a chunk.
+    pub cancel: &'a CancelToken,
+    /// The sink that receives progress messages.
+    pub progress: &'a Progress,
+    /// The cleanup that runs after a complete copy.
+    pub remove: F,
+}
+
 /// Copy every byte of `from` into `to`, then call `remove`.
 ///
 /// A cancelled copy returns the error of the copy and does not call `remove`.
 /// The source stays in place, so the move loses no byte (AG-1).
-pub fn move_chunked<R: Read, W: Write>(
-    from: &mut R,
-    to: &mut W,
-    cancel: &CancelToken,
-    progress: &Progress,
-    remove: impl FnOnce() -> Result<()>,
+pub fn move_chunked<R: Read, W: Write, F: FnOnce() -> Result<()>>(
+    request: MoveRequest<'_, R, W, F>,
 ) -> Result<u64> {
+    let MoveRequest {
+        from,
+        to,
+        cancel,
+        progress,
+        remove,
+    } = request;
     let mut stream = MoveChunked {
         from,
         to,
@@ -176,11 +193,18 @@ mod tests {
         let removed = Cell::new(false);
         let (progress, log) = recording();
 
-        let moved = move_chunked(&mut from, &mut to, &CancelToken::new(), &progress, || {
-            removed.set(true);
-            Ok(())
-        })
-        .unwrap_or_else(|error| panic!("the move failed: {error}"));
+        let request = MoveRequest {
+            from: &mut from,
+            to: &mut to,
+            cancel: &CancelToken::new(),
+            progress: &progress,
+            remove: || {
+                removed.set(true);
+                Ok(())
+            },
+        };
+        let moved =
+            move_chunked(request).unwrap_or_else(|error| panic!("the move failed: {error}"));
 
         assert_eq!(moved, FULL as u64);
         assert!(removed.get());
@@ -195,11 +219,17 @@ mod tests {
         token.cancel();
         let removed = Cell::new(false);
 
-        let error = move_chunked(&mut from, &mut to, &token, &Progress::none(), || {
-            removed.set(true);
-            Ok(())
-        })
-        .unwrap_err();
+        let request = MoveRequest {
+            from: &mut from,
+            to: &mut to,
+            cancel: &token,
+            progress: &Progress::none(),
+            remove: || {
+                removed.set(true);
+                Ok(())
+            },
+        };
+        let error = move_chunked(request).unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Cancelled);
         assert!(!removed.get());
