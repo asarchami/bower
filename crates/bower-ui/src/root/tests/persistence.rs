@@ -130,6 +130,52 @@ fn a_handled_favorite_command_saves_both_row_lists() {
 }
 
 #[test]
+fn a_handled_file_favorite_add_saves_both_row_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(entered_state(&dir), true);
+    root.state.focus = FocusId::Pane(PaneId(1));
+    let index = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "top.txt")
+        .expect("the folder holds top.txt");
+    focus_pane_mut(&mut root.state)
+        .expect("the tab holds a pane")
+        .cursor = index;
+    let answer = bower_core::Answer::new("Favorite file name", "Top");
+    assert!(root.run_command(bower_core::CommandId("file:favorite-add"), Some(&answer),));
+    assert_last_favorite_save(&persist, &root);
+    let (folders, files) = persist.last_favorites().expect("the favorite save");
+    assert!(folders.is_empty());
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, "Top");
+    assert!(files[0].1.ends_with("top.txt"));
+    assert_eq!(persist.favorite_saves().len(), 1);
+}
+
+#[test]
+fn a_rejected_file_favorite_add_saves_no_favorites() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(entered_state(&dir), true);
+    root.state.focus = FocusId::Pane(PaneId(1));
+    let index = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "sub")
+        .expect("the folder holds the sub directory");
+    focus_pane_mut(&mut root.state)
+        .expect("the tab holds a pane")
+        .cursor = index;
+    assert!(root.run_command(bower_core::CommandId("file:favorite-add"), None));
+    assert!(persist.favorite_saves().is_empty());
+    assert!(persist.sessions().is_empty());
+}
+
+#[test]
 fn a_rejected_favorite_command_saves_no_favorites() {
     let dir = tempfile::tempdir().unwrap();
     let (persist, mut root) = recording_root(two_places_state(&dir), true);

@@ -62,10 +62,12 @@ impl Root {
                 if id.as_str() == "pane:drop-elevation" {
                     self.cancel_root_background();
                 }
-                // Each handled favorite command saves the new rows (R-155).
+                // Each handled favorite command saves the new rows (R-155,
+                // R-167).
                 if matches!(
                     id.as_str(),
                     "sidebar:favorite-add"
+                        | "file:favorite-add"
                         | "sidebar:favorite-remove"
                         | "sidebar:favorite-rename"
                         | "sidebar:favorite-move-up"

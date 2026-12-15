@@ -202,11 +202,9 @@ impl Root {
             .state
             .active_tab()
             .is_some_and(|tab| tab.panes.len() >= 2);
-        let is_favorite = self
-            .state
-            .sidebar
-            .current()
-            .is_some_and(|place| place.kind == PlaceKind::Favorite);
+        let is_favorite = self.state.sidebar.current().is_some_and(|place| {
+            matches!(place.kind, PlaceKind::Favorite | PlaceKind::FavoriteFile)
+        });
         MenuContext {
             group: Group::File,
             has_selection: !self.state.marks.is_empty(),

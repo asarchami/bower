@@ -4,7 +4,7 @@ Depends on: W6
 Delivers: The sidebar draws folder and file sections, opens file favorites and the more row, and saves both lists.
 Shared interfaces: `design.md` Favorite-file extension Data and interfaces.
 
-- [ ] W7-T1 Add the sidebar file section and update the persist hook | files: crates/bower-ui/src/sidebar.rs, crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/list.rs, crates/bower-ui/src/root/commands.rs, crates/bower-ui/src/root/keys.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests, crates/bower/src/persist.rs, crates/bower/src/main.rs | test: `cargo test -p bower-ui` and `cargo test -p bower` | commit: `feat(ui): draw and open favorite files`
+- [x] W7-T1 Add the sidebar file section and update the persist hook | files: crates/bower-ui/src/sidebar.rs, crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/list.rs, crates/bower-ui/src/root/commands.rs, crates/bower-ui/src/root/keys.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests, crates/bower/src/persist.rs, crates/bower/src/main.rs | test: `cargo test -p bower-ui` and `cargo test -p bower` | commit: `feat(ui): draw and open favorite files`
   - Why: R-162, R-163, R-164, R-166, R-167, AG-24, D-162
   - Context: Read `design.md` Favorite-file extension Approach steps 18 and 19. Read `crates/bower-ui/src/sidebar.rs`, `root/list.rs::open_place`, `root/commands.rs::apply_outcome`, `root/keys.rs::menu_context`, and `root/mod.rs::Persist`.
   - Steps:

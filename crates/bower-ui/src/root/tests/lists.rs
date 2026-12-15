@@ -149,6 +149,72 @@ fn a_sidebar_click_sets_the_focus_and_the_cursor_and_a_second_click_opens_the_pl
 }
 
 #[test]
+fn a_sidebar_click_on_a_file_favorite_opens_its_parent_and_selects_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = bower_fs::Local::new();
+    let home = Location::new_local(dir.path());
+    let sub = home.join("sub");
+    storage.create_dir(&sub).unwrap();
+    storage.write(&home.join("alpha.txt"), b"").unwrap();
+    storage.write(&home.join("notes.txt"), b"").unwrap();
+    let listing = storage.read_dir(&sub).unwrap();
+    let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    state.sidebar.places = vec![bower_core::Place {
+        name: "Notes".to_string(),
+        icon: IconId::new("file"),
+        at: home.join("notes.txt"),
+        kind: bower_core::PlaceKind::FavoriteFile,
+    }];
+    let mut root = Root::new(state, Theme::default(), handles());
+    root.click_sidebar(0);
+    assert_eq!(root.state.focus, FocusId::Sidebar);
+    root.click_sidebar(0);
+    let pane = focus_pane(&root.state).expect("the tab holds a pane");
+    assert_eq!(pane.at, home);
+    assert_eq!(pane.listing.entries[pane.cursor].name_lossy(), "notes.txt");
+    assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+    assert!(!root.sidebar.focused);
+}
+
+#[test]
+fn a_sidebar_click_on_the_more_row_opens_the_favorite_file_overlay() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = two_places_state(&dir);
+    let home = dir.path();
+    let files: Vec<(String, String)> = (0..6)
+        .map(|index| {
+            let name = format!("file{index}.txt");
+            let path = home.join(&name).to_string_lossy().into_owned();
+            (name, path)
+        })
+        .collect();
+    bower_core::sidebar::set_favorite_files(&mut state.sidebar, &files, home);
+    let more = state
+        .sidebar
+        .places
+        .iter()
+        .position(|place| place.kind == bower_core::PlaceKind::FavoriteFilesMore)
+        .expect("the six files give one more row");
+    let mut root = Root::new(state, Theme::default(), handles());
+    root.state.palette_open = true;
+    root.state.tasks_open = true;
+    root.state.undo_history_open = true;
+    root.state.properties_open = true;
+    root.state.menu_open = true;
+    root.state.favorite_files_cursor = 4;
+    root.click_sidebar(more);
+    root.click_sidebar(more);
+    assert!(root.state.favorite_files_open);
+    assert_eq!(root.state.favorite_files_cursor, 0);
+    assert!(!root.state.palette_open);
+    assert!(!root.state.tasks_open);
+    assert!(!root.state.undo_history_open);
+    assert!(!root.state.properties_open);
+    assert!(!root.state.menu_open);
+    assert_ne!(root.overlay, Overlay::Palette);
+}
+
+#[test]
 fn a_pane_click_sets_the_app_cursor_and_the_focus() {
     let mut root = root();
     root.state.focus = FocusId::Sidebar;
