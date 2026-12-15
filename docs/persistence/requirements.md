@@ -1,6 +1,6 @@
 # persistence: requirements
 
-**Status:** done
+**Status:** planned
 **Feature:** persistence
 **Builds on:** [initial](../initial/requirements.md), [quality-refactor](../quality-refactor/requirements.md)
 
@@ -34,6 +34,7 @@ fixes the artifact locations.
 | R-169 | When `prompt_add_dir` is false, `sidebar:favorite-add` adds with the folder name and shows no input row. When true, it asks for the name as today. |
 | R-170 | When `prompt_add_file` is false, `file:favorite-add` adds with the file name and shows no input row. When true, it asks for the name as today. |
 | R-171 | Boot reads `config.toml` and `keymap.toml` from `$XDG_CONFIG_HOME/bower/` and writes missing default files, so config values take effect. |
+| R-172 | `sidebar:favorite-remove` works on `d` and `Delete`. It asks `Remove favorite <name>? [y/N]` before it removes a folder or file favorite. A yes answer removes the row. A no answer keeps it. A fixed row or the more row rejects with no prompt. |
 
 ## Quality attributes
 

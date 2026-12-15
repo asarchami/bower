@@ -403,6 +403,36 @@ pub struct Favorites {
 | R-169, R-170 | Command tests with both flag values and no input row on false | `cargo test -p bower-core favorite` |
 | R-169, R-170 | Root test proves the persist hook runs with no input row | `cargo test -p bower-ui persistence` |
 
+## Favorite remove confirmation
+
+`sidebar:favorite-remove` gains the `Delete` key and a yes/no confirm row.
+The command resolves the favorite at the sidebar cursor first. A fixed row or
+the more row still rejects with no prompt. For a favorite, the command calls
+`cx.confirm("Remove favorite <name>? [y/N]", false)`. A yes answer removes the
+row. A no answer returns `Handled` with no change. The confirm row uses the
+same input row as trash delete (R-130).
+
+### Approach
+
+26. Change the default keys of `FavoriteRemove` and its catalog row to
+    `["d", "Delete"]` (R-172).
+27. In `FavoriteRemove::run`, move the target lookup before a `cx.confirm`
+    call. Build the prompt from the favorite name. On false, return
+    `Handled` before any remove call. On true, remove as today (R-172).
+
+### Decisions
+
+| ID | Decision | Why | Rejected | Serves |
+| --- | --- | --- | --- | --- |
+| D-167 | Use the existing `cx.confirm` row with default no | It matches trash delete and keeps the code small | A new dialog model | R-172 |
+
+### Testing
+
+| Requirement | How it is proven | Command or check |
+| --- | --- | --- |
+| R-172 | Command tests for prompt, yes, no, fixed row, Delete key, and catalog row | `cargo test -p bower-core favorite` |
+| R-172 | UI persistence test for yes and no answers | `cargo test -p bower-ui persistence` |
+
 ## Wave order
 
 W1 -> W2 -> W3 -> W4. W1 fixes the shared path, write, schema, and sidebar interfaces. W2 builds the file adapter and the UI seal on those interfaces. W3 wires boot and docs. W4 runs the full verification gate.
@@ -410,3 +440,5 @@ W1 -> W2 -> W3 -> W4. W1 fixes the shared path, write, schema, and sidebar inter
 The favorite-file extension follows as W5 -> W6 -> W7 -> W8 -> W9. W5 adds the data schema and core model. W6 carries the data through the binary. W7 wires the sidebar and persistence hook. W8 adds the full-list overlay. W9 runs the full gate and the manual check.
 
 The prompt extension follows as W10 -> W11. W10 adds the settings and command behavior. W11 runs the gate and the manual check.
+
+The remove confirmation extension is W12. W12-T1 adds the confirm and keys. W12-T2 runs the gate and the manual check.
