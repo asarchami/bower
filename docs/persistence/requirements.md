@@ -1,6 +1,6 @@
 # persistence: requirements
 
-**Status:** done
+**Status:** planned
 **Feature:** persistence
 **Builds on:** [initial](../initial/requirements.md), [quality-refactor](../quality-refactor/requirements.md)
 
@@ -15,7 +15,7 @@ fixes the artifact locations.
 | --- | --- |
 | R-151 | Boot restores the last session from `session.toml` when `[session].restore` is true. Tabs, active tab, split axis and ratio, pane paths, and cursors return. |
 | R-152 | A clean exit writes the current session to `$XDG_STATE_HOME/bower/session.toml` with an atomic replace when `[session].restore` is true. |
-| R-153 | Favorites live in `$XDG_DATA_HOME/bower/favorites.toml`. The shipped default `config.toml` holds no favorite table. |
+| R-153 | Favorites live in `$XDG_DATA_HOME/bower/favorites.toml`. The shipped default `config.toml` holds no favorite rows. |
 | R-154 | Boot loads favorite rows from the data file. When the data file is absent, boot imports rows from an old `[favorites]` table and writes the data file. |
 | R-155 | Each handled `sidebar:favorite-*` command saves the new favorite rows to the data file with an atomic replace. |
 | R-156 | The config loader accepts an old `[favorites]` table without error and ignores it after migration. |
@@ -30,6 +30,9 @@ fixes the artifact locations.
 | R-165 | The full list shows each file name and parent path. Up and Down move the cursor, Enter and click open the file in its parent folder, and Esc closes the list. |
 | R-166 | The favorite remove, rename, move-up, and move-down commands act on the folder or file favorite at the sidebar cursor. The more row rejects them. |
 | R-167 | Each handled favorite change saves both folder rows and file rows to `favorites.toml`. |
+| R-168 | `[favorites]` holds `prompt_add_dir` and `prompt_add_file` booleans. Both default to `false`. |
+| R-169 | When `prompt_add_dir` is false, `sidebar:favorite-add` adds with the folder name and shows no input row. When true, it asks for the name as today. |
+| R-170 | When `prompt_add_file` is false, `file:favorite-add` adds with the file name and shows no input row. When true, it asks for the name as today. |
 
 ## Quality attributes
 
@@ -101,3 +104,5 @@ Override any row by telling me the ID and what you want instead.
 | A-59 | Which commands manage file favorites? | The existing favorite remove, rename, move-up, and move-down commands | One set of keys serves both favorite kinds. |
 | A-60 | Where do file favorites live? | A `files` array beside `items` in `favorites.toml` | Old files stay valid and folder data stays unchanged. |
 | A-61 | Which chord adds a file favorite? | `Ctrl+w A` | `Ctrl+w a` stays folder add and `Ctrl+w f` is focus next. |
+| A-62 | Are the add prompts controlled separately? | Yes. `prompt_add_dir` and `prompt_add_file` are two keys | The user asked for separate controls for folders and files. |
+| A-63 | What is the default for the add prompts? | Both are false, so the dialog stays hidden | The user asked for hidden by default. |

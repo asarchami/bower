@@ -348,8 +348,60 @@ files = [
 | R-167 | Binary persistence tests and UI hook tests | `cargo test -p bower favorites` and `cargo test -p bower-ui persistence` |
 | N-33 | Full gate and dependency diff | `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` |
 
+## Favorite prompt extension
+
+`[favorites]` gains two settings: `prompt_add_dir` and `prompt_add_file`. Both
+default to false. A false value hides the input row and adds with the default
+name. A true value keeps the current prompt.
+
+### Approach
+
+22. Extend `Favorites` in `bower-config/src/config.rs` with the two boolean
+    fields, both default false. Add the `[favorites]` table with both keys to
+    `defaults::CONFIG_TEXT`. Old files with `items` and no prompt keys load with
+    false (R-168, D-164).
+23. Add `favorite_prompt_dir` and `favorite_prompt_file` to `CmdCtx`,
+    `WindowHandles`, and `Root`. Fill them from `config.favorites` in `main.rs`
+    (R-168).
+24. In `FavoriteAdd`, skip `cx.ask` when `favorite_prompt_dir` is false and use
+    `focused_dir_name`. In `FavoriteFileAdd`, skip `cx.ask` when
+    `favorite_prompt_file` is false and use the file name. Keep duplicate reject
+    and the persist hook (R-169, R-170, D-165).
+
+### Data and interfaces
+
+```rust
+// crates/bower-config/src/config.rs
+pub struct Favorites {
+    pub items: Vec<Favorite>,       // legacy migration rows
+    pub prompt_add_dir: bool,       // default false
+    pub prompt_add_file: bool,      // default false
+}
+// crates/bower-core/src/command.rs
+// CmdCtx adds: pub favorite_prompt_dir: bool, pub favorite_prompt_file: bool
+// crates/bower-ui/src/root/mod.rs
+// WindowHandles adds the same two bools
+```
+
+### Decisions
+
+| ID | Decision | Why | Rejected | Serves |
+| --- | --- | --- | --- | --- |
+| D-164 | Put both settings in `[favorites]` | They control favorite commands and belong with that area | Put them in `[general]` | R-168 |
+| D-165 | False hides the name prompt and adds immediately | The user asked for hidden by default | Keep the prompt and add a skip key | R-169, R-170 |
+
+### Testing
+
+| Requirement | How it is proven | Command or check |
+| --- | --- | --- |
+| R-168 | Config load tests for old and new text plus defaults | `cargo test -p bower-config favorites` |
+| R-169, R-170 | Command tests with both flag values and no input row on false | `cargo test -p bower-core favorite` |
+| R-169, R-170 | Root test proves the persist hook runs with no input row | `cargo test -p bower-ui persistence` |
+
 ## Wave order
 
 W1 -> W2 -> W3 -> W4. W1 fixes the shared path, write, schema, and sidebar interfaces. W2 builds the file adapter and the UI seal on those interfaces. W3 wires boot and docs. W4 runs the full verification gate.
 
 The favorite-file extension follows as W5 -> W6 -> W7 -> W8 -> W9. W5 adds the data schema and core model. W6 carries the data through the binary. W7 wires the sidebar and persistence hook. W8 adds the full-list overlay. W9 runs the full gate and the manual check.
+
+The prompt extension follows as W10 -> W11. W10 adds the settings and command behavior. W11 runs the gate and the manual check.
