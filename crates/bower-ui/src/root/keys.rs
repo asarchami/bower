@@ -1,0 +1,626 @@
+//! Key entry, overlay dispatch, key maps, and input edit handlers.
+
+use std::time::Instant;
+
+use bower_core::{Answer, Chord, FocusId, Group, Mods, Notice, NoticeKind, PlaceKind};
+use bower_shared::PlatformKey;
+
+use crate::dispatch::Step;
+use crate::gpui_prelude::{App, Entity, Window};
+use crate::hints::HintPanel;
+use crate::menu::{self, MenuContext, MenuRow};
+use crate::palette;
+use crate::properties::{ChecksumPanel, PropertiesPanel};
+
+use super::Overlay;
+use super::Root;
+
+impl Root {
+    /// Walk one key through the keymap and run the command that the key names.
+    ///
+    /// The answer is true when the key reached a command or a waiting prefix.
+    /// The caller redraws the frame either way (design section 9, R-42).
+    pub fn on_key(&mut self, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+        // A waiting preview closes on `Esc` or `q` while the bower window
+        // holds the keyboard (R-99).
+        if matches!(key, "Esc" | "q")
+            && !ctrl
+            && !alt
+            && let Some(child) = self.preview_child.take()
+        {
+            child.close();
+            return true;
+        }
+        // The open overlay takes the key first, and an unused key still reaches
+        // the keymap (R-83, docs/overlays/design.md).
+        if let Some(taken) = self.overlay_key(key, ctrl, alt) {
+            return taken;
+        }
+        // `Esc` with no overlay drops the mark set and the register (R-25,
+        // R-109).
+        if key == "Esc"
+            && !ctrl
+            && !alt
+            && (!self.state.marks.is_empty() || !self.state.register.is_empty())
+        {
+            self.state.marks.clear();
+            self.state.register.clear();
+            self.stale = true;
+            return true;
+        }
+        let Ok(key) = PlatformKey::parse(key) else {
+            return false;
+        };
+        let key_digit = key.as_str().chars().last().and_then(|c| c.to_digit(10));
+        let chord = Chord {
+            mods: Mods {
+                ctrl,
+                alt,
+                shift,
+                sup: false,
+            },
+            key,
+        };
+        // The focus region picks the keymap section, so `j` on the sidebar
+        // moves the sidebar rows (design section 9, D-32).
+        self.dispatcher.section = if self.state.focus == FocusId::Sidebar {
+            bower_core::Section::Sidebar
+        } else {
+            bower_core::Section::Mgr
+        };
+        let step = self.dispatcher.press(chord);
+        if std::env::var_os("BOWER_KEY_LOG").is_some() {
+            eprintln!("bower step: {step:?}");
+        }
+        match step {
+            Step::Prefix => {
+                self.start_hint(Instant::now());
+                true
+            }
+            Step::Run(id) => {
+                self.prompt = None;
+                self.clear_hint();
+                // A numbered tab chord sets the index first (R-43, R-56).
+                if id.as_str() == "tab:select"
+                    && let Some(digit) = key_digit
+                {
+                    self.state.tab_select = digit.saturating_sub(1) as usize;
+                }
+                self.run_command(id, None)
+            }
+            Step::Miss => {
+                self.clear_hint();
+                self.prompt = None;
+                false
+            }
+        }
+    }
+
+    /// Start the hint timer for the pending prefix (R-67, D-60).
+    fn start_hint(&mut self, now: Instant) {
+        if self.dispatcher.pending.is_empty() {
+            return;
+        }
+        self.hint = HintPanel::new(
+            self.dispatcher.section,
+            self.dispatcher.pending.clone(),
+            self.hint_delay,
+        );
+        self.hint.refresh(
+            &self.dispatcher.bindings,
+            &self.dispatcher.registry,
+            self.state.tabs.len(),
+        );
+        self.hint_start = Some(now);
+        self.overlay = self.derive_overlay();
+    }
+
+    /// Drop the hint timer and the panel (R-69).
+    fn clear_hint(&mut self) {
+        self.hint_start = None;
+        self.hint = HintPanel::new(self.dispatcher.section, Vec::new(), self.hint_delay);
+        self.overlay = self.derive_overlay();
+    }
+
+    /// Add the time since the prefix press to the hint panel (N-11).
+    pub fn tick_hint(&mut self, now: Instant) {
+        let Some(start) = self.hint_start else {
+            return;
+        };
+        self.hint.elapsed_ms = now.saturating_duration_since(start).as_millis() as u64;
+        self.overlay = self.derive_overlay();
+    }
+
+    /// True while the frame walk must run again (D-60).
+    pub fn hint_walking(&self) -> bool {
+        self.hint_start.is_some()
+            && !self.hint.is_open()
+            && self.hint.elapsed_ms < self.hint_delay.saturating_add(250)
+    }
+
+    /// Give one key to the open overlay. `None` means the keymap takes it.
+    fn overlay_key(&mut self, key: &str, ctrl: bool, alt: bool) -> Option<bool> {
+        if ctrl || alt {
+            // A chord with a modifier stays with the keymap, so the chord that
+            // opened an overlay closes it again (R-83).
+            return None;
+        }
+        match self.overlay {
+            Overlay::None => None,
+            Overlay::Palette => self.palette_key(key),
+            Overlay::Tasks => self.task_key(key),
+            Overlay::History => self.history_key(key),
+            Overlay::Properties => self.properties_key(key),
+            Overlay::Checksum => self.checksum_key(key),
+            Overlay::Menu => self.menu_key(key),
+            Overlay::Hints => self.hint_key(key),
+            Overlay::Input => self.input_key(key),
+        }
+    }
+
+    /// The key path of the open palette (R-42, R-83, R-84).
+    fn palette_key(&mut self, key: &str) -> Option<bool> {
+        match key {
+            "Esc" => {
+                self.state.palette_open = false;
+                self.overlay = self.derive_overlay();
+                Some(true)
+            }
+            "Down" => {
+                self.palette.down();
+                self.state.palette_cursor = self.palette.cursor;
+                Some(true)
+            }
+            "Up" => {
+                self.palette.up();
+                self.state.palette_cursor = self.palette.cursor;
+                Some(true)
+            }
+            "Backspace" => {
+                self.state.palette_query.pop();
+                self.refresh_overlays();
+                Some(true)
+            }
+            "Enter" => {
+                self.run_palette_row();
+                Some(true)
+            }
+            other if other.chars().count() == 1 => {
+                self.state.palette_query.push_str(other);
+                self.refresh_overlays();
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// The context that the context menu filters on (R-40, R-143).
+    fn menu_context(&self) -> MenuContext {
+        let has_second_pane = self
+            .state
+            .active_tab()
+            .is_some_and(|tab| tab.panes.len() >= 2);
+        let is_favorite = self
+            .state
+            .sidebar
+            .current()
+            .is_some_and(|place| place.kind == PlaceKind::Favorite);
+        MenuContext {
+            group: Group::File,
+            has_selection: !self.state.marks.is_empty(),
+            has_second_pane,
+            tabs: self.state.tabs.len(),
+            is_favorite,
+        }
+    }
+
+    /// The rows of the open context menu (R-40, R-143).
+    pub fn menu_rows(&self) -> Vec<MenuRow> {
+        menu::rows(
+            &self.dispatcher.registry,
+            &self.menu_context(),
+            &self.palette_context,
+        )
+    }
+
+    /// The key path of the open context menu (R-40, R-143).
+    fn menu_key(&mut self, key: &str) -> Option<bool> {
+        let last = self.menu_rows().len().saturating_sub(1);
+        match key {
+            "Esc" => {
+                self.state.menu_open = false;
+                self.state.menu_cursor = 0;
+                self.overlay = self.derive_overlay();
+                Some(true)
+            }
+            "j" | "Down" => {
+                self.state.menu_cursor = (self.state.menu_cursor + 1).min(last);
+                Some(true)
+            }
+            "k" | "Up" => {
+                self.state.menu_cursor = self.state.menu_cursor.saturating_sub(1);
+                Some(true)
+            }
+            "Enter" => {
+                self.run_menu_row();
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Run the command of the context menu cursor row (R-40, R-143).
+    fn run_menu_row(&mut self) {
+        let id = self
+            .menu_rows()
+            .get(self.state.menu_cursor)
+            .map(|row| bower_core::CommandId(row.id));
+        self.state.menu_open = false;
+        self.state.menu_cursor = 0;
+        self.overlay = self.derive_overlay();
+        let Some(id) = id else {
+            return;
+        };
+        self.stale = true;
+        self.run_command(id, None);
+    }
+
+    /// The key path of the open task list (R-30, R-83).
+    fn task_key(&mut self, key: &str) -> Option<bool> {
+        let last = self.task_panel.rows().len().saturating_sub(1);
+        match key {
+            "Esc" => {
+                self.state.tasks_open = false;
+                self.overlay = self.derive_overlay();
+                Some(true)
+            }
+            "j" | "Down" => {
+                self.state.task_cursor = (self.state.task_cursor + 1).min(last);
+                self.refresh_overlays();
+                Some(true)
+            }
+            "k" | "Up" => {
+                self.state.task_cursor = self.state.task_cursor.saturating_sub(1);
+                self.refresh_overlays();
+                Some(true)
+            }
+            "x" => {
+                let id = bower_core::CommandId("task:cancel");
+                self.run_command(id, None);
+                self.refresh_overlays();
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// The key path of the open hint panel (R-69, R-83).
+    fn hint_key(&mut self, key: &str) -> Option<bool> {
+        if key != "Esc" {
+            return None;
+        }
+        self.clear_hint();
+        self.dispatcher.reset();
+        self.prompt = None;
+        Some(true)
+    }
+
+    /// The key path of the open undo history (R-129, A-24).
+    ///
+    /// `Enter` sends the action of the cursor row. `Esc` closes the panel.
+    fn history_key(&mut self, key: &str) -> Option<bool> {
+        match key {
+            "Esc" => {
+                self.state.undo_history_open = false;
+                self.overlay = self.derive_overlay();
+                Some(true)
+            }
+            "j" | "Down" => {
+                self.history.down();
+                Some(true)
+            }
+            "k" | "Up" => {
+                self.history.up();
+                Some(true)
+            }
+            "Enter" => {
+                self.run_history_row();
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// The key path of the open properties panel (R-114).
+    ///
+    /// `Esc` closes the panel and clears the core flag.
+    fn properties_key(&mut self, key: &str) -> Option<bool> {
+        if key != "Esc" {
+            return None;
+        }
+        self.state.properties_open = false;
+        self.properties = PropertiesPanel::new(&self.state);
+        self.overlay = self.derive_overlay();
+        Some(true)
+    }
+
+    /// The key path of the open checksum panel (R-117).
+    ///
+    /// `Esc` closes the panel and clears the checksum rows. `y` sends the
+    /// whole list to the system clipboard.
+    fn checksum_key(&mut self, key: &str) -> Option<bool> {
+        match key {
+            "Esc" => {
+                self.state.checksums.clear();
+                self.checksum = ChecksumPanel::default();
+                self.overlay = self.derive_overlay();
+                Some(true)
+            }
+            "y" => {
+                self.copy_checksums();
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Send the checksum list through the clipboard seam (R-117).
+    ///
+    /// A missing `wl-copy` program shows one error notice.
+    fn copy_checksums(&mut self) {
+        let clipboard = bower_core::register::WaylandClipboard;
+        match self.checksum.copy(&clipboard) {
+            Ok(Some(())) => {}
+            Ok(None) => self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: "the desktop holds no wl-copy program".to_string(),
+                action: None,
+            }),
+            Err(error) => self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: error.to_string(),
+                action: None,
+            }),
+        }
+    }
+
+    /// Send the action of the cursor row and stop at the first failed step
+    /// (R-129, A-24).
+    ///
+    /// The walk waits on the task tick between two plan steps. A failed step
+    /// clears the rest of the walk.
+    fn run_history_row(&mut self) {
+        let Some(action) = self.history.action() else {
+            return;
+        };
+        let id = if action.redo {
+            bower_core::CommandId("file:redo")
+        } else {
+            bower_core::CommandId("file:undo")
+        };
+        self.state.pending_undo_redo = action.redo;
+        self.state.pending_undo_walk =
+            bower_core::commands::history_walk_ids(&self.state.undo, action.redo, action.steps);
+        self.state.pending_undo_task = None;
+        if !self.run_step(id) {
+            self.state.pending_undo_walk.clear();
+            self.state.pending_undo_redo = false;
+            self.state.pending_undo_task = None;
+        }
+        self.refresh_overlays();
+    }
+
+    /// Run the palette row or the `:` line (R-84).
+    fn run_palette_row(&mut self) {
+        let query = self.state.palette_query.clone();
+        let line = if query.trim_start().starts_with(':') {
+            palette::parse_line(&query)
+        } else {
+            None
+        };
+        let run = match &line {
+            Some((name, arguments)) => {
+                if name == "tab:select"
+                    && let Some(index) = arguments
+                        .first()
+                        .and_then(|text| text.parse::<usize>().ok())
+                {
+                    self.state.tab_select = index.saturating_sub(1);
+                }
+                self.command_id(name)
+            }
+            None => self
+                .palette
+                .selected()
+                .map(|row| bower_core::CommandId(row.id)),
+        };
+        // The palette closes before the command draws its own view (R-83).
+        self.state.palette_open = false;
+        self.overlay = self.derive_overlay();
+        let Some(id) = run else {
+            self.notifier.push(Notice {
+                kind: NoticeKind::Error,
+                text: "the command line names no command".to_string(),
+                action: None,
+            });
+            return;
+        };
+        self.stale = true;
+        match line {
+            Some((_, arguments)) if !arguments.is_empty() => {
+                let text = arguments.join(" ");
+                self.run_with_text(id, &text);
+            }
+            _ => {
+                self.run_command(id, None);
+            }
+        }
+    }
+
+    /// The key path of the open input row (R-70, R-83).
+    pub(super) fn input_key(&mut self, key: &str) -> Option<bool> {
+        let confirm = self.input.as_ref().is_some_and(|spec| spec.confirm);
+        match key {
+            "Esc" => {
+                self.input = None;
+                self.input_origin = None;
+                self.retry_task = None;
+                self.input_text.clear();
+                self.input_cursor = 0;
+                self.overlay = self.derive_overlay();
+                let id = bower_core::CommandId("input:cancel");
+                self.run_command(id, None);
+                Some(true)
+            }
+            "Enter" => {
+                let text = std::mem::take(&mut self.input_text);
+                let text = if confirm && text.is_empty() {
+                    "no".to_string()
+                } else {
+                    text
+                };
+                self.submit_input(text);
+                Some(true)
+            }
+            other if confirm && other.chars().count() == 1 => {
+                // A confirm row takes the first key: y or Y gives yes, and any
+                // other key cancels (R-70, R-115).
+                let yes = other.eq_ignore_ascii_case("y");
+                self.submit_input(if yes { "yes" } else { "no" }.to_string());
+                Some(true)
+            }
+            "Left" if !confirm => {
+                self.input_cursor = self.input_cursor.saturating_sub(1);
+                Some(true)
+            }
+            "Right" if !confirm => {
+                let len = self.input_text.chars().count();
+                self.input_cursor = (self.input_cursor + 1).min(len);
+                Some(true)
+            }
+            "Home" if !confirm => {
+                self.input_cursor = 0;
+                Some(true)
+            }
+            "End" if !confirm => {
+                self.input_cursor = self.input_text.chars().count();
+                Some(true)
+            }
+            "Backspace" if !confirm => {
+                let mut chars: Vec<char> = self.input_text.chars().collect();
+                let cursor = self.input_cursor.min(chars.len());
+                if cursor > 0 {
+                    chars.remove(cursor - 1);
+                    self.input_text = chars.into_iter().collect();
+                    self.input_cursor = cursor - 1;
+                }
+                Some(true)
+            }
+            "Delete" if !confirm => {
+                let mut chars: Vec<char> = self.input_text.chars().collect();
+                let cursor = self.input_cursor.min(chars.len());
+                if cursor < chars.len() {
+                    chars.remove(cursor);
+                    self.input_text = chars.into_iter().collect();
+                }
+                Some(true)
+            }
+            other if !confirm && other.chars().count() == 1 => {
+                let mut chars: Vec<char> = self.input_text.chars().collect();
+                let cursor = self.input_cursor.min(chars.len());
+                if let Some(ch) = other.chars().next() {
+                    chars.insert(cursor, ch);
+                    self.input_text = chars.into_iter().collect();
+                    self.input_cursor = cursor + 1;
+                }
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Send one input answer to the command that asked (R-70).
+    fn submit_input(&mut self, text: String) {
+        let Some(spec) = self.input.take() else {
+            return;
+        };
+        let Some(id) = self.input_origin.take() else {
+            return;
+        };
+        self.input_text.clear();
+        self.input_cursor = 0;
+        self.overlay = self.derive_overlay();
+        let answer = Answer::new(spec.prompt, text);
+        self.run_command(id, Some(&answer));
+    }
+
+    /// The registry id of one command name (R-84).
+    fn command_id(&self, name: &str) -> Option<bower_core::CommandId> {
+        self.dispatcher
+            .registry
+            .iter()
+            .map(|command| command.id())
+            .find(|id| id.as_str() == name)
+    }
+}
+
+/// Add one frame step to the hint timer, and ask for the next frame while the
+/// panel stays closed (D-60, N-11).
+pub(super) fn walk_hint(entity: Entity<Root>, window: &mut Window, cx: &mut App) {
+    entity.update(cx, |root, cx| {
+        root.tick_hint(Instant::now());
+        cx.notify();
+    });
+    if entity.read(cx).hint_walking() {
+        window.on_next_frame(move |window, cx| walk_hint(entity, window, cx));
+    }
+}
+
+/// Read one gpui key name as a `PlatformKey` name and a shift flag.
+///
+/// gpui names the named keys in lower case. It reports a shifted letter as a
+/// lower-case letter with the shift flag. `PlatformKey` holds `Esc`, `PageUp`,
+/// and an upper-case letter (design section 3.7).
+pub fn key_name(key: &str, shift: bool) -> (String, bool) {
+    let named = match key {
+        // A Linux keysym name arrives for punctuation, and the app keymap
+        // holds the character (design section 3.7, D-51).
+        "period" => ".",
+        "comma" => ",",
+        "slash" => "/",
+        "minus" => "-",
+        "equal" => "=",
+        "bracketleft" => "[",
+        "bracketright" => "]",
+        "backslash" => "\\",
+        "semicolon" => ";",
+        "apostrophe" => "'",
+        "grave" => "`",
+        "escape" => "Esc",
+        "space" => "Space",
+        "enter" => "Enter",
+        "tab" => "Tab",
+        "backspace" => "Backspace",
+        "delete" => "Delete",
+        "insert" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" | "page_up" => "PageUp",
+        "pagedown" | "page_down" => "PageDown",
+        "up" => "Up",
+        "down" => "Down",
+        "left" => "Left",
+        "right" => "Right",
+        other => other,
+    };
+    let letter = named.chars().count() == 1
+        && named
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic());
+    if shift && letter {
+        (named.to_ascii_uppercase(), false)
+    } else {
+        (named.to_string(), shift)
+    }
+}

@@ -4,7 +4,7 @@ Depends on: none
 Delivers: Command and root modules split with stable public paths, and shared pure helpers ready for call-site updates.
 Shared interfaces: design "Approach" steps 1 to 3, the module trees, and "Data and interfaces". Decisions D-135, D-136, D-141.
 
-- [ ] W1-T1 Split `commands.rs` into submodules | files: `crates/bower-core/src/commands.rs`, `crates/bower-core/src/commands/**` | test: `cargo test -p bower-core --lib` | commit: `refactor(core): split command module`
+- [x] W1-T1 Split `commands.rs` into submodules | files: `crates/bower-core/src/commands.rs`, `crates/bower-core/src/commands/**` | test: `cargo test -p bower-core --lib` | commit: `refactor(core): split command module`
   - Why: R-145, R-147, R-149, D-135, D-136
   - Context: `crates/bower-core/src/commands.rs`, design "Approach" step 2 and "Current state". Read the public exports in `crates/bower-core/src/lib.rs`, the callers in `catalog.rs`, `preview.rs`, and `tests/registry.rs`.
   - Steps:
@@ -38,3 +38,10 @@ Shared interfaces: design "Approach" steps 1 to 3, the module trees, and "Data a
     5. Do not update other call sites in this wave.
   - Done when: `cargo test -p bower-shared -p bower-fs` passes and the layer test passes.
   - Watch: `bower-shared` holds no file system call. Keep wire value order unchanged and add no dependency.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W1-T1 | Kept test-only re-exports under `#[cfg(test)]` and kept `extract_target` crate-visible with `#[allow(unused_imports)]` | Preserves test and preview access without widening the public API |
+| W1-T1 | Added `commands/test_support.rs` in this task | Moving the command tests needs the shared fixture module at once |

@@ -1,8 +1,8 @@
 # quality-refactor: tasks
 
-**Progress:** 0/15 tasks across 3 waves
+**Progress:** 1/15 tasks across 3 waves
 
-- [ ] W1 0/3 [wave-1.md](waves/wave-1.md) Split the command and root modules, then add shared pure helpers.
+- [ ] W1 1/3 [wave-1.md](waves/wave-1.md) Split the command and root modules, then add shared pure helpers.
 - [ ] W2 0/11 [wave-2.md](waves/wave-2.md) Extract helpers, remove duplication, and reduce parameter lists across the hotspots.
 - [ ] W3 0/1 [wave-3.md](waves/wave-3.md) Document public declarations and pass the full codescan gate.
 

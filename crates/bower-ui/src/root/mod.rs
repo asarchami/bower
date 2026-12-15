@@ -1,0 +1,259 @@
+//! The window root: the sidebar, the tab bar, and the pane list in one view
+//! tree (design sections 1, 6, and 7).
+//!
+//! The root holds one app state and one theme. The root builds the pane list
+//! on the first render. It rebuilds the list after each command that changes
+//! the state, so the middle region draws a real list. The root holds the key
+//! dispatch, so one chord runs one command and the next frame shows the result
+//! (design section 3.3, R-42).
+
+mod commands;
+mod keys;
+mod list;
+mod model;
+mod overlay;
+mod preview;
+mod render;
+mod root_mode;
+#[cfg(test)]
+mod tests;
+mod tick;
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use bower_config::Theme;
+use bower_core::command::PaletteContext;
+use bower_core::{AppState, FocusId, Notifier, TaskEngine, TaskId};
+use bower_fs::{ElevatedStorage, Storage};
+use bower_shared::PaneId;
+
+use crate::colour::token;
+use crate::dispatch::Dispatcher;
+use crate::gpui_prelude::component::list::ListState;
+use crate::gpui_prelude::{Entity, FocusHandle, Rgba};
+use crate::hints::HintPanel;
+use crate::palette::Palette;
+use crate::pane::PaneDelegate;
+use crate::properties::{ChecksumPanel, PropertiesPanel};
+use crate::sidebar::SidebarView;
+use crate::tabbar::{TabBar, chips};
+use crate::tasks::TaskPanel;
+use crate::undo::HistoryPanel;
+
+use model::{palette_context_of, row_count};
+use preview::PreviewChild;
+use root_mode::{RootProbe, RootRead};
+
+pub use keys::key_name;
+pub use model::{ROOT_MARKER, boot_rows, pane_header, pane_header_text, revision_of};
+pub use overlay::Overlay;
+pub use preview::clear_preview_runtime;
+
+/// The handles that one window gives to the root (design section 3.3).
+///
+/// The dispatcher holds the keymap and the registry. The task engine and the
+/// notifier serve the `CmdCtx` of each command run.
+pub struct WindowHandles {
+    pub dispatcher: Dispatcher,
+    pub tasks: TaskEngine,
+    pub notifier: Notifier,
+    pub storage: Arc<dyn Storage>,
+    pub shell_template: String,
+    pub terminal_template: String,
+    /// The `[opener]` rules of `config.toml` (R-36).
+    pub opener_rules: Vec<bower_config::config::OpenerRule>,
+    /// The `[preview]` values of `config.toml` (R-100, R-124).
+    pub preview: bower_core::PreviewRules,
+    /// The delay before the hint panel opens, in ms (R-67, docs/overlays/design.md).
+    pub hint_delay: u64,
+}
+
+/// The view tree of one window (design section 1).
+pub struct Root {
+    pub state: AppState,
+    pub theme: Theme,
+    /// The pane list of the active tab. `None` before the first render builds
+    /// it.
+    pub list: Option<Entity<ListState<PaneDelegate>>>,
+    /// The second pane of a split tab, and its id (R-11).
+    ///
+    /// The focused pane keeps `list`, so a tab with one pane draws the same
+    /// element as before.
+    pub second: Option<(PaneId, Entity<ListState<PaneDelegate>>)>,
+    pub sidebar: SidebarView,
+    pub tabbar: TabBar,
+    /// The palette context of the focused pane (R-132).
+    ///
+    /// A local pane answers false for `in_archive` today.
+    pub palette_context: PaletteContext,
+    pub dispatcher: Dispatcher,
+    pub tasks: TaskEngine,
+    pub notifier: Notifier,
+    /// The prompt of the bottom bar. A waiting prefix and a command that needs
+    /// input set it (design section 18, R-70).
+    pub prompt: Option<String>,
+    /// The open overlay and its four models (docs/overlays/design.md, R-129).
+    pub overlay: Overlay,
+    pub palette: Palette,
+    pub task_panel: TaskPanel,
+    pub hint: HintPanel,
+    /// The undo history rows and the row under its cursor (R-129).
+    pub history: HistoryPanel,
+    /// The properties rows of the item list (R-114).
+    pub properties: PropertiesPanel,
+    /// The checksum rows of the last checksum task (R-117).
+    pub checksum: ChecksumPanel,
+    /// The open input row, its command, and the typed text (R-70).
+    input: Option<bower_core::InputSpec>,
+    input_origin: Option<bower_core::CommandId>,
+    input_text: String,
+    /// The caret position of the input row, in characters (R-70).
+    input_cursor: usize,
+    /// The time of the prefix press, while the hint timer runs (D-60).
+    hint_start: Option<Instant>,
+    hint_delay: u64,
+    storage: Arc<dyn Storage>,
+    shell_template: String,
+    terminal_template: String,
+    /// The `[opener]` rules of `config.toml` (R-36).
+    opener_rules: Vec<bower_config::config::OpenerRule>,
+    /// The `[preview]` values of `config.toml` (R-100, R-124).
+    preview: bower_core::PreviewRules,
+    /// The one waiting preview child (R-99, D-81).
+    ///
+    /// The worker of the child clears the inner slot after the exit, and
+    /// `sync_preview_child` drops the field (R-99).
+    preview_child: Option<PreviewChild>,
+    /// The list facts that the drawn list shows (R-4).
+    revision: (usize, usize, usize),
+    /// The row count of the drawn list.
+    rows: usize,
+    /// True after a command run that may change the drawn views.
+    stale: bool,
+    /// The handle of the root element, so every key reaches the listener.
+    root_focus: Option<FocusHandle>,
+    /// True while the window holds the compositor focus (D-56).
+    window_active: bool,
+    /// True once the kit hover token takes the app colour (D-57).
+    hover_token_set: bool,
+    /// True after the first render builds the drawn views.
+    built: bool,
+    /// The concrete elevated storage that `probe` runs on (R-103).
+    probe_storage: Arc<ElevatedStorage>,
+    /// The elevated backend for root-mode reads and retries (R-104, R-102).
+    elevated: Arc<dyn Storage>,
+    /// The result slot of the one running probe (N-16).
+    probe_slot: Arc<Mutex<Option<RootProbe>>>,
+    /// True while a probe runs on its worker.
+    probe_pending: bool,
+    /// The generation of the last probe, so a stale result drops.
+    probe_generation: u64,
+    /// The result slot of the one running root-mode read (D-121).
+    read_slot: Arc<Mutex<Option<RootRead>>>,
+    /// True while a root-mode read runs on its worker.
+    read_pending: bool,
+    /// The generation of the last root-mode read, so a stale result drops.
+    read_generation: u64,
+    /// The tasks that the retry confirm row asked about (R-102).
+    retry_seen: HashSet<TaskId>,
+    /// The tasks that a finished reload already read (R-27, R-110).
+    reloaded_tasks: HashSet<TaskId>,
+    /// The failed task of the open retry confirm row (R-102).
+    retry_task: Option<TaskId>,
+    /// True while the task poll loop runs (R-102).
+    task_poll_active: bool,
+    /// True after a task tick, so the next frame rebuilds the views.
+    task_walk: bool,
+}
+
+impl Root {
+    /// Build the regions of one app state.
+    pub fn new(state: AppState, theme: Theme, handles: WindowHandles) -> Self {
+        // An open temp from the last run lives until this start (R-124,
+        // D-118).
+        clear_preview_runtime(handles.storage.as_ref());
+        let hint_delay = handles.hint_delay;
+        let palette_context = palette_context_of(&state);
+        let palette = Palette::new(&handles.dispatcher.registry, &palette_context);
+        let task_panel = TaskPanel::new(handles.tasks.snapshot(), state.task_cursor, theme.clone());
+        let hint = HintPanel::new(bower_core::Section::Mgr, Vec::new(), hint_delay);
+        let history = HistoryPanel::new(&state.undo, 0);
+        let properties = PropertiesPanel::new(&state);
+        let checksum = ChecksumPanel::new(&state, None);
+        let focused = state.focus == FocusId::Sidebar;
+        let sidebar = SidebarView::new(state.sidebar.clone(), focused, theme.clone());
+        let tabbar = TabBar::new(chips(&state.tabs, state.active, &[]), theme.clone());
+        let palette_context = palette_context_of(&state);
+        let revision = revision_of(&state);
+        let rows = row_count(&state);
+        let probe_storage = Arc::new(ElevatedStorage::new());
+        let elevated: Arc<dyn Storage> = probe_storage.clone();
+        Self {
+            state,
+            theme,
+            list: None,
+            second: None,
+            sidebar,
+            tabbar,
+            palette_context,
+            dispatcher: handles.dispatcher,
+            tasks: handles.tasks,
+            notifier: handles.notifier,
+            prompt: None,
+            overlay: Overlay::None,
+            palette,
+            task_panel,
+            hint,
+            history,
+            properties,
+            checksum,
+            input: None,
+            input_origin: None,
+            input_text: String::new(),
+            input_cursor: 0,
+            hint_start: None,
+            hint_delay,
+            storage: handles.storage,
+            shell_template: handles.shell_template,
+            terminal_template: handles.terminal_template,
+            opener_rules: handles.opener_rules,
+            preview: handles.preview,
+            preview_child: None,
+            revision,
+            rows,
+            stale: false,
+            root_focus: None,
+            window_active: true,
+            hover_token_set: false,
+            built: false,
+            probe_storage,
+            elevated,
+            probe_slot: Arc::new(Mutex::new(None)),
+            probe_pending: false,
+            probe_generation: 0,
+            read_slot: Arc::new(Mutex::new(None)),
+            read_pending: false,
+            read_generation: 0,
+            retry_seen: HashSet::new(),
+            reloaded_tasks: HashSet::new(),
+            retry_task: None,
+            task_poll_active: false,
+            task_walk: false,
+        }
+    }
+
+    /// The prompt of the bottom bar. A command that needs input sets it.
+    ///
+    /// A waiting prefix writes no text here. The hint panel lists its chords
+    /// (design section 18, R-67).
+    pub fn prompt_text(&self) -> Option<String> {
+        self.prompt.clone()
+    }
+
+    /// Read one token as a colour, with the palette behind a missing token.
+    fn colour(&self, group: &str, name: &str) -> Rgba {
+        token(&self.theme, group, name)
+    }
+}
