@@ -34,16 +34,29 @@ impl Persist for RecordingPersist {
     }
 }
 
-/// One root with a recording persist hook and the session restore flag.
-fn recording_root(state: AppState, session_restore: bool) -> (Arc<RecordingPersist>, Root) {
+/// One root with a recording persist hook, the session restore flag, and the
+/// favorite prompt flags.
+fn recording_root_with_prompts(
+    state: AppState,
+    session_restore: bool,
+    favorite_prompt_dir: bool,
+    favorite_prompt_file: bool,
+) -> (Arc<RecordingPersist>, Root) {
     let persist = Arc::new(RecordingPersist::default());
     let concrete = Arc::clone(&persist);
     let hook: Arc<dyn Persist> = concrete;
     let mut window_handles = handles();
     window_handles.persist = hook;
     window_handles.session_restore = session_restore;
+    window_handles.favorite_prompt_dir = favorite_prompt_dir;
+    window_handles.favorite_prompt_file = favorite_prompt_file;
     let root = Root::new(state, Theme::default(), window_handles);
     (persist, root)
+}
+
+/// One root with a recording persist hook and the session restore flag.
+fn recording_root(state: AppState, session_restore: bool) -> (Arc<RecordingPersist>, Root) {
+    recording_root_with_prompts(state, session_restore, false, false)
 }
 
 /// Assert that the last favorite save holds both current favorite row lists.
@@ -60,7 +73,8 @@ fn assert_last_favorite_save(persist: &RecordingPersist, root: &Root) {
 #[test]
 fn each_handled_favorite_command_saves_the_rows() {
     let dir = tempfile::tempdir().unwrap();
-    let (persist, mut root) = recording_root(two_places_state(&dir), true);
+    let (persist, mut root) =
+        recording_root_with_prompts(two_places_state(&dir), true, true, false);
     assert!(persist.favorite_saves().is_empty());
 
     let added = bower_core::Answer::new("Favorite name", "Added");
@@ -132,7 +146,7 @@ fn a_handled_favorite_command_saves_both_row_lists() {
 #[test]
 fn a_handled_file_favorite_add_saves_both_row_lists() {
     let dir = tempfile::tempdir().unwrap();
-    let (persist, mut root) = recording_root(entered_state(&dir), true);
+    let (persist, mut root) = recording_root_with_prompts(entered_state(&dir), true, false, true);
     root.state.focus = FocusId::Pane(PaneId(1));
     let index = focus_pane(&root.state)
         .expect("the tab holds a pane")
@@ -153,6 +167,47 @@ fn a_handled_file_favorite_add_saves_both_row_lists() {
     assert_eq!(files[0].0, "Top");
     assert!(files[0].1.ends_with("top.txt"));
     assert_eq!(persist.favorite_saves().len(), 1);
+}
+
+#[test]
+fn a_favorite_add_with_prompts_off_saves_without_an_input_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(entered_state(&dir), true);
+    assert!(root.run_command(bower_core::CommandId("sidebar:favorite-add"), None));
+    assert!(root.input.is_none(), "the folder add shows no input row");
+    assert_last_favorite_save(&persist, &root);
+
+    let index = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "top.txt")
+        .expect("the folder holds top.txt");
+    focus_pane_mut(&mut root.state)
+        .expect("the tab holds a pane")
+        .cursor = index;
+    assert!(root.run_command(bower_core::CommandId("file:favorite-add"), None));
+    assert!(root.input.is_none(), "the file add shows no input row");
+    assert_last_favorite_save(&persist, &root);
+
+    let (folders, files) = persist.last_favorites().expect("the favorite save");
+    let directory_name = dir
+        .path()
+        .file_name()
+        .expect("the directory name")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].0, directory_name);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, "top.txt");
+    assert!(files[0].1.ends_with("top.txt"));
+    assert_eq!(persist.favorite_saves().len(), 2);
+    assert!(
+        persist.sessions().is_empty(),
+        "a favorite add saves no session"
+    );
 }
 
 #[test]

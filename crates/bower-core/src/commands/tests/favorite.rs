@@ -28,7 +28,7 @@ fn the_favorite_commands_hold_their_ids_and_groups() {
 #[test]
 fn a_favorite_add_asks_for_the_name_of_the_pane_directory() {
     let dir = tempfile::tempdir().expect("the pane directory");
-    let mut run = TestRun::new(pane_state(dir.path(), &["a.txt"]));
+    let mut run = TestRun::new(pane_state(dir.path(), &["a.txt"])).favorite_prompts(true, false);
     let name = dir
         .path()
         .file_name()
@@ -38,6 +38,28 @@ fn a_favorite_add_asks_for_the_name_of_the_pane_directory() {
     assert_eq!(
         run.run(&FavoriteAdd),
         Outcome::NeedsInput(InputSpec::with_initial("Favorite name", name))
+    );
+}
+
+#[test]
+fn a_favorite_add_uses_the_directory_name_when_prompts_are_off() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let mut run = TestRun::new(pane_state(dir.path(), &["a.txt"]));
+    let name = dir
+        .path()
+        .file_name()
+        .expect("the directory name")
+        .to_string_lossy()
+        .into_owned();
+    let at = Location::new_local(dir.path());
+    assert_eq!(run.run(&FavoriteAdd), Outcome::Handled);
+    assert_eq!(
+        crate::sidebar::favorite_rows(&run.state.sidebar),
+        vec![(name, at.to_string())]
+    );
+    assert_eq!(
+        run.run(&FavoriteAdd),
+        Outcome::rejected("the place is already a favorite")
     );
 }
 
@@ -147,7 +169,8 @@ fn a_file_favorite_add_rejects_a_directory() {
 #[test]
 fn a_file_favorite_add_asks_with_the_file_name_and_adds_the_row() {
     let dir = tempfile::tempdir().expect("the pane directory");
-    let mut run = TestRun::new(pane_state(dir.path(), &["notes.txt"]));
+    let mut run =
+        TestRun::new(pane_state(dir.path(), &["notes.txt"])).favorite_prompts(false, true);
     assert_eq!(
         run.run(&FavoriteFileAdd),
         Outcome::NeedsInput(InputSpec::with_initial("Favorite file name", "notes.txt"))
@@ -170,9 +193,26 @@ fn a_file_favorite_add_asks_with_the_file_name_and_adds_the_row() {
 }
 
 #[test]
-fn a_file_favorite_add_rejects_a_duplicate_path() {
+fn a_file_favorite_add_uses_the_file_name_when_prompts_are_off() {
     let dir = tempfile::tempdir().expect("the pane directory");
     let mut run = TestRun::new(pane_state(dir.path(), &["notes.txt"]));
+    let at = Location::new_local(dir.path().join("notes.txt"));
+    assert_eq!(run.run(&FavoriteFileAdd), Outcome::Handled);
+    assert_eq!(
+        crate::sidebar::favorite_file_rows(&run.state.sidebar),
+        vec![("notes.txt".to_string(), at.to_string())]
+    );
+    assert_eq!(
+        run.run(&FavoriteFileAdd),
+        Outcome::rejected("the file is already a favorite")
+    );
+}
+
+#[test]
+fn a_file_favorite_add_rejects_a_duplicate_path() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let mut run =
+        TestRun::new(pane_state(dir.path(), &["notes.txt"])).favorite_prompts(false, true);
     assert_eq!(
         run.with_answer(&FavoriteFileAdd, "Favorite file name", "First"),
         Outcome::Handled

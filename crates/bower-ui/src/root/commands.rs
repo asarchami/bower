@@ -181,6 +181,8 @@ impl Root {
             terminal_template: &self.terminal_template,
             opener_rules: &self.opener_rules,
             preview: &self.preview,
+            favorite_prompt_dir: self.favorite_prompt_dir,
+            favorite_prompt_file: self.favorite_prompt_file,
             answer,
         };
         dispatch::run(&self.dispatcher.registry, id, &mut cx)

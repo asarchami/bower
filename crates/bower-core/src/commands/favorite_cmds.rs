@@ -66,12 +66,16 @@ impl Command for FavoriteAdd {
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some(name) = focused_dir_name(cx.state) else {
+        let Some(default_name) = focused_dir_name(cx.state) else {
             return Outcome::rejected("the tab holds no focused pane");
         };
-        let name = match cx.ask("Favorite name", &name) {
-            Ok(name) => name,
-            Err(need) => return need,
+        let name = if cx.favorite_prompt_dir {
+            match cx.ask("Favorite name", &default_name) {
+                Ok(name) => name,
+                Err(need) => return need,
+            }
+        } else {
+            default_name
         };
         let Some(at) = target_dir(cx.state, false) else {
             return Outcome::rejected("the tab holds no focused pane");
@@ -109,10 +113,14 @@ impl Command for FavoriteFileAdd {
         let Some(file_name) = at.file_name() else {
             return Outcome::rejected("the entry holds no name");
         };
-        let initial = file_name.to_string_lossy().into_owned();
-        let name = match cx.ask("Favorite file name", &initial) {
-            Ok(name) => name,
-            Err(need) => return need,
+        let default_name = file_name.to_string_lossy().into_owned();
+        let name = if cx.favorite_prompt_file {
+            match cx.ask("Favorite file name", &default_name) {
+                Ok(name) => name,
+                Err(need) => return need,
+            }
+        } else {
+            default_name
         };
         if sidebar::add_favorite_file(&mut cx.state.sidebar, &name, &at) {
             Outcome::Handled

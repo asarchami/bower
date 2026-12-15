@@ -85,6 +85,8 @@ fn handles() -> WindowHandles {
         terminal_template: String::new(),
         opener_rules: Vec::new(),
         preview: bower_core::PreviewRules::default(),
+        favorite_prompt_dir: false,
+        favorite_prompt_file: false,
         hint_delay: 300,
         persist: Arc::new(NoopPersist),
         session_restore: true,

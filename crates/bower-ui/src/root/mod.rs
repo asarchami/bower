@@ -84,6 +84,10 @@ pub struct WindowHandles {
     pub opener_rules: Vec<bower_config::config::OpenerRule>,
     /// The `[preview]` values of `config.toml` (R-100, R-124).
     pub preview: bower_core::PreviewRules,
+    /// True when `sidebar:favorite-add` asks for a name (R-169, D-165).
+    pub favorite_prompt_dir: bool,
+    /// True when `file:favorite-add` asks for a name (R-170, D-165).
+    pub favorite_prompt_file: bool,
     /// The delay before the hint panel opens, in ms (R-67, docs/overlays/design.md).
     pub hint_delay: u64,
     /// The persistence hook of the window (R-152, R-155, N-31, D-150).
@@ -155,6 +159,10 @@ pub struct Root {
     opener_rules: Vec<bower_config::config::OpenerRule>,
     /// The `[preview]` values of `config.toml` (R-100, R-124).
     preview: bower_core::PreviewRules,
+    /// True when `sidebar:favorite-add` asks for a name (R-169, D-165).
+    favorite_prompt_dir: bool,
+    /// True when `file:favorite-add` asks for a name (R-170, D-165).
+    favorite_prompt_file: bool,
     /// The one waiting preview child (R-99, D-81).
     ///
     /// The worker of the child clears the inner slot after the exit, and
@@ -263,6 +271,8 @@ impl Root {
             terminal_template: handles.terminal_template,
             opener_rules: handles.opener_rules,
             preview: handles.preview,
+            favorite_prompt_dir: handles.favorite_prompt_dir,
+            favorite_prompt_file: handles.favorite_prompt_file,
             preview_child: None,
             revision,
             rows,

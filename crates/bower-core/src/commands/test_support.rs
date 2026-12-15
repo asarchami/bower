@@ -134,6 +134,10 @@ pub(super) struct TestRun {
     shell_template: &'static str,
     /// The `[terminal]` template of the run (R-37, D-16).
     terminal_template: &'static str,
+    /// True when `sidebar:favorite-add` asks for a name (R-169, D-165).
+    favorite_prompt_dir: bool,
+    /// True when `file:favorite-add` asks for a name (R-170, D-165).
+    favorite_prompt_file: bool,
 }
 
 impl TestRun {
@@ -167,6 +171,8 @@ impl TestRun {
             tasks,
             shell_template: "",
             terminal_template: "",
+            favorite_prompt_dir: false,
+            favorite_prompt_file: false,
         }
     }
 
@@ -174,6 +180,13 @@ impl TestRun {
     pub(super) fn templates(mut self, shell: &'static str, terminal: &'static str) -> Self {
         self.shell_template = shell;
         self.terminal_template = terminal;
+        self
+    }
+
+    /// Make the favorite add commands ask for a name (R-169, R-170).
+    pub(super) fn favorite_prompts(mut self, prompt_dir: bool, prompt_file: bool) -> Self {
+        self.favorite_prompt_dir = prompt_dir;
+        self.favorite_prompt_file = prompt_file;
         self
     }
 
@@ -250,6 +263,8 @@ impl TestRun {
             terminal_template: self.terminal_template,
             opener_rules: config.rules,
             preview: &preview_rules,
+            favorite_prompt_dir: self.favorite_prompt_dir,
+            favorite_prompt_file: self.favorite_prompt_file,
             answer: config.answer,
         };
         let value = step(&mut cx);

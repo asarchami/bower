@@ -489,6 +489,8 @@ fn build_state(
         terminal_template: settings.config.terminal.command.clone(),
         opener_rules: settings.config.opener.rules.clone(),
         preview: bower_core::PreviewRules::from(&settings.config.preview),
+        favorite_prompt_dir: settings.config.favorites.prompt_add_dir,
+        favorite_prompt_file: settings.config.favorites.prompt_add_file,
         hint_delay: settings.config.general.hint_delay,
         persist: Arc::new(AppPersist(disk)),
         session_restore: restore,
