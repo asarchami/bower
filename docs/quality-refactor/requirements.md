@@ -1,6 +1,6 @@
 # quality-refactor: requirements
 
-**Status:** done
+**Status:** planned
 **Feature:** quality-refactor
 **Builds on:** [initial](../initial/requirements.md), [overlays](../overlays/requirements.md), [file-manager](../file-manager/requirements.md)
 

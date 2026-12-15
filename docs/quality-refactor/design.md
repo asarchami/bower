@@ -26,6 +26,7 @@ Codescan 0.5.0 reports a baseline on commit `f70b470`.
 - `crates/bower/src/main.rs` holds `main` at lines 98 to 308 (180 lines, complexity 32). `run_request` has complexity 21. `copy_with_progress` at lines 587 to 628 nests 6 levels deep. `session.rs::restore_tab` takes 6 parameters.
 - `crates/bower/tests/{file_manager,portal}.rs` share a 29-line startup fixture at high tier. `crates/bower-ui/src/pane.rs` holds a 9-parameter `new`, `PaneView::new` with 8 parameters, and `ListDelegate` with complexity 15. `hints.rs::rows` and `dropzone.rs::zone_answer` also carry long parameter lists.
 - Documentation gaps by crate: `bower-core` 194 of 384, `bower-config` 35 of 62, `bower-ui` 47 of 222, `bower-fs` 36 of 110, `bower-shared` 28 of 51, and `bower` 9 of 33.
+- A post-W3 scan reports 89 findings: zero high, 10 medium, and 79 low. Medium hotspots are two `Root` impl blocks in `root/list.rs` and `root/tick.rs`, one long undo test, five public parameter counts, and two duplicate test blocks in `commands/tests/file.rs`.
 
 ## Approach
 
@@ -88,6 +89,8 @@ crates/bower-ui/src/root/
 11. **Document public declarations.** Add doc comments to every public declaration in the moved and changed modules. Then run codescan and document the remaining public declarations worst-first until coverage reaches 85% (R-150, A-46).
 
 12. **Run the gate.** Run the full test, clippy, and fmt commands. Run codescan and fix high-tier findings until N-25 and N-26 pass (N-25, N-26, N-27, N-28).
+
+13. **Remove the medium tier.** Split the two `Root` impl blocks in `root/list.rs` and `root/tick.rs`. Split the long undo test and extract the duplicate helper in `commands/tests/file.rs`. Change `apply_create`, `boot_places`, `move_chunked`, `hints::rows`, and `RowSource::new` to take one context struct. Update every caller. Keep all assertions and behavior equal (R-147, R-148, R-149, D-142).
 
 ## Components
 
@@ -161,6 +164,7 @@ struct KeyPress<'a> {
 | D-139 | Require a codescan score of 90.0 and zero high-tier findings | The baseline fails the default threshold, and this gate proves the refactor | A lower target with remaining high findings | N-25, N-26 |
 | D-140 | Keep public wrappers when a long signature is public | Internal refactor does not need a public API break | Change every public helper signature | C-26 |
 | D-141 | Keep shared helpers in the lowest legal crate | `bower-shared` holds pure helpers and keeps the layer rule | New crate or duplicated helpers | R-147, C-27 |
+| D-142 | Change the five public context-bearing functions to take one context struct | The workspace holds every caller, and this clears all medium parameter findings | Keep D-140 wrappers with medium parameter findings | R-148 |
 
 ## Testing
 
@@ -188,4 +192,4 @@ struct KeyPress<'a> {
 
 ## Wave order
 
-W1 -> W2 -> W3. W1 splits `commands/` and `root/` in parallel because they touch separate crates. W2 depends on W1 because the helper extraction edits moved files. W3 depends on W2 because the final docs and codescan gate need the final module layout.
+W1 -> W2 -> W3 -> W4. W1 splits `commands/` and `root/` in parallel because they touch separate crates. W2 depends on W1 because the helper extraction edits moved files. W3 depends on W2 because the final docs and codescan gate need the final module layout. W4 depends on W3 because it removes the medium findings left after the final gate.
