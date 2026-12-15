@@ -9,8 +9,10 @@
 pub mod atomic;
 pub mod cli;
 pub mod crash;
+pub mod favorites;
 pub mod file_manager;
 pub mod instance;
+pub mod persist;
 #[cfg(feature = "portal")]
 pub mod portal;
 pub mod session;

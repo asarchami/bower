@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: The binary file adapter, the UI persistence seam, and the documented write locations.
 Shared interfaces: `design.md` Data and interfaces.
 
-- [ ] W2-T1 Add favorites and persist modules to the binary crate | files: crates/bower/src/favorites.rs, crates/bower/src/persist.rs, crates/bower/src/session.rs, crates/bower/src/lib.rs | test: `cargo test -p bower favorites` and `cargo test -p bower session` | commit: `feat(bower): persist favorites and session atomically`
+- [x] W2-T1 Add favorites and persist modules to the binary crate | files: crates/bower/src/favorites.rs, crates/bower/src/persist.rs, crates/bower/src/session.rs, crates/bower/src/lib.rs | test: `cargo test -p bower favorites` and `cargo test -p bower session` | commit: `feat(bower): persist favorites and session atomically`
   - Why: R-152 to R-155, R-157, N-30, D-143
   - Context: Read `design.md` Approach steps 2 to 5 and 9. Read `crates/bower/src/session.rs::save` and `crates/bower/src/atomic.rs`.
   - Steps:
