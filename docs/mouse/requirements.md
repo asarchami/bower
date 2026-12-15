@@ -18,11 +18,11 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 | R-175 | A left click on a pane row selects it and gives the pane focus. A double click runs `pane:enter` for that row. A directory enters, and a file follows the open action of `pane:enter`. |
 | R-176 | A right click on a pane row selects the row when the row is not marked and opens the pane-row menu at the pointer. A right click on empty pane area opens the pane-background menu and keeps the cursor. |
 | R-177 | The scroll wheel over a pane moves the cursor by the wheel lines and keeps the cursor row in view. |
-| R-178 | A left click on a tab chip selects that tab. A middle click closes that tab. A right click on a tab chip opens the tab menu. A right click on empty tab bar opens the tab-bar menu. |
+| R-178 | A left click on a tab chip selects that tab. A middle click closes that tab. A right click on a tab chip selects that tab and opens the tab menu. A right click on empty tab bar opens the tab-bar menu. |
 | R-179 | A left click on an overlay row moves its cursor. A click on a row with a primary action runs that action. A left click on a task cancel label cancels that task. A click outside the panel closes the overlay. |
 | R-180 | A left click on a notification row dismisses that notice. |
 | R-181 | A right click or `input:context-menu` opens one context menu at the pointer. Keyboard open places it near the focused region. The menu stays inside the window, shows each visible command title and its live key hint, and shows separators between command groups. A row click runs that command and closes the menu. A click outside or `Esc` closes the menu. |
-| R-182 | The context menu contents follow the target: pane row, pane empty area, sidebar folder favorite, sidebar fixed place, sidebar file favorite, sidebar more row, tab chip, and tab bar. Each target shows only commands that fit its state and that can run in the current archive and pane state. |
+| R-182 | The context menu contents follow the target table in `design.md` section "Context menus by location": pane file row, pane folder row, pane archive or executable row, pane empty area, sidebar fixed place, sidebar folder favorite, sidebar file favorite, sidebar more row, tab chip, and tab bar. Each target shows only commands that fit its state and that can run in the current archive and pane state. |
 | R-183 | Clickable rows show a hover tint. The context-menu row under the pointer shows the cursor tint. |
 | R-184 | A notice, a menu row, and an overlay click use the same command or state change as the matching keyboard path. |
 | R-185 | `Ctrl` plus left click on a pane row toggles the mark of that row and moves the cursor to it. Other marks stay. |
@@ -32,6 +32,7 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 | R-189 | Holding `Ctrl` during a drag sets the action to Copy. A drop on the source directory with `Ctrl` held duplicates each dropped entry with a new keep-both name. Without `Ctrl`, a drop on the source directory rejects. |
 | R-190 | A drag shows the target under the pointer as accepted, rejected, or duplicate. The highlight follows the pointer during the drag. |
 | R-191 | A drop on a pane body targets that pane directory. A drop on a sidebar place targets that place directory. A drop on a tab chip targets that tab directory. A drop on a file favorite row or the more row rejects. |
+| R-192 | The context menu shows at most ten rows in one window. The cursor and pointer hover stay inside the row window. A section with more rows scrolls the window. |
 
 ## Quality attributes
 
@@ -40,6 +41,7 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 | N-34 | Every new pointer action calls an existing command or one core function. The pointer layer holds no second action logic. |
 | N-35 | `crates/bower-core` and `crates/bower-ui` make no new file system call. The UI uses the current storage and task seams. |
 | N-36 | Context-menu filtering uses `Command::available`, so the menu never shows a command that the palette hides for the same place. |
+| N-39 | The context menu hides or shows a row from the target state, the mark set, the archive flag, and the command availability. |
 | N-37 | Pointer tests cover each new handler with the GPUI test seam where possible. Manual window checks cover the pointer anchor and hover look. |
 | N-38 | The spring-load timer uses the frame tick, so the drag never blocks the UI thread. |
 
@@ -95,3 +97,5 @@ Override any row by telling me the ID and what you want instead.
 | A-74 | Modifier precedence during drag | `Ctrl` wins over `Shift` and forces Copy plus source-directory duplicate | It keeps the explicit duplicate action predictable. |
 | A-75 | Original directory for `Esc` | The directory of the pane at the press point | The user returns to the place where the drag started. |
 | A-76 | Which entries drag | The full mark set when the press row is marked, otherwise the press row | It follows R-59 and keeps the press action local. |
+| A-77 | Where the context menu contents live | Exact target tables in `design.md`, not in the terse requirements | Requirements stay short and the implementation has one source for each menu. |
+| A-78 | Pane background menu length | Show all sections in one ten-row window | Keep a short menu and drop Sort and History. |

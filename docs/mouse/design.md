@@ -71,20 +71,25 @@ rule so later features carry their own pointer work.
 6. **Notifications.** Give `NotificationArea::element` a click hook per row.
    Add `Notifier::dismiss(index)` and call it from the row handler (R-180,
    D-171).
-7. **Menu model.** Add `MenuTarget` and `MenuEntry` to `menu.rs`. Build a
-   target-specific ordered command id list in `menu::ids_for_target`. A
-   builder filters each id through the registry, `can_run`, and
-   `Command::available`, and inserts `MenuEntry::Separator` between sections.
-   Add `Bindings::shortcut_for(id)` in `bower-core/src/keymap.rs` and put the
-   first live chord in each row (R-181, R-182, D-172, D-173).
+7. **Menu model.** Add `MenuTarget` and `MenuEntry` to `menu.rs`. Extend
+   `MenuContext` with `cursor_kind`, `is_archive`, `is_executable`,
+   `is_trash_place`, and `is_mount_place`. Build one ordered section list per
+   target in `menu::ids_for_target`, using the exact tables in "Context menus
+   by location". A builder filters each id through the registry, `can_run`,
+   and `Command::available`, and inserts `MenuEntry::Separator` between
+   sections. Add `Bindings::shortcut_for(id)` in `bower-core/src/keymap.rs` and
+   put the first live chord in each row (R-181, R-182, R-192, N-39, D-172,
+   D-173, D-183).
 8. **Pointer-anchored menu.** Add `menu_target: MenuTarget`,
-   `menu_anchor: Option<(f32, f32)>`, and `menu_hover: Option<usize>` to
-   `Root`. `open_menu(target, pos)` sets `menu_open`, `menu_cursor = 0`, and
-   the anchor. `input:context-menu` uses the focused region to pick a fallback
-   target and anchor. Draw the menu in a `deferred`/`anchored` layer at the
-   anchor with a small window margin. Add row click handlers and hover
-   handlers. A row click runs the command and closes the menu. Outside click
-   and `Esc` close it (R-181, D-174).
+   `menu_anchor: Option<(f32, f32)>`, `menu_hover: Option<usize>`, and
+   `menu_first: usize` to `Root`. `open_menu(target, pos)` sets `menu_open`,
+   `menu_cursor = 0`, `menu_first = 0`, and the anchor. `input:context-menu`
+   uses the focused region to pick a fallback target and anchor. Draw the menu
+   in a `deferred`/`anchored` layer at the anchor with a small window margin.
+   Show ten rows from `menu_first` and keep the cursor and hover row inside the
+   window. Add row click handlers and hover handlers. A row click runs the
+   command and closes the menu. Outside click and `Esc` close it (R-181,
+   R-192, D-174, D-182).
 9. **Hover.** Tab chips use a hover tint from the theme. The menu row under
    the pointer writes `state.menu_cursor` so the pointer and keyboard share one
    highlight (R-183, D-175).
@@ -119,6 +124,32 @@ rule so later features carry their own pointer work.
     Paint the hovered target with `row.marked_bg` for accept, `palette.rejected`
     for reject, and `palette.accent` for duplicate. Keep the current row cursor
     and marks unchanged until the drop succeeds (R-190).
+
+## Context menus by location
+
+A right click selects the target first when its commands act on the cursor or
+the active tab. A marked pane row keeps its mark set. A fixed mount row shows
+only Open because no target-aware device command exists yet. Separators sit
+between each named section. Each id drops when the registry lacks it or a
+filter rejects it.
+
+| Location | Sections and command ids |
+| --- | --- |
+| Pane file row | Open: `pane:enter`, `preview:open`, `file:open-with`. Edit: `file:yank`, `file:cut`, `file:duplicate`, `file:rename`, `file:trash`. Info: `file:copy-path`, `file:copy-name`, `file:properties`, `file:checksum`. Metadata: `file:chmod`, `file:chown`, `file:touch`. Select: `select:toggle`, `select:clear`. |
+| Pane folder row | Open: `pane:enter`, `preview:open`. Edit: `file:yank`, `file:cut`, `file:duplicate`, `file:rename`, `file:trash`. Info: `file:copy-path`, `file:copy-name`, `file:properties`, `file:folder-size`. Metadata: `file:chmod`, `file:chown`, `file:touch`. Select: `select:toggle`, `select:clear`. |
+| Pane archive row | The file row plus `archive:browse`, `file:extract`, `file:compress`. |
+| Pane executable row | The file row plus `file:execute`. |
+| Pane empty area | Create: `file:create-dir`, `file:create-file`, `file:create-symlink`, `file:create-hardlink`, `file:paste`. View: `view:toggle-hidden`, `view:cycle-linemode`, `view:filter`, `find:current`, `find:recursive`. Sort: `view:sort-name`, `view:sort-size`, `view:sort-mtime`, `view:sort-ext`, `view:sort-reverse`. Pane: `view:split-v`, `view:split-h`, `pane:swap`, `pane:close`, `app:terminal`, `app:shell`. History: `file:undo`, `file:redo`, `undo:history`. |
+| Sidebar fixed place | Open: `sidebar:goto`. Trash only: `trash:empty`. A mount place keeps only Open. |
+| Sidebar folder favorite | Open: `sidebar:goto`. Manage: `sidebar:favorite-rename`, `sidebar:favorite-move-up`, `sidebar:favorite-move-down`, `sidebar:favorite-remove`. |
+| Sidebar file favorite | Open: `sidebar:goto` (reveals the parent and selects the file). Manage: the same four folder favorite row ids. |
+| Sidebar more row | Open: `sidebar:goto` (opens the favorite-file list). |
+| Tab chip | Tab: `tab:new`, `tab:rename`, `tab:close`, `tab:close-others`, `tab:swap`. |
+| Tab bar empty area | Tab: `tab:new`. |
+
+`MenuPanel` keeps `rows`, `cursor`, and `first`. `window()` gives ten rows
+from `first`. `follow()` moves `first` so the cursor stays inside the window.
+The pointer hover writes `state.menu_cursor`, so the same follow rule runs.
 
 ## Mouse support
 
@@ -176,6 +207,18 @@ pub struct MenuRow {
     pub group: Group,
     pub shortcut: Option<String>,
 }
+pub struct MenuContext {
+    pub group: Group,
+    pub has_selection: bool,
+    pub has_second_pane: bool,
+    pub tabs: usize,
+    pub is_favorite: bool,
+    pub cursor_kind: crate::bower_shared_kind::Kind,
+    pub is_archive: bool,
+    pub is_executable: bool,
+    pub is_trash_place: bool,
+    pub is_mount_place: bool,
+}
 
 // crates/bower-core/src/keymap.rs
 impl Bindings {
@@ -192,6 +235,7 @@ impl Notifier {
 //   menu_target: MenuTarget
 //   menu_anchor: Option<(f32, f32)>
 //   menu_hover: Option<usize>
+//   menu_first: usize
 //   drag: Option<DragUi>
 
 // crates/bower-ui/src/drag_ui.rs
@@ -238,6 +282,14 @@ it.
 | Archive pane right click | Hide write commands through `available` | R-182, N-36 |
 | Sidebar fixed row menu | Show open and add-favorite rows only | R-182 |
 | Sidebar more row menu | Show the open favorite-file list row only | R-182 |
+| Marked pane row right click | Keep the mark set and open the pane row menu | R-176, R-182 |
+| Pane row is a directory | Show the folder table, not file-only rows | R-182 |
+| Pane row is an archive | Show archive rows beside the file rows | R-182 |
+| Pane row is executable | Show `file:execute` beside the file rows | R-182 |
+| Trash fixed row menu | Show Open and Empty trash | R-182 |
+| Mount fixed row menu | Show Open only | R-182 |
+| Pane background menu | Show all five sections in the ten-row window | R-182, R-192 |
+| Cursor moves past the tenth menu row | Move the window so the cursor row stays visible | R-192 |
 | Hover a directory row for 600 ms | Open that directory and keep the drag active | R-187 |
 | Move off the directory before 600 ms | Clear the timer and do not open | R-187 |
 | Press `Esc` during a spring-loaded open | Cancel the drag and restore the original pane directory | R-187, AG-31 |
@@ -267,6 +319,9 @@ it.
 | D-179 | Use `ConflictPolicy::KeepBoth` for a Ctrl drop on the source directory | The existing plan builder already names a free duplicate | Add a new plan kind | R-189 |
 | D-180 | Let `Ctrl` win over `Shift` | A user who asks for Ctrl-drag wants a copy or duplicate | Make `Shift` win and lose the duplicate | R-188, R-189 |
 | D-181 | Restore the original directory on Esc through the storage seam | The pane must read real rows again after a reconnect | Keep the opened listing | R-187, AG-31 |
+| D-182 | Use a ten-row menu window with a follow rule | The pane background menu holds about 25 rows and must stay on screen | Draw every row or cap the menu | R-192 |
+| D-183 | Keep target state in `MenuContext` | Rows must drop when the cursor entry, archive, Trash, or mount state does not fit | Show every File command on every target | R-182, N-39 |
+| D-184 | Mount rows show Open only in V1 | No device command accepts a target place yet | Show a command that acts on another pane | R-182 |
 
 ## Testing
 
@@ -277,7 +332,8 @@ it.
 | R-178 | Tab click, middle close, right target, empty bar menu tests | `cargo test -p bower-ui tabbar` |
 | R-179 | Overlay row click and backdrop close tests | `cargo test -p bower-ui overlays` |
 | R-180 | Notification click and `Notifier::dismiss` tests | `cargo test -p bower-ui notification` and `cargo test -p bower-core notifier` |
-| R-181, R-182 | Menu target rows, separators, shortcut hints, availability, anchor clamp | `cargo test -p bower-ui menu` and `cargo test -p bower-ui overlays` |
+| R-181, R-182 | Menu target rows, separators, shortcut hints, availability, anchor clamp, and target-specific rows | `cargo test -p bower-ui menu` and `cargo test -p bower-ui overlays` |
+| R-192 | Menu window follow, empty row, and pointer hover row tests | `cargo test -p bower-ui menu` |
 | R-185 to R-191 | Drag model, spring-load timer, modifier precedence, duplicate plan, and drop target tests | `cargo test -p bower-ui drag` and `cargo test -p bower-ui dropzone` |
 | R-183, R-184 | Hover tests plus a rule check on `AGENTS.md` | `cargo test -p bower-ui` and `rg -n "Mouse parity" AGENTS.md` |
 | N-34 to N-37 | Full workspace gate and manual live-window check | `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` |
@@ -292,6 +348,8 @@ it.
 | Menu anchor uses wrong coordinates | Store window pointer coordinates from `MouseDownEvent`, clamp with window bounds, and add a manual edge check |
 | Sidebar single click change breaks existing tests | Update the click test to the new R-173 rule and keep open-place tests separate |
 | Menu rows show commands that fail | Build through the registry and `available`, and test an archive pane |
+| Menu is too long for the window | Use the ten-row `MenuPanel` window and test cursor follow at both ends |
+| Target state is wrong for Trash or mount rows | Add target flags to `MenuContext` and test each place kind |
 | Outside click closes more than one overlay | Close only the top overlay and keep one overlay flag rule |
 | Spring-load opens a directory twice or too fast | Keep one hover timer per pointer stop and reset it on a move | 
 | Esc leaves a temporary directory after a nested open | Store the original directory once per pane and restore it on cancel |
