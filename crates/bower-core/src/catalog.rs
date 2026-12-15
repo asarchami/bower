@@ -332,7 +332,7 @@ const ROWS: &[CommandRow] = &[
         "Remove a favorite",
         Group::File,
         "sidebar",
-        &["d"],
+        &["d", "Delete"],
         "R-7",
     ),
     row(

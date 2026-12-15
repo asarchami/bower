@@ -131,9 +131,10 @@ impl Command for FavoriteFileAdd {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-/// Drop the favorite row at the sidebar cursor (R-7).
+/// Drop the favorite row at the sidebar cursor (R-7, R-172).
 ///
-/// The default chord `d` lives in `keymap.toml` and in design section 9.1.
+/// The default chords `d` and `Delete` live in `keymap.toml` and in design
+/// section 9.1.
 pub struct FavoriteRemove;
 
 impl Command for FavoriteRemove {
@@ -141,13 +142,21 @@ impl Command for FavoriteRemove {
         "sidebar:favorite-remove",
         "Remove a favorite",
         Group::File,
-        &["d"]
+        &["d", "Delete"]
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some((kind, index, _)) = favorite_at_cursor(cx.state) else {
+        let Some((kind, index, name)) = favorite_at_cursor(cx.state) else {
             return Outcome::rejected("the sidebar row is not a favorite");
         };
+        let prompt = format!("Remove favorite {name}? [y/N]");
+        let answer = match cx.confirm(&prompt, false) {
+            Ok(answer) => answer,
+            Err(outcome) => return outcome,
+        };
+        if !answer {
+            return Outcome::Handled;
+        }
         let removed = match kind {
             PlaceKind::Favorite => sidebar::remove_favorite(&mut cx.state.sidebar, index).is_some(),
             PlaceKind::FavoriteFile => {

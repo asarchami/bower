@@ -98,7 +98,11 @@ fn each_handled_favorite_command_saves_the_rows() {
     assert_last_favorite_save(&persist, &root);
 
     root.state.sidebar.cursor = 1;
-    assert!(root.run_command(bower_core::CommandId("sidebar:favorite-remove"), None));
+    let confirmed = bower_core::Answer::new("Remove favorite Renamed? [y/N]", "yes");
+    assert!(root.run_command(
+        bower_core::CommandId("sidebar:favorite-remove"),
+        Some(&confirmed),
+    ));
     assert_last_favorite_save(&persist, &root);
 
     assert_eq!(
@@ -228,6 +232,27 @@ fn a_rejected_file_favorite_add_saves_no_favorites() {
     assert!(root.run_command(bower_core::CommandId("file:favorite-add"), None));
     assert!(persist.favorite_saves().is_empty());
     assert!(persist.sessions().is_empty());
+}
+
+#[test]
+fn a_favorite_remove_no_answer_keeps_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(two_places_state(&dir), true);
+    root.state.sidebar.cursor = 1;
+    let before = bower_core::sidebar::favorite_rows(&root.state.sidebar);
+    let confirmed = bower_core::Answer::new("Remove favorite Work? [y/N]", "no");
+    assert!(root.run_command(
+        bower_core::CommandId("sidebar:favorite-remove"),
+        Some(&confirmed),
+    ));
+    assert_eq!(
+        bower_core::sidebar::favorite_rows(&root.state.sidebar),
+        before
+    );
+    if let Some((folders, files)) = persist.last_favorites() {
+        assert_eq!(folders, before);
+        assert!(files.is_empty());
+    }
 }
 
 #[test]

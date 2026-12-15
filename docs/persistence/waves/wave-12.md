@@ -4,7 +4,7 @@ Depends on: none
 Delivers: Favorite remove asks for confirmation and accepts the Delete key.
 Shared interfaces: `design.md` Favorite remove confirmation Approach.
 
-- [ ] W12-T1 Add remove confirmation and the Delete key | files: crates/bower-core/src/commands/favorite_cmds.rs, crates/bower-core/src/catalog.rs, crates/bower-core/src/commands/tests/favorite.rs, crates/bower-config/src/defaults.rs, crates/bower-ui/src/root/tests, crates/bower-ui/src/root/tests/persistence.rs | test: `cargo test -p bower-core favorite` and `cargo test -p bower-ui persistence` | commit: `feat(core): confirm favorite removal`
+- [x] W12-T1 Add remove confirmation and the Delete key | files: crates/bower-core/src/commands/favorite_cmds.rs, crates/bower-core/src/catalog.rs, crates/bower-core/src/commands/tests/favorite.rs, crates/bower-config/src/defaults.rs, crates/bower-ui/src/root/tests, crates/bower-ui/src/root/tests/persistence.rs | test: `cargo test -p bower-core favorite` and `cargo test -p bower-ui persistence` | commit: `feat(core): confirm favorite removal`
   - Why: R-172, D-167
   - Context: Read `design.md` Favorite remove confirmation Approach steps 26 and 27. Read `crates/bower-core/src/commands/favorite_cmds.rs` around `FavoriteRemove` and `crates/bower-core/src/commands/file_cmds.rs::trash_items` for the confirm pattern.
   - Steps:

@@ -74,10 +74,41 @@ fn a_favorite_remove_on_a_fixed_row_is_rejected() {
 }
 
 #[test]
+fn a_favorite_remove_asks_for_confirmation_with_the_row_name() {
+    let mut run = TestRun::new(sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]));
+    run.state.sidebar.cursor = 2;
+    assert_eq!(
+        run.run(&FavoriteRemove),
+        Outcome::NeedsInput(InputSpec::confirm("Remove favorite Notes? [y/N]", false))
+    );
+    assert_eq!(crate::sidebar::favorite_rows(&run.state.sidebar).len(), 2);
+}
+
+#[test]
+fn a_favorite_remove_no_answer_keeps_the_row() {
+    let mut run = TestRun::new(sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]));
+    run.state.sidebar.cursor = 2;
+    assert_eq!(
+        run.with_answer(&FavoriteRemove, "Remove favorite Notes? [y/N]", "no"),
+        Outcome::Handled
+    );
+    assert_eq!(
+        crate::sidebar::favorite_rows(&run.state.sidebar),
+        vec![
+            ("Work".to_string(), "/work".to_string()),
+            ("Notes".to_string(), "/notes".to_string()),
+        ]
+    );
+}
+
+#[test]
 fn a_favorite_remove_drops_the_row_at_the_cursor() {
     let mut run = TestRun::new(sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]));
     run.state.sidebar.cursor = 1;
-    assert_eq!(run.run(&FavoriteRemove), Outcome::Handled);
+    assert_eq!(
+        run.with_answer(&FavoriteRemove, "Remove favorite Work? [y/N]", "yes"),
+        Outcome::Handled
+    );
     let names: Vec<String> = crate::sidebar::favorite_rows(&run.state.sidebar)
         .into_iter()
         .map(|(name, _)| name)
@@ -136,6 +167,37 @@ fn sidebar_with_files(folders: &[(&str, &str)], files: &[(&str, &str)]) -> AppSt
         std::path::Path::new("/home/ada"),
     );
     state
+}
+
+#[test]
+fn the_favorite_remove_row_holds_the_catalog_metadata() {
+    let row = crate::rows()
+        .iter()
+        .find(|row| row.id == "sidebar:favorite-remove")
+        .expect("the catalog holds the favorite remove row");
+    assert_eq!(row.title, "Remove a favorite");
+    assert_eq!(row.group, Group::File);
+    assert_eq!(row.section, "sidebar");
+    assert_eq!(row.chords, &["d", "Delete"]);
+    assert_eq!(FavoriteRemove.default_keys(), &["d", "Delete"]);
+}
+
+#[test]
+fn the_delete_key_reaches_favorite_remove_in_the_sidebar_section() {
+    let bindings = crate::build_keymap(
+        &bower_config::Keymap::default(),
+        &crate::full_registry(),
+        "\\",
+    )
+    .expect("the default chords build");
+    for chord in ["d", "Delete"] {
+        let sequence = crate::parse_sequence(chord).expect("the chord parses");
+        assert_eq!(
+            bindings.lookup(crate::Section::Sidebar, &sequence),
+            Some(CommandId("sidebar:favorite-remove")),
+            "{chord}"
+        );
+    }
 }
 
 #[test]
@@ -233,7 +295,10 @@ fn a_favorite_remove_drops_a_file_row_at_the_cursor() {
         &[("a.txt", "/home/ada/a.txt"), ("b.txt", "/home/ada/b.txt")],
     ));
     run.state.sidebar.cursor = 3;
-    assert_eq!(run.run(&FavoriteRemove), Outcome::Handled);
+    assert_eq!(
+        run.with_answer(&FavoriteRemove, "Remove favorite b.txt? [y/N]", "yes"),
+        Outcome::Handled
+    );
     assert_eq!(
         crate::sidebar::favorite_file_rows(&run.state.sidebar),
         vec![("a.txt".to_string(), "/home/ada/a.txt".to_string())]
@@ -251,7 +316,10 @@ fn a_favorite_remove_drops_a_folder_row_when_file_rows_follow() {
         &[("a.txt", "/home/ada/a.txt")],
     ));
     run.state.sidebar.cursor = 1;
-    assert_eq!(run.run(&FavoriteRemove), Outcome::Handled);
+    assert_eq!(
+        run.with_answer(&FavoriteRemove, "Remove favorite Work? [y/N]", "yes"),
+        Outcome::Handled
+    );
     assert!(crate::sidebar::favorite_rows(&run.state.sidebar).is_empty());
     assert_eq!(
         crate::sidebar::favorite_file_rows(&run.state.sidebar).len(),
