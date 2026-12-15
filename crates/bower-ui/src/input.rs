@@ -122,6 +122,59 @@ pub fn to_outcome(row: &InputRow, typed: &str) -> Outcome {
     Outcome::NeedsInput(InputSpec::with_initial(row.prompt.clone(), typed))
 }
 
+/// Apply one editing key to a typed input row (R-70).
+///
+/// The helper is pure. It returns the new text and caret position, or `None`
+/// when the key is not a text edit key.
+pub(crate) fn edit_text(text: &str, cursor: usize, key: &str) -> Option<(String, usize)> {
+    match key {
+        "Left" => Some((text.to_string(), cursor.saturating_sub(1))),
+        "Right" => {
+            let len = text.chars().count();
+            Some((text.to_string(), (cursor + 1).min(len)))
+        }
+        "Home" => Some((text.to_string(), 0)),
+        "End" => Some((text.to_string(), text.chars().count())),
+        "Backspace" => Some(backspace_text(text, cursor)),
+        "Delete" => Some(delete_text(text, cursor)),
+        other if other.chars().count() == 1 => Some(insert_text(text, cursor, other)),
+        _ => None,
+    }
+}
+
+/// Remove the character before the caret (R-70).
+fn backspace_text(text: &str, cursor: usize) -> (String, usize) {
+    let mut chars: Vec<char> = text.chars().collect();
+    let clamped = cursor.min(chars.len());
+    if clamped == 0 {
+        return (text.to_string(), cursor);
+    }
+    chars.remove(clamped - 1);
+    (chars.into_iter().collect(), clamped - 1)
+}
+
+/// Remove the character at the caret (R-70).
+fn delete_text(text: &str, cursor: usize) -> (String, usize) {
+    let mut chars: Vec<char> = text.chars().collect();
+    let clamped = cursor.min(chars.len());
+    if clamped < chars.len() {
+        chars.remove(clamped);
+        return (chars.into_iter().collect(), clamped);
+    }
+    (text.to_string(), cursor)
+}
+
+/// Insert one typed character at the caret (R-70).
+fn insert_text(text: &str, cursor: usize, key: &str) -> (String, usize) {
+    let mut chars: Vec<char> = text.chars().collect();
+    let cursor = cursor.min(chars.len());
+    let Some(ch) = key.chars().next() else {
+        return (text.to_string(), cursor);
+    };
+    chars.insert(cursor, ch);
+    (chars.into_iter().collect(), cursor + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

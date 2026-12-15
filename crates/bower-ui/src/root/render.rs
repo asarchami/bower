@@ -3,20 +3,21 @@
 use std::time::Duration;
 
 use bower_core::Axis;
-use bower_shared::Location;
+use bower_shared::{Location, PaneId};
 
 use crate::colour::token;
+use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{
-    ClickEvent, Context, Div, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    Rgba, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    Render, Rgba, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use crate::notification::{self, NotificationArea};
-use crate::pane::PaneView;
+use crate::pane::{PaneDelegate, PaneView};
 use crate::shell::STATUS_HEIGHT;
 use crate::status::StatusView;
 
 use super::Root;
-use super::keys::{key_name, walk_hint};
+use super::keys::{KeyPress, key_of_event, walk_hint};
 use super::model::{focus_pane, pane_header_text, split_plan};
 use super::root_mode::walk_root_mode;
 
@@ -25,6 +26,14 @@ const SIDEBAR_SHARE: f32 = 0.18;
 
 /// The time between two task poll ticks (R-102, R-126).
 const TASK_POLL: Duration = Duration::from_millis(100);
+
+/// The colours and width of one window region (R-1).
+struct RegionSpec {
+    share: f32,
+    background: Rgba,
+    border: Rgba,
+    left_edge: bool,
+}
 
 impl Root {
     /// Add the archive or root header row to one pane box (R-125, R-103).
@@ -48,96 +57,15 @@ impl Root {
         }
     }
 
-    /// The middle column: the tab bar over the pane list.
-    fn main_column(&self, text_colour: Rgba) -> Div {
-        let body = match (&self.list, &self.second) {
-            // Two panes draw side by side or stacked, at the split ratio (R-11).
-            (Some(list), Some((id, second))) => {
-                let (axis, ratio) = split_plan(&self.state).unwrap_or((Axis::Horizontal, 0.5));
-                // The tree names the order, so a swap moves the panes (R-93).
-                let first = self
-                    .state
-                    .active_tab()
-                    .and_then(|tab| tab.root.leaves().first().copied());
-                let (near_list, far_list) = if first == Some(*id) {
-                    (second, list)
-                } else {
-                    (list, second)
-                };
-                let near = relative(ratio);
-                let far = relative(1.0 - ratio);
-                let near_pane = self.pane_state_of_leaf(0);
-                let far_pane = self.pane_state_of_leaf(1);
-                let mut split = div().flex().flex_1();
-                let (first, other) = if axis == Axis::Horizontal {
-                    split = split.flex_row();
-                    (
-                        self.add_pane_header(
-                            div().flex().flex_col().w(near).h_full(),
-                            near_pane.as_ref(),
-                        )
-                        .child(PaneView::element(near_list)),
-                        self.add_pane_header(
-                            div().flex().flex_col().w(far).h_full(),
-                            far_pane.as_ref(),
-                        )
-                        .child(PaneView::element(far_list)),
-                    )
-                } else {
-                    split = split.flex_col();
-                    (
-                        self.add_pane_header(
-                            div().flex().flex_col().h(near).w_full(),
-                            near_pane.as_ref(),
-                        )
-                        .child(PaneView::element(near_list)),
-                        self.add_pane_header(
-                            div().flex().flex_col().h(far).w_full(),
-                            far_pane.as_ref(),
-                        )
-                        .child(PaneView::element(far_list)),
-                    )
-                };
-                split.child(first).child(other)
-            }
-            (Some(list), None) => {
-                let pane = focus_pane(&self.state).map(|pane| (pane.at.clone(), pane.root));
-                self.add_pane_header(div().flex().flex_col().flex_1(), pane.as_ref())
-                    .child(PaneView::element(list))
-            }
-            (None, _) => {
-                let at = focus_pane(&self.state)
-                    .map(|pane| pane.at.to_string())
-                    .unwrap_or_default();
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .text_size(px(12.0))
-                    .text_color(text_colour)
-                    .child(at)
-            }
-        };
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .child(self.tabbar.element())
-            .child(body);
-        if let Some(prompt) = self.prompt_text() {
-            let accent = self.colour("palette", "accent");
-            column = column.child(
-                div()
-                    .h(px(20.0))
-                    .px(px(8.0))
-                    .text_size(px(12.0))
-                    .text_color(accent)
-                    .child(prompt),
-            );
-        }
-        column
+    /// Add one pane list below its header row (R-125, R-11).
+    fn pane_box(
+        &self,
+        boxed: Div,
+        pane: Option<&(Location, bool)>,
+        list: &Entity<ListState<PaneDelegate>>,
+    ) -> Div {
+        self.add_pane_header(boxed, pane)
+            .child(PaneView::element(list))
     }
 
     /// The location and root flag of the pane at one leaf of the active tab
@@ -149,6 +77,108 @@ impl Root {
         tab.panes.get(id).map(|pane| (pane.at.clone(), pane.root))
     }
 
+    /// The middle column: the tab bar over the pane list.
+    fn main_column(&self, text_colour: Rgba) -> Div {
+        let body = match (&self.list, &self.second) {
+            // Two panes draw side by side or stacked, at the split ratio (R-11).
+            (Some(list), Some((id, second))) => self.split_column(list, *id, second),
+            (Some(list), None) => self.single_column(list),
+            (None, _) => self.empty_column(text_colour),
+        };
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .child(self.tabbar.element())
+            .child(body);
+        if let Some(prompt) = self.prompt_row() {
+            column = column.child(prompt);
+        }
+        column
+    }
+
+    /// Build the body of a split tab from its two pane lists (R-11, R-93).
+    fn split_column(
+        &self,
+        list: &Entity<ListState<PaneDelegate>>,
+        id: PaneId,
+        second: &Entity<ListState<PaneDelegate>>,
+    ) -> Div {
+        let (axis, ratio) = split_plan(&self.state).unwrap_or((Axis::Horizontal, 0.5));
+        // The tree names the order, so a swap moves the panes (R-93).
+        let first = self
+            .state
+            .active_tab()
+            .and_then(|tab| tab.root.leaves().first().copied());
+        let (near_list, far_list) = if first == Some(id) {
+            (second, list)
+        } else {
+            (list, second)
+        };
+        let near = relative(ratio);
+        let far = relative(1.0 - ratio);
+        let near_pane = self.pane_state_of_leaf(0);
+        let far_pane = self.pane_state_of_leaf(1);
+        let horizontal = axis == Axis::Horizontal;
+        let near_box = if horizontal {
+            div().flex().flex_col().w(near).h_full()
+        } else {
+            div().flex().flex_col().h(near).w_full()
+        };
+        let far_box = if horizontal {
+            div().flex().flex_col().w(far).h_full()
+        } else {
+            div().flex().flex_col().h(far).w_full()
+        };
+        let split = div().flex().flex_1();
+        let split = if horizontal {
+            split.flex_row()
+        } else {
+            split.flex_col()
+        };
+        split
+            .child(self.pane_box(near_box, near_pane.as_ref(), near_list))
+            .child(self.pane_box(far_box, far_pane.as_ref(), far_list))
+    }
+
+    /// Build the body of a tab with one pane (R-11).
+    fn single_column(&self, list: &Entity<ListState<PaneDelegate>>) -> Div {
+        let pane = focus_pane(&self.state).map(|pane| (pane.at.clone(), pane.root));
+        self.pane_box(div().flex().flex_col().flex_1(), pane.as_ref(), list)
+    }
+
+    /// Build the body of a tab before the first list builds (design section 5).
+    fn empty_column(&self, text_colour: Rgba) -> Div {
+        let at = focus_pane(&self.state)
+            .map(|pane| pane.at.to_string())
+            .unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .px(px(8.0))
+            .py(px(4.0))
+            .text_size(px(12.0))
+            .text_color(text_colour)
+            .child(at)
+    }
+
+    /// The prompt row of the bottom bar, when one prompt waits (R-70).
+    fn prompt_row(&self) -> Option<Div> {
+        let prompt = self.prompt_text()?;
+        let accent = self.colour("palette", "accent");
+        Some(
+            div()
+                .h(px(20.0))
+                .px(px(8.0))
+                .text_size(px(12.0))
+                .text_color(accent)
+                .child(prompt),
+        )
+    }
+}
+
+impl Root {
     /// The status bar of the cursor entry (R-135, N-24).
     ///
     /// The bar reads `AppState::status` on each draw, so a cursor move and a
@@ -182,81 +212,11 @@ impl Root {
                 .child(self.panel().child(area.element())),
         )
     }
-}
 
-/// One region of the window (R-1).
-///
-/// `left_edge` marks the region with a left border. The sidebar draws none, so
-/// the window edge stays clean.
-fn region(share: f32, background: Rgba, border: Rgba, left_edge: bool, body: Div) -> Div {
-    let mut region = div()
-        .flex()
-        .flex_col()
-        .h_full()
-        .w(relative(share))
-        .bg(background);
-    if left_edge {
-        region = region.border_l_1().border_color(border);
-    }
-    region.child(body)
-}
-
-impl Render for Root {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The quit command sets one flag, and the window closes (R-42).
-        if self.state.quit_requested {
-            cx.quit();
-        }
-        // The first frame builds the list one time. A later rebuild runs in
-        // the key listener, because an entity build inside `render` starts a
-        // second render and the loop never ends (design section 5).
-        if self.root_focus.is_none() {
-            let handle = cx.focus_handle();
-            handle.focus(window, cx);
-            self.root_focus = Some(handle);
-        }
-        if !self.built {
-            self.built = true;
-            self.rebuild_views(window, cx);
-        }
-        // The kit paints its own row hover from a near-white accent. One write
-        // sets both copies of the token to the soft tint (D-57).
-        if !self.hover_token_set {
-            let colour = self
-                .theme
-                .color("row", "hover_bg")
-                .map_or_else(|| crate::colour::hex("#1b1e24"), crate::colour::hex);
-            let hsla: crate::gpui_prelude::Hsla = colour.into();
-            let cursor = self
-                .theme
-                .color("row", "cursor_bg")
-                .map_or_else(|| crate::colour::hex("#382f24"), crate::colour::hex);
-            let cursor: crate::gpui_prelude::Hsla = cursor.into();
-            let theme = crate::gpui_prelude::component::Theme::global_mut(cx);
-            theme.colors.list_hover = hsla;
-            theme.tokens.list_hover = hsla.into();
-            theme.colors.list_active = cursor;
-            theme.tokens.list_active = cursor.into();
-            theme.colors.list_active_border = cursor;
-            theme.tokens.list_active_border = cursor.into();
-            self.hover_token_set = true;
-        }
-        // A window without the compositor focus keeps the quiet cursor, so the
-        // app says which window answers (D-56).
-        let active = window.is_window_active();
-        if active != self.window_active {
-            self.window_active = active;
-            self.rebuild_views(window, cx);
-        }
-        // The kit owns the row selection of the list. The root reads it, so a
-        // press on a row moves the app cursor and the focus (R-72, D-47).
-        self.sync_list_selection(cx);
-        let surface = self.colour("region", "pane_bg");
-        let sidebar_bg = self.colour("region", "sidebar_bg");
-        let border = self.colour("region", "border");
-        let text_colour = self.colour("row", "name");
-        // One press on a row names the sidebar and the row cursor (R-8, D-47).
-        let sidebar = self.sidebar.element_with(|index, row| {
+    /// Build the sidebar with the row press and hover handlers (R-8, R-72,
+    /// D-47, D-57).
+    fn sidebar_element(&self, cx: &mut Context<Self>) -> Div {
+        self.sidebar.element_with(|index, row| {
             row.id(("sidebar-row", index))
                 .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
                     root.click_sidebar(index);
@@ -277,76 +237,141 @@ impl Render for Root {
                     }
                 }))
                 .into_any_element()
-        });
-        let main = self.main_column(text_colour);
-        // gpui binds a key listener to an element, so the root element holds
-        // the handler. A prefix waits and a command run redraws the frame.
-        let keys = cx.listener(|root, event: &KeyDownEvent, window, cx| {
-            let keystroke = &event.keystroke;
-            // A printable key names itself through `key_char`, so `.` and `,`
-            // reach the keymap whatever name the platform reports (D-51).
-            let typed = keystroke
-                .key_char
-                .clone()
-                .filter(|text| text.chars().count() == 1);
-            let (key, shift) = match typed {
-                Some(text)
-                    if text == " " && !keystroke.modifiers.control && !keystroke.modifiers.alt =>
-                {
-                    ("Space".to_string(), false)
-                }
-                Some(text) if !keystroke.modifiers.control && !keystroke.modifiers.alt => {
-                    (text, false)
-                }
-                _ => key_name(&keystroke.key, keystroke.modifiers.shift),
-            };
-            if std::env::var_os("BOWER_KEY_LOG").is_some() {
-                eprintln!(
-                    "bower key: report={} char={:?} key={} shift={} ctrl={} alt={}",
-                    keystroke.key,
-                    keystroke.key_char,
-                    key,
-                    shift,
-                    keystroke.modifiers.control,
-                    keystroke.modifiers.alt
-                );
-            }
-            // A press on a row comes before the key, so the key moves from the
-            // row that the user pressed (R-72, D-47).
-            root.sync_list_selection(cx);
-            let handled = root.on_key(
-                &key,
-                keystroke.modifiers.control,
-                shift,
-                keystroke.modifiers.alt,
+        })
+    }
+}
+
+impl Root {
+    /// Sync the frame prerequisites before the window draws (design section 5,
+    /// R-42, D-56, D-57).
+    fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The quit command sets one flag, and the window closes (R-42).
+        if self.state.quit_requested {
+            cx.quit();
+        }
+        // The first frame builds the list one time. A later rebuild runs in
+        // the key listener, because an entity build inside `render` starts a
+        // second render and the loop never ends (design section 5).
+        if self.root_focus.is_none() {
+            let handle = cx.focus_handle();
+            handle.focus(window, cx);
+            self.root_focus = Some(handle);
+        }
+        if !self.built {
+            self.built = true;
+            self.rebuild_views(window, cx);
+        }
+        // The kit paints its own row hover from a near-white accent. One write
+        // sets both copies of the token to the soft tint (D-57).
+        if !self.hover_token_set {
+            self.set_hover_tokens(cx);
+        }
+        // A window without the compositor focus keeps the quiet cursor, so the
+        // app says which window answers (D-56).
+        let active = window.is_window_active();
+        if active != self.window_active {
+            self.window_active = active;
+            self.rebuild_views(window, cx);
+        }
+        // The kit owns the row selection of the list. The root reads it, so a
+        // press on a row moves the app cursor and the focus (R-72, D-47).
+        self.sync_list_selection(cx);
+    }
+
+    /// Set the list hover and active tokens from the theme (D-57).
+    fn set_hover_tokens(&mut self, cx: &mut Context<Self>) {
+        let colour = self
+            .theme
+            .color("row", "hover_bg")
+            .map_or_else(|| crate::colour::hex("#1b1e24"), crate::colour::hex);
+        let hsla: crate::gpui_prelude::Hsla = colour.into();
+        let cursor = self
+            .theme
+            .color("row", "cursor_bg")
+            .map_or_else(|| crate::colour::hex("#382f24"), crate::colour::hex);
+        let cursor: crate::gpui_prelude::Hsla = cursor.into();
+        let theme = crate::gpui_prelude::component::Theme::global_mut(cx);
+        theme.colors.list_hover = hsla;
+        theme.tokens.list_hover = hsla.into();
+        theme.colors.list_active = cursor;
+        theme.tokens.list_active = cursor.into();
+        theme.colors.list_active_border = cursor;
+        theme.tokens.list_active_border = cursor.into();
+        self.hover_token_set = true;
+    }
+
+    /// Handle one key event of the root element (design section 9, R-42).
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (key, shift) = key_of_event(event);
+        let press = KeyPress {
+            key: &key,
+            ctrl: event.keystroke.modifiers.control,
+            shift,
+            alt: event.keystroke.modifiers.alt,
+        };
+        if std::env::var_os("BOWER_KEY_LOG").is_some() {
+            eprintln!(
+                "bower key: report={} char={:?} key={} shift={} ctrl={} alt={}",
+                event.keystroke.key,
+                event.keystroke.key_char,
+                press.key,
+                press.shift,
+                press.ctrl,
+                press.alt
             );
-            // The list holds a copy of the rows, so a command that changed the
-            // pane rebuilds it here, where the window handle lives.
-            if handled && root.needs_rebuild() {
-                root.rebuild_views(window, cx);
-            }
-            // The gpui focus follows the region. A focused list eats `Enter`
-            // before the root listener sees it, so the sidebar blurs it and a
-            // pane gives it back (R-8, R-72).
-            root.sync_keyboard_focus(window, cx);
-            // The hint timer adds one step per frame until the delay passes
-            // (R-67, D-60, N-11).
-            if root.hint_walking() {
-                let entity = cx.entity();
-                window.on_next_frame(move |window, cx| walk_hint(entity, window, cx));
-            }
-            cx.notify();
-            if handled {
-                cx.stop_propagation();
-            }
-        });
+        }
+        // A press on a row comes before the key, so the key moves from the
+        // row that the user pressed (R-72, D-47).
+        self.sync_list_selection(cx);
+        let handled = self.on_key_press(press);
+        // The list holds a copy of the rows, so a command that changed the
+        // pane rebuilds it here, where the window handle lives.
+        if handled && self.needs_rebuild() {
+            self.rebuild_views(window, cx);
+        }
+        // The gpui focus follows the region. A focused list eats `Enter`
+        // before the root listener sees it, so the sidebar blurs it and a
+        // pane gives it back (R-8, R-72).
+        self.sync_keyboard_focus(window, cx);
+        // The hint timer adds one step per frame until the delay passes
+        // (R-67, D-60, N-11).
+        if self.hint_walking() {
+            let entity = cx.entity();
+            window.on_next_frame(move |window, cx| walk_hint(entity, window, cx));
+        }
+        cx.notify();
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+}
+
+impl Root {
+    /// Build the window frame around the sidebar and the main column (R-1).
+    fn frame_element(&self, sidebar: Div, main: Div, cx: &mut Context<Self>) -> Div {
+        let surface = self.colour("region", "pane_bg");
+        let sidebar_bg = self.colour("region", "sidebar_bg");
+        let border = self.colour("region", "border");
         let regions = div()
             .flex()
             .flex_row()
             .flex_1()
             .w_full()
             .bg(surface)
-            .child(region(SIDEBAR_SHARE, sidebar_bg, border, false, sidebar))
+            .child(region(
+                RegionSpec {
+                    share: SIDEBAR_SHARE,
+                    background: sidebar_bg,
+                    border,
+                    left_edge: false,
+                },
+                sidebar,
+            ))
             .child(main);
         // The status bar is the bottom row of the window (R-135, D-110).
         let content = div()
@@ -369,6 +394,12 @@ impl Render for Root {
         if let Some(overlay) = self.overlay_element_for(cx) {
             root = root.child(overlay);
         }
+        root
+    }
+
+    /// Schedule the next frame work of the task list and root mode (R-27,
+    /// R-102, R-110, N-16).
+    fn schedule_frames(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A task tick changes the rows and the notices, and a rebuild needs
         // the window, so the next frame applies it (R-27, R-110).
         if self.task_walk {
@@ -392,27 +423,71 @@ impl Render for Root {
         // A running task polls its result every 100 ms, and a notice polls
         // until its time ends (R-102, R-126, R-41).
         if self.task_tick_active() && !self.task_poll_active {
-            self.task_poll_active = true;
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(TASK_POLL).await;
-                    let Ok(active) = this.update(cx, |root, cx| {
-                        root.tick_tasks();
-                        cx.notify();
-                        root.task_tick_active()
-                    }) else {
-                        break;
-                    };
-                    if !active {
-                        let _ = this.update(cx, |root, _| {
-                            root.task_poll_active = false;
-                        });
-                        break;
-                    }
-                }
-            })
-            .detach();
+            self.start_task_poll(cx);
         }
+    }
+
+    /// Start the background task poll loop for the window (R-102, R-126,
+    /// R-41).
+    fn start_task_poll(&mut self, cx: &mut Context<Self>) {
+        self.task_poll_active = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TASK_POLL).await;
+                let Ok(active) = this.update(cx, |root, cx| {
+                    root.tick_tasks();
+                    cx.notify();
+                    root.task_tick_active()
+                }) else {
+                    break;
+                };
+                if !active {
+                    let _ = this.update(cx, |root, _| {
+                        root.task_poll_active = false;
+                    });
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+/// One region of the window (R-1).
+///
+/// `left_edge` marks the region with a left border. The sidebar draws none, so
+/// the window edge stays clean.
+fn region(spec: RegionSpec, body: Div) -> Div {
+    let RegionSpec {
+        share,
+        background,
+        border,
+        left_edge,
+    } = spec;
+    let mut region = div()
+        .flex()
+        .flex_col()
+        .h_full()
+        .w(relative(share))
+        .bg(background);
+    if left_edge {
+        region = region.border_l_1().border_color(border);
+    }
+    region.child(body)
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_frame(window, cx);
+        let sidebar = self.sidebar_element(cx);
+        let main = self.main_column(self.colour("row", "name"));
+        // gpui binds a key listener to an element, so the root element holds
+        // the handler. A prefix waits and a command run redraws the frame.
+        let keys = cx.listener(|root, event: &KeyDownEvent, window, cx| {
+            root.handle_key_down(event, window, cx);
+        });
+        let root = self.frame_element(sidebar, main, cx);
+        self.schedule_frames(window, cx);
         root.on_key_down(keys)
     }
 }

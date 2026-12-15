@@ -1,22 +1,18 @@
 //! Selection sync, list rebuild, pane list, and view rebuild.
 
-use std::collections::HashMap;
-
 use bower_config::{LineMode, Theme};
-use bower_core::{FocusId, Notice, NoticeKind, Pane};
-use bower_shared::Location;
+use bower_core::{AppState, FocusId, Pane};
 
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{App, Context, Entity, ScrollStrategy, Window};
-use crate::pane::{ClipFlag, PaneDelegate, PaneView, RowSource};
+use crate::pane::{PaneDelegate, PaneView};
 use crate::sidebar::SidebarView;
 use crate::tabbar::{TabBar, chips};
 
 use super::Root;
 use super::model::{
-    clip_rows, focus_pane, focus_pane_mut, marked_rows, other_leaf, palette_context_of,
-    revision_of, row_count,
+    focus_pane, focus_pane_mut, other_leaf, palette_context_of, revision_of, row_count, row_source,
 };
 
 impl Root {
@@ -79,11 +75,7 @@ impl Root {
         let listing = match self.storage.read_dir(&to) {
             Ok(listing) => listing,
             Err(error) => {
-                self.notifier.push(Notice {
-                    kind: NoticeKind::Error,
-                    text: error.to_string(),
-                    action: None,
-                });
+                self.notify_error(error.to_string());
                 return;
             }
         };
@@ -151,19 +143,16 @@ impl Root {
         let built = (panes > 1) == self.second.is_some();
         !built || (self.list.is_none() && focus_pane(&self.state).is_some())
     }
+}
 
+impl Root {
     /// Build the pane list of the focused pane of the active tab (R-4).
     ///
     /// The method clamps the cursor first, so a shorter listing keeps the
     /// cursor inside the rows. The kit then scrolls the list to the cursor
     /// row, so a directory enter shows the new rows.
     pub fn rebuild_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pane) = focus_pane_mut(&mut self.state) {
-            pane.clamp_cursor();
-        }
-        self.revision = revision_of(&self.state);
-        self.rows = row_count(&self.state);
-        self.stale = false;
+        self.sync_list_facts();
         let linemode = self.state.linemode;
         let theme = self.theme.clone();
         let Some(focus) = focus_pane(&self.state).cloned() else {
@@ -172,47 +161,55 @@ impl Root {
             return;
         };
         let focused = matches!(self.state.focus, FocusId::Pane(_)) && self.window_active;
-        let list = Self::pane_list(
-            self.list.clone(),
-            &focus,
+        let existing = self.list.clone();
+        let spec = PaneListSpec {
+            state: &self.state,
+            pane: &focus,
             linemode,
-            marked_rows(&self.state, &focus),
-            clip_rows(&self.state, &focus),
-            self.state.dir_sizes.clone(),
             focused,
-            &theme,
-            window,
-            cx,
-        );
-        self.list = Some(list);
+            theme: &theme,
+        };
+        self.list = Some(Self::pane_list(existing, spec, window, cx));
         // The second pane of a split draws beside the focused pane (R-11).
+        self.rebuild_second_list(&focus, window, cx);
+    }
+
+    /// Clamp the cursor and record the facts of the drawn list (R-4).
+    fn sync_list_facts(&mut self) {
+        if let Some(pane) = focus_pane_mut(&mut self.state) {
+            pane.clamp_cursor();
+        }
+        self.revision = revision_of(&self.state);
+        self.rows = row_count(&self.state);
+        self.stale = false;
+    }
+
+    /// Build or update the list of the second pane of a split (R-11).
+    fn rebuild_second_list(&mut self, focus: &Pane, window: &mut Window, cx: &mut Context<Self>) {
+        let linemode = self.state.linemode;
+        let theme = self.theme.clone();
         let other = self.state.active_tab().and_then(|tab| {
             let id = other_leaf(tab, focus.id)?;
             tab.panes.get(&id).cloned()
         });
-        match other {
-            Some(pane) => {
-                let existing = self
-                    .second
-                    .as_ref()
-                    .filter(|(id, _)| *id == pane.id)
-                    .map(|(_, list)| list.clone());
-                let list = Self::pane_list(
-                    existing,
-                    &pane,
-                    linemode,
-                    marked_rows(&self.state, &pane),
-                    clip_rows(&self.state, &pane),
-                    self.state.dir_sizes.clone(),
-                    false,
-                    &theme,
-                    window,
-                    cx,
-                );
-                self.second = Some((pane.id, list));
-            }
-            None => self.second = None,
-        }
+        let Some(pane) = other else {
+            self.second = None;
+            return;
+        };
+        let existing = self
+            .second
+            .as_ref()
+            .filter(|(id, _)| *id == pane.id)
+            .map(|(_, list)| list.clone());
+        let spec = PaneListSpec {
+            state: &self.state,
+            pane: &pane,
+            linemode,
+            focused: false,
+            theme: &theme,
+        };
+        let list = Self::pane_list(existing, spec, window, cx);
+        self.second = Some((pane.id, list));
     }
 
     /// Build or update the list of one pane (design section 5).
@@ -222,25 +219,19 @@ impl Root {
     /// window stops answering.
     fn pane_list(
         existing: Option<Entity<ListState<PaneDelegate>>>,
-        pane: &Pane,
-        linemode: LineMode,
-        marked: Vec<bool>,
-        clip: Vec<Option<ClipFlag>>,
-        sizes: HashMap<Location, u64>,
-        focused: bool,
-        theme: &Theme,
+        spec: PaneListSpec<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ListState<PaneDelegate>> {
-        let cursor = pane.cursor;
-        let source = RowSource::new(
+        let PaneListSpec {
+            state,
             pane,
             linemode,
-            marked.clone(),
-            sizes.clone(),
-            pane.at.clone(),
-        )
-        .with_clip(clip.clone());
+            focused,
+            theme,
+        } = spec;
+        let cursor = pane.cursor;
+        let source = row_source(state, pane, linemode);
         if let Some(list) = existing {
             list.update(cx, |state, cx| {
                 state.delegate_mut().source = source;
@@ -258,16 +249,11 @@ impl Root {
             });
             return list;
         }
-        let list = PaneView::new(
-            pane,
-            linemode,
-            marked,
-            clip,
-            sizes,
-            pane.at.clone(),
-            theme.clone(),
+        let list = PaneView {
+            rows: source,
+            theme: theme.clone(),
             focused,
-        )
+        }
         .state(window, cx);
         list.update(cx, |state, cx| {
             // The kit paints `list_active` through its selected index, so an
@@ -298,4 +284,13 @@ impl Root {
         self.rebuild_list(window, cx);
         self.built = true;
     }
+}
+
+/// The facts of one pane list draw (design section 5).
+struct PaneListSpec<'a> {
+    state: &'a AppState,
+    pane: &'a Pane,
+    linemode: LineMode,
+    focused: bool,
+    theme: &'a Theme,
 }

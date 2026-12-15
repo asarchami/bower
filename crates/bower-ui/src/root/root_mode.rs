@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bower_core::{Answer, FocusId, Notice, NoticeKind, Outcome, TaskState};
+use bower_core::{Answer, FocusId, Outcome, Pane, TaskId, TaskState};
 use bower_fs::{ElevatedRouter, Storage};
 use bower_shared::{Kind, Listing, Location, PaneId, Scheme};
 
@@ -40,6 +40,14 @@ pub(super) struct RootRead {
     to: Location,
     listing: std::result::Result<Listing, String>,
     history: Option<RootHistory>,
+}
+
+/// One successful root-mode listing for a pane (R-104).
+struct RootListing {
+    pane: PaneId,
+    to: Location,
+    history: Option<RootHistory>,
+    listing: Listing,
 }
 
 /// The action of one root-mode navigation command (R-104).
@@ -87,11 +95,7 @@ impl Root {
             });
         if let Err(error) = built {
             self.probe_pending = false;
-            self.notifier.push(Notice {
-                kind: NoticeKind::Error,
-                text: format!("the root probe starts no worker: {error}"),
-                action: None,
-            });
+            self.notify_error(format!("the root probe starts no worker: {error}"));
         }
     }
 
@@ -134,14 +138,12 @@ impl Root {
             });
         if let Err(error) = built {
             self.read_pending = false;
-            self.notifier.push(Notice {
-                kind: NoticeKind::Error,
-                text: format!("the root read starts no worker: {error}"),
-                action: None,
-            });
+            self.notify_error(format!("the root read starts no worker: {error}"));
         }
     }
+}
 
+impl Root {
     /// Drop a pending probe or read after the root flag clears (R-103).
     pub(super) fn cancel_root_background(&mut self) {
         self.probe_generation += 1;
@@ -176,11 +178,7 @@ impl Root {
                     if let Some(pane) = pane_mut_by_id(&mut self.state, done.pane) {
                         pane.root = false;
                     }
-                    self.notifier.push(Notice {
-                        kind: NoticeKind::Error,
-                        text: format!("root mode stays off: {message}"),
-                        action: None,
-                    });
+                    self.notify_error(format!("root mode stays off: {message}"));
                 }
             }
         }
@@ -194,66 +192,57 @@ impl Root {
         self.prompt_retry_row();
         self.overlay = self.derive_overlay();
     }
+}
 
+impl Root {
     /// Move the pane of one finished root-mode read (R-104).
     fn apply_root_read(&mut self, done: RootRead) {
-        match done.listing {
-            Ok(listing) => {
-                let Some(pane) = pane_mut_by_id(&mut self.state, done.pane) else {
-                    return;
-                };
-                if let Some(step) = done.history {
-                    let current = pane.at.clone();
-                    match step {
-                        RootHistory::Back => {
-                            let _ = pane.history.back(current);
-                        }
-                        RootHistory::Forward => {
-                            let _ = pane.history.forward(current);
-                        }
-                    }
-                    let history = std::mem::take(&mut pane.history);
-                    pane.move_to(done.to, listing);
-                    pane.history = history;
-                } else {
-                    pane.move_to(done.to, listing);
-                }
-                self.state.focus = FocusId::Pane(done.pane);
-                self.sidebar.focused = false;
-                self.stale = true;
-            }
-            Err(message) => self.notifier.push(Notice {
-                kind: NoticeKind::Error,
-                text: format!("root mode read fails: {message}"),
-                action: None,
+        let RootRead {
+            pane,
+            to,
+            listing,
+            history,
+            ..
+        } = done;
+        match listing {
+            Ok(listing) => self.apply_root_listing(RootListing {
+                pane,
+                to,
+                history,
+                listing,
             }),
+            Err(message) => self.notify_error(format!("root mode read fails: {message}")),
         }
     }
 
+    /// Apply one successful root-mode listing to its pane (R-104).
+    fn apply_root_listing(&mut self, done: RootListing) {
+        let RootListing {
+            pane: pane_id,
+            to,
+            history,
+            listing,
+        } = done;
+        let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
+            return;
+        };
+        match history {
+            Some(step) => move_with_history(pane, step, to, listing),
+            None => pane.move_to(to, listing),
+        }
+        self.state.focus = FocusId::Pane(pane_id);
+        self.sidebar.focused = false;
+        self.stale = true;
+    }
+}
+
+impl Root {
     /// Show one retry confirm row for a denied task (R-102, D-111).
     pub(super) fn prompt_retry_row(&mut self) {
-        if self.input.is_some()
-            || self.retry_task.is_some()
-            || self.state.palette_open
-            || self.state.menu_open
-            || self.state.undo_history_open
-            || self.state.properties_open
-            || !self.state.checksums.is_empty()
-        {
+        if retry_blocked(self) {
             return;
         }
-        let views = self.tasks.snapshot();
-        let mut candidate = None;
-        for view in views {
-            if matches!(view.state, TaskState::Failed(_))
-                && !self.retry_seen.contains(&view.id)
-                && self.tasks.failed_items(view.id).is_some()
-            {
-                candidate = Some(view.id);
-                break;
-            }
-        }
-        let Some(task_id) = candidate else {
+        let Some(task_id) = retry_candidate(self) else {
             return;
         };
         self.retry_seen.insert(task_id);
@@ -279,17 +268,15 @@ impl Root {
         }
         match self.tasks.retry_failed(task_id, &self.elevated) {
             Ok(_) => {
-                self.notifier.push(Notice {
-                    kind: NoticeKind::Info,
-                    text: "the failed items run with elevated rights".to_string(),
-                    action: None,
-                });
+                self.notify_info("the failed items run with elevated rights");
                 Outcome::Handled
             }
             Err(error) => Outcome::rejected(error.to_string()),
         }
     }
+}
 
+impl Root {
     /// Move one root-mode pane without a read on the UI thread (R-104,
     /// D-121).
     pub(super) fn root_mode_navigation(&mut self, id: bower_core::CommandId) -> Option<Outcome> {
@@ -298,31 +285,13 @@ impl Root {
             return None;
         }
         let action = match id.as_str() {
-            "pane:enter" | "preview:open" => match pane.current() {
-                Some(entry) if matches!(entry.kind, Kind::Dir | Kind::Symlink) => {
-                    Some(RootNav::Read(pane.at.join(&entry.name), None))
-                }
-                Some(_) => None,
-                None => return None,
-            },
-            "pane:parent" => match pane.at.parent() {
-                Some(parent) => Some(RootNav::Read(parent, None)),
-                None => Some(RootNav::Reject("the pane is at the root")),
-            },
-            "pane:history-back" => match pane.history.back.last().cloned() {
-                Some(to) => Some(RootNav::Read(to, Some(RootHistory::Back))),
-                None => Some(RootNav::Reject("the history holds no earlier place")),
-            },
-            "pane:history-forward" => match pane.history.forward.last().cloned() {
-                Some(to) => Some(RootNav::Read(to, Some(RootHistory::Forward))),
-                None => Some(RootNav::Reject("the history holds no later place")),
-            },
-            "sidebar:goto" => match self.state.sidebar.current() {
-                Some(place) => Some(RootNav::Read(place.at.clone(), None)),
-                None => Some(RootNav::Reject("the sidebar holds no row")),
-            },
-            _ => None,
-        }?;
+            "pane:enter" | "preview:open" => root_entry_action(pane)?,
+            "pane:parent" => root_parent_action(pane),
+            "pane:history-back" => root_history_action(pane, RootHistory::Back),
+            "pane:history-forward" => root_history_action(pane, RootHistory::Forward),
+            "sidebar:goto" => root_sidebar_action(&self.state),
+            _ => return None,
+        };
         match action {
             RootNav::Read(to, history) => {
                 self.start_root_read(to, history);
@@ -331,6 +300,90 @@ impl Root {
             RootNav::Reject(reason) => Some(Outcome::rejected(reason)),
         }
     }
+}
+
+/// The entry or preview action of one root-mode pane (R-104).
+fn root_entry_action(pane: &Pane) -> Option<RootNav> {
+    match pane.current() {
+        Some(entry) if matches!(entry.kind, Kind::Dir | Kind::Symlink) => {
+            Some(RootNav::Read(pane.at.join(&entry.name), None))
+        }
+        _ => None,
+    }
+}
+
+/// The parent action of one root-mode pane (R-104).
+fn root_parent_action(pane: &Pane) -> RootNav {
+    match pane.at.parent() {
+        Some(parent) => RootNav::Read(parent, None),
+        None => RootNav::Reject("the pane is at the root"),
+    }
+}
+
+/// One history action of a root-mode pane (R-104).
+fn root_history_action(pane: &Pane, history: RootHistory) -> RootNav {
+    let (to, reject) = match history {
+        RootHistory::Back => (
+            pane.history.back.last().cloned(),
+            "the history holds no earlier place",
+        ),
+        RootHistory::Forward => (
+            pane.history.forward.last().cloned(),
+            "the history holds no later place",
+        ),
+    };
+    match to {
+        Some(to) => RootNav::Read(to, Some(history)),
+        None => RootNav::Reject(reject),
+    }
+}
+
+/// The sidebar action of one root-mode pane (R-104).
+fn root_sidebar_action(state: &bower_core::AppState) -> RootNav {
+    match state.sidebar.current() {
+        Some(place) => RootNav::Read(place.at.clone(), None),
+        None => RootNav::Reject("the sidebar holds no row"),
+    }
+}
+
+/// Move one pane and update its history step (R-104).
+fn move_with_history(pane: &mut Pane, history: RootHistory, to: Location, listing: Listing) {
+    let current = pane.at.clone();
+    match history {
+        RootHistory::Back => {
+            let _ = pane.history.back(current);
+        }
+        RootHistory::Forward => {
+            let _ = pane.history.forward(current);
+        }
+    }
+    let history = std::mem::take(&mut pane.history);
+    pane.move_to(to, listing);
+    pane.history = history;
+}
+
+/// True while an open row or overlay keeps the retry row closed (R-102).
+fn retry_blocked(root: &Root) -> bool {
+    root.input.is_some()
+        || root.retry_task.is_some()
+        || root.state.palette_open
+        || root.state.menu_open
+        || root.state.undo_history_open
+        || root.state.properties_open
+        || !root.state.checksums.is_empty()
+}
+
+/// The first failed task that the retry row asks about (R-102).
+fn retry_candidate(root: &Root) -> Option<TaskId> {
+    root.tasks
+        .snapshot()
+        .into_iter()
+        .find(|view| {
+            matches!(&view.state, TaskState::Failed(_))
+                && !root.retry_seen.contains(&view.id)
+                && root.tasks.failed_items(view.id).is_some()
+        })
+        .map(|view| view.id)
 }
 
 /// Poll the root-mode workers on each frame while one runs (R-103, R-104,

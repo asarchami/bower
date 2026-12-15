@@ -10,6 +10,21 @@ use crate::pane::{ClipFlag, RowSource};
 /// The marker text in the header of a root-mode pane (R-103).
 pub const ROOT_MARKER: &str = "root";
 
+/// Build the row source of one pane (R-4, R-9, R-126).
+///
+/// The helper reads the marks, the register, and the folder sizes from the
+/// state. The boot rows and the drawn list show the same rows.
+pub(super) fn row_source(state: &AppState, pane: &Pane, linemode: LineMode) -> RowSource {
+    RowSource::new(
+        pane,
+        linemode,
+        marked_rows(state, pane),
+        state.dir_sizes.clone(),
+        pane.at.clone(),
+    )
+    .with_clip(clip_rows(state, pane))
+}
+
 /// The row text of the focused pane of the active tab (design section 5).
 ///
 /// The helper reads the state only, so a test proves the row set with no
@@ -18,15 +33,7 @@ pub fn boot_rows(state: &AppState) -> Vec<String> {
     let Some(pane) = focus_pane(state) else {
         return Vec::new();
     };
-    let marked = marked_rows(state, pane);
-    let rows = RowSource::new(
-        pane,
-        LineMode::Name,
-        marked,
-        state.dir_sizes.clone(),
-        pane.at.clone(),
-    )
-    .with_clip(clip_rows(state, pane));
+    let rows = row_source(state, pane, LineMode::Name);
     (0..rows.count()).map(|index| rows.label(index)).collect()
 }
 

@@ -1,10 +1,10 @@
 //! The overlay state, overlay elements, and the centered overlay layer.
 
-use bower_core::{Notice, NoticeKind, PlanKind, TaskState, TaskView};
+use bower_core::{PlanKind, TaskState, TaskView};
 
 use crate::gpui_prelude::{
-    ClickEvent, Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, px, relative,
+    ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use crate::properties::{ChecksumPanel, PropertiesPanel};
 use crate::tasks::TaskPanel;
@@ -20,6 +20,14 @@ const NO_LABEL: &str = "Cancel";
 
 /// The label of the accept button of a text input row (R-70).
 const OK_LABEL: &str = "OK";
+
+/// One clickable button of an input row (R-70).
+struct InputButton {
+    label: &'static str,
+    id: &'static str,
+    key: &'static str,
+    accent: bool,
+}
 
 /// The one overlay above the two regions and the status row (docs/overlays/design.md, D-59).
 ///
@@ -78,7 +86,9 @@ impl Root {
         }
         Overlay::None
     }
+}
 
+impl Root {
     /// Rebuild the four overlay models from the state (docs/overlays/design.md,
     /// R-129).
     ///
@@ -99,11 +109,7 @@ impl Root {
         let views = self.tasks.snapshot();
         self.state.sync_task_results(&self.tasks);
         if self.state.finish_paste(&views) {
-            self.notifier.push(Notice {
-                kind: NoticeKind::Info,
-                text: "the paste task ends, so the register clears".to_string(),
-                action: None,
-            });
+            self.notify_info("the paste task ends, so the register clears");
         }
         for notice in self.tasks.take_notices() {
             self.notifier.push(notice);
@@ -134,7 +140,10 @@ impl Root {
     pub(super) fn overlay_element_for(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.overlay_element_of(Some(cx))
     }
+}
 
+impl Root {
+    /// Draw the open overlay into one absolute element (R-82, D-62).
     fn overlay_element_of(&self, cx: Option<&mut Context<Self>>) -> Option<Div> {
         match self.overlay {
             Overlay::None => None,
@@ -145,17 +154,22 @@ impl Root {
             Overlay::Properties => Some(self.properties_element()),
             Overlay::Checksum => Some(self.checksum_element()),
             Overlay::Menu => Some(self.menu_element()),
-            Overlay::Input => {
-                let confirm = self.input.as_ref().is_some_and(|spec| spec.confirm);
-                match (confirm, cx) {
-                    (true, Some(cx)) => Some(self.confirm_element(cx)),
-                    (false, Some(cx)) => Some(self.text_element(cx)),
-                    _ => Some(self.input_element()),
-                }
-            }
+            Overlay::Input => Some(self.input_overlay_element(cx)),
         }
     }
 
+    /// Draw the open input row as a centered element (R-70).
+    fn input_overlay_element(&self, cx: Option<&mut Context<Self>>) -> Div {
+        let confirm = self.input.as_ref().is_some_and(|spec| spec.confirm);
+        match (confirm, cx) {
+            (true, Some(cx)) => self.confirm_element(cx),
+            (false, Some(cx)) => self.text_element(cx),
+            _ => self.input_element(),
+        }
+    }
+}
+
+impl Root {
     /// The panel surface: the pane colour and the border (D-62).
     pub(super) fn panel(&self) -> Div {
         div()
@@ -199,16 +213,7 @@ impl Root {
         // The layer draws in the middle of the window, over the two regions
         // and the status row. Design section 18 records the middle position
         // that the user asked for.
-        div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(column.w(relative(0.5)))
+        overlay_layer(column, 0.5)
     }
 
     /// The palette at the top of the pane column (R-42).
@@ -254,16 +259,7 @@ impl Root {
         // A full-window container centers the panel, and the panel keeps the
         // 55% width (R-89, D-70). The container stays absolute, so the overlay
         // holds no layout space (R-82).
-        div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(column.w(relative(0.55)))
+        overlay_layer(column, 0.55)
     }
 
     /// The context menu in the middle of the window (R-40, R-143).
@@ -277,70 +273,41 @@ impl Root {
             }
             column = column.child(line);
         }
-        div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(column.w(relative(0.55)))
+        overlay_layer(column, 0.55)
     }
+}
 
-    /// The input row at the bottom of the pane column (R-70).
+impl Root {
     /// The centered yes/no confirm row with two buttons and the `y`/`n` keys
     /// (R-70, R-115).
     fn confirm_element(&self, cx: &mut Context<Self>) -> Div {
         let Some(spec) = &self.input else {
             return div();
         };
-        let accent = self.colour("palette", "accent");
-        let cursor = self.colour("row", "cursor_bg");
         let text = self.colour("row", "name");
-        let yes = div()
-            .px(px(12.0))
-            .py(px(4.0))
-            .bg(cursor)
-            .text_color(accent)
-            .child(YES_LABEL)
-            .id("confirm-yes")
-            .on_click(cx.listener(|root, _: &ClickEvent, window, cx| {
-                root.input_key("y");
-                if root.needs_rebuild() {
-                    root.rebuild_views(window, cx);
-                }
-                cx.notify();
-            }));
-        let no = div()
-            .px(px(12.0))
-            .py(px(4.0))
-            .bg(cursor)
-            .text_color(text)
-            .child(NO_LABEL)
-            .id("confirm-no")
-            .on_click(cx.listener(|root, _: &ClickEvent, window, cx| {
-                root.input_key("n");
-                if root.needs_rebuild() {
-                    root.rebuild_views(window, cx);
-                }
-                cx.notify();
-            }));
+        let yes = self.input_button(
+            InputButton {
+                label: YES_LABEL,
+                id: "confirm-yes",
+                key: "y",
+                accent: true,
+            },
+            cx,
+        );
+        let no = self.input_button(
+            InputButton {
+                label: NO_LABEL,
+                id: "confirm-no",
+                key: "n",
+                accent: false,
+            },
+            cx,
+        );
         let panel = self
             .panel()
             .child(div().text_color(text).child(spec.prompt.clone()))
             .child(div().flex().flex_row().gap(px(12.0)).child(yes).child(no));
-        div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(panel.w(relative(0.45)))
+        overlay_layer(panel, 0.45)
     }
 
     /// The centered text input row with OK and Cancel buttons (R-70).
@@ -349,36 +316,24 @@ impl Root {
             return div();
         };
         let accent = self.colour("palette", "accent");
-        let cursor = self.colour("row", "cursor_bg");
-        let text = self.colour("row", "name");
-        let ok = div()
-            .px(px(12.0))
-            .py(px(4.0))
-            .bg(cursor)
-            .text_color(accent)
-            .child(OK_LABEL)
-            .id("input-ok")
-            .on_click(cx.listener(|root, _: &ClickEvent, window, cx| {
-                root.input_key("Enter");
-                if root.needs_rebuild() {
-                    root.rebuild_views(window, cx);
-                }
-                cx.notify();
-            }));
-        let cancel = div()
-            .px(px(12.0))
-            .py(px(4.0))
-            .bg(cursor)
-            .text_color(text)
-            .child(NO_LABEL)
-            .id("input-cancel")
-            .on_click(cx.listener(|root, _: &ClickEvent, window, cx| {
-                root.input_key("Esc");
-                if root.needs_rebuild() {
-                    root.rebuild_views(window, cx);
-                }
-                cx.notify();
-            }));
+        let ok = self.input_button(
+            InputButton {
+                label: OK_LABEL,
+                id: "input-ok",
+                key: "Enter",
+                accent: true,
+            },
+            cx,
+        );
+        let cancel = self.input_button(
+            InputButton {
+                label: NO_LABEL,
+                id: "input-cancel",
+                key: "Esc",
+                accent: false,
+            },
+            cx,
+        );
         let panel = self
             .panel()
             .child(div().text_color(accent).child(spec.prompt.clone()))
@@ -391,16 +346,38 @@ impl Root {
                     .child(ok)
                     .child(cancel),
             );
+        overlay_layer(panel, 0.45)
+    }
+
+    /// Build one clickable input button (R-70).
+    fn input_button(
+        &self,
+        button: InputButton,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let accent = self.colour("palette", "accent");
+        let cursor = self.colour("row", "cursor_bg");
+        let text = self.colour("row", "name");
+        let colour = if button.accent { accent } else { text };
         div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(panel.w(relative(0.45)))
+            .px(px(12.0))
+            .py(px(4.0))
+            .bg(cursor)
+            .text_color(colour)
+            .child(button.label)
+            .id(button.id)
+            .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                root.input_button_key(button.key, window, cx);
+            }))
+    }
+
+    /// Run one input button key and apply the rebuild (R-70).
+    fn input_button_key(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input_key(key);
+        if self.needs_rebuild() {
+            self.rebuild_views(window, cx);
+        }
+        cx.notify();
     }
 
     /// The bordered text field with a visible caret (R-70).
@@ -431,6 +408,7 @@ impl Root {
             .child(div().child(after))
     }
 
+    /// The input row without the window context (R-70).
     fn input_element(&self) -> Div {
         let Some(spec) = &self.input else {
             return div();
@@ -442,19 +420,12 @@ impl Root {
         if !spec.confirm {
             panel = panel.child(self.input_field());
         }
-        // Every input row is centered in the window (R-70).
-        div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(panel.w(relative(0.45)))
+        // Every input row draws in the center of the window (R-70).
+        overlay_layer(panel, 0.45)
     }
+}
 
+impl Root {
     /// The task list on the right (R-30).
     fn task_element(&self) -> Div {
         div()
@@ -480,16 +451,7 @@ impl Root {
             }
             column = column.child(row);
         }
-        div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(column.w(relative(0.55)))
+        overlay_layer(column, 0.55)
     }
 
     /// The properties panel in the middle of the window (R-114).
@@ -504,16 +466,7 @@ impl Root {
         if let Some(rest) = self.properties.rest_line() {
             column = column.child(div().px(px(6.0)).child(rest));
         }
-        div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(column.w(relative(0.55)))
+        overlay_layer(column, 0.55)
     }
 
     /// The checksum panel in the middle of the window (R-117).
@@ -525,17 +478,22 @@ impl Root {
         for line in self.checksum.lines() {
             column = column.child(div().px(px(6.0)).child(line));
         }
-        div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(column.w(relative(0.55)))
+        overlay_layer(column, 0.55)
     }
+}
+
+/// Center one panel in an absolute full-window layer (R-82, D-62).
+pub(super) fn overlay_layer(panel: Div, share: f32) -> Div {
+    div()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(panel.w(relative(share)))
 }
 
 /// The failure message of the last checksum task (R-117).

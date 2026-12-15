@@ -19,6 +19,26 @@ fn request_name(spec: &ProcessSpec) -> String {
 }
 
 impl Root {
+    /// Push one error notice (R-41).
+    pub(super) fn notify_error(&mut self, text: impl Into<String>) {
+        self.notifier.push(Notice {
+            kind: NoticeKind::Error,
+            text: text.into(),
+            action: None,
+        });
+    }
+
+    /// Push one info notice (R-41).
+    pub(super) fn notify_info(&mut self, text: impl Into<String>) {
+        self.notifier.push(Notice {
+            kind: NoticeKind::Info,
+            text: text.into(),
+            action: None,
+        });
+    }
+}
+
+impl Root {
     /// Run one command and answer true when it took the key (design section 9).
     pub fn run_command(&mut self, id: bower_core::CommandId, answer: Option<&Answer>) -> bool {
         let outcome = self.run_outcome(id, answer);
@@ -64,11 +84,7 @@ impl Root {
                 true
             }
             Outcome::Rejected(reason) => {
-                self.notifier.push(Notice {
-                    kind: NoticeKind::Error,
-                    text: reason,
-                    action: None,
-                });
+                self.notify_error(reason);
                 // The command took the key, and the notice holds the reason.
                 true
             }
@@ -84,7 +100,9 @@ impl Root {
             }
         }
     }
+}
 
+impl Root {
     /// Start the child of one request, in its spawn mode (R-37, R-99, D-81).
     pub(super) fn start_request(&mut self, spec: ProcessSpec) {
         match spec.mode {
@@ -99,16 +117,8 @@ impl Root {
     /// the entry. A terminal handler shows no window of its own.
     fn start_detached(&mut self, spec: &ProcessSpec) {
         match bower_core::process::spawn(spec) {
-            Ok(()) => self.notifier.push(Notice {
-                kind: NoticeKind::Info,
-                text: format!("the opener starts: {}", request_name(spec)),
-                action: None,
-            }),
-            Err(error) => self.notifier.push(Notice {
-                kind: NoticeKind::Error,
-                text: error.to_string(),
-                action: None,
-            }),
+            Ok(()) => self.notify_info(format!("the opener starts: {}", request_name(spec))),
+            Err(error) => self.notify_error(error.to_string()),
         }
     }
 
@@ -118,34 +128,24 @@ impl Root {
     /// program gives one error notice with no handle (R-99, R-101).
     fn start_preview(&mut self, spec: &ProcessSpec) {
         if self.preview_child.is_some() {
-            self.notifier.push(Notice {
-                kind: NoticeKind::Error,
-                text: "a preview is open".to_string(),
-                action: None,
-            });
+            self.notify_error("a preview is open");
             return;
         }
         let storage = Arc::clone(&self.storage);
         match PreviewChild::start(spec, storage) {
             Ok(child) => {
                 self.preview_child = Some(child);
-                self.notifier.push(Notice {
-                    kind: NoticeKind::Info,
-                    text: format!("the preview opens: {}", request_name(spec)),
-                    action: None,
-                });
+                self.notify_info(format!("the preview opens: {}", request_name(spec)));
             }
-            Err(error) => self.notifier.push(Notice {
-                kind: NoticeKind::Error,
-                text: format!(
-                    "the preview program starts no child: {}: {error}",
-                    spec.program
-                ),
-                action: None,
-            }),
+            Err(error) => self.notify_error(format!(
+                "the preview program starts no child: {}: {error}",
+                spec.program
+            )),
         }
     }
+}
 
+impl Root {
     /// Run one command and answer its outcome, with no view change (R-70).
     fn run_outcome(&mut self, id: bower_core::CommandId, answer: Option<&Answer>) -> Outcome {
         if id == RETRY_COMMAND {

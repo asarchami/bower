@@ -29,7 +29,7 @@ Shared interfaces: design "Approach" steps 4 to 10, "Data and interfaces", and "
   - Done when: `cargo test -p bower-core --lib` passes and the test count is equal to or higher than the W1 count.
   - Watch: Do not delete or skip a test. Do not change a test outcome.
 
-- [ ] W2-T3 Extract root render and key helpers | files: `crates/bower-ui/src/root/{mod,model,keys,overlay,list,render,commands,root_mode}.rs`, `crates/bower-ui/src/input.rs` | test: `cargo test -p bower-ui` | commit: `refactor(ui): extract root render and key helpers`
+- [x] W2-T3 Extract root render and key helpers | files: `crates/bower-ui/src/root/{mod,model,keys,overlay,list,render,commands,root_mode}.rs`, `crates/bower-ui/src/input.rs` | test: `cargo test -p bower-ui` | commit: `refactor(ui): extract root render and key helpers`
   - Why: R-147, R-148, R-149, D-137, D-140
   - Context: Design "Approach" steps 4, 7, and 8. Read the moved root modules from W1-T2 and the hotspots in design "Current state".
   - Steps:
