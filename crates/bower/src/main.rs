@@ -350,9 +350,8 @@ fn replace_first_tab(state: &mut AppState, listing: Listing, cursor_name: Option
         Some(first) => *first = tab,
         None => state.tabs.push(tab),
     }
-    if state.active == 0 {
-        state.focus = FocusId::Pane(focus);
-    }
+    state.active = 0;
+    state.focus = FocusId::Pane(focus);
 }
 
 /// Read each restored pane directory and clamp the stored cursor (R-151).
@@ -1514,6 +1513,16 @@ mod persistence_tests {
         assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
         let second = state.tabs[1].focused().expect("the second pane");
         assert_eq!(second.at, Location::new_local("/old/two"));
+    }
+
+    #[test]
+    fn a_cli_path_activates_the_first_tab() {
+        let mut state = split_two_tab_state();
+        state.active = 1;
+        let listing = listing_at("/new/dir", &["a.txt"]);
+        replace_first_tab(&mut state, listing, None);
+        assert_eq!(state.active, 0);
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
     }
 
     #[test]

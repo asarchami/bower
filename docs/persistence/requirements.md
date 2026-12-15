@@ -21,7 +21,7 @@ fixes the artifact locations.
 | R-156 | The config loader accepts an old `[favorites]` table without error and ignores it after migration. |
 | R-157 | A favorite path that starts with `~/` expands from home on load. A missing path stays in the sidebar, and `sidebar:goto` reports the read error. |
 | R-158 | `README.md` names every write location: config, data, state, runtime, trash, and applications. |
-| R-159 | An explicit command-line file path opens its parent directory and puts the cursor on that file in the first tab. |
+| R-159 | An explicit command-line path opens the first tab and makes it active. A file path also puts the cursor on that file. |
 
 ## Quality attributes
 

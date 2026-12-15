@@ -71,9 +71,9 @@ a favorites schema module in `bower-config`.
     session loads, `build_state` starts from `session::to_state`. Read each
     restored pane directory through the storage seam, set the listing and full
     rows, then resort and clamp the stored cursor (D-155). An explicit
-    command-line path replaces the first tab with one pane at that directory and
-    keeps the other restored tabs. An explicit file path also sets the cursor to
-    that file name (R-159). With no explicit path, the restored session is used
+    command-line path replaces the first tab with one pane at that directory,
+    makes it the active tab, and keeps the other restored tabs. An explicit file
+    path also sets the cursor to that file name (R-159). With no explicit path, the restored session is used
     as is. A missing or bad session gives one tab at the command-line path or
     cwd. When `restore` is false, skip both the load and the save (R-151, R-152,
     N-29, D-146, D-151).
@@ -174,6 +174,7 @@ items = [
 | D-154 | Migration never rewrites a user config | Editing config at boot is surprising | Remove `[favorites]` from old files on first start | R-156, A-54 |
 | D-155 | Hydrate every restored pane at boot | `to_state` creates empty listings, and the first frame draws state directly | Let the first frame read directories | R-151 |
 | D-156 | Put the `Persist` wrapper in `main.rs` | Keeps the W2 file adapter free of view code and gives one thin adapter | Implement the UI trait inside `persist.rs` | N-31 |
+| D-157 | A CLI path activates the first tab | A later session restore can leave another tab active, which hides the requested path | Keep the restored active tab | R-159 |
 
 ## Testing
 
