@@ -1,6 +1,6 @@
 # persistence: requirements
 
-**Status:** done
+**Status:** planned
 **Feature:** persistence
 **Builds on:** [initial](../initial/requirements.md), [quality-refactor](../quality-refactor/requirements.md)
 
@@ -22,6 +22,14 @@ fixes the artifact locations.
 | R-157 | A favorite path that starts with `~/` expands from home on load. A missing path stays in the sidebar, and `sidebar:goto` reports the read error. |
 | R-158 | `README.md` names every write location: config, data, state, runtime, trash, and applications. |
 | R-159 | An explicit command-line path opens the first tab and makes it active. A file path also puts the cursor on that file. |
+| R-160 | The favorites data file holds folders in `items` and files in `files`. An old file without `files` loads with no file rows. |
+| R-161 | `file:favorite-add` adds the cursor file with a prompt for the name. Duplicate paths reject the command. The default chord is `Ctrl+w A`. |
+| R-162 | The sidebar shows a `★ Favorite files` section after folder favorites. It shows at most five file rows, then a `… N more` row when more rows exist. |
+| R-163 | `sidebar:goto` and a sidebar click on a file favorite open the parent folder in the focused pane and put the cursor on that file. |
+| R-164 | `sidebar:goto` and a click on the `… N more` row open the full favorite-file list overlay. |
+| R-165 | The full list shows each file name and parent path. Up and Down move the cursor, Enter and click open the file in its parent folder, and Esc closes the list. |
+| R-166 | The favorite remove, rename, move-up, and move-down commands act on the folder or file favorite at the sidebar cursor. The more row rejects them. |
+| R-167 | Each handled favorite change saves both folder rows and file rows to `favorites.toml`. |
 
 ## Quality attributes
 
@@ -30,6 +38,8 @@ fixes the artifact locations.
 | N-29 | A missing or bad session or favorites file does not block startup. The app logs one line and uses defaults. |
 | N-30 | A failed write never replaces the last good session or favorites file with a partial file. |
 | N-31 | `crates/bower-core` and `crates/bower-ui` make no file system call. The binary crate owns the file writes. |
+| N-32 | A favorites file with only `items` loads without error, and a save round-trips folders and files. |
+| N-33 | File favorites use the current storage and persistence seams. The feature adds no new dependency. |
 
 ## Constraints
 
@@ -38,6 +48,8 @@ fixes the artifact locations.
 | C-29 | Config stays under `$XDG_CONFIG_HOME/bower/`, user data under `$XDG_DATA_HOME/bower/`, and state under `$XDG_STATE_HOME/bower/`. |
 | C-30 | No new runtime dependency and no database. |
 | C-31 | All current tests and the no-file-call rule of `initial` stay in force. |
+| C-32 | The `items` array keeps folder favorites, so old data files need no migration. |
+| C-33 | `Ctrl+w a` stays on folder add. File add uses `Ctrl+w A`. |
 
 ## Out of scope
 
@@ -48,9 +60,14 @@ fixes the artifact locations.
 | NG-26 | SQLite or any search index. |
 | NG-27 | Per-pane sort, filter, hidden, and scroll state in the session file. |
 | NG-28 | Live reload of favorites after an external edit. The file loads at the next start. |
+| NG-29 | A search filter inside the favorite-file list. |
+| NG-30 | Adding marked entries to file favorites. The command adds the cursor file only. |
+| NG-31 | Adding a directory as a file favorite. Folder favorites keep that role. |
 | AG-21 | A copied `config.toml` carries favorites or machine state. |
 | AG-22 | A favorite change stays in memory and disappears at exit. |
 | AG-23 | A write failure leaves a truncated session or favorites file. |
+| AG-24 | The more row opens a directory or takes a drop target. |
+| AG-25 | A file favorite change stays in memory and disappears at exit. |
 
 ## Answered by you
 
@@ -59,6 +76,8 @@ fixes the artifact locations.
 | Q-7 | Where should favorites live? | In `~/.local/share/bower/`, separate from `config.toml`. |
 | Q-8 | Do we add an activity log now? | No. Revisit it after the undo history review. |
 | Q-9 | What is in this feature? | Session persistence, favorites persistence, and correct artifact locations only. |
+| Q-10 | Do file favorites need a separate sidebar section? | Yes. Use a `★ Favorite files` section after folder favorites. |
+| Q-11 | How does a long file list show in the sidebar? | Show a short list, then `… N more`. A click opens the full list. |
 
 ## Decisions made for you
 
@@ -75,3 +94,10 @@ Override any row by telling me the ID and what you want instead.
 | A-52 | Why not move the session to data? | It stays in state | Session state belongs to one machine and one login session. |
 | A-53 | What does `[session].restore = false` do? | Skip both session load and save | A user who disables restore wants no session state written. |
 | A-54 | Does migration edit an old `config.toml`? | No. The old table stays and stays ignored | Boot never rewrites user config. The default file has no table. |
+| A-55 | What does Enter on a favorite file do? | Open its parent folder and put the cursor on the file | This matches the command-line file path and Bower navigation. |
+| A-56 | How many file favorite rows show in the sidebar? | Five, with a `… N more` row after them | Five keeps the sidebar compact on a small window. |
+| A-57 | What shape is the full list? | A centered overlay list with no filter | It needs no virtual file location and keeps file actions safe. |
+| A-58 | How does file add choose entries? | The cursor entry only | Marked-set add needs its own rules and order. |
+| A-59 | Which commands manage file favorites? | The existing favorite remove, rename, move-up, and move-down commands | One set of keys serves both favorite kinds. |
+| A-60 | Where do file favorites live? | A `files` array beside `items` in `favorites.toml` | Old files stay valid and folder data stays unchanged. |
+| A-61 | Which chord adds a file favorite? | `Ctrl+w A` | `Ctrl+w a` stays folder add and `Ctrl+w f` is focus next. |

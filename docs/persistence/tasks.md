@@ -1,8 +1,14 @@
 # persistence: tasks
 
-**Progress:** 9/9 tasks across 4 waves
+**Progress:** 9/15 tasks across 9 waves
 
 - [x] W1 4/4 [wave-1.md](waves/wave-1.md) Shared path, atomic write, favorites schema, and sidebar expansion
 - [x] W2 3/3 [wave-2.md](waves/wave-2.md) File adapter, UI persistence seam, and README locations
 - [x] W3 1/1 [wave-3.md](waves/wave-3.md) Boot load, migration, session restore, and CLI path wiring
 - [x] W4 1/1 [wave-4.md](waves/wave-4.md) Full verification gate and manual restart check
+
+- [ ] W5 0/2 [wave-5.md](waves/wave-5.md) Favorites schema with files and core file-favorite model
+- [ ] W6 0/1 [wave-6.md](waves/wave-6.md) Binary favorites adapter and boot for file rows
+- [ ] W7 0/1 [wave-7.md](waves/wave-7.md) Sidebar file section, click behavior, and persist hook
+- [ ] W8 0/1 [wave-8.md](waves/wave-8.md) Full favorite-file overlay list
+- [ ] W9 0/1 [wave-9.md](waves/wave-9.md) Extension verification gate and manual check

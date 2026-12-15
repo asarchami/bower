@@ -206,6 +206,150 @@ and confirm the app opens with one log line and no favorite rows.
 | Session save on `Drop` double-writes after quit | Track one `session_saved` flag in `Root` |
 | Two live windows overwrite each other | Atomic writes prevent corruption and the last writer wins |
 
+## Favorite-file extension
+
+This extension adds file favorites to the same store and sidebar. It keeps the
+existing folder rows and the existing favorite keys. The full list opens in a
+centered overlay, so no virtual file location enters the storage layer.
+
+### Current state for the extension
+
+- `crates/bower-config/src/favorites.rs` parses one top-level `items` array.
+  `parse_rows` and `rows_text` serve folder rows only.
+- `crates/bower-core/src/state.rs` has `PlaceKind::{Fixed, Favorite}` and no
+  file favorite data. `SidebarState` holds one flat `places` list.
+- `crates/bower-core/src/commands/favorite_cmds.rs` handles folder rows only.
+  `crates/bower-core/src/commands/sidebar_cmds.rs::SidebarGoto` calls `read_dir`
+  on every place path.
+- `crates/bower-ui/src/sidebar.rs` draws one `★ Favorites` heading and a flat
+  row list. `crates/bower-ui/src/root/list.rs::open_place` opens a directory.
+- `crates/bower-ui/src/root/mod.rs::Persist` saves one favorite row list.
+- `crates/bower/src/favorites.rs` loads and saves the `items` array.
+- `crates/bower/src/main.rs` appends folder favorite places at boot.
+
+### Approach for the extension
+
+12. Extend `bower-config/src/favorites.rs` with `FavoritesData` and
+    `parse_favorites` / `favorites_text`. `items` stays the folder array and
+    `files` is the file array. A missing `files` array parses as empty (R-160,
+    C-32, D-158).
+13. Extend `bower-core/src/state.rs` with `PlaceKind::{FavoriteFile,
+    FavoriteFilesMore}`, `SidebarState.favorite_files: Vec<Place>`,
+    `AppState.favorite_files_open`, and `AppState.favorite_files_cursor`
+    (R-162, R-164).
+14. Add `sidebar::favorite_file_places`, `set_favorite_files`,
+    `sync_favorite_files`, `favorite_file_rows`, `add_favorite_file`,
+    `remove_favorite_file`, `rename_favorite_file`, and `move_favorite_file`.
+    `sync_favorite_files` rebuilds the visible tail of `places` with at most
+    `SIDEBAR_FILE_ROWS = 5` rows and one `… N more` row (R-162, R-166, A-56).
+15. Add `FavoriteFileAdd` for `file:favorite-add` with the default chord
+    `Ctrl+w A`. It reads `cursor_entry`, rejects a directory with one message,
+    asks for the file name, and calls `add_favorite_file` (R-161, A-58, A-61).
+16. Change the favorite commands to pick a folder or file target at the
+    sidebar cursor. The more row rejects them. `sidebar:goto` handles a file
+    favorite by reading its parent directory, moving the pane, and setting the
+    cursor to the file name. It handles the more row by opening the overlay
+    (R-163, R-164, R-166, A-59).
+17. Extend `bower/src/favorites.rs` to load and save both arrays. Legacy config
+    import fills folders and leaves files empty. `DiskPersist` saves both row
+    lists (R-160, R-167).
+18. Change the `Persist` trait to
+    `favorites(&self, folders: &[(String, String)], files: &[(String, String)])`.
+    `Root::apply_outcome` calls it for `file:favorite-add` too (R-167).
+19. Draw the second heading `★ Favorite files` in `SidebarView`. Add row kinds
+    to `SidebarRow`, add glyphs for `file` and `more`, and make `drop_on` reject
+    file and more rows (R-162, AG-24).
+20. Add `crates/bower-ui/src/favorite_files.rs` with `FavoriteFilesPanel`.
+    Add `Overlay::FavoriteFiles`, root keys for Up, Down, Enter, and Esc, and a
+    click handler on each row. `open_favorite_file` reads the parent through
+    the storage seam and sets the cursor to the file (R-164, R-165, A-57).
+21. Wire boot: `main` sets both favorite lists on the sidebar. Keep the
+    existing folder order and append file rows with the second section
+    (R-160, R-162).
+
+### Data and interfaces for the extension
+
+```rust
+// crates/bower-config/src/favorites.rs
+pub struct FavoritesData {
+    pub folders: Vec<FavoriteRow>,
+    pub files: Vec<FavoriteRow>,
+}
+pub fn parse_favorites(text: &str, path: &Path) -> Result<FavoritesData, ConfigError>;
+pub fn favorites_text(data: &FavoritesData) -> Result<String, ConfigError>;
+
+// crates/bower-core/src/state.rs
+pub enum PlaceKind { Fixed, Favorite, FavoriteFile, FavoriteFilesMore }
+pub const SIDEBAR_FILE_ROWS: usize = 5;
+// SidebarState adds: pub favorite_files: Vec<Place>
+// AppState adds: pub favorite_files_open: bool, pub favorite_files_cursor: usize
+
+// crates/bower-core/src/sidebar.rs
+pub fn favorite_file_places(rows: &[(String, String)], home: &Path) -> Vec<Place>;
+pub fn set_favorite_files(state: &mut SidebarState, rows: &[(String, String)], home: &Path);
+pub fn sync_favorite_files(state: &mut SidebarState);
+pub fn favorite_file_rows(state: &SidebarState) -> Vec<(String, String)>;
+pub fn add_favorite_file(state: &mut SidebarState, name: &str, at: &Location) -> bool;
+pub fn remove_favorite_file(state: &mut SidebarState, index: usize) -> Option<Place>;
+pub fn rename_favorite_file(state: &mut SidebarState, index: usize, name: &str) -> bool;
+pub fn move_favorite_file(state: &mut SidebarState, from: usize, to: usize) -> bool;
+
+// crates/bower-ui/src/root/mod.rs
+pub trait Persist: Send + Sync {
+    fn session(&self, state: &AppState);
+    fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]);
+}
+```
+
+`favorites.toml`:
+
+```toml
+items = [
+  { name = "Home", path = "~" },
+]
+files = [
+  { name = "notes.txt", path = "~/notes.txt" },
+]
+```
+
+### Edge cases for the extension
+
+| Case | Behaviour | Serves |
+| --- | --- | --- |
+| Old favorites file has no `files` array | Load with no file favorites, keep folders | R-160, N-32 |
+| Cursor entry is a directory | Reject `file:favorite-add` | R-161, NG-31 |
+| File favorite path repeats | Reject the add and keep the old row | R-161 |
+| File favorite path no longer exists | Keep the row and report the parent error on open | R-163 |
+| File count is five or fewer | Show no `… N more` row | R-162 |
+| File count is six | Show five rows and `… 1 more` | R-162 |
+| Cursor sits on the more row | Favorite remove, rename, and move reject it | R-166 |
+| Full list is empty | Show one empty row, and Enter does nothing | R-165 |
+| File path has no parent | Reject open with one message | R-163 |
+| Overlay open, then Esc | Close only the overlay | R-165 |
+
+### Decisions for the extension
+
+| ID | Decision | Why | Rejected | Serves |
+| --- | --- | --- | --- | --- |
+| D-158 | Put file rows in a top-level `files` array | Old files stay valid and folder rows keep their shape | One mixed array with a kind field | R-160 |
+| D-159 | Show five file rows in the sidebar | Keeps the sidebar compact while the overlay holds all rows | Show every file row in the sidebar | R-162 |
+| D-160 | Open the favorite-file list as a centered overlay | No virtual location enters `Storage`, and file actions stay safe | Virtual folder pane or expand the sidebar forever | R-164, R-165 |
+| D-161 | Reveal the file in its parent folder on Enter | Matches a command-line file path and keeps navigation predictable | Open the file with the default app | R-163, R-165 |
+| D-162 | Pass folder and file rows through one `Persist::favorites` call | Saves both arrays in one atomic write | Two saves per change | R-167 |
+| D-163 | Keep the full file row list in `SidebarState.favorite_files` | The visible places list holds only the first five rows and the more row | Keep every file row in `places` and hide extras | R-162, R-166 |
+
+### Testing for the extension
+
+| Requirement | How it is proven | Command or check |
+| --- | --- | --- |
+| R-160, N-32 | Schema parse and round-trip tests with old and new text | `cargo test -p bower-config favorites` |
+| R-161, R-162, R-163, R-164, R-166 | Core command and sidebar tests | `cargo test -p bower-core favorite` and `cargo test -p bower-core sidebar` |
+| R-165 | UI panel, key, and open-row tests | `cargo test -p bower-ui favorite_files` |
+| R-167 | Binary persistence tests and UI hook tests | `cargo test -p bower favorites` and `cargo test -p bower-ui persistence` |
+| N-33 | Full gate and dependency diff | `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` |
+
 ## Wave order
 
 W1 -> W2 -> W3 -> W4. W1 fixes the shared path, write, schema, and sidebar interfaces. W2 builds the file adapter and the UI seal on those interfaces. W3 wires boot and docs. W4 runs the full verification gate.
+
+The favorite-file extension follows as W5 -> W6 -> W7 -> W8 -> W9. W5 adds the data schema and core model. W6 carries the data through the binary. W7 wires the sidebar and persistence hook. W8 adds the full-list overlay. W9 runs the full gate and the manual check.
