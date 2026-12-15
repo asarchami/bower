@@ -14,3 +14,9 @@ Shared interfaces: none
     4. Set `prompt_add_dir = true` in the temporary `config.toml`, restart, and confirm `Ctrl+w a` opens the name input row.
     5. Mark every prompt task `[x]` and set requirements status to `done` after all checks pass.
   - Done when: Every command exits 0, the manual checks pass, and all 18 tasks are checked.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W11-T1 | Fixed boot to read the user config and keymap files and write missing defaults (D-166) | The manual check showed the prompt flag had no effect because boot ignored the user config file. |

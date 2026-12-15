@@ -367,6 +367,10 @@ name. A true value keeps the current prompt.
     `focused_dir_name`. In `FavoriteFileAdd`, skip `cx.ask` when
     `favorite_prompt_file` is false and use the file name. Keep duplicate reject
     and the persist hook (R-169, R-170, D-165).
+25. Fix boot to call `write_defaults` on `config_dir()` and read
+    `config.toml`, `keymap.toml`, and `theme.toml` with `from_path`. The old
+    boot passed the built-in text and never read the user file, so the new
+    settings had no effect (R-171, D-166).
 
 ### Data and interfaces
 
@@ -389,6 +393,7 @@ pub struct Favorites {
 | --- | --- | --- | --- | --- |
 | D-164 | Put both settings in `[favorites]` | They control favorite commands and belong with that area | Put them in `[general]` | R-168 |
 | D-165 | False hides the name prompt and adds immediately | The user asked for hidden by default | Keep the prompt and add a skip key | R-169, R-170 |
+| D-166 | Read config and keymap files at boot | The manual check showed boot ignored user config files | Keep built-in text only | R-171 |
 
 ### Testing
 

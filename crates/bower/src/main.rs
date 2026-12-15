@@ -139,6 +139,10 @@ fn main() -> ExitCode {
     // One line names the binary that this process runs, so a stale build is
     // easy to spot beside the commit time (D-53).
     print_meta(false);
+    let dir = config_dir();
+    if let Err(error) = bower_config::write_defaults(&dir) {
+        eprintln!("the default config files do not write: {error}");
+    }
     let settings = load_settings(&storage);
     let theme = settings.theme.clone();
     let restore = settings.config.session.restore;
@@ -402,22 +406,19 @@ struct Settings {
 /// The theme falls back to the default values when the file is absent or bad.
 /// A bad journal gives one line and no undo.
 fn load_settings(storage: &Arc<dyn Storage>) -> Settings {
-    let theme =
-        Theme::from_path(&config_dir().join(defaults::THEME_FILE)).unwrap_or_else(|error| {
-            eprintln!("the theme file does not load: {error}");
-            Theme::from_text(Path::new(defaults::THEME_FILE), defaults::THEME_TEXT)
-                .unwrap_or_default()
-        });
-    let config = Config::from_text(Path::new(defaults::CONFIG_FILE), defaults::CONFIG_TEXT)
-        .unwrap_or_else(|error| {
-            eprintln!("the config does not load: {error}");
-            Config::default()
-        });
-    let keymap = Keymap::from_text(Path::new(defaults::KEYMAP_FILE), defaults::KEYMAP_TEXT)
-        .unwrap_or_else(|error| {
-            eprintln!("the keymap file does not load: {error}");
-            Keymap::default()
-        });
+    let dir = config_dir();
+    let theme = Theme::from_path(&dir.join(defaults::THEME_FILE)).unwrap_or_else(|error| {
+        eprintln!("the theme file does not load: {error}");
+        Theme::from_text(Path::new(defaults::THEME_FILE), defaults::THEME_TEXT).unwrap_or_default()
+    });
+    let config = Config::from_path(&dir.join(defaults::CONFIG_FILE)).unwrap_or_else(|error| {
+        eprintln!("the config does not load: {error}");
+        Config::default()
+    });
+    let keymap = Keymap::from_path(&dir.join(defaults::KEYMAP_FILE)).unwrap_or_else(|error| {
+        eprintln!("the keymap file does not load: {error}");
+        Keymap::default()
+    });
     // The registry holds every command of design section 9.1. A keymap fault
     // prints one line, and the window opens with no binding.
     let registry = full_registry();
