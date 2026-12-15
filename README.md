@@ -67,15 +67,22 @@ A running window keeps the old code in memory. Close every bower window before
 the next start. The first process holds the socket `@bower-<uid>`, and a later
 call sends its path to that window and exits.
 
-The app writes in five places only (C-5, C-21, C-23): `~/.config/bower/`, the
-trash directory, `$XDG_DATA_HOME/applications/`, `$XDG_STATE_HOME/bower/`, and
-`$XDG_RUNTIME_DIR/bower/`. The state directory holds the session file, the
-crash log, and the undo journal. The runtime directory holds preview temporary
-files.
+The app writes in six places only (C-5, C-21, C-23, C-29):
+`$XDG_CONFIG_HOME/bower/`, `$XDG_DATA_HOME/bower/`, and
+`$XDG_STATE_HOME/bower/`. It also writes in `$XDG_RUNTIME_DIR/bower/`,
+`$XDG_DATA_HOME/Trash/`, and `$XDG_DATA_HOME/applications/`. The config
+directory holds `config.toml`, `keymap.toml`, and `theme.toml`. The data
+directory holds `$XDG_DATA_HOME/bower/favorites.toml`. The state directory
+holds `$XDG_STATE_HOME/bower/session.toml`, the crash log, and the undo
+journal.
+
+The runtime directory holds preview temporary files. The trash directory
+holds trashed files. The applications directory holds the desktop entry.
 
 ## Config files
 
-Three files live in `~/.config/bower/`. The first start writes a default copy
+Three files live in `$XDG_CONFIG_HOME/bower/` (default `~/.config/bower/`).
+The first start writes a default copy
 of each file. An existing file is never overwritten (R-45, R-46). The app does
 not read a `~/.bower` directory.
 

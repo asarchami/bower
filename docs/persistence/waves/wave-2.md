@@ -26,7 +26,7 @@ Shared interfaces: `design.md` Data and interfaces.
     5. Add recording tests for a favorite command, a rejected favorite command, quit, drop after quit, and `restore=false`.
   - Done when: The UI tests record exactly one session save and no favorite save after a rejected command.
 
-- [ ] W2-T3 Document the artifact locations | files: README.md | test: `rg -n "XDG_DATA_HOME|favorites.toml|session.toml" README.md` | commit: `docs(readme): list bower write locations`
+- [x] W2-T3 Document the artifact locations | files: README.md | test: `rg -n "XDG_DATA_HOME|favorites.toml|session.toml" README.md` | commit: `docs(readme): list bower write locations`
   - Why: R-158, C-29
   - Context: Read `README.md` sections Config files and the write-location paragraph.
   - Steps:
