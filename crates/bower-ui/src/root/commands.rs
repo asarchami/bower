@@ -62,6 +62,22 @@ impl Root {
                 if id.as_str() == "pane:drop-elevation" {
                     self.cancel_root_background();
                 }
+                // Each handled favorite command saves the new rows (R-155,
+                // R-167).
+                if matches!(
+                    id.as_str(),
+                    "sidebar:favorite-add"
+                        | "file:favorite-add"
+                        | "sidebar:favorite-remove"
+                        | "sidebar:favorite-rename"
+                        | "sidebar:favorite-move-up"
+                        | "sidebar:favorite-move-down"
+                ) {
+                    (self.persist).favorites(
+                        &bower_core::sidebar::favorite_rows(&self.state.sidebar),
+                        &bower_core::sidebar::favorite_file_rows(&self.state.sidebar),
+                    );
+                }
                 // A create writes on the command thread, so the pane reads
                 // its directory again here (R-29, N-16).
                 if matches!(
@@ -165,6 +181,8 @@ impl Root {
             terminal_template: &self.terminal_template,
             opener_rules: &self.opener_rules,
             preview: &self.preview,
+            favorite_prompt_dir: self.favorite_prompt_dir,
+            favorite_prompt_file: self.favorite_prompt_file,
             answer,
         };
         dispatch::run(&self.dispatcher.registry, id, &mut cx)

@@ -165,7 +165,8 @@ impl fmt::Display for Outcome {
 ///
 /// The two template fields join in W8-T4 (D-40). The `notify` field joins in
 /// W9-T4. The `opener_rules` field joins in W9-T14 (R-36). The `preview` field
-/// joins in W3-T1 (R-100). W1 fixes the other fields (tasks.md section 5).
+/// joins in W3-T1 (R-100). The two favorite prompt fields join in W10-T2
+/// (R-169, R-170). W1 fixes the other fields (tasks.md section 5).
 pub struct CmdCtx<'a> {
     pub state: &'a mut AppState,
     pub storage: &'a Arc<dyn Storage>,
@@ -181,6 +182,10 @@ pub struct CmdCtx<'a> {
     pub opener_rules: &'a [bower_config::config::OpenerRule],
     /// The `[preview]` values of `config.toml` (R-100, R-124).
     pub preview: &'a crate::preview::PreviewRules,
+    /// True when `sidebar:favorite-add` asks for a name (R-169, D-165).
+    pub favorite_prompt_dir: bool,
+    /// True when `file:favorite-add` asks for a name (R-170, D-165).
+    pub favorite_prompt_file: bool,
     /// The answer to the last input row (R-70, D-61).
     pub answer: Option<&'a Answer>,
 }

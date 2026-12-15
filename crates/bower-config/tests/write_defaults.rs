@@ -30,6 +30,31 @@ fn the_written_files_load() {
 }
 
 #[test]
+fn the_written_config_favorites_table_holds_no_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    bower_config::write_defaults(dir.path()).unwrap();
+    let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    let value: toml::Value = toml::from_str(&text).unwrap();
+    let favorites = value
+        .get("favorites")
+        .and_then(toml::Value::as_table)
+        .expect("the config holds the favorites table");
+    assert!(!favorites.contains_key("items"), "{text}");
+    assert_eq!(
+        favorites
+            .get("prompt_add_dir")
+            .and_then(toml::Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        favorites
+            .get("prompt_add_file")
+            .and_then(toml::Value::as_bool),
+        Some(false)
+    );
+}
+
+#[test]
 fn a_syntax_error_names_the_file_and_the_line() {
     let dir = tempfile::tempdir().unwrap();
     bower_config::write_defaults(dir.path()).unwrap();

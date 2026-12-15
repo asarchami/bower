@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use bower_fs::Mount;
 use bower_shared::{IconId, Location};
 
-use crate::state::{Place, PlaceKind, SidebarState};
+use crate::state::{Place, PlaceKind, SIDEBAR_FILE_ROWS, SidebarState};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 /// The folder paths that `xdg-user-dir` reports (design section 7).
@@ -125,6 +125,131 @@ pub fn mount_places(mounts: &[Mount]) -> Vec<Place> {
         .collect()
 }
 
+/// Expand the stored file favorite rows into places (R-162).
+///
+/// A path that is `~` or starts with `~/` expands from `home`. Other paths
+/// stay as given. The call reads no file system, so a missing path stays in
+/// the list. A duplicate location drops after the first row.
+pub fn favorite_file_places(rows: &[(String, String)], home: &Path) -> Vec<Place> {
+    let mut places: Vec<Place> = Vec::new();
+    for (name, path) in rows {
+        let at = favorite_location(path, home);
+        if places.iter().any(|place| place.at == at) {
+            continue;
+        }
+        places.push(Place {
+            name: name.clone(),
+            icon: IconId::new("file"),
+            at,
+            kind: PlaceKind::FavoriteFile,
+        });
+    }
+    places
+}
+
+/// Rebuild the visible file rows at the end of `places` (R-162, D-163).
+///
+/// The call removes the old file rows and the more row. It appends the first
+/// `SIDEBAR_FILE_ROWS` file favorites. It adds one more row when the list is
+/// longer.
+pub fn sync_favorite_files(state: &mut SidebarState) {
+    state.places.retain(|place| {
+        !matches!(
+            place.kind,
+            PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore
+        )
+    });
+    let visible: Vec<Place> = state
+        .favorite_files
+        .iter()
+        .take(SIDEBAR_FILE_ROWS)
+        .cloned()
+        .collect();
+    state.places.extend(visible);
+    let rest = state.favorite_files.len().saturating_sub(SIDEBAR_FILE_ROWS);
+    if rest > 0 {
+        state.places.push(Place {
+            name: format!("… {rest} more"),
+            icon: IconId::new("more"),
+            at: Location::new_local(""),
+            kind: PlaceKind::FavoriteFilesMore,
+        });
+    }
+    state.clamp_cursor();
+}
+
+/// Set the full file favorite list and rebuild the visible sidebar rows.
+pub fn set_favorite_files(state: &mut SidebarState, rows: &[(String, String)], home: &Path) {
+    state.favorite_files = favorite_file_places(rows, home);
+    sync_favorite_files(state);
+}
+
+/// The name and the path of each file favorite row, in list order.
+pub fn favorite_file_rows(state: &SidebarState) -> Vec<(String, String)> {
+    state
+        .favorite_files
+        .iter()
+        .map(|place| (place.name.clone(), place.at.to_string()))
+        .collect()
+}
+
+/// Add one file favorite at the end of the list (R-161).
+///
+/// A path that a file favorite row already holds gives `false`.
+pub fn add_favorite_file(state: &mut SidebarState, name: &str, at: &Location) -> bool {
+    if state.favorite_files.iter().any(|place| place.at == *at) {
+        return false;
+    }
+    state.favorite_files.push(Place {
+        name: name.to_string(),
+        icon: IconId::new("file"),
+        at: at.clone(),
+        kind: PlaceKind::FavoriteFile,
+    });
+    sync_favorite_files(state);
+    true
+}
+
+/// Drop the file favorite row at `index` and give it (R-166).
+///
+/// A missing index gives `None`.
+pub fn remove_favorite_file(state: &mut SidebarState, index: usize) -> Option<Place> {
+    if index >= state.favorite_files.len() {
+        return None;
+    }
+    let place = state.favorite_files.remove(index);
+    sync_favorite_files(state);
+    Some(place)
+}
+
+/// Give the file favorite row at `index` a new name (R-166).
+///
+/// A missing index gives `false`.
+pub fn rename_favorite_file(state: &mut SidebarState, index: usize, name: &str) -> bool {
+    let Some(place) = state.favorite_files.get_mut(index) else {
+        return false;
+    };
+    place.name = name.to_string();
+    sync_favorite_files(state);
+    true
+}
+
+/// Move the file favorite row at `from` to the place `to` (R-166).
+///
+/// A missing index gives `false`.
+pub fn move_favorite_file(state: &mut SidebarState, from: usize, to: usize) -> bool {
+    let len = state.favorite_files.len();
+    if from >= len || to >= len {
+        return false;
+    }
+    if from != to {
+        let row = state.favorite_files.remove(from);
+        state.favorite_files.insert(to, row);
+    }
+    sync_favorite_files(state);
+    true
+}
+
 /// Replace the fixed rows and the mount rows, and keep the favorite rows.
 ///
 /// A favorite row follows the fixed rows. The call clamps the cursor (design
@@ -155,6 +280,39 @@ pub fn favorite_rows(state: &SidebarState) -> Vec<(String, String)> {
         .filter(|place| place.kind == PlaceKind::Favorite)
         .map(|place| (place.name.clone(), place.at.to_string()))
         .collect()
+}
+
+/// Expand the stored favorite rows into favorite places, in row order (R-154, R-157).
+///
+/// A path that is `~` or starts with `~/` expands from `home`. Other paths
+/// stay as given. The call reads no file system, so a missing path stays in
+/// the list. A duplicate location drops after the first row (D-148).
+pub fn favorite_places(rows: &[(String, String)], home: &Path) -> Vec<Place> {
+    let mut places: Vec<Place> = Vec::new();
+    for (name, path) in rows {
+        let at = favorite_location(path, home);
+        if places.iter().any(|place| place.at == at) {
+            continue;
+        }
+        places.push(Place {
+            name: name.clone(),
+            icon: IconId::new("dir"),
+            at,
+            kind: PlaceKind::Favorite,
+        });
+    }
+    places
+}
+
+/// Turn one stored favorite path into a location.
+fn favorite_location(path: &str, home: &Path) -> Location {
+    if path == "~" {
+        return Location::new_local(home);
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return Location::new_local(home.join(rest));
+    }
+    Location::new_local(path)
 }
 
 /// The place index of each favorite row, in draw order.
@@ -390,6 +548,7 @@ mod tests {
             ],
             cursor: 9,
             collapsed: false,
+            favorite_files: Vec::new(),
         };
         load_into(&mut state, &full_folders(), &[], |_| true);
         assert_eq!(state.places.len(), 7);
@@ -418,6 +577,7 @@ mod tests {
             places,
             cursor: 0,
             collapsed: false,
+            favorite_files: Vec::new(),
         }
     }
 
@@ -460,6 +620,51 @@ mod tests {
     }
 
     #[test]
+    fn favorite_places_expands_tilde_and_tilde_slash_from_home() {
+        let rows = vec![
+            ("Home".to_string(), "~".to_string()),
+            ("Work".to_string(), "~/work".to_string()),
+            ("Data".to_string(), "/mnt/data".to_string()),
+        ];
+        let places = favorite_places(&rows, Path::new("/home/ada"));
+        assert_eq!(place_names(&places), vec!["Home", "Work", "Data"]);
+        assert_eq!(places[0].at, at("/home/ada"));
+        assert_eq!(places[1].at, at("/home/ada/work"));
+        assert_eq!(places[2].at, at("/mnt/data"));
+        assert!(places.iter().all(|place| place.kind == PlaceKind::Favorite));
+        assert!(places.iter().all(|place| place.icon == IconId::new("dir")));
+    }
+
+    #[test]
+    fn favorite_places_keeps_a_row_when_its_path_is_missing() {
+        let rows = vec![
+            ("Gone".to_string(), "/home/ada/gone".to_string()),
+            ("Missing home".to_string(), "~/missing".to_string()),
+        ];
+        let places = favorite_places(&rows, Path::new("/home/ada"));
+        assert_eq!(place_names(&places), vec!["Gone", "Missing home"]);
+        assert_eq!(places[0].at, at("/home/ada/gone"));
+        assert_eq!(places[1].at, at("/home/ada/missing"));
+    }
+
+    #[test]
+    fn favorite_places_drops_duplicate_locations_after_the_first_row() {
+        let rows = vec![
+            ("Home".to_string(), "~".to_string()),
+            ("Home absolute".to_string(), "/home/ada".to_string()),
+            ("Data".to_string(), "/mnt/data".to_string()),
+            ("Data again".to_string(), "/mnt/data".to_string()),
+            ("Work".to_string(), "~/work".to_string()),
+            ("Work absolute".to_string(), "/home/ada/work".to_string()),
+        ];
+        let places = favorite_places(&rows, Path::new("/home/ada"));
+        assert_eq!(place_names(&places), vec!["Home", "Data", "Work"]);
+        assert_eq!(places[0].at, at("/home/ada"));
+        assert_eq!(places[1].at, at("/mnt/data"));
+        assert_eq!(places[2].at, at("/home/ada/work"));
+    }
+
+    #[test]
     fn a_move_reorders_the_favorite_rows_after_the_fixed_rows() {
         let mut state = sidebar(&[("Work", "/work"), ("Notes", "/notes")]);
         assert!(move_favorite(&mut state, 0, 1));
@@ -470,5 +675,252 @@ mod tests {
         assert_eq!(names, vec!["Notes", "Work"]);
         assert_eq!(state.places[0].name, "Home");
         assert!(!move_favorite(&mut state, 0, 5));
+    }
+
+    /// One list of `count` file favorite rows.
+    fn file_rows(count: usize) -> Vec<(String, String)> {
+        (0..count)
+            .map(|index| {
+                (
+                    format!("file{index}.txt"),
+                    format!("/home/ada/file{index}.txt"),
+                )
+            })
+            .collect()
+    }
+
+    /// The names of the visible file rows and the more row.
+    fn tail_names(state: &SidebarState) -> Vec<String> {
+        state
+            .places
+            .iter()
+            .filter(|place| {
+                matches!(
+                    place.kind,
+                    PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore
+                )
+            })
+            .map(|place| place.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn favorite_file_places_expands_tilde_and_dedupes_by_location() {
+        let rows = vec![
+            ("Notes".to_string(), "~/notes.txt".to_string()),
+            (
+                "Notes absolute".to_string(),
+                "/home/ada/notes.txt".to_string(),
+            ),
+            ("Home".to_string(), "~".to_string()),
+            ("Data".to_string(), "/mnt/data.bin".to_string()),
+            ("Work".to_string(), "~/work/todo.md".to_string()),
+            (
+                "Work absolute".to_string(),
+                "/home/ada/work/todo.md".to_string(),
+            ),
+        ];
+        let places = favorite_file_places(&rows, Path::new("/home/ada"));
+        assert_eq!(place_names(&places), vec!["Notes", "Home", "Data", "Work"]);
+        assert_eq!(places[0].at, at("/home/ada/notes.txt"));
+        assert_eq!(places[1].at, at("/home/ada"));
+        assert_eq!(places[2].at, at("/mnt/data.bin"));
+        assert_eq!(places[3].at, at("/home/ada/work/todo.md"));
+        assert!(
+            places
+                .iter()
+                .all(|place| place.kind == PlaceKind::FavoriteFile)
+        );
+        assert!(places.iter().all(|place| place.icon == IconId::new("file")));
+    }
+
+    #[test]
+    fn favorite_file_places_keeps_a_missing_path() {
+        let rows = vec![
+            ("Gone".to_string(), "/home/ada/gone.txt".to_string()),
+            ("Missing home".to_string(), "~/missing.txt".to_string()),
+        ];
+        let places = favorite_file_places(&rows, Path::new("/home/ada"));
+        assert_eq!(place_names(&places), vec!["Gone", "Missing home"]);
+        assert_eq!(places[0].at, at("/home/ada/gone.txt"));
+        assert_eq!(places[1].at, at("/home/ada/missing.txt"));
+    }
+
+    #[test]
+    fn set_favorite_files_shows_five_rows_with_no_more_row() {
+        let mut state = sidebar(&[("Work", "/work")]);
+        set_favorite_files(&mut state, &file_rows(5), Path::new("/home/ada"));
+        assert_eq!(state.places.len(), 7);
+        assert_eq!(
+            place_names(&state.places),
+            vec![
+                "Home",
+                "Work",
+                "file0.txt",
+                "file1.txt",
+                "file2.txt",
+                "file3.txt",
+                "file4.txt"
+            ]
+        );
+        assert!(
+            state.places[2..]
+                .iter()
+                .all(|place| place.kind == PlaceKind::FavoriteFile)
+        );
+        assert!(
+            state.places[2..]
+                .iter()
+                .all(|place| place.icon == IconId::new("file"))
+        );
+        assert_eq!(favorite_file_rows(&state), file_rows(5));
+    }
+
+    #[test]
+    fn set_favorite_files_shows_five_rows_and_a_more_row_for_six() {
+        let mut state = sidebar(&[("Work", "/work")]);
+        set_favorite_files(&mut state, &file_rows(6), Path::new("/home/ada"));
+        assert_eq!(state.places.len(), 8);
+        assert_eq!(
+            tail_names(&state),
+            vec![
+                "file0.txt",
+                "file1.txt",
+                "file2.txt",
+                "file3.txt",
+                "file4.txt",
+                "… 1 more"
+            ]
+        );
+        let more = state.places.last().expect("the more row");
+        assert_eq!(more.kind, PlaceKind::FavoriteFilesMore);
+        assert_eq!(more.icon, IconId::new("more"));
+        assert_eq!(more.at, Location::new_local(""));
+        assert_eq!(state.favorite_files.len(), 6);
+        assert_eq!(favorite_file_rows(&state), file_rows(6));
+    }
+
+    #[test]
+    fn set_favorite_files_names_the_count_past_five_in_the_more_row() {
+        let mut state = sidebar(&[]);
+        set_favorite_files(&mut state, &file_rows(8), Path::new("/home/ada"));
+        let more = state.places.last().expect("the more row");
+        assert_eq!(more.name, "… 3 more");
+    }
+
+    #[test]
+    fn sync_favorite_files_replaces_the_old_file_rows_and_keeps_folders() {
+        let mut state = sidebar(&[("Work", "/work")]);
+        set_favorite_files(&mut state, &file_rows(2), Path::new("/home/ada"));
+        state.favorite_files.pop();
+        sync_favorite_files(&mut state);
+        assert_eq!(
+            place_names(&state.places),
+            vec!["Home", "Work", "file0.txt"]
+        );
+        assert_eq!(state.places.len(), 3);
+    }
+
+    #[test]
+    fn add_favorite_file_appends_one_row_and_rejects_a_duplicate() {
+        let mut state = sidebar(&[("Work", "/work")]);
+        assert!(add_favorite_file(
+            &mut state,
+            "Notes",
+            &at("/home/ada/notes.txt")
+        ));
+        assert!(!add_favorite_file(
+            &mut state,
+            "Again",
+            &at("/home/ada/notes.txt")
+        ));
+        assert_eq!(
+            favorite_file_rows(&state),
+            vec![("Notes".to_string(), "/home/ada/notes.txt".to_string())]
+        );
+        assert_eq!(state.places[2].name, "Notes");
+        assert_eq!(state.places[2].kind, PlaceKind::FavoriteFile);
+    }
+
+    #[test]
+    fn add_favorite_file_adds_a_more_row_after_the_fifth_row() {
+        let mut state = sidebar(&[]);
+        for index in 0..6 {
+            assert!(add_favorite_file(
+                &mut state,
+                &format!("file{index}.txt"),
+                &at(&format!("/home/ada/file{index}.txt"))
+            ));
+        }
+        assert_eq!(state.places.len(), 7);
+        assert_eq!(
+            state.places.last().map(|place| place.name.as_str()),
+            Some("… 1 more")
+        );
+    }
+
+    #[test]
+    fn remove_favorite_file_drops_the_row_and_rebuilds_the_more_row() {
+        let mut state = sidebar(&[]);
+        set_favorite_files(&mut state, &file_rows(6), Path::new("/home/ada"));
+        let dropped = remove_favorite_file(&mut state, 0).expect("the first file row");
+        assert_eq!(dropped.name, "file0.txt");
+        assert_eq!(state.favorite_files.len(), 5);
+        assert_eq!(
+            tail_names(&state),
+            vec![
+                "file1.txt",
+                "file2.txt",
+                "file3.txt",
+                "file4.txt",
+                "file5.txt"
+            ]
+        );
+        assert!(remove_favorite_file(&mut state, 5).is_none());
+    }
+
+    #[test]
+    fn rename_favorite_file_changes_the_list_and_visible_row() {
+        let mut state = sidebar(&[]);
+        set_favorite_files(&mut state, &file_rows(2), Path::new("/home/ada"));
+        assert!(rename_favorite_file(&mut state, 1, "Notes"));
+        assert_eq!(state.favorite_files[1].name, "Notes");
+        assert_eq!(state.places[2].name, "Notes");
+        assert!(!rename_favorite_file(&mut state, 2, "Missing"));
+    }
+
+    #[test]
+    fn move_favorite_file_reorders_the_list_and_visible_rows() {
+        let mut state = sidebar(&[]);
+        set_favorite_files(&mut state, &file_rows(6), Path::new("/home/ada"));
+        assert!(move_favorite_file(&mut state, 4, 5));
+        let names: Vec<String> = state
+            .favorite_files
+            .iter()
+            .map(|place| place.name.clone())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "file0.txt",
+                "file1.txt",
+                "file2.txt",
+                "file3.txt",
+                "file5.txt",
+                "file4.txt"
+            ]
+        );
+        assert_eq!(
+            tail_names(&state),
+            vec![
+                "file0.txt",
+                "file1.txt",
+                "file2.txt",
+                "file3.txt",
+                "file5.txt",
+                "… 1 more"
+            ]
+        );
+        assert!(!move_favorite_file(&mut state, 0, 6));
     }
 }

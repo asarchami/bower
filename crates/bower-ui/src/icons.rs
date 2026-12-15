@@ -18,6 +18,7 @@ pub fn place_icon(icon: &IconId) -> IconName {
         "trash" => IconName::Trash,
         "mount" => IconName::HardDrive,
         "dir" => IconName::Folder,
+        "file" => IconName::File,
         _ => IconName::Folder,
     }
 }
@@ -28,18 +29,28 @@ pub fn entry_icon(entry: &Entry) -> IconName {
         Kind::Dir => IconName::Folder,
         Kind::Symlink => IconName::Link,
         Kind::Fifo | Kind::Socket | Kind::Char | Kind::Block => IconName::Cpu,
-        Kind::File => match suffix_of(entry).as_str() {
-            "rs" | "go" | "py" | "js" | "ts" | "tsx" | "jsx" | "c" | "h" | "cpp" | "hpp" | "sh"
-            | "lua" | "toml" | "yaml" | "yml" | "json" | "xml" | "html" | "css" | "md" => {
-                IconName::FileCode
-            }
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" => IconName::FileImage,
-            "mp3" | "flac" | "ogg" | "wav" | "m4a" => IconName::FileMusic,
-            "mp4" | "mkv" | "webm" | "avi" | "mov" => IconName::Clapperboard,
-            "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" => IconName::FileArchive,
-            "txt" | "log" | "conf" | "ini" => IconName::FileText,
-            _ => IconName::File,
-        },
+        Kind::File => suffix_icon(&suffix_of(entry)),
+    }
+}
+
+/// The icon of one file name, with the suffix of the file (R-58).
+pub fn file_name_icon(name: &str) -> IconName {
+    suffix_icon(&suffix_of_name(name))
+}
+
+/// The icon of one file suffix (R-58).
+fn suffix_icon(suffix: &str) -> IconName {
+    match suffix {
+        "rs" | "go" | "py" | "js" | "ts" | "tsx" | "jsx" | "c" | "h" | "cpp" | "hpp" | "sh"
+        | "lua" | "toml" | "yaml" | "yml" | "json" | "xml" | "html" | "css" | "md" => {
+            IconName::FileCode
+        }
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" => IconName::FileImage,
+        "mp3" | "flac" | "ogg" | "wav" | "m4a" => IconName::FileMusic,
+        "mp4" | "mkv" | "webm" | "avi" | "mov" => IconName::Clapperboard,
+        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" => IconName::FileArchive,
+        "txt" | "log" | "conf" | "ini" => IconName::FileText,
+        _ => IconName::File,
     }
 }
 
@@ -56,7 +67,11 @@ pub fn token_icon(icon: &IconId) -> IconName {
 
 /// The lower-case suffix of one entry name.
 fn suffix_of(entry: &Entry) -> String {
-    let name = entry.name_lossy();
+    suffix_of_name(&entry.name_lossy())
+}
+
+/// The lower-case suffix of one file name.
+fn suffix_of_name(name: &str) -> String {
     match name.rsplit_once('.') {
         Some((stem, suffix)) if !stem.is_empty() => suffix.to_string(),
         _ => String::new(),
@@ -90,6 +105,23 @@ mod tests {
         assert_eq!(place_icon(&IconId::new("trash")), IconName::Trash);
         assert_eq!(place_icon(&IconId::new("mount")), IconName::HardDrive);
         assert_eq!(place_icon(&IconId::new("unknown")), IconName::Folder);
+    }
+
+    #[test]
+    fn a_file_name_takes_the_same_icon_as_the_entry() {
+        for name in [
+            "main.rs",
+            "shot.png",
+            "song.flac",
+            "clip.mp4",
+            "arc.tar",
+            "notes.txt",
+            "thing",
+        ] {
+            assert_eq!(file_name_icon(name), entry_icon(&entry(name)), "{name}");
+        }
+        assert_eq!(file_name_icon("notes.txt"), IconName::FileText);
+        assert_eq!(file_name_icon("Cargo.toml"), IconName::FileCode);
     }
 
     #[test]

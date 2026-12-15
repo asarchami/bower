@@ -1,35 +1,43 @@
 //! Favorite commands.
 
+use bower_shared::Kind;
+
 use crate::sidebar;
 use crate::state::{AppState, PlaceKind};
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::*;
+use super::nav_cmds::cursor_entry;
 
-/// The index of the favorite row at the sidebar cursor and its name.
+/// The kind, index, and name of the favorite row at the sidebar cursor.
 ///
-/// The index counts only the favorite rows, in draw order. A fixed row gives
-/// `None` (R-7).
-fn favorite_at_cursor(state: &AppState) -> Option<(usize, String)> {
+/// The index counts only the favorite rows of that kind, in draw order. A
+/// fixed row or the more row gives `None` (R-7, R-166).
+fn favorite_at_cursor(state: &AppState) -> Option<(PlaceKind, usize, String)> {
     let place = state.sidebar.places.get(state.sidebar.cursor)?;
-    if place.kind != PlaceKind::Favorite {
-        return None;
-    }
+    let kind = match place.kind {
+        PlaceKind::Favorite | PlaceKind::FavoriteFile => place.kind,
+        PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => return None,
+    };
     let index = state.sidebar.places[..state.sidebar.cursor]
         .iter()
-        .filter(|place| place.kind == PlaceKind::Favorite)
+        .filter(|place| place.kind == kind)
         .count();
-    Some((index, place.name.clone()))
+    Some((kind, index, place.name.clone()))
 }
 
-/// The number of favorite rows in the sidebar.
-fn favorite_count(state: &AppState) -> usize {
-    state
-        .sidebar
-        .places
-        .iter()
-        .filter(|place| place.kind == PlaceKind::Favorite)
-        .count()
+/// The number of favorite rows of one kind in the sidebar.
+fn favorite_count(state: &AppState, kind: PlaceKind) -> usize {
+    match kind {
+        PlaceKind::Favorite => state
+            .sidebar
+            .places
+            .iter()
+            .filter(|place| place.kind == PlaceKind::Favorite)
+            .count(),
+        PlaceKind::FavoriteFile => state.sidebar.favorite_files.len(),
+        PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => 0,
+    }
 }
 
 /// The directory name of the focused pane (R-7).
@@ -58,12 +66,16 @@ impl Command for FavoriteAdd {
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some(name) = focused_dir_name(cx.state) else {
+        let Some(default_name) = focused_dir_name(cx.state) else {
             return Outcome::rejected("the tab holds no focused pane");
         };
-        let name = match cx.ask("Favorite name", &name) {
-            Ok(name) => name,
-            Err(need) => return need,
+        let name = if cx.favorite_prompt_dir {
+            match cx.ask("Favorite name", &default_name) {
+                Ok(name) => name,
+                Err(need) => return need,
+            }
+        } else {
+            default_name
         };
         let Some(at) = target_dir(cx.state, false) else {
             return Outcome::rejected("the tab holds no focused pane");
@@ -77,9 +89,52 @@ impl Command for FavoriteAdd {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-/// Drop the favorite row at the sidebar cursor (R-7).
+/// Ask for a name and add the cursor file as a file favorite (R-161).
 ///
-/// The default chord `d` lives in `keymap.toml` and in design section 9.1.
+/// The default chord `Ctrl+w A` lives in `keymap.toml` and in design section
+/// 9.1.
+pub struct FavoriteFileAdd;
+
+impl Command for FavoriteFileAdd {
+    command_meta!(
+        "file:favorite-add",
+        "Add file favorite",
+        Group::File,
+        &["Ctrl+w A"]
+    );
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some((at, kind)) = cursor_entry(cx.state) else {
+            return Outcome::rejected("the pane holds no entry to act on");
+        };
+        if kind == Kind::Dir {
+            return Outcome::rejected("a directory is not a file favorite");
+        }
+        let Some(file_name) = at.file_name() else {
+            return Outcome::rejected("the entry holds no name");
+        };
+        let default_name = file_name.to_string_lossy().into_owned();
+        let name = if cx.favorite_prompt_file {
+            match cx.ask("Favorite file name", &default_name) {
+                Ok(name) => name,
+                Err(need) => return need,
+            }
+        } else {
+            default_name
+        };
+        if sidebar::add_favorite_file(&mut cx.state.sidebar, &name, &at) {
+            Outcome::Handled
+        } else {
+            Outcome::rejected("the file is already a favorite")
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Drop the favorite row at the sidebar cursor (R-7, R-172).
+///
+/// The default chords `d` and `Delete` live in `keymap.toml` and in design
+/// section 9.1.
 pub struct FavoriteRemove;
 
 impl Command for FavoriteRemove {
@@ -87,14 +142,29 @@ impl Command for FavoriteRemove {
         "sidebar:favorite-remove",
         "Remove a favorite",
         Group::File,
-        &["d"]
+        &["d", "Delete"]
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some((index, _)) = favorite_at_cursor(cx.state) else {
+        let Some((kind, index, name)) = favorite_at_cursor(cx.state) else {
             return Outcome::rejected("the sidebar row is not a favorite");
         };
-        if sidebar::remove_favorite(&mut cx.state.sidebar, index).is_some() {
+        let prompt = format!("Remove favorite {name}? [y/N]");
+        let answer = match cx.confirm(&prompt, false) {
+            Ok(answer) => answer,
+            Err(outcome) => return outcome,
+        };
+        if !answer {
+            return Outcome::Handled;
+        }
+        let removed = match kind {
+            PlaceKind::Favorite => sidebar::remove_favorite(&mut cx.state.sidebar, index).is_some(),
+            PlaceKind::FavoriteFile => {
+                sidebar::remove_favorite_file(&mut cx.state.sidebar, index).is_some()
+            }
+            PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => false,
+        };
+        if removed {
             Outcome::Handled
         } else {
             Outcome::rejected("the sidebar row is not a favorite")
@@ -117,17 +187,24 @@ impl Command for FavoriteRename {
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some((_, name)) = favorite_at_cursor(cx.state) else {
+        let Some((_, _, name)) = favorite_at_cursor(cx.state) else {
             return Outcome::rejected("the sidebar row is not a favorite");
         };
         let name = match cx.ask("Favorite name", &name) {
             Ok(name) => name,
             Err(need) => return need,
         };
-        let Some((index, _)) = favorite_at_cursor(cx.state) else {
+        let Some((kind, index, _)) = favorite_at_cursor(cx.state) else {
             return Outcome::rejected("the sidebar row is not a favorite");
         };
-        if sidebar::rename_favorite(&mut cx.state.sidebar, index, &name) {
+        let renamed = match kind {
+            PlaceKind::Favorite => sidebar::rename_favorite(&mut cx.state.sidebar, index, &name),
+            PlaceKind::FavoriteFile => {
+                sidebar::rename_favorite_file(&mut cx.state.sidebar, index, &name)
+            }
+            PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => false,
+        };
+        if renamed {
             Outcome::Handled
         } else {
             Outcome::rejected("the sidebar row is not a favorite")
@@ -145,11 +222,18 @@ impl Command for FavoriteMoveUp {
     command_meta!("sidebar:favorite-move-up", "Move up", Group::File, &["K"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some((index, _)) = favorite_at_cursor(cx.state) else {
+        let Some((kind, index, _)) = favorite_at_cursor(cx.state) else {
             return Outcome::rejected("the sidebar row is not a favorite");
         };
         let to = index.saturating_sub(1);
-        if sidebar::move_favorite(&mut cx.state.sidebar, index, to) {
+        let moved = match kind {
+            PlaceKind::Favorite => sidebar::move_favorite(&mut cx.state.sidebar, index, to),
+            PlaceKind::FavoriteFile => {
+                sidebar::move_favorite_file(&mut cx.state.sidebar, index, to)
+            }
+            PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => false,
+        };
+        if moved {
             Outcome::Handled
         } else {
             Outcome::rejected("the sidebar row is not a favorite")
@@ -172,12 +256,19 @@ impl Command for FavoriteMoveDown {
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some((index, _)) = favorite_at_cursor(cx.state) else {
+        let Some((kind, index, _)) = favorite_at_cursor(cx.state) else {
             return Outcome::rejected("the sidebar row is not a favorite");
         };
-        let last = favorite_count(cx.state).saturating_sub(1);
+        let last = favorite_count(cx.state, kind).saturating_sub(1);
         let to = (index + 1).min(last);
-        if sidebar::move_favorite(&mut cx.state.sidebar, index, to) {
+        let moved = match kind {
+            PlaceKind::Favorite => sidebar::move_favorite(&mut cx.state.sidebar, index, to),
+            PlaceKind::FavoriteFile => {
+                sidebar::move_favorite_file(&mut cx.state.sidebar, index, to)
+            }
+            PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => false,
+        };
+        if moved {
             Outcome::Handled
         } else {
             Outcome::rejected("the sidebar row is not a favorite")

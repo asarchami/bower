@@ -31,6 +31,7 @@ use bower_shared::PaneId;
 
 use crate::colour::token;
 use crate::dispatch::Dispatcher;
+use crate::favorite_files::FavoriteFilesPanel;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{Entity, FocusHandle, Rgba};
 use crate::hints::HintPanel;
@@ -50,6 +51,17 @@ pub use keys::key_name;
 pub use model::{ROOT_MARKER, boot_rows, pane_header, pane_header_text, revision_of};
 pub use overlay::Overlay;
 pub use preview::clear_preview_runtime;
+
+/// The persistence hook of the root (R-152, R-155, N-31, D-150).
+///
+/// The binary crate supplies the file adapter. The root calls this trait, so
+/// the UI makes no file system call (N-31).
+pub trait Persist: Send + Sync {
+    /// Save the current app state as the session (R-152).
+    fn session(&self, state: &AppState);
+    /// Save the folder and file favorite rows (R-155, R-167, D-162).
+    fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]);
+}
 
 /// The handles that one window gives to the root (design section 3.3).
 ///
@@ -72,8 +84,16 @@ pub struct WindowHandles {
     pub opener_rules: Vec<bower_config::config::OpenerRule>,
     /// The `[preview]` values of `config.toml` (R-100, R-124).
     pub preview: bower_core::PreviewRules,
+    /// True when `sidebar:favorite-add` asks for a name (R-169, D-165).
+    pub favorite_prompt_dir: bool,
+    /// True when `file:favorite-add` asks for a name (R-170, D-165).
+    pub favorite_prompt_file: bool,
     /// The delay before the hint panel opens, in ms (R-67, docs/overlays/design.md).
     pub hint_delay: u64,
+    /// The persistence hook of the window (R-152, R-155, N-31, D-150).
+    pub persist: Arc<dyn Persist>,
+    /// True when the session loads and saves (D-151).
+    pub session_restore: bool,
 }
 
 /// The view tree of one window (design section 1).
@@ -121,6 +141,8 @@ pub struct Root {
     pub properties: PropertiesPanel,
     /// The checksum rows of the last checksum task (R-117).
     pub checksum: ChecksumPanel,
+    /// The full favorite-file list panel (R-164, R-165).
+    pub favorite_files: FavoriteFilesPanel,
     /// The open input row, its command, and the typed text (R-70).
     input: Option<bower_core::InputSpec>,
     input_origin: Option<bower_core::CommandId>,
@@ -137,6 +159,10 @@ pub struct Root {
     opener_rules: Vec<bower_config::config::OpenerRule>,
     /// The `[preview]` values of `config.toml` (R-100, R-124).
     preview: bower_core::PreviewRules,
+    /// True when `sidebar:favorite-add` asks for a name (R-169, D-165).
+    favorite_prompt_dir: bool,
+    /// True when `file:favorite-add` asks for a name (R-170, D-165).
+    favorite_prompt_file: bool,
     /// The one waiting preview child (R-99, D-81).
     ///
     /// The worker of the child clears the inner slot after the exit, and
@@ -182,6 +208,13 @@ pub struct Root {
     task_poll_active: bool,
     /// True after a task tick, so the next frame rebuilds the views.
     task_walk: bool,
+    /// The persistence hook of the window (R-152, R-155, D-150).
+    persist: Arc<dyn Persist>,
+    /// True after one session save, so a quit and a drop write one time
+    /// (D-149).
+    session_saved: bool,
+    /// True when the session loads and saves (D-151).
+    session_restore: bool,
 }
 
 impl Root {
@@ -198,6 +231,7 @@ impl Root {
         let history = HistoryPanel::new(&state.undo, 0);
         let properties = PropertiesPanel::new(&state);
         let checksum = ChecksumPanel::new(&state, None);
+        let favorite_files = FavoriteFilesPanel::new(&state.sidebar, state.favorite_files_cursor);
         let focused = state.focus == FocusId::Sidebar;
         let sidebar = SidebarView::new(state.sidebar.clone(), focused, theme.clone());
         let tabbar = TabBar::new(chips(&state.tabs, state.active, &[]), theme.clone());
@@ -225,6 +259,7 @@ impl Root {
             history,
             properties,
             checksum,
+            favorite_files,
             input: None,
             input_origin: None,
             input_text: String::new(),
@@ -236,6 +271,8 @@ impl Root {
             terminal_template: handles.terminal_template,
             opener_rules: handles.opener_rules,
             preview: handles.preview,
+            favorite_prompt_dir: handles.favorite_prompt_dir,
+            favorite_prompt_file: handles.favorite_prompt_file,
             preview_child: None,
             revision,
             rows,
@@ -257,6 +294,18 @@ impl Root {
             retry_task: None,
             task_poll_active: false,
             task_walk: false,
+            persist: handles.persist,
+            session_saved: false,
+            session_restore: handles.session_restore,
+        }
+    }
+
+    /// Save the session one time when session restore is on (R-152, D-149,
+    /// D-151).
+    fn save_session(&mut self) {
+        if self.session_restore && !self.session_saved {
+            (self.persist).session(&self.state);
+            self.session_saved = true;
         }
     }
 
@@ -271,5 +320,12 @@ impl Root {
     /// Read one token as a colour, with the palette behind a missing token.
     fn colour(&self, group: &str, name: &str) -> Rgba {
         token(&self.theme, group, name)
+    }
+}
+
+impl Drop for Root {
+    /// Save the session on drop when no earlier save ran (R-152, D-149).
+    fn drop(&mut self) {
+        self.save_session();
     }
 }

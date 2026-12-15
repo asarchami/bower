@@ -234,15 +234,13 @@ fn resolve(path: Option<&str>, exists: &impl Fn(&Path) -> bool, home: &Location)
 
 /// Write the session of the app (R-44).
 ///
-/// The call creates the parent directory first.
+/// The call writes through a sibling temporary file and a rename, so a failure
+/// keeps the old file (R-152, N-30).
 pub fn save(state: &AppState, path: &Path) -> io::Result<()> {
     let session = from_state(state);
     let text = toml::to_string(&session)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, text)
+    crate::atomic::write_atomic(path, &text)
 }
 
 /// Read the session file (R-44).
@@ -460,5 +458,54 @@ mod tests {
     fn a_state_home_gives_its_session_file() {
         let path = session_path(Some(PathBuf::from("/state")));
         assert_eq!(path, PathBuf::from("/state/bower/session.toml"));
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_old_session_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let state = sample_state(dir.path());
+        let parent = dir.path().join("state").join("bower");
+        fs::create_dir_all(&parent).expect("the session parent");
+        let path = parent.join("session.toml");
+        fs::write(&path, "old session").expect("the old session");
+        let mode = fs::metadata(&parent)
+            .expect("the directory metadata")
+            .permissions()
+            .mode()
+            & 0o7777;
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555))
+            .expect("the read-only parent");
+        let result = save(&state, &path);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(mode))
+            .expect("the old parent mode");
+        assert!(result.is_err(), "the save must fail");
+        assert_eq!(
+            fs::read_to_string(&path).expect("the old session"),
+            "old session"
+        );
+        let names: Vec<String> = fs::read_dir(&parent)
+            .expect("the directory")
+            .map(|entry| {
+                entry
+                    .expect("the entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, vec!["session.toml".to_string()]);
+    }
+
+    #[test]
+    fn a_save_creates_the_parent_directory_of_the_session_file() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let state = sample_state(dir.path());
+        let path = dir.path().join("state").join("bower").join("session.toml");
+        save(&state, &path).expect("the session write");
+        let (session, reason) = load(&path);
+        assert!(reason.is_none(), "{reason:?}");
+        assert_eq!(session.expect("the session file"), from_state(&state));
     }
 }

@@ -29,11 +29,11 @@ pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_se
 pub use command::{Answer, CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
 pub use commands::{
     AppPalette, AppShell, AppTerminal, CursorBottom, CursorDown, CursorPageDown, CursorPageUp,
-    CursorTop, CursorUp, CycleLinemode, FavoriteAdd, FavoriteMoveDown, FavoriteMoveUp,
-    FavoriteRemove, FavoriteRename, FileTrash, FocusDown, FocusLeft, FocusNext, FocusRight,
-    FocusUp, InputCancel, PaneClose, PaneEnter, PaneHistoryBack, PaneHistoryForward, PaneParent,
-    PasteCopy, PasteMove, SelectClear, SelectToggle, SelectVisual, SortExt, SortMtime, SortName,
-    SortReverse, SortSize, SplitH, SplitV, TabClose, TabNew, TabNext, TabPrev, TabRename,
+    CursorTop, CursorUp, CycleLinemode, FavoriteAdd, FavoriteFileAdd, FavoriteMoveDown,
+    FavoriteMoveUp, FavoriteRemove, FavoriteRename, FileTrash, FocusDown, FocusLeft, FocusNext,
+    FocusRight, FocusUp, InputCancel, PaneClose, PaneEnter, PaneHistoryBack, PaneHistoryForward,
+    PaneParent, PasteCopy, PasteMove, SelectClear, SelectToggle, SelectVisual, SortExt, SortMtime,
+    SortName, SortReverse, SortSize, SplitH, SplitV, TabClose, TabNew, TabNext, TabPrev, TabRename,
     TabSelect, TabSwap, TaskCancel, TaskList, ToggleHidden, ViewFilter, app_commands, apply_filter,
     file_commands, shell_spec, sidebar_commands, tab_commands, task_commands, view_commands,
 };
@@ -55,10 +55,12 @@ pub use register::{
 pub use registry::Registry;
 pub use search::{SearchState, filter_rows, score, search_entries};
 pub use sidebar::{
-    FixedFolders, add_favorite, favorite_rows, fixed_places, mount_places, move_favorite,
-    remove_favorite, rename_favorite,
+    FixedFolders, add_favorite, add_favorite_file, favorite_file_places, favorite_file_rows,
+    favorite_places, favorite_rows, fixed_places, mount_places, move_favorite, move_favorite_file,
+    remove_favorite, remove_favorite_file, rename_favorite, rename_favorite_file,
+    set_favorite_files, sync_favorite_files,
 };
-pub use state::{AppState, MarkSet, Place, PlaceKind, SidebarState};
+pub use state::{AppState, MarkSet, Place, PlaceKind, SIDEBAR_FILE_ROWS, SidebarState};
 pub use tabs::{activate, close, duplicate, next, prev, rename, swap};
 pub use task::{Priority, TaskEngine, TaskId, TaskState, TaskView};
 pub use undo::{

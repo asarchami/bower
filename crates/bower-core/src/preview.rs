@@ -457,6 +457,8 @@ pub mod test_support {
                 shell_template: "",
                 terminal_template: "",
                 opener_rules: &[],
+                favorite_prompt_dir: false,
+                favorite_prompt_file: false,
                 answer: None,
             };
             command.run(&mut cx)
@@ -955,6 +957,8 @@ mod tests {
             terminal_template: "",
             opener_rules: &[],
             preview: &app.rules,
+            favorite_prompt_dir: false,
+            favorite_prompt_file: false,
             answer: Some(&answer),
         };
         assert_eq!(commands::AppShell.run(&mut cx), Outcome::Handled);

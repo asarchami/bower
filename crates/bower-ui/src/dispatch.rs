@@ -240,6 +240,8 @@ mod tests {
                 terminal_template: "",
                 opener_rules: &[],
                 preview: &self.preview,
+                favorite_prompt_dir: false,
+                favorite_prompt_file: false,
                 answer: None,
             }
         }

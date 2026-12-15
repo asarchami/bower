@@ -245,8 +245,10 @@ impl Root {
     /// Sync the frame prerequisites before the window draws (design section 5,
     /// R-42, D-56, D-57).
     fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The quit command sets one flag, and the window closes (R-42).
+        // The quit command sets one flag, and the window closes (R-42). The
+        // session saves before the window closes (R-152, D-149).
         if self.state.quit_requested {
+            self.save_session();
             cx.quit();
         }
         // The first frame builds the list one time. A later rebuild runs in

@@ -1,7 +1,8 @@
 //! Selection sync, list rebuild, pane list, and view rebuild.
 
 use bower_config::{LineMode, Theme};
-use bower_core::{AppState, FocusId, Pane};
+use bower_core::{AppState, FocusId, Pane, PlaceKind};
+use bower_shared::Location;
 
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
@@ -61,15 +62,37 @@ impl Root {
 }
 
 impl Root {
-    /// Open the place of one sidebar row in the focused pane (R-8).
+    /// Open the place of one sidebar row in the focused pane (R-8, R-163,
+    /// R-164).
     ///
-    /// The call reads the place through the storage seam, so a missing
-    /// directory gives one notice and no move.
+    /// A folder place reads its directory through the storage seam. A file
+    /// favorite reads its parent folder and selects the file. The more row
+    /// opens the full favorite-file list overlay.
     fn open_place(&mut self, index: usize) {
-        let Some(place) = self.state.sidebar.places.get(index) else {
+        let Some(place) = self.state.sidebar.places.get(index).cloned() else {
             return;
         };
-        let to = place.at.clone();
+        match place.kind {
+            PlaceKind::FavoriteFile => self.open_file_favorite(&place.at),
+            PlaceKind::FavoriteFilesMore => {
+                self.state.favorite_files_open = true;
+                self.state.favorite_files_cursor = 0;
+                self.state.palette_open = false;
+                self.state.tasks_open = false;
+                self.state.undo_history_open = false;
+                self.state.properties_open = false;
+                self.state.menu_open = false;
+                self.overlay = self.derive_overlay();
+            }
+            PlaceKind::Fixed | PlaceKind::Favorite => self.open_folder_place(place.at),
+        }
+    }
+
+    /// Open one folder place in the focused pane (R-8).
+    ///
+    /// The call reads the folder through the storage seam, so a missing
+    /// directory gives one notice and no move.
+    fn open_folder_place(&mut self, to: Location) {
         if focus_pane(&self.state).is_some_and(|pane| pane.root) {
             self.start_root_read(to, None);
             return;
@@ -86,6 +109,53 @@ impl Root {
         };
         let id = pane.id;
         pane.move_to(to, listing);
+        self.state.focus = FocusId::Pane(id);
+        self.sidebar.focused = false;
+    }
+
+    /// Open one row of the full favorite-file list (R-164, R-165).
+    ///
+    /// The call reads the file favorite at `index` and closes the overlay. It
+    /// then reveals the file in its parent folder. A missing index changes
+    /// nothing, so Enter on an empty list does nothing.
+    pub fn open_favorite_file(&mut self, index: usize) {
+        let Some(place) = self.state.sidebar.favorite_files.get(index).cloned() else {
+            return;
+        };
+        self.state.favorite_files_open = false;
+        self.stale = true;
+        self.open_file_favorite(&place.at);
+        self.overlay = self.derive_overlay();
+    }
+
+    /// Open the parent folder of one file favorite and put the cursor on the
+    /// file (R-163).
+    fn open_file_favorite(&mut self, at: &Location) {
+        let Some(parent) = at.parent() else {
+            self.notify_error("the favorite file holds no parent");
+            return;
+        };
+        let name = at.file_name().map(|name| name.to_os_string());
+        let listing = match self.storage.read_dir(&parent) {
+            Ok(listing) => listing,
+            Err(error) => {
+                self.notify_error(error.to_string());
+                return;
+            }
+        };
+        let Some(pane) = focus_pane_mut(&mut self.state) else {
+            return;
+        };
+        let id = pane.id;
+        pane.move_to(parent, listing);
+        if let Some(index) = name.and_then(|name| {
+            pane.listing
+                .entries
+                .iter()
+                .position(|entry| entry.name == name)
+        }) {
+            pane.cursor = index;
+        }
         self.state.focus = FocusId::Pane(id);
         self.sidebar.focused = false;
     }

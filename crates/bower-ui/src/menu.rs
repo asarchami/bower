@@ -221,7 +221,7 @@ mod tests {
         };
         assert_eq!(
             ids(&rows(&registry, &context, &PaletteContext::local())),
-            vec!["sidebar:favorite-add"]
+            vec!["sidebar:favorite-add", "file:favorite-add"]
         );
     }
 

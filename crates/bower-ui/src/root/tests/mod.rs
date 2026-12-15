@@ -29,13 +29,24 @@ use super::model::{
 use super::preview::lock_value;
 use super::*;
 
+mod favorite_files;
 mod history;
 mod keys;
 mod lists;
 mod overlays;
+mod persistence;
 mod preview;
 mod root_mode;
 mod tasks;
+
+/// One persistence hook that writes nothing.
+struct NoopPersist;
+
+impl Persist for NoopPersist {
+    fn session(&self, _state: &AppState) {}
+
+    fn favorites(&self, _folders: &[(String, String)], _files: &[(String, String)]) {}
+}
 
 /// One tab with three entries.
 fn state() -> AppState {
@@ -74,7 +85,11 @@ fn handles() -> WindowHandles {
         terminal_template: String::new(),
         opener_rules: Vec::new(),
         preview: bower_core::PreviewRules::default(),
+        favorite_prompt_dir: false,
+        favorite_prompt_file: false,
         hint_delay: 300,
+        persist: Arc::new(NoopPersist),
+        session_restore: true,
     }
 }
 

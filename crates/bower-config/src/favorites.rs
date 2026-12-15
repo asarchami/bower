@@ -1,19 +1,23 @@
-//! The favorite rows of `config.toml` and the edits that keep the comments
-//! (R-7, design section 7, D-11).
+//! The favorite rows of `$XDG_DATA_HOME/bower/favorites.toml`
+//! (R-153, D-145).
 //!
-//! A function takes the document text and gives new text. The caller writes
-//! the file, so this module makes no file system call. `toml_edit` holds the
-//! comments of the document, so an edit returns them (D-11).
+//! The file holds one top-level `items` array for folder rows and one
+//! top-level `files` array for file rows. Each row holds a name and a path.
+//! A function takes the text and gives the rows, or takes the rows and gives
+//! the text. The caller writes the file, so this module makes no file system
+//! call (R-160, C-32, D-158).
 
+use std::collections::HashSet;
 use std::path::Path;
 
-use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value, value};
+use serde::{Deserialize, Serialize};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Value};
 
-use crate::config::Config;
 use crate::error::ConfigError;
 
-/// One favorite row: the name and the path that `config.toml` holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One favorite row: the name and the path of `favorites.toml` (D-145).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FavoriteRow {
     /// The display name of the row.
     pub name: String,
@@ -21,191 +25,105 @@ pub struct FavoriteRow {
     pub path: String,
 }
 
-/// Read the favorite rows through the config schema.
+/// The top-level schema of `favorites.toml` (D-145, D-158).
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FavoritesFile {
+    /// The folder rows.
+    items: Vec<FavoriteRow>,
+    /// The file rows. An absent array gives no file rows (R-160, N-32).
+    #[serde(default)]
+    files: Vec<FavoriteRow>,
+}
+
+/// The folder rows and the file rows of the data file (R-160, D-158).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FavoritesData {
+    /// The folder rows from the `items` array.
+    pub folders: Vec<FavoriteRow>,
+    /// The file rows from the `files` array.
+    pub files: Vec<FavoriteRow>,
+}
+
+/// Drop a row when an earlier row holds the same path (R-154).
+fn dedupe_rows(rows: Vec<FavoriteRow>) -> Vec<FavoriteRow> {
+    let mut seen = HashSet::new();
+    let mut kept = Vec::with_capacity(rows.len());
+    for row in rows {
+        if seen.insert(row.path.clone()) {
+            kept.push(row);
+        }
+    }
+    kept
+}
+
+/// Read the folder rows and the file rows of the data file (R-160, C-32).
 ///
-/// The call is the reload of R-7, so a row that breaks the schema gives an
-/// error.
-pub fn read_rows(text: &str, path: &Path) -> Result<Vec<FavoriteRow>, ConfigError> {
-    let config = Config::from_text(path, text)?;
-    Ok(config
-        .favorites
-        .items
-        .iter()
-        .map(|favorite| FavoriteRow {
-            name: favorite.name.clone(),
-            path: favorite.path.clone(),
-        })
-        .collect())
-}
-
-/// Append one favorite row to `[favorites].items` and give the new text.
-///
-/// The call makes a missing table or array first, because the schema allows a
-/// document without the section.
-pub fn add_row(
-    text: &str,
-    path: &Path,
-    name: &str,
-    item_path: &str,
-) -> Result<String, ConfigError> {
-    let mut document = parse(text, path)?;
-    let items = items_mut(&mut document, path)?;
-    let mut row = InlineTable::new();
-    row.insert("name", Value::from(name));
-    row.insert("path", Value::from(item_path));
-    items.push(row);
-    Ok(document.to_string())
-}
-
-/// Drop the favorite row at `index` and give the new text.
-///
-/// The call keeps the comment block that leads the dropped row. The block
-/// moves to the next row, or to the end of the array when the dropped row is
-/// the last (D-11).
-pub fn remove_row(text: &str, path: &Path, index: usize) -> Result<String, ConfigError> {
-    let mut document = parse(text, path)?;
-    let items = items_mut(&mut document, path)?;
-    if index >= items.len() {
-        return Err(out_of_range(path, index, items.len()));
-    }
-    let dropped = items.remove(index);
-    let prefix = prefix_of(&dropped);
-    let comment = prefix.trim_end();
-    if comment.contains('#') && index < items.len() {
-        let len = items.len();
-        let next = items
-            .get_mut(index)
-            .ok_or_else(|| out_of_range(path, index, len))?;
-        let rest = prefix_of(next);
-        next.decor_mut().set_prefix(format!("{comment}{rest}"));
-    } else if comment.contains('#') {
-        let rest = items.trailing().as_str().unwrap_or_default().to_string();
-        items.set_trailing(format!("{comment}{rest}"));
-    }
-    Ok(document.to_string())
-}
-
-/// Give the favorite row at `index` a new name and give the new text.
-pub fn rename_row(
-    text: &str,
-    path: &Path,
-    index: usize,
-    name: &str,
-) -> Result<String, ConfigError> {
-    let mut document = parse(text, path)?;
-    let items = items_mut(&mut document, path)?;
-    if index >= items.len() {
-        return Err(out_of_range(path, index, items.len()));
-    }
-    let row = items
-        .get_mut(index)
-        .and_then(Value::as_inline_table_mut)
-        .ok_or_else(|| {
-            ConfigError::new(path.to_path_buf(), None, "the favorite row is not a table")
-        })?;
-    row.insert("name", Value::from(name));
-    Ok(document.to_string())
-}
-
-/// Move the favorite row at `from` to the position `to` and give the new text.
-pub fn move_row(text: &str, path: &Path, from: usize, to: usize) -> Result<String, ConfigError> {
-    let mut document = parse(text, path)?;
-    let items = items_mut(&mut document, path)?;
-    let len = items.len();
-    if from >= len {
-        return Err(out_of_range(path, from, len));
-    }
-    if to >= len {
-        return Err(out_of_range(path, to, len));
-    }
-    if from == to {
-        return Ok(document.to_string());
-    }
-    let mut rows = Vec::with_capacity(len);
-    for value in items.iter() {
-        let row = value.as_inline_table().cloned().ok_or_else(|| {
-            ConfigError::new(path.to_path_buf(), None, "the favorite row is not a table")
-        })?;
-        rows.push(row);
-    }
-    let row = rows.remove(from);
-    rows.insert(to, row);
-    for (index, row) in rows.into_iter().enumerate() {
-        items.replace(index, row);
-    }
-    Ok(document.to_string())
-}
-
-/// Parse the document and keep its comments.
-fn parse(text: &str, path: &Path) -> Result<DocumentMut, ConfigError> {
-    text.parse::<DocumentMut>().map_err(|error| {
-        ConfigError::new(
-            path.to_path_buf(),
-            None,
-            format!("cannot parse the document: {error}"),
-        )
+/// The function drops a row when an earlier row of the same array holds the
+/// same path (R-154). A document that breaks the schema gives an error. An
+/// old document without a `files` array gives empty file rows (N-32).
+pub fn parse_favorites(text: &str, path: &Path) -> Result<FavoritesData, ConfigError> {
+    let file: FavoritesFile = crate::parse_toml(path, text)?;
+    Ok(FavoritesData {
+        folders: dedupe_rows(file.items),
+        files: dedupe_rows(file.files),
     })
 }
 
-/// The `[favorites].items` array of the document.
+/// Read only the folder rows of the data file (D-145).
+pub fn parse_rows(text: &str, path: &Path) -> Result<Vec<FavoriteRow>, ConfigError> {
+    Ok(parse_favorites(text, path)?.folders)
+}
+
+/// Give one inline table array for the rows.
+fn array_text(rows: &[FavoriteRow]) -> Array {
+    let mut array = Array::new();
+    array.set_trailing_comma(true);
+    for row in rows {
+        let mut table = InlineTable::new();
+        table.insert("name", Value::from(row.name.as_str()));
+        table.insert("path", Value::from(row.path.as_str()));
+        let mut item = Value::InlineTable(table);
+        let decor = item.decor_mut();
+        decor.set_prefix("\n  ");
+        decor.set_suffix("");
+        array.push_formatted(item);
+    }
+    if !rows.is_empty() {
+        array.set_trailing("\n");
+    }
+    array
+}
+
+/// Give the text of the folder rows and the file rows for the data file
+/// (D-145, D-158).
 ///
-/// The call makes the table and the array when the document holds neither.
-fn items_mut<'a>(document: &'a mut DocumentMut, path: &Path) -> Result<&'a mut Array, ConfigError> {
-    if !document.contains_key("favorites") {
-        document.insert("favorites", Item::Table(Table::new()));
-    }
-    let favorites = document
-        .get_mut("favorites")
-        .and_then(Item::as_table_mut)
-        .ok_or_else(|| {
-            ConfigError::new(
-                path.to_path_buf(),
-                None,
-                "favorites is not a table in the document",
-            )
-        })?;
-    if !favorites.contains_key("items") {
-        favorites.insert("items", value(Array::new()));
-    }
-    favorites
-        .get_mut("items")
-        .and_then(Item::as_array_mut)
-        .ok_or_else(|| {
-            ConfigError::new(
-                path.to_path_buf(),
-                None,
-                "favorites.items is not an array in the document",
-            )
-        })
+/// The text holds the `items` array first and the `files` array second. Each
+/// row is one inline table. The function drops comments, because the rows
+/// hold no comment.
+pub fn favorites_text(data: &FavoritesData) -> Result<String, ConfigError> {
+    let mut document = DocumentMut::new();
+    document.insert(
+        "items",
+        Item::Value(Value::Array(array_text(&data.folders))),
+    );
+    document.insert("files", Item::Value(Value::Array(array_text(&data.files))));
+    Ok(document.to_string())
 }
 
-/// The text that leads one array value, which holds its comments.
-fn prefix_of(value: &Value) -> String {
-    value
-        .decor()
-        .prefix()
-        .map(|prefix| prefix.as_str().unwrap_or_default().to_string())
-        .unwrap_or_default()
-}
-
-/// The error of an index that the array does not hold.
-fn out_of_range(path: &Path, index: usize, len: usize) -> ConfigError {
-    ConfigError::new(
-        path.to_path_buf(),
-        None,
-        format!("favorites.items holds {len} rows, so index {index} is out of range"),
-    )
+/// Give only the folder rows text for the data file (D-145).
+pub fn rows_text(rows: &[FavoriteRow]) -> Result<String, ConfigError> {
+    let mut document = DocumentMut::new();
+    document.insert("items", Item::Value(Value::Array(array_text(rows))));
+    Ok(document.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A document with one comment above `[favorites]`, one comment inside
-    /// the table, and one comment after a row.
+    /// A data file with a leading comment and a comment after a row.
     const DOC: &str = r#"# the favorites of Ada
-[favorites]
-# the favorite rows
 items = [
   { name = "Home", path = "~" },   # the home folder
   { name = "Work", path = "/work" },
@@ -213,11 +131,11 @@ items = [
 "#;
 
     fn path() -> &'static Path {
-        Path::new("/tmp/config.toml")
+        Path::new("/tmp/favorites.toml")
     }
 
     fn rows(text: &str) -> Vec<FavoriteRow> {
-        read_rows(text, path()).expect("the text parses")
+        parse_rows(text, path()).expect("the text parses")
     }
 
     fn row(name: &str, path: &str) -> FavoriteRow {
@@ -227,64 +145,217 @@ items = [
         }
     }
 
-    /// Each comment of `DOC` is still in the edited text.
-    fn assert_comments(text: &str) {
-        assert!(text.contains("# the favorites of Ada"), "{text}");
-        assert!(text.contains("# the favorite rows"), "{text}");
-        assert!(text.contains("# the home folder"), "{text}");
-    }
-
     #[test]
-    fn an_add_keeps_the_comments_and_appends_one_row() {
-        let text = add_row(DOC, path(), "Notes", "/home/ada/notes").expect("the add works");
-        assert_comments(&text);
+    fn a_commented_document_parses_to_its_rows() {
         assert_eq!(
-            rows(&text),
-            vec![
-                row("Home", "~"),
-                row("Work", "/work"),
-                row("Notes", "/home/ada/notes"),
-            ]
+            rows(DOC),
+            vec![row("Home", "~"), row("Work", "/work")],
+            "the comments do not change the rows"
         );
     }
 
     #[test]
-    fn a_remove_keeps_the_comments_and_drops_one_row() {
-        let text = remove_row(DOC, path(), 1).expect("the remove works");
-        assert_comments(&text);
-        assert_eq!(rows(&text), vec![row("Home", "~")]);
+    fn the_formatter_gives_the_shared_text_shape() {
+        let text = rows_text(&[row("Home", "~"), row("Work", "/work")]).expect("the rows format");
+        assert_eq!(
+            text,
+            r#"items = [
+  { name = "Home", path = "~" },
+  { name = "Work", path = "/work" },
+]
+"#
+        );
     }
 
     #[test]
-    fn a_rename_keeps_the_comments_and_changes_one_name() {
-        let text = rename_row(DOC, path(), 0, "Start").expect("the rename works");
-        assert_comments(&text);
-        assert_eq!(rows(&text), vec![row("Start", "~"), row("Work", "/work")]);
+    fn the_formatter_and_the_parser_round_trip() {
+        let rows = vec![
+            row("Home", "~"),
+            row("Work", "~/work"),
+            row("Quoted \"name\"", "/tmp/it's here"),
+        ];
+        let text = rows_text(&rows).expect("the rows format");
+        assert_eq!(parse_rows(&text, path()).expect("the text parses"), rows);
     }
 
     #[test]
-    fn a_move_keeps_the_comments_and_reorders_the_rows() {
-        let text = move_row(DOC, path(), 0, 1).expect("the move works");
-        assert_comments(&text);
-        assert_eq!(rows(&text), vec![row("Work", "/work"), row("Home", "~")]);
+    fn an_empty_row_list_round_trips() {
+        let text = rows_text(&[]).expect("the rows format");
+        assert_eq!(text, "items = []\n");
+        let parsed = parse_rows(&text, path()).expect("the text parses");
+        assert!(parsed.is_empty());
     }
 
     #[test]
-    fn an_index_out_of_range_gives_an_error() {
-        for result in [
-            remove_row(DOC, path(), 2),
-            rename_row(DOC, path(), 5, "Start"),
-            move_row(DOC, path(), 0, 5),
+    fn malformed_text_gives_an_error() {
+        for text in [
+            "items = [\n  { name = \"Home\" },\n]\n",
+            "items = [\n",
+            "items = \"not an array\"\n",
+            "[other]\nvalue = 1\n",
         ] {
-            let error = result.expect_err("the index is out of range");
-            assert!(error.message.contains("out of range"), "{}", error.message);
+            let error = parse_rows(text, path()).expect_err("the text is malformed");
+            assert_eq!(error.path, path());
         }
     }
 
     #[test]
-    fn an_add_makes_the_missing_favorites_section() {
-        let text = add_row("[general]\nleader = \"\\\\\"\n", path(), "Work", "/work")
-            .expect("the add works");
-        assert_eq!(rows(&text), vec![row("Work", "/work")]);
+    fn a_duplicate_path_keeps_the_first_row() {
+        let text = r#"items = [
+  { name = "Home", path = "~" },
+  { name = "Start", path = "~" },
+  { name = "Work", path = "/work" },
+]
+"#;
+        assert_eq!(rows(text), vec![row("Home", "~"), row("Work", "/work")]);
+    }
+
+    #[test]
+    fn a_document_without_items_gives_no_rows() {
+        assert!(rows("# empty favorites\n").is_empty());
+    }
+
+    fn data(folders: Vec<FavoriteRow>, files: Vec<FavoriteRow>) -> FavoritesData {
+        FavoritesData { folders, files }
+    }
+
+    fn parsed(text: &str) -> FavoritesData {
+        parse_favorites(text, path()).expect("the text parses")
+    }
+
+    #[test]
+    fn an_old_document_loads_with_empty_files() {
+        assert_eq!(
+            parsed(DOC),
+            data(vec![row("Home", "~"), row("Work", "/work")], vec![])
+        );
+    }
+
+    #[test]
+    fn a_document_with_both_arrays_loads_both() {
+        let text = r#"items = [
+  { name = "Home", path = "~" },
+]
+files = [
+  { name = "notes.txt", path = "~/notes.txt" },
+  { name = "todo.md", path = "~/todo.md" },
+]
+"#;
+        assert_eq!(
+            parsed(text),
+            data(
+                vec![row("Home", "~")],
+                vec![row("notes.txt", "~/notes.txt"), row("todo.md", "~/todo.md")]
+            )
+        );
+    }
+
+    #[test]
+    fn the_favorites_formatter_puts_items_before_files() {
+        let text = favorites_text(&data(
+            vec![row("Home", "~")],
+            vec![row("notes.txt", "~/notes.txt")],
+        ))
+        .expect("the favorites format");
+        assert_eq!(
+            text,
+            r#"items = [
+  { name = "Home", path = "~" },
+]
+files = [
+  { name = "notes.txt", path = "~/notes.txt" },
+]
+"#
+        );
+    }
+
+    #[test]
+    fn the_favorites_formatter_and_parser_round_trip_both_arrays() {
+        let value = data(
+            vec![row("Home", "~"), row("Quoted \"name\"", "/tmp/it's here")],
+            vec![
+                row("notes.txt", "/tmp/notes.txt"),
+                row("todo.md", "/tmp/todo.md"),
+            ],
+        );
+        let text = favorites_text(&value).expect("the favorites format");
+        assert_eq!(parsed(&text), value);
+    }
+
+    #[test]
+    fn an_empty_favorites_value_round_trips() {
+        let text = favorites_text(&FavoritesData::default()).expect("the favorites format");
+        assert_eq!(text, "items = []\nfiles = []\n");
+        assert_eq!(parsed(&text), FavoritesData::default());
+    }
+
+    #[test]
+    fn a_duplicate_path_in_each_array_keeps_the_first_row() {
+        let text = r#"items = [
+  { name = "Home", path = "~" },
+  { name = "Start", path = "~" },
+  { name = "Work", path = "/work" },
+]
+files = [
+  { name = "notes.txt", path = "~/notes.txt" },
+  { name = "other.txt", path = "~/notes.txt" },
+  { name = "todo.md", path = "~/todo.md" },
+]
+"#;
+        assert_eq!(
+            parsed(text),
+            data(
+                vec![row("Home", "~"), row("Work", "/work")],
+                vec![row("notes.txt", "~/notes.txt"), row("todo.md", "~/todo.md")]
+            )
+        );
+    }
+
+    #[test]
+    fn the_same_path_stays_in_both_arrays() {
+        let text = r#"items = [
+  { name = "tmp", path = "/tmp" },
+]
+files = [
+  { name = "tmp file", path = "/tmp" },
+]
+"#;
+        assert_eq!(
+            parsed(text),
+            data(vec![row("tmp", "/tmp")], vec![row("tmp file", "/tmp")])
+        );
+    }
+
+    #[test]
+    fn empty_favorites_text_gives_empty_arrays() {
+        assert_eq!(parsed("# empty favorites\n"), FavoritesData::default());
+    }
+
+    #[test]
+    fn malformed_favorites_text_gives_an_error() {
+        for text in [
+            "files = [\n  { name = \"notes.txt\" },\n]\n",
+            "files = [\n",
+            "files = \"not an array\"\n",
+            "[other]\nvalue = 1\n",
+            "files = [\n  { name = \"notes.txt\", path = 3 },\n]\n",
+        ] {
+            let error = parse_favorites(text, path()).expect_err("the text is malformed");
+            assert_eq!(error.path, path());
+        }
+    }
+
+    #[test]
+    fn the_folder_wrappers_ignore_files() {
+        let text = "items = [\n  { name = \"Home\", path = \"~\" },\n]\nfiles = [\n  { name = \"notes.txt\", path = \"~/notes.txt\" },\n]\n";
+        assert_eq!(
+            parse_rows(text, path()).expect("the text parses"),
+            vec![row("Home", "~")]
+        );
+        let folder_text = rows_text(&[row("Home", "~")]).expect("the rows format");
+        assert_eq!(
+            folder_text,
+            "items = [\n  { name = \"Home\", path = \"~\" },\n]\n"
+        );
     }
 }

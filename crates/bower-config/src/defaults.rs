@@ -56,10 +56,8 @@ max_depth        = 8
 extract_beside = true          # false extracts into the pane directory (R-38)
 
 [favorites]
-items = [
-  { name = "Home",      path = "~" },
-  { name = "Downloads", path = "~/Downloads" },
-]
+prompt_add_dir  = false        # true asks for a name (R-168, D-164)
+prompt_add_file = false        # true asks for a name (R-168, D-164)
 
 [opener]
 rules = [
@@ -213,6 +211,38 @@ mod tests {
             .expect("the default config text parses");
         crate::Theme::from_text(Path::new(THEME_FILE), THEME_TEXT)
             .expect("the default theme text parses");
+    }
+
+    /// The default config text holds the favorite prompt keys and no favorite
+    /// rows (R-153, R-168, D-164).
+    #[test]
+    fn the_default_config_favorites_table_holds_no_rows() {
+        let value: toml::Value =
+            toml::from_str(CONFIG_TEXT).expect("the default config text parses");
+        let favorites = value
+            .get("favorites")
+            .and_then(toml::Value::as_table)
+            .expect("the default config holds the favorites table");
+        assert!(!favorites.contains_key("items"), "{CONFIG_TEXT}");
+        assert_eq!(
+            favorites
+                .get("prompt_add_dir")
+                .and_then(toml::Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            favorites
+                .get("prompt_add_file")
+                .and_then(toml::Value::as_bool),
+            Some(false)
+        );
+        let config = crate::Config::from_text(Path::new(CONFIG_FILE), CONFIG_TEXT)
+            .expect("the default config text parses");
+        assert_eq!(
+            config.favorites,
+            crate::config::Favorites::default(),
+            "the legacy default rows serve the migration"
+        );
     }
 
     /// One chord text in a form that ignores the modifier aliases (D-19).

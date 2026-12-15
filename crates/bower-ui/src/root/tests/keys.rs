@@ -107,6 +107,46 @@ fn tab_chords_switch_tabs() {
 }
 
 #[test]
+fn the_context_menu_holds_the_favorite_rows_for_a_file_favorite_and_not_the_more_row() {
+    let mut state = state();
+    state.sidebar.places = vec![
+        bower_core::Place {
+            name: "Notes".to_string(),
+            icon: IconId::new("file"),
+            at: Location::new_local("/tmp/one/notes.txt"),
+            kind: bower_core::PlaceKind::FavoriteFile,
+        },
+        bower_core::Place {
+            name: "… 1 more".to_string(),
+            icon: IconId::new("more"),
+            at: Location::new_local(""),
+            kind: bower_core::PlaceKind::FavoriteFilesMore,
+        },
+    ];
+    state.sidebar.cursor = 0;
+    let mut root = Root::new(state, Theme::default(), handles());
+    let ids: Vec<&str> = root.menu_rows().into_iter().map(|row| row.id).collect();
+    for id in [
+        "sidebar:favorite-remove",
+        "sidebar:favorite-rename",
+        "sidebar:favorite-move-up",
+        "sidebar:favorite-move-down",
+    ] {
+        assert!(ids.contains(&id), "{id} leaves the file favorite menu");
+    }
+    root.state.sidebar.cursor = 1;
+    let ids: Vec<&str> = root.menu_rows().into_iter().map(|row| row.id).collect();
+    for id in [
+        "sidebar:favorite-remove",
+        "sidebar:favorite-rename",
+        "sidebar:favorite-move-up",
+        "sidebar:favorite-move-down",
+    ] {
+        assert!(!ids.contains(&id), "{id} stays out of the more row menu");
+    }
+}
+
+#[test]
 fn split_then_ctrl_h_moves_the_focus() {
     let mut root = root();
     assert!(root.on_key("w", true, false, false));

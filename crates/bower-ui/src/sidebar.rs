@@ -26,6 +26,8 @@ pub struct SidebarRow {
     pub icon: IconId,
     /// True when the place is a favorite.
     pub favorite: bool,
+    /// True when the place is a file favorite.
+    pub file_favorite: bool,
     /// The location of the place.
     pub at: Location,
 }
@@ -77,7 +79,8 @@ impl SidebarView {
                 index,
                 name: place.name.clone(),
                 icon: place.icon.clone(),
-                favorite: place.kind == PlaceKind::Favorite,
+                favorite: matches!(place.kind, PlaceKind::Favorite | PlaceKind::FavoriteFile),
+                file_favorite: place.kind == PlaceKind::FavoriteFile,
                 at: place.at.clone(),
             })
             .collect()
@@ -106,6 +109,12 @@ impl SidebarView {
     /// A plain drop copies, and a `Shift` drop moves (D-18).
     pub fn drop_on(&self, index: usize, shift: bool) -> Option<DropTarget> {
         let place = self.state.places.get(index)?;
+        if matches!(
+            place.kind,
+            PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore
+        ) {
+            return None;
+        }
         if place.at.scheme != Scheme::Local {
             return None;
         }
@@ -128,20 +137,42 @@ impl SidebarView {
             "trash" => "⌫",
             "mount" => "⏏",
             "dir" => "▸",
+            "file" => "•",
+            "more" => "…",
             _ => "·",
         }
     }
 
-    /// The heading row before the favorite block (R-7).
+    /// The glyph of one row. A file favorite takes the same icon as the main
+    /// pane row for its file name (R-58, R-162).
+    pub fn row_icon(&self, row: &SidebarRow) -> crate::gpui_prelude::assets::IconName {
+        if row.file_favorite {
+            let name = row
+                .at
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| row.name.clone());
+            crate::icons::file_name_icon(&name)
+        } else {
+            crate::icons::place_icon(&row.icon)
+        }
+    }
+
+    /// The heading rows before the favorite blocks (R-7, R-162).
     ///
-    /// The favorite rows follow the fixed rows (design section 7), so one
-    /// heading marks the block. A sidebar with no favorite holds no heading.
+    /// The folder favorites follow the fixed rows and the file favorites
+    /// follow the folder favorites (design section 7). Each block with a row
+    /// holds one heading.
     pub fn headings(&self) -> Vec<(usize, &'static str)> {
-        self.rows()
-            .iter()
-            .find(|row| row.favorite)
-            .map(|row| vec![(row.index, "★ Favorites")])
-            .unwrap_or_default()
+        let rows = self.rows();
+        let mut headings = Vec::new();
+        if let Some(row) = rows.iter().find(|row| row.favorite && !row.file_favorite) {
+            headings.push((row.index, "★ Favorites"));
+        }
+        if let Some(row) = rows.iter().find(|row| row.file_favorite) {
+            headings.push((row.index, "★ Favorite files"));
+        }
+        headings
     }
 
     /// The column of rows, with no mouse binding.
@@ -201,7 +232,7 @@ impl SidebarView {
                     div()
                         .w(px(16.0))
                         .text_color(icon_colour)
-                        .child(crate::icons::place_icon(&row.icon)),
+                        .child(self.row_icon(&row)),
                 )
                 .child(row.name);
             if current {
@@ -250,11 +281,45 @@ mod tests {
             ],
             cursor: 0,
             collapsed: false,
+            favorite_files: Vec::new(),
+        }
+    }
+
+    fn file_state() -> SidebarState {
+        SidebarState {
+            places: vec![
+                place("Home", "home", "/home/ada", PlaceKind::Fixed),
+                place("Work", "dir", "/home/ada/work", PlaceKind::Favorite),
+                place(
+                    "notes.txt",
+                    "file",
+                    "/home/ada/notes.txt",
+                    PlaceKind::FavoriteFile,
+                ),
+                place(
+                    "… 2 more",
+                    "more",
+                    "/home/ada",
+                    PlaceKind::FavoriteFilesMore,
+                ),
+            ],
+            cursor: 0,
+            collapsed: false,
+            favorite_files: vec![place(
+                "notes.txt",
+                "file",
+                "/home/ada/notes.txt",
+                PlaceKind::FavoriteFile,
+            )],
         }
     }
 
     fn view() -> SidebarView {
         SidebarView::new(state(), true, Theme::default())
+    }
+
+    fn file_view() -> SidebarView {
+        SidebarView::new(file_state(), true, Theme::default())
     }
 
     #[test]
@@ -275,6 +340,52 @@ mod tests {
     fn the_favorite_rows_take_one_heading() {
         let headings = view().headings();
         assert_eq!(headings, vec![(1, "★ Favorites")]);
+    }
+
+    #[test]
+    fn the_folder_and_file_rows_take_two_headings() {
+        let headings = file_view().headings();
+        assert_eq!(headings, vec![(1, "★ Favorites"), (2, "★ Favorite files")]);
+    }
+
+    #[test]
+    fn the_file_favorite_rows_set_the_file_favorite_flag() {
+        let rows = file_view().rows();
+        assert!(rows[1].favorite);
+        assert!(!rows[1].file_favorite);
+        assert!(rows[2].favorite);
+        assert!(rows[2].file_favorite);
+        assert!(!rows[3].favorite);
+        assert!(!rows[3].file_favorite);
+    }
+
+    #[test]
+    fn a_file_favorite_row_takes_the_main_pane_file_icon() {
+        let view = file_view();
+        let rows = view.rows();
+        assert_eq!(
+            view.row_icon(&rows[2]),
+            crate::icons::entry_icon(&bower_shared::Entry::file("notes.txt"))
+        );
+        assert_eq!(
+            view.row_icon(&rows[2]),
+            crate::gpui_prelude::assets::IconName::FileText
+        );
+    }
+
+    #[test]
+    fn the_file_and_more_tokens_take_their_glyphs() {
+        assert_eq!(SidebarView::place_glyph(&IconId::new("file")), "•");
+        assert_eq!(SidebarView::place_glyph(&IconId::new("more")), "…");
+    }
+
+    #[test]
+    fn a_file_favorite_and_the_more_row_refuse_a_drop() {
+        let view = file_view();
+        assert_eq!(view.drop_on(2, false), None);
+        assert_eq!(view.drop_on(2, true), None);
+        assert_eq!(view.drop_on(3, false), None);
+        assert!(view.drop_on(1, false).is_some());
     }
 
     #[test]

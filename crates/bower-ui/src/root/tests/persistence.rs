@@ -1,0 +1,305 @@
+use super::*;
+
+/// One recorded favorite save: the folder rows and the file rows.
+type FavoriteSave = (Vec<(String, String)>, Vec<(String, String)>);
+
+/// One persistence hook that records each call.
+#[derive(Default)]
+struct RecordingPersist {
+    sessions: Mutex<Vec<AppState>>,
+    favorites: Mutex<Vec<FavoriteSave>>,
+}
+
+impl RecordingPersist {
+    fn sessions(&self) -> Vec<AppState> {
+        lock_value(&self.sessions).clone()
+    }
+
+    fn favorite_saves(&self) -> Vec<FavoriteSave> {
+        lock_value(&self.favorites).clone()
+    }
+
+    fn last_favorites(&self) -> Option<FavoriteSave> {
+        lock_value(&self.favorites).last().cloned()
+    }
+}
+
+impl Persist for RecordingPersist {
+    fn session(&self, state: &AppState) {
+        lock_value(&self.sessions).push(state.clone());
+    }
+
+    fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]) {
+        lock_value(&self.favorites).push((folders.to_vec(), files.to_vec()));
+    }
+}
+
+/// One root with a recording persist hook, the session restore flag, and the
+/// favorite prompt flags.
+fn recording_root_with_prompts(
+    state: AppState,
+    session_restore: bool,
+    favorite_prompt_dir: bool,
+    favorite_prompt_file: bool,
+) -> (Arc<RecordingPersist>, Root) {
+    let persist = Arc::new(RecordingPersist::default());
+    let concrete = Arc::clone(&persist);
+    let hook: Arc<dyn Persist> = concrete;
+    let mut window_handles = handles();
+    window_handles.persist = hook;
+    window_handles.session_restore = session_restore;
+    window_handles.favorite_prompt_dir = favorite_prompt_dir;
+    window_handles.favorite_prompt_file = favorite_prompt_file;
+    let root = Root::new(state, Theme::default(), window_handles);
+    (persist, root)
+}
+
+/// One root with a recording persist hook and the session restore flag.
+fn recording_root(state: AppState, session_restore: bool) -> (Arc<RecordingPersist>, Root) {
+    recording_root_with_prompts(state, session_restore, false, false)
+}
+
+/// Assert that the last favorite save holds both current favorite row lists.
+fn assert_last_favorite_save(persist: &RecordingPersist, root: &Root) {
+    assert_eq!(
+        persist.last_favorites(),
+        Some((
+            bower_core::sidebar::favorite_rows(&root.state.sidebar),
+            bower_core::sidebar::favorite_file_rows(&root.state.sidebar),
+        ))
+    );
+}
+
+#[test]
+fn each_handled_favorite_command_saves_the_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) =
+        recording_root_with_prompts(two_places_state(&dir), true, true, false);
+    assert!(persist.favorite_saves().is_empty());
+
+    let added = bower_core::Answer::new("Favorite name", "Added");
+    assert!(root.run_command(bower_core::CommandId("sidebar:favorite-add"), Some(&added)));
+    assert_last_favorite_save(&persist, &root);
+
+    root.state.sidebar.cursor = 1;
+    let renamed = bower_core::Answer::new("Favorite name", "Renamed");
+    assert!(root.run_command(
+        bower_core::CommandId("sidebar:favorite-rename"),
+        Some(&renamed),
+    ));
+    assert_last_favorite_save(&persist, &root);
+
+    root.state.sidebar.cursor = 1;
+    assert!(root.run_command(bower_core::CommandId("sidebar:favorite-move-down"), None));
+    assert_last_favorite_save(&persist, &root);
+
+    root.state.sidebar.cursor = 2;
+    assert!(root.run_command(bower_core::CommandId("sidebar:favorite-move-up"), None));
+    assert_last_favorite_save(&persist, &root);
+
+    root.state.sidebar.cursor = 1;
+    let confirmed = bower_core::Answer::new("Remove favorite Renamed? [y/N]", "yes");
+    assert!(root.run_command(
+        bower_core::CommandId("sidebar:favorite-remove"),
+        Some(&confirmed),
+    ));
+    assert_last_favorite_save(&persist, &root);
+
+    assert_eq!(
+        persist.favorite_saves().len(),
+        5,
+        "each handled favorite command saves one time"
+    );
+    assert!(
+        persist.sessions().is_empty(),
+        "a favorite command saves no session"
+    );
+}
+
+#[test]
+fn a_handled_favorite_command_saves_both_row_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(two_places_state(&dir), true);
+    let home = dir.path();
+    let notes = home.join("notes.txt");
+    let notes_text = notes.to_string_lossy().into_owned();
+    bower_core::sidebar::set_favorite_files(
+        &mut root.state.sidebar,
+        &[("notes.txt".to_string(), notes_text.clone())],
+        home,
+    );
+    root.state.sidebar.cursor = 1;
+    let renamed = bower_core::Answer::new("Favorite name", "Renamed");
+    assert!(root.run_command(
+        bower_core::CommandId("sidebar:favorite-rename"),
+        Some(&renamed),
+    ));
+    let (folders, files) = persist.last_favorites().expect("the favorite save");
+    assert_eq!(
+        folders,
+        bower_core::sidebar::favorite_rows(&root.state.sidebar)
+    );
+    assert_eq!(
+        files,
+        bower_core::sidebar::favorite_file_rows(&root.state.sidebar)
+    );
+    assert_eq!(files, vec![("notes.txt".to_string(), notes_text)]);
+    assert_eq!(persist.favorite_saves().len(), 1);
+}
+
+#[test]
+fn a_handled_file_favorite_add_saves_both_row_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root_with_prompts(entered_state(&dir), true, false, true);
+    root.state.focus = FocusId::Pane(PaneId(1));
+    let index = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "top.txt")
+        .expect("the folder holds top.txt");
+    focus_pane_mut(&mut root.state)
+        .expect("the tab holds a pane")
+        .cursor = index;
+    let answer = bower_core::Answer::new("Favorite file name", "Top");
+    assert!(root.run_command(bower_core::CommandId("file:favorite-add"), Some(&answer),));
+    assert_last_favorite_save(&persist, &root);
+    let (folders, files) = persist.last_favorites().expect("the favorite save");
+    assert!(folders.is_empty());
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, "Top");
+    assert!(files[0].1.ends_with("top.txt"));
+    assert_eq!(persist.favorite_saves().len(), 1);
+}
+
+#[test]
+fn a_favorite_add_with_prompts_off_saves_without_an_input_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(entered_state(&dir), true);
+    assert!(root.run_command(bower_core::CommandId("sidebar:favorite-add"), None));
+    assert!(root.input.is_none(), "the folder add shows no input row");
+    assert_last_favorite_save(&persist, &root);
+
+    let index = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "top.txt")
+        .expect("the folder holds top.txt");
+    focus_pane_mut(&mut root.state)
+        .expect("the tab holds a pane")
+        .cursor = index;
+    assert!(root.run_command(bower_core::CommandId("file:favorite-add"), None));
+    assert!(root.input.is_none(), "the file add shows no input row");
+    assert_last_favorite_save(&persist, &root);
+
+    let (folders, files) = persist.last_favorites().expect("the favorite save");
+    let directory_name = dir
+        .path()
+        .file_name()
+        .expect("the directory name")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].0, directory_name);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, "top.txt");
+    assert!(files[0].1.ends_with("top.txt"));
+    assert_eq!(persist.favorite_saves().len(), 2);
+    assert!(
+        persist.sessions().is_empty(),
+        "a favorite add saves no session"
+    );
+}
+
+#[test]
+fn a_rejected_file_favorite_add_saves_no_favorites() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(entered_state(&dir), true);
+    root.state.focus = FocusId::Pane(PaneId(1));
+    let index = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "sub")
+        .expect("the folder holds the sub directory");
+    focus_pane_mut(&mut root.state)
+        .expect("the tab holds a pane")
+        .cursor = index;
+    assert!(root.run_command(bower_core::CommandId("file:favorite-add"), None));
+    assert!(persist.favorite_saves().is_empty());
+    assert!(persist.sessions().is_empty());
+}
+
+#[test]
+fn a_favorite_remove_no_answer_keeps_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(two_places_state(&dir), true);
+    root.state.sidebar.cursor = 1;
+    let before = bower_core::sidebar::favorite_rows(&root.state.sidebar);
+    let confirmed = bower_core::Answer::new("Remove favorite Work? [y/N]", "no");
+    assert!(root.run_command(
+        bower_core::CommandId("sidebar:favorite-remove"),
+        Some(&confirmed),
+    ));
+    assert_eq!(
+        bower_core::sidebar::favorite_rows(&root.state.sidebar),
+        before
+    );
+    if let Some((folders, files)) = persist.last_favorites() {
+        assert_eq!(folders, before);
+        assert!(files.is_empty());
+    }
+}
+
+#[test]
+fn a_rejected_favorite_command_saves_no_favorites() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(two_places_state(&dir), true);
+    root.state.sidebar.cursor = 0;
+    assert!(root.run_command(bower_core::CommandId("sidebar:favorite-remove"), None));
+    assert!(
+        persist.favorite_saves().is_empty(),
+        "a rejected favorite command writes no rows"
+    );
+    assert!(persist.sessions().is_empty());
+}
+
+#[test]
+fn a_quit_saves_the_session_once() {
+    let (persist, mut root) = recording_root(state(), true);
+    assert!(root.run_command(bower_core::CommandId("app:quit"), None));
+    root.save_session();
+    let sessions = persist.sessions();
+    assert_eq!(sessions.len(), 1);
+    assert!(sessions[0].quit_requested);
+}
+
+#[test]
+fn a_drop_saves_the_session_once() {
+    let (persist, root) = recording_root(state(), true);
+    drop(root);
+    assert_eq!(persist.sessions().len(), 1);
+}
+
+#[test]
+fn a_drop_after_a_quit_saves_the_session_once() {
+    let (persist, mut root) = recording_root(state(), true);
+    assert!(root.run_command(bower_core::CommandId("app:quit"), None));
+    root.save_session();
+    assert_eq!(persist.sessions().len(), 1);
+    drop(root);
+    assert_eq!(persist.sessions().len(), 1, "the drop saves no second copy");
+}
+
+#[test]
+fn restore_false_skips_the_session_save() {
+    let (persist, mut root) = recording_root(state(), false);
+    assert!(root.run_command(bower_core::CommandId("app:quit"), None));
+    root.save_session();
+    drop(root);
+    assert!(persist.sessions().is_empty());
+}

@@ -212,10 +212,21 @@ zl = "cursor:down"
 
     #[test]
     fn a_prefix_child_names_its_group() {
-        let bindings = bindings_of(TWO_BINDINGS);
+        // The full catalog holds twelve children below Ctrl+w, so the first
+        // ten keep the pane group and drop the tab group. A smaller registry
+        // keeps both group rows in the ten-row window.
+        let mut registry = bower_core::Registry::new();
+        for command in bower_core::tab_commands()
+            .into_iter()
+            .chain(bower_core::nav_commands())
+        {
+            registry.add(command).unwrap();
+        }
+        let keymap = Keymap::from_text(Path::new("keymap.toml"), TWO_BINDINGS).unwrap();
+        let bindings = build_keymap(&keymap, &registry, LEADER).unwrap();
         let list = rows(RowsInput {
             bindings: &bindings,
-            registry: &full_registry(),
+            registry: &registry,
             section: Section::Mgr,
             pending: &prefix("Ctrl+w"),
             tabs: 3,
@@ -231,6 +242,18 @@ zl = "cursor:down"
             .expect("the tab group holds a row");
         assert_eq!(tabs.title, "Tabs");
         assert!(list.iter().all(|row| row.title != "+"));
+        let full = rows(RowsInput {
+            bindings: &bindings_of(TWO_BINDINGS),
+            registry: &full_registry(),
+            section: Section::Mgr,
+            pending: &prefix("Ctrl+w"),
+            tabs: 3,
+        });
+        assert_eq!(full.len(), MAX_ROWS);
+        assert!(
+            full.iter()
+                .any(|row| row.key == "A" && row.title == "Add file favorite")
+        );
     }
 
     #[test]

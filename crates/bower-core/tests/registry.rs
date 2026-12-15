@@ -70,6 +70,7 @@ const ADDED_IDS: &[&str] = &[
     "trash:browse",
     "trash:restore",
     "trash:empty",
+    "file:favorite-add",
 ];
 
 /// The ids of the table in design section 9.1, in table order.
@@ -176,6 +177,8 @@ fn a_wired_command_runs_in_place_of_its_stub() {
             terminal_template: "",
             opener_rules: &[],
             preview: &PreviewRules::default(),
+            favorite_prompt_dir: false,
+            favorite_prompt_file: false,
             answer: None,
         };
         let outcome = command.run(&mut cx);
