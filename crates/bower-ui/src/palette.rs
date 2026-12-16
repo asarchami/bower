@@ -651,7 +651,14 @@ mod tests {
         //
         // The file favorite add row joins the file group (R-161). The two
         // find rows join the palette in Navigate (R-216, D-201).
-        assert_eq!(palette.rows.len(), 83);
+        let add_favorites: Vec<&str> = palette
+            .rows
+            .iter()
+            .filter(|row| row.id.ends_with(":favorite-add"))
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(add_favorites, vec!["file:favorite-add"]);
+        assert_eq!(palette.rows.len(), 82);
     }
 
     #[test]

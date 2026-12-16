@@ -215,7 +215,7 @@ fn a_favorite_add_with_prompts_off_saves_without_an_input_row() {
 }
 
 #[test]
-fn a_rejected_file_favorite_add_saves_no_favorites() {
+fn a_directory_favorite_add_saves_the_folder_list() {
     let dir = tempfile::tempdir().unwrap();
     let (persist, mut root) = recording_root(entered_state(&dir), true);
     root.state.focus = FocusId::Pane(PaneId(1));
@@ -230,7 +230,12 @@ fn a_rejected_file_favorite_add_saves_no_favorites() {
         .expect("the tab holds a pane")
         .cursor = index;
     assert!(root.run_command(bower_core::CommandId("file:favorite-add"), None));
-    assert!(persist.favorite_saves().is_empty());
+    assert_last_favorite_save(&persist, &root);
+    let (folders, files) = persist.last_favorites().expect("the favorite save");
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].0, "sub");
+    assert!(files.is_empty());
+    assert_eq!(persist.favorite_saves().len(), 1);
     assert!(persist.sessions().is_empty());
 }
 

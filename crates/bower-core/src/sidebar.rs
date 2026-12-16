@@ -337,12 +337,25 @@ pub fn add_favorite(state: &mut SidebarState, name: &str, at: &Location) -> bool
     if known {
         return false;
     }
-    state.places.push(Place {
-        name: name.to_string(),
-        icon: IconId::new("dir"),
-        at: at.clone(),
-        kind: PlaceKind::Favorite,
-    });
+    let insert_at = state
+        .places
+        .iter()
+        .position(|place| {
+            matches!(
+                place.kind,
+                PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore
+            )
+        })
+        .unwrap_or(state.places.len());
+    state.places.insert(
+        insert_at,
+        Place {
+            name: name.to_string(),
+            icon: IconId::new("dir"),
+            at: at.clone(),
+            kind: PlaceKind::Favorite,
+        },
+    );
     true
 }
 

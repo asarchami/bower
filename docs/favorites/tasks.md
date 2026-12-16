@@ -1,8 +1,8 @@
 # favorites: tasks
 
-**Progress:** 0/2 tasks
+**Progress:** 1/2 tasks
 
-- [ ] T1 Unify favorite add and fix folder favorite order
+- [x] T1 Unify favorite add and fix folder favorite order
   - Files: crates/bower-core/src/{commands/favorite_cmds.rs,sidebar.rs,catalog.rs}, crates/bower-core/src/commands/tests/favorite.rs, crates/bower-ui/src/{palette.rs,hints.rs,root/tests/persistence.rs}
   - Test: `cargo test -p bower-core favorite && cargo test -p bower-ui palette && cargo test -p bower-ui hints && cargo test -p bower-ui persistence`
   - Commit: `feat(favorites): unify add favorite command`
@@ -32,3 +32,10 @@
     6. Update drag tests and add heading, mixed-kind, duplicate, and persistence checks.
   - Done when: The three test commands pass. Dropping files or directories on a favorites heading or file row adds the matching favorite, and folder rows still copy.
   - Watch: Keep fixed and folder favorite row copy drops. Do not use direct file system calls.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| T1 | Kept the separate `prompt_add_dir` and `prompt_add_file` flags for the unified command. | Each destination keeps its existing prompt setting and message. |
+| T1 | Inserted a new folder favorite before the first visible file favorite place. | This keeps the existing place vector order and fixes the heading without a rebuild. |
