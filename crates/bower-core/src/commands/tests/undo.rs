@@ -199,3 +199,34 @@ fn a_new_operation_clears_the_redo_stack() {
     assert!(run.state.undo.redos.is_empty());
     assert_eq!(run.state.undo.records.len(), 2);
 }
+
+#[test]
+fn an_undo_of_a_two_source_compress_removes_the_archive_once() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let home = tempfile::tempdir().expect("the state home");
+    let record = Arc::new(RecordStorage::new());
+    let storage: Arc<dyn Storage> = record.clone();
+    write_file(&*storage, dir.path(), "a.txt", 3);
+    write_file(&*storage, dir.path(), "b.txt", 5);
+    let mut state = local_state(dir.path(), &storage);
+    state
+        .marks
+        .insert(Location::new_local(dir.path().join("a.txt")));
+    state
+        .marks
+        .insert(Location::new_local(dir.path().join("b.txt")));
+    let mut run = TestRun::with_journal(state, storage, home.path());
+    assert_eq!(
+        run.with_answer(&FileCompress, "Archive name", "bundle.zip"),
+        Outcome::Handled
+    );
+    wait_last_done(&run.tasks);
+    let archive = Location::new_local(dir.path().join("bundle.zip"));
+    assert!(run.storage.stat(&archive).is_ok(), "the archive exists");
+
+    assert_eq!(run.run(&FileUndo), Outcome::Handled);
+    let view = wait_last_done(&run.tasks);
+    assert_eq!(view.kind, PlanKind::Delete);
+    assert_eq!(record.removes(), vec![archive.clone()]);
+    assert!(run.storage.stat(&archive).is_err(), "the archive is gone");
+}

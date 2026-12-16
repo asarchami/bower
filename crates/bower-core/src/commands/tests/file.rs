@@ -34,7 +34,7 @@ fn assert_count_notice_without_journal(run: &mut TestRun) {
 fn the_file_commands_hold_their_ids_and_groups() {
     let commands = file_commands();
     let rows = [
-        ("file:yank", "Yank"),
+        ("file:yank", "Copy"),
         ("file:cut", "Cut"),
         ("file:paste", "Paste"),
         ("clipboard:clear", "Clear the clipboard"),
@@ -46,6 +46,8 @@ fn the_file_commands_hold_their_ids_and_groups() {
         ("file:undo", "Undo"),
         ("file:redo", "Redo"),
         ("undo:history", "Undo history"),
+        ("file:extract", "Decompress"),
+        ("file:compress", "Compress"),
     ];
     assert_eq!(commands.len(), rows.len());
     for (command, (id, title)) in commands.iter().zip(rows) {
@@ -649,4 +651,289 @@ fn trash_commands_empty_yes_calls_storage_and_notes_the_count() {
     assert_eq!(view.total, Some(2));
     assert_eq!(record.empties(), 1);
     assert_count_notice_without_journal(&mut run);
+}
+
+/// Write one archive of `entries` in `dir` and give its location.
+fn write_archive(
+    storage: &dyn Storage,
+    dir: &Path,
+    archive_name: &str,
+    entries: &[(&str, &[u8])],
+) -> Location {
+    let mut sources = Vec::new();
+    for (name, bytes) in entries {
+        let at = Location::new_local(dir.join(name));
+        storage.write(&at, bytes).expect("write the archive entry");
+        sources.push(at);
+    }
+    let archive = Location::new_local(dir.join(archive_name));
+    bower_fs::archive::compress(&archive, &sources).expect("make the archive fixture");
+    for (name, _) in entries {
+        storage
+            .remove(&Location::new_local(dir.join(name)))
+            .expect("remove the archive entry");
+    }
+    archive
+}
+
+#[test]
+fn the_new_titles_and_archive_commands_are_ready_in_the_full_registry() {
+    let commands: Vec<Box<dyn Command>> = vec![
+        Box::new(PaneEnter),
+        Box::new(FileYank),
+        Box::new(FileExtract),
+        Box::new(FileCompress),
+    ];
+    let rows = [
+        ("pane:enter", "Open", &["Enter"][..]),
+        ("file:yank", "Copy", &["y"][..]),
+        ("file:extract", "Decompress", &["Ctrl+e"][..]),
+        ("file:compress", "Compress", &["Ctrl+Shift+e"][..]),
+    ];
+    let registry = crate::full_registry();
+    for (command, (id, title, keys)) in commands.iter().zip(rows) {
+        assert_eq!(command.id().as_str(), id);
+        assert_eq!(command.title(), title);
+        assert_eq!(command.default_keys(), keys);
+        let registered = registry
+            .get(CommandId(id))
+            .unwrap_or_else(|| panic!("the registry holds {id}"));
+        assert!(registered.is_ready(), "{id}");
+        assert_eq!(registered.title(), title, "{id}");
+        assert_eq!(registered.default_keys(), keys, "{id}");
+    }
+}
+
+#[test]
+fn extract_and_compress_are_hidden_and_rejected_inside_an_archive() {
+    let commands: Vec<Box<dyn Command>> = vec![Box::new(FileExtract), Box::new(FileCompress)];
+    for command in commands {
+        let id = command.id();
+        let mut run = TestRun::new(state());
+        set_focused_at(&mut run.state, archive_root("/tmp/a.zip"));
+        assert!(!command.archive_ok(), "{id}");
+        assert!(
+            !command.available(&crate::command::PaletteContext { in_archive: true }),
+            "{id}"
+        );
+        assert_eq!(
+            run.run(command.as_ref()),
+            Outcome::rejected("not supported inside an archive"),
+            "{id}"
+        );
+        assert!(run.tasks.snapshot().is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn extract_builds_one_plan_for_the_cursor_archive() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_archive(
+        &*storage,
+        dir.path(),
+        "one.zip",
+        &[("one.txt", b"alpha"), ("two.txt", b"beta")],
+    );
+    let mut run = cursor_run(dir.path(), storage, "one.zip");
+    assert_eq!(run.run(&FileExtract), Outcome::Handled);
+    let views = run.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Extract);
+    let view = run
+        .tasks
+        .wait(views[0].id, TIMEOUT)
+        .expect("the extract task ends");
+    assert_eq!(view.state, TaskState::Done);
+    let target = Location::new_local(dir.path().join("one"));
+    assert_eq!(
+        run.storage
+            .read_prefix(&target.join("one.txt"), 64)
+            .expect("the first entry"),
+        b"alpha"
+    );
+    assert_eq!(
+        run.storage
+            .read_prefix(&target.join("two.txt"), 64)
+            .expect("the second entry"),
+        b"beta"
+    );
+}
+
+#[test]
+fn extract_builds_one_plan_for_the_marked_archives_beside_each() {
+    let first_dir = tempfile::tempdir().expect("the first directory");
+    let second_dir = tempfile::tempdir().expect("the second directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let first = write_archive(
+        &*storage,
+        first_dir.path(),
+        "one.zip",
+        &[("one.txt", b"alpha")],
+    );
+    let second = write_archive(
+        &*storage,
+        second_dir.path(),
+        "two.tar",
+        &[("two.txt", b"beta")],
+    );
+    let mut state = pane_state(second_dir.path(), &["two.tar"]);
+    state.marks.insert(first);
+    state.marks.insert(second);
+    let mut run = TestRun::with_storage(state, storage);
+    assert_eq!(run.run(&FileExtract), Outcome::Handled);
+    let views = run.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Extract);
+    let view = run
+        .tasks
+        .wait(views[0].id, TIMEOUT)
+        .expect("the extract task ends");
+    assert_eq!(view.state, TaskState::Done);
+    assert_eq!(view.done, 2);
+    assert_eq!(
+        run.storage
+            .read_prefix(
+                &Location::new_local(first_dir.path().join("one").join("one.txt")),
+                64,
+            )
+            .expect("the first extracted entry"),
+        b"alpha"
+    );
+    assert_eq!(
+        run.storage
+            .read_prefix(
+                &Location::new_local(second_dir.path().join("two").join("two.txt")),
+                64,
+            )
+            .expect("the second extracted entry"),
+        b"beta"
+    );
+}
+
+#[test]
+fn extract_rejects_an_empty_list_and_non_archive_sources() {
+    let empty_dir = tempfile::tempdir().expect("the empty directory");
+    let mut empty_run = TestRun::new(pane_state(empty_dir.path(), &[]));
+    assert_eq!(
+        empty_run.run(&FileExtract),
+        Outcome::rejected("the pane holds no entry to act on")
+    );
+    assert!(empty_run.tasks.snapshot().is_empty());
+
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_file(&*storage, dir.path(), "notes.txt", 3);
+    let mut file_run = cursor_run(dir.path(), Arc::clone(&storage), "notes.txt");
+    assert_eq!(
+        file_run.run(&FileExtract),
+        Outcome::rejected("the entry is no archive")
+    );
+    assert!(file_run.tasks.snapshot().is_empty());
+
+    storage
+        .create_dir(&Location::new_local(dir.path().join("folder.zip")))
+        .expect("make the folder");
+    let mut folder_run = cursor_run(dir.path(), storage, "folder.zip");
+    assert_eq!(
+        folder_run.run(&FileExtract),
+        Outcome::rejected("the entry is no archive file")
+    );
+    assert!(folder_run.tasks.snapshot().is_empty());
+}
+
+#[test]
+fn compress_asks_for_the_archive_name_and_builds_one_plan() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_file(&*storage, dir.path(), "a.txt", 3);
+    let mut run = cursor_run(dir.path(), storage, "a.txt");
+    let prompt = "Archive name";
+    assert_eq!(
+        run.run(&FileCompress),
+        Outcome::NeedsInput(InputSpec::with_initial(prompt, "selection.zip"))
+    );
+    assert!(run.tasks.snapshot().is_empty());
+    assert_eq!(
+        run.with_answer(&FileCompress, prompt, "selection.zip"),
+        Outcome::Handled
+    );
+    let views = run.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Compress);
+    let view = run
+        .tasks
+        .wait(views[0].id, TIMEOUT)
+        .expect("the compress task ends");
+    assert_eq!(view.state, TaskState::Done);
+    let archive = Location::new_local(dir.path().join("selection.zip"));
+    assert_eq!(
+        bower_fs::archive::list(&archive).expect("the archive lists"),
+        vec!["a.txt".to_string()]
+    );
+}
+
+#[test]
+fn compress_rejects_a_bad_archive_name() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_file(&*storage, dir.path(), "a.txt", 3);
+    let mut run = cursor_run(dir.path(), storage, "a.txt");
+    let prompt = "Archive name";
+    for answer in ["", "  ", ".", "..", "bad/name.zip"] {
+        assert_eq!(
+            run.with_answer(&FileCompress, prompt, answer),
+            Outcome::rejected("the archive name must be one path part"),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(
+        run.with_answer(&FileCompress, prompt, "notes.txt"),
+        Outcome::rejected("the archive name must use an archive suffix")
+    );
+    assert!(run.tasks.snapshot().is_empty());
+}
+
+#[test]
+fn compress_builds_one_plan_for_two_marks_into_one_archive() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_file(&*storage, dir.path(), "a.txt", 3);
+    write_file(&*storage, dir.path(), "b.txt", 5);
+    let mut run = local_run(dir.path(), storage);
+    run.state
+        .marks
+        .insert(Location::new_local(dir.path().join("a.txt")));
+    run.state
+        .marks
+        .insert(Location::new_local(dir.path().join("b.txt")));
+    assert_eq!(
+        run.with_answer(&FileCompress, "Archive name", "bundle.zip"),
+        Outcome::Handled
+    );
+    let views = run.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Compress);
+    let view = run
+        .tasks
+        .wait(views[0].id, TIMEOUT)
+        .expect("the compress task ends");
+    assert_eq!(view.state, TaskState::Done);
+    let archive = Location::new_local(dir.path().join("bundle.zip"));
+    assert_eq!(
+        bower_fs::archive::list(&archive).expect("the archive lists"),
+        vec!["a.txt".to_string(), "b.txt".to_string()]
+    );
+}
+
+#[test]
+fn compress_rejects_an_empty_item_list() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let mut run = local_run(dir.path(), storage);
+    assert_eq!(
+        run.run(&FileCompress),
+        Outcome::rejected("the pane holds no entry to act on")
+    );
+    assert!(run.tasks.snapshot().is_empty());
 }

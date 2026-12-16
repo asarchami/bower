@@ -36,7 +36,7 @@ fn the_create_and_opener_commands_hold_their_ids_and_groups() {
         assert_eq!(command.group(), Group::File);
         assert!(command.default_keys().is_empty());
     }
-    assert_eq!(file_commands().len(), 12);
+    assert_eq!(file_commands().len(), 14);
 }
 
 #[test]

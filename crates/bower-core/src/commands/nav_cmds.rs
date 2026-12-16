@@ -295,7 +295,7 @@ pub(crate) fn extract_target(at: &Location) -> Location {
 pub struct PaneEnter;
 
 impl Command for PaneEnter {
-    command_meta!("pane:enter", "Enter", Group::Navigate, &["Enter"]);
+    command_meta!("pane:enter", "Open", Group::Navigate, &["Enter"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         enter_pane(cx)

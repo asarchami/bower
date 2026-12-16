@@ -4,15 +4,17 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use bower_fs::Storage;
-use bower_shared::{ErrorKind, Location};
+use bower_shared::{ErrorKind, Kind, Location, Scheme};
 
 use crate::notifier::{Notice, NoticeKind};
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan};
+use crate::preview;
 use crate::register::{Clipboard, WaylandClipboard, item_list, system_paste, uri_list};
 use crate::task::Priority;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::*;
+use super::nav_cmds::extract_target;
 use super::operation_cmds::item_plan;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -22,7 +24,7 @@ use super::operation_cmds::item_plan;
 pub struct FileYank;
 
 impl Command for FileYank {
-    command_meta!("file:yank", "Yank", Group::File, &["y"]);
+    command_meta!("file:yank", "Copy", Group::File, &["y"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         fill_register(cx, false, &WaylandClipboard)
@@ -376,6 +378,115 @@ impl Command for TrashEmpty {
         cx.tasks.submit(plan, Priority::User);
         Outcome::Handled
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Decompress each archive of the item list beside itself (R-38, R-195).
+///
+/// The default chord `Ctrl+e` lives in `keymap.toml` and in design section
+/// 9.1.
+pub struct FileExtract;
+
+impl Command for FileExtract {
+    command_meta!("file:extract", "Decompress", Group::File, &["Ctrl+e"]);
+
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        guarded(cx, extract_items)
+    }
+}
+
+/// Build one `Extract` plan for every archive of the item list (R-38, R-195).
+fn extract_items(cx: &mut CmdCtx) -> Outcome {
+    let sources = item_list(cx.state);
+    if sources.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let mut items = Vec::with_capacity(sources.len());
+    for source in sources {
+        if source.scheme != Scheme::Local || !preview::is_archive(&source) {
+            return Outcome::rejected("the entry is no archive");
+        }
+        match cx.storage.stat(&source) {
+            Ok(entry) if entry.kind == Kind::File => {}
+            Ok(_) => return Outcome::rejected("the entry is no archive file"),
+            Err(error) => return Outcome::rejected(error.to_string()),
+        }
+        items.push(PlanItem {
+            from: source.clone(),
+            to: extract_target(&source),
+            policy: ConflictPolicy::Replace,
+        });
+    }
+    let plan = Plan {
+        kind: PlanKind::Extract,
+        items,
+        total_bytes: None,
+    };
+    cx.tasks.submit(plan, Priority::User);
+    Outcome::Handled
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Build one archive from the item list in the focused folder (R-38, R-195).
+///
+/// The default chord `Ctrl+Shift+e` lives in `keymap.toml` and in design
+/// section 9.1.
+pub struct FileCompress;
+
+impl Command for FileCompress {
+    command_meta!("file:compress", "Compress", Group::File, &["Ctrl+Shift+e"]);
+
+    /// An archive rejects every write (R-122, R-132).
+    fn archive_ok(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        guarded(cx, compress_items)
+    }
+}
+
+/// Ask for one archive name and submit one `Compress` plan (R-38, R-195).
+fn compress_items(cx: &mut CmdCtx) -> Outcome {
+    let sources = item_list(cx.state);
+    if sources.is_empty() {
+        return Outcome::rejected("the pane holds no entry to act on");
+    }
+    let value = match cx.ask("Archive name", "selection.zip") {
+        Ok(value) => value,
+        Err(outcome) => return outcome,
+    };
+    let name = value.trim();
+    if !valid_rename_name(name) {
+        return Outcome::rejected("the archive name must be one path part");
+    }
+    let Some(folder) = target_dir(cx.state, false) else {
+        return Outcome::rejected("the tab holds no focused pane");
+    };
+    let archive = folder.join(name);
+    if !preview::is_archive(&archive) {
+        return Outcome::rejected("the archive name must use an archive suffix");
+    }
+    let items = sources
+        .into_iter()
+        .map(|from| PlanItem {
+            from,
+            to: archive.clone(),
+            policy: ConflictPolicy::Replace,
+        })
+        .collect();
+    let plan = Plan {
+        kind: PlanKind::Compress,
+        items,
+        total_bytes: None,
+    };
+    cx.tasks.submit(plan, Priority::User);
+    Outcome::Handled
 }
 
 #[derive(Clone, Copy, Debug, Default)]

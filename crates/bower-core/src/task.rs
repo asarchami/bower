@@ -780,6 +780,10 @@ fn run_batch(run: &TaskRun, plan: &Plan, storage: &dyn Storage, op: BatchOp) -> 
 fn run_plan_items(run: &TaskRun, plan: &Plan, storage: &dyn Storage) {
     let total = total_of(storage, plan);
     run.update(|view| view.total = Some(total));
+    if let Some(target) = shared_compress_target(plan) {
+        run_compress_plan(run, plan, storage, &target);
+        return;
+    }
     let mut completed = Vec::new();
     // The backup directory of the plan, made on the first replaced target
     // (R-141).
@@ -821,6 +825,72 @@ fn run_plan_items(run: &TaskRun, plan: &Plan, storage: &dyn Storage) {
             }
         }
     }
+    run.record_done(plan, completed);
+    run.set_state(TaskState::Done);
+}
+
+/// The one archive target that every item of a compress plan writes.
+///
+/// `None` means that the plan is no compress plan, is empty, or holds
+/// distinct targets. Such a plan keeps one call for each item.
+fn shared_compress_target(plan: &Plan) -> Option<Location> {
+    if plan.kind != PlanKind::Compress {
+        return None;
+    }
+    let first = plan.items.first()?;
+    if !plan.items.iter().all(|item| item.to == first.to) {
+        return None;
+    }
+    Some(first.to.clone())
+}
+
+/// Compress every source of one plan into its shared archive in one call.
+///
+/// The task records one journal item for each source. A cancel before the
+/// call, an error, or a panic stops the task with no completed item
+/// (R-128, R-195).
+fn run_compress_plan(run: &TaskRun, plan: &Plan, storage: &dyn Storage, target: &Location) {
+    if run.is_cancelled() {
+        run.stop_partial(plan, Vec::new(), TaskState::Cancelled);
+        return;
+    }
+    let sources: Vec<Location> = plan.items.iter().map(|item| item.from.clone()).collect();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        bower_fs::archive::compress(target, &sources)
+    }));
+    let count = match outcome {
+        Ok(Ok(count)) => count,
+        Ok(Err(error)) => {
+            if error.kind == ErrorKind::Denied {
+                run.shared.set_failed_items(run.id, plan.items.clone());
+            }
+            run.stop_partial(plan, Vec::new(), TaskState::Failed(error.message));
+            return;
+        }
+        Err(_payload) => {
+            run.stop_partial(
+                plan,
+                Vec::new(),
+                TaskState::Failed(WORKER_PANIC.to_string()),
+            );
+            return;
+        }
+    };
+    report_archive(run.progress(0), count);
+    let sink = run.progress(0);
+    let completed: Vec<JournalItem> = plan
+        .items
+        .iter()
+        .filter_map(|item| {
+            let step = ItemStep {
+                storage,
+                kind: plan.kind,
+                item,
+                sink: sink.clone(),
+            };
+            run.journal_item(&step, None)
+        })
+        .collect();
     run.record_done(plan, completed);
     run.set_state(TaskState::Done);
 }
@@ -1401,6 +1471,204 @@ mod tests {
             TaskState::Failed(message) => assert_eq!(message, expected.message),
             other => panic!("the task reached {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_multi_source_compress_plan_writes_one_archive_with_every_entry() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage = local_storage();
+        let engine = engine_with_journal(&storage, home.path());
+        let first = Location::new_local(dir.path().join("one.txt"));
+        let second = Location::new_local(dir.path().join("two.txt"));
+        storage
+            .write(&first, b"alpha")
+            .expect("write the first source");
+        storage
+            .write(&second, b"beta")
+            .expect("write the second source");
+        let archive = Location::new_local(dir.path().join("bundle.zip"));
+        let plan = Plan {
+            kind: PlanKind::Compress,
+            items: vec![
+                PlanItem {
+                    from: first.clone(),
+                    to: archive.clone(),
+                    policy: ConflictPolicy::Replace,
+                },
+                PlanItem {
+                    from: second.clone(),
+                    to: archive.clone(),
+                    policy: ConflictPolicy::Replace,
+                },
+            ],
+            total_bytes: None,
+        };
+        let id = engine.submit(plan, Priority::User);
+        let view = engine.wait(id, TIMEOUT).expect("the compress task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(view.done, 2, "the task reports the entry count");
+        assert_eq!(view.total, Some(9), "the task reports the source bytes");
+        assert_eq!(
+            bower_fs::archive::list(&archive).expect("the archive lists"),
+            vec!["one.txt".to_string(), "two.txt".to_string()]
+        );
+        let out = Location::new_local(dir.path().join("out"));
+        bower_fs::archive::extract(&archive, &out).expect("the archive extracts");
+        assert_eq!(
+            storage.read_prefix(&out.join("one.txt"), 64).expect("one"),
+            b"alpha"
+        );
+        assert_eq!(
+            storage.read_prefix(&out.join("two.txt"), 64).expect("two"),
+            b"beta"
+        );
+        let records = engine.journal_records().expect("the journal records");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].kind, JournalKind::Compress);
+        assert_eq!(records[0].items.len(), 2);
+        assert_eq!(records[0].items[0].from, wire_of(&first).expect("local"));
+        assert_eq!(records[0].items[1].from, wire_of(&second).expect("local"));
+        for item in &records[0].items {
+            assert_eq!(item.to, wire_of(&archive), "every entry names the archive");
+        }
+    }
+
+    #[test]
+    fn a_compress_plan_with_distinct_targets_keeps_one_call_for_each_item() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = local_storage();
+        let engine = TaskEngine::new(1, Arc::clone(&storage));
+        let first = Location::new_local(dir.path().join("one.txt"));
+        let second = Location::new_local(dir.path().join("two.txt"));
+        storage
+            .write(&first, b"alpha")
+            .expect("write the first source");
+        storage
+            .write(&second, b"beta")
+            .expect("write the second source");
+        let first_archive = Location::new_local(dir.path().join("one.zip"));
+        let second_archive = Location::new_local(dir.path().join("two.zip"));
+        let plan = Plan {
+            kind: PlanKind::Compress,
+            items: vec![
+                PlanItem {
+                    from: first,
+                    to: first_archive.clone(),
+                    policy: ConflictPolicy::Replace,
+                },
+                PlanItem {
+                    from: second,
+                    to: second_archive.clone(),
+                    policy: ConflictPolicy::Replace,
+                },
+            ],
+            total_bytes: None,
+        };
+        let id = engine.submit(plan, Priority::User);
+        let view = engine.wait(id, TIMEOUT).expect("the compress task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(
+            bower_fs::archive::list(&first_archive).expect("the first archive lists"),
+            vec!["one.txt".to_string()]
+        );
+        assert_eq!(
+            bower_fs::archive::list(&second_archive).expect("the second archive lists"),
+            vec!["two.txt".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_denied_compress_plan_keeps_every_item_for_a_retry() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = local_storage();
+        let engine = TaskEngine::new(1, Arc::clone(&storage));
+        let archive = Location::new_local(dir.path().join("out.zip"));
+        let plan = Plan {
+            kind: PlanKind::Compress,
+            items: vec![PlanItem {
+                from: Location::new_local("/"),
+                to: archive.clone(),
+                policy: ConflictPolicy::Replace,
+            }],
+            total_bytes: None,
+        };
+        let id = engine.submit(plan.clone(), Priority::User);
+        let view = engine.wait(id, TIMEOUT).expect("the compress task ends");
+        assert!(matches!(view.state, TaskState::Failed(_)));
+        let kept = engine.failed_items(id).expect("the failed items");
+        assert_eq!(kept, plan.items);
+        assert!(storage.stat(&archive).is_err());
+    }
+
+    #[test]
+    fn a_cancelled_multi_source_compress_plan_creates_no_archive() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = local_storage();
+        let first = Location::new_local(dir.path().join("one.txt"));
+        let second = Location::new_local(dir.path().join("two.txt"));
+        storage
+            .write(&first, b"alpha")
+            .expect("write the first source");
+        storage
+            .write(&second, b"beta")
+            .expect("write the second source");
+        let archive = Location::new_local(dir.path().join("bundle.zip"));
+        let engine = TaskEngine::new(1, Arc::clone(&storage));
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let worker_entered = Arc::clone(&entered);
+        let worker_release = Arc::clone(&release);
+        let blocker = engine.submit_blocking(
+            "block",
+            Priority::User,
+            Box::new(move || {
+                *lock(&worker_entered.0) = true;
+                worker_entered.1.notify_all();
+                let mut done = lock(&worker_release.0);
+                while !*done {
+                    done = worker_release
+                        .1
+                        .wait(done)
+                        .unwrap_or_else(|error| error.into_inner());
+                }
+                Ok(String::new())
+            }),
+        );
+        {
+            let mut started = lock(&entered.0);
+            while !*started {
+                started = entered
+                    .1
+                    .wait(started)
+                    .unwrap_or_else(|error| error.into_inner());
+            }
+        }
+        let plan = Plan {
+            kind: PlanKind::Compress,
+            items: vec![
+                PlanItem {
+                    from: first,
+                    to: archive.clone(),
+                    policy: ConflictPolicy::Replace,
+                },
+                PlanItem {
+                    from: second,
+                    to: archive.clone(),
+                    policy: ConflictPolicy::Replace,
+                },
+            ],
+            total_bytes: None,
+        };
+        let id = engine.submit(plan, Priority::User);
+        engine.cancel(id);
+        *lock(&release.0) = true;
+        release.1.notify_all();
+        let view = engine.wait(id, TIMEOUT).expect("the compress task ends");
+        assert_eq!(view.state, TaskState::Cancelled);
+        assert!(storage.stat(&archive).is_err());
+        let blocker_view = engine.wait(blocker, TIMEOUT).expect("the blocker ends");
+        assert_eq!(blocker_view.state, TaskState::Done);
     }
 
     /// One engine with the undo journal of a temp state home (R-128).

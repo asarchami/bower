@@ -33,8 +33,8 @@ pub use favorite_cmds::{
     FavoriteAdd, FavoriteFileAdd, FavoriteMoveDown, FavoriteMoveUp, FavoriteRemove, FavoriteRename,
 };
 pub use file_cmds::{
-    ClipboardClear, FileCut, FileDuplicate, FilePaste, FileRename, FileTrash, FileYank, PasteCopy,
-    PasteMove, TrashBrowse, TrashEmpty, TrashRestore,
+    ClipboardClear, FileCompress, FileCut, FileDuplicate, FileExtract, FilePaste, FileRename,
+    FileTrash, FileYank, PasteCopy, PasteMove, TrashBrowse, TrashEmpty, TrashRestore,
 };
 #[cfg(test)]
 pub(crate) use file_cmds::{fill_register, paste, trash_files_dir, trash_files_dir_of};
@@ -105,6 +105,8 @@ pub fn file_commands() -> Vec<Box<dyn Command>> {
         Box::new(FileUndo),
         Box::new(FileRedo),
         Box::new(UndoHistory),
+        Box::new(FileExtract),
+        Box::new(FileCompress),
     ]
 }
 

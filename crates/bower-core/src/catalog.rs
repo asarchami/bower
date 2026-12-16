@@ -47,7 +47,7 @@ pub fn rows() -> &'static [CommandRow] {
 const ROWS: &[CommandRow] = &[
     row(
         "pane:enter",
-        "Enter",
+        "Open",
         Group::Navigate,
         "mgr",
         &["Enter"],
@@ -441,7 +441,7 @@ const ROWS: &[CommandRow] = &[
     ),
     row(
         "file:yank",
-        "Yank",
+        "Copy",
         Group::File,
         "mgr",
         &["y"],
@@ -661,7 +661,7 @@ const ROWS: &[CommandRow] = &[
     ),
     row(
         "file:extract",
-        "Extract",
+        "Decompress",
         Group::File,
         "mgr",
         &["Ctrl+e"],

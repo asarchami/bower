@@ -544,19 +544,26 @@ fn redo_items(record: &JournalRecord, kind: PlanKind) -> Vec<PlanItem> {
 }
 
 /// The locations of one record, from the `from` side or the `to` side.
+///
+/// The `to` side drops repeated targets, so the undo of a multi-source
+/// compress removes its archive one time (R-195).
 fn locations(record: &JournalRecord, to_side: bool) -> Vec<Location> {
-    record
-        .items
-        .iter()
-        .filter_map(|item| {
-            let wire = if to_side {
-                item.to.as_ref()
-            } else {
-                Some(&item.from)
-            };
-            wire.and_then(location_of)
-        })
-        .collect()
+    let mut locations = Vec::new();
+    for item in &record.items {
+        let wire = if to_side {
+            item.to.as_ref()
+        } else {
+            Some(&item.from)
+        };
+        let Some(at) = wire.and_then(location_of) else {
+            continue;
+        };
+        if to_side && locations.contains(&at) {
+            continue;
+        }
+        locations.push(at);
+    }
+    locations
 }
 
 /// One delete plan item per location (R-128).
@@ -949,6 +956,30 @@ mod tests {
         };
         assert_eq!(plan.kind, PlanKind::Delete);
         assert_eq!(plan.items[0].from, Location::new_local(&to));
+    }
+
+    #[test]
+    fn undo_of_a_multi_source_compress_removes_the_archive_one_time() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let first = temp_file(dir.path(), "one.txt", b"one");
+        let second = temp_file(dir.path(), "two.txt", b"two");
+        let archive = temp_file(dir.path(), "bundle.zip", b"the archive bytes");
+        let entry = Local::new()
+            .stat(&Location::new_local(&archive))
+            .expect("the archive stat");
+        let items = vec![
+            fingerprinted_item(&first, Some(&archive), &entry),
+            fingerprinted_item(&second, Some(&archive), &entry),
+        ];
+        let state = state_of(vec![record(1, JournalKind::Compress, items)], Vec::new());
+
+        let step = undo_last(&state, &Local::new()).expect("one step");
+        let UndoAction::Plan(plan) = step.action else {
+            panic!("the undo holds no plan");
+        };
+        assert_eq!(plan.kind, PlanKind::Delete);
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].from, Location::new_local(&archive));
     }
 
     /// One replace copy and the paths in its journal record.
