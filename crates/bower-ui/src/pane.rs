@@ -204,24 +204,35 @@ impl PanePointerSink {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// The action of one pane row left click (R-175, R-185).
+/// The action of one pane row left click (R-175, R-185, R-198, R-199).
 pub enum PaneRowClick {
     /// The kit selects the row and the root syncs the cursor (R-175).
     Selection,
-    /// Toggle the mark of the row and move the cursor to it (R-185).
+    /// Mark every row from the anchor to the clicked row (R-198).
+    RangeMark,
+    /// Toggle the mark of the row and move the cursor to it (R-185, R-199).
     ToggleMark,
     /// Run `pane:enter` for the row (R-175).
     Enter,
 }
 
-/// The action of one pane row left click (R-175, R-185, AG-30).
+/// The action of one pane row left click (R-175, R-185, R-198, R-199,
+/// AG-30).
 ///
-/// A single click without `Ctrl` leaves the selection to the kit, so the row
-/// hook and `sync_list_selection` run one selection. A `Ctrl` click past
-/// `START_PX` leaves the click path for the drag of W4.
-pub fn row_click_action(click_count: usize, ctrl: bool, moved_past_start: bool) -> PaneRowClick {
+/// A single click without `Shift` or `Ctrl` leaves the selection to the kit,
+/// so the row hook and `sync_list_selection` run one selection. A `Shift` or
+/// `Ctrl` click past `START_PX` leaves the click path for the drag of W4.
+pub fn row_click_action(
+    click_count: usize,
+    ctrl: bool,
+    shift: bool,
+    moved_past_start: bool,
+) -> PaneRowClick {
     if click_count >= 2 {
         return PaneRowClick::Enter;
+    }
+    if shift && !moved_past_start {
+        return PaneRowClick::RangeMark;
     }
     if ctrl && !moved_past_start {
         return PaneRowClick::ToggleMark;
@@ -432,9 +443,11 @@ impl ListDelegate for PaneDelegate {
         if let Some(sink) = self.pointer.clone() {
             let click_sink = sink.clone();
             row = row.on_click(move |event: &ClickEvent, window, cx| {
+                let modifiers = event.modifiers();
                 let action = row_click_action(
                     event.click_count(),
-                    event.modifiers().control,
+                    modifiers.control,
+                    modifiers.shift,
                     click_moved_past_start(event),
                 );
                 let Some(root) = click_sink.root.upgrade() else {
@@ -444,9 +457,7 @@ impl ListDelegate for PaneDelegate {
                     if root.take_drag_suppress_click() {
                         return true;
                     }
-                    if action != PaneRowClick::Selection {
-                        root.handle_pane_row_click(click_sink.pane, index, action, window, cx);
-                    }
+                    root.handle_pane_row_click(click_sink.pane, index, action, window, cx);
                     false
                 });
                 if suppressed || action == PaneRowClick::Enter {
@@ -795,10 +806,35 @@ mod tests {
 
     #[test]
     fn a_pane_row_click_maps_to_one_action() {
-        assert_eq!(row_click_action(1, false, false), PaneRowClick::Selection);
-        assert_eq!(row_click_action(1, true, false), PaneRowClick::ToggleMark);
-        assert_eq!(row_click_action(1, true, true), PaneRowClick::Selection);
-        assert_eq!(row_click_action(2, false, false), PaneRowClick::Enter);
+        assert_eq!(
+            row_click_action(1, false, false, false),
+            PaneRowClick::Selection
+        );
+        assert_eq!(
+            row_click_action(1, true, false, false),
+            PaneRowClick::ToggleMark
+        );
+        assert_eq!(
+            row_click_action(1, false, true, false),
+            PaneRowClick::RangeMark
+        );
+        assert_eq!(
+            row_click_action(1, true, true, false),
+            PaneRowClick::RangeMark
+        );
+        assert_eq!(
+            row_click_action(1, true, false, true),
+            PaneRowClick::Selection
+        );
+        assert_eq!(
+            row_click_action(1, false, true, true),
+            PaneRowClick::Selection
+        );
+        assert_eq!(
+            row_click_action(2, false, false, false),
+            PaneRowClick::Enter
+        );
+        assert_eq!(row_click_action(2, false, true, false), PaneRowClick::Enter);
     }
 
     #[test]

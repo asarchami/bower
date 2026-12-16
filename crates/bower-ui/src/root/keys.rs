@@ -779,6 +779,7 @@ fn clear_marks_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
     {
         root.state.marks.clear();
         root.state.register.clear();
+        root.mark_anchor = None;
         root.stale = true;
         return true;
     }

@@ -218,6 +218,8 @@ pub struct Root {
     session_saved: bool,
     /// True when the session loads and saves (D-151).
     session_restore: bool,
+    /// The range anchor of the pane row marks (R-198, D-193).
+    pub mark_anchor: Option<Location>,
     /// The surface that owns the open context menu (R-181, R-182).
     pub menu_target: MenuTarget,
     /// The window pointer position of the open context menu (R-181, D-174).
@@ -324,6 +326,7 @@ impl Root {
             persist: handles.persist,
             session_saved: false,
             session_restore: handles.session_restore,
+            mark_anchor: None,
             menu_target: MenuTarget::PaneEmpty,
             menu_anchor: None,
             menu_hover: None,

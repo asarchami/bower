@@ -1,5 +1,7 @@
 //! Selection sync, list rebuild, pane list, and view rebuild.
 
+use std::sync::Arc;
+
 use bower_config::{LineMode, Theme};
 use bower_core::{AppState, CommandId, FocusId, Pane, PlaceKind};
 use bower_shared::{Entry, Kind, Location, PaneId};
@@ -177,20 +179,24 @@ impl Root {
         pane_focus_moved || focus_moved
     }
 
-    /// The action of one pane row left click (R-175, R-185, AG-30).
+    /// The action of one pane row left click (R-175, R-185, R-198, R-199,
+    /// AG-30).
     ///
-    /// A plain single click answers false, because the kit selection and
-    /// `sync_list_selection` own it. A double click runs `pane:enter` one
-    /// time, and a `Ctrl` click toggles the mark of the row.
+    /// A plain single click sets the range anchor and answers false, because
+    /// the kit selection and `sync_list_selection` own the selection. A double
+    /// click runs `pane:enter` one time. A `Shift` click marks the range from
+    /// the anchor, and a `Ctrl` click toggles the mark of the row.
     pub fn pane_row_click(&mut self, pane_id: PaneId, index: usize, action: PaneRowClick) -> bool {
         match action {
-            PaneRowClick::Selection => false,
+            PaneRowClick::Selection => self.set_mark_anchor(pane_id, index),
+            PaneRowClick::RangeMark => self.range_mark_pane(pane_id, index),
             PaneRowClick::ToggleMark => self.toggle_pane_mark(pane_id, index),
             PaneRowClick::Enter => self.enter_pane_row(pane_id, index),
         }
     }
 
-    /// Apply one pane row left click and rebuild the views (R-175, R-185).
+    /// Apply one pane row left click and rebuild the views (R-175, R-185,
+    /// R-198, R-199).
     pub fn handle_pane_row_click(
         &mut self,
         pane_id: PaneId,
@@ -205,13 +211,82 @@ impl Root {
         cx.notify();
     }
 
-    /// Toggle the mark of one row and move the cursor to it (R-185).
-    fn toggle_pane_mark(&mut self, pane_id: PaneId, index: usize) -> bool {
-        let Some(at) = self.pane_entry_at(pane_id, index) else {
+    /// Set the range anchor to one pane row without a visual change (R-198).
+    fn set_mark_anchor(&mut self, pane_id: PaneId, index: usize) -> bool {
+        if let Some(at) = self.pane_entry_at(pane_id, index) {
+            self.mark_anchor = Some(at);
+        }
+        false
+    }
+
+    /// Mark every row from the anchor to one pane row, inclusive (R-198).
+    ///
+    /// The anchor is the stored mark anchor when that row is in the pane.
+    /// Otherwise the first marked row in the pane is the anchor, and the
+    /// cursor is the last fallback. The call keeps the anchor when it comes
+    /// from the stored field, and moves it to the range start otherwise.
+    fn range_mark_pane(&mut self, pane_id: PaneId, index: usize) -> bool {
+        let Some((pane_at, entries, cursor)) = self.pane_rows(pane_id) else {
             return false;
         };
+        if index >= entries.len() {
+            return false;
+        }
+        let location_of = |entry: &Entry| pane_at.join(&entry.name);
+        let anchor_in_pane = self.mark_anchor.as_ref().and_then(|anchor| {
+            entries
+                .iter()
+                .position(|entry| &location_of(entry) == anchor)
+        });
+        let anchor_index = anchor_in_pane
+            .or_else(|| {
+                entries
+                    .iter()
+                    .position(|entry| self.state.marks.contains(&location_of(entry)))
+            })
+            .unwrap_or_else(|| cursor.min(entries.len() - 1));
+        let start = anchor_index.min(index);
+        let end = anchor_index.max(index);
+        for entry in &entries[start..=end] {
+            self.state.marks.insert(location_of(entry));
+        }
+        if anchor_in_pane.is_none() {
+            self.mark_anchor = Some(location_of(&entries[start]));
+        }
         self.click_row_in(pane_id, index);
-        self.state.marks.toggle(at);
+        self.stale = true;
+        true
+    }
+
+    /// Toggle the mark of one row and move the cursor to it (R-185, R-199).
+    ///
+    /// A new mark sets the anchor when the pane holds no anchor. The removal
+    /// of the anchor row moves the anchor to the first remaining mark.
+    fn toggle_pane_mark(&mut self, pane_id: PaneId, index: usize) -> bool {
+        let Some((pane_at, entries, _)) = self.pane_rows(pane_id) else {
+            return false;
+        };
+        let Some(entry) = entries.get(index) else {
+            return false;
+        };
+        let at = pane_at.join(&entry.name);
+        self.click_row_in(pane_id, index);
+        let marked = self.state.marks.toggle(at.clone());
+        if marked {
+            let anchor_present = self.mark_anchor.as_ref().is_some_and(|anchor| {
+                entries
+                    .iter()
+                    .any(|entry| &pane_at.join(&entry.name) == anchor)
+            });
+            if !anchor_present {
+                self.mark_anchor = Some(at);
+            }
+        } else if self.mark_anchor.as_ref() == Some(&at) {
+            self.mark_anchor = entries
+                .iter()
+                .map(|entry| pane_at.join(&entry.name))
+                .find(|location| self.state.marks.contains(location));
+        }
         self.stale = true;
         true
     }
@@ -231,6 +306,13 @@ impl Root {
         let pane = tab.panes.get(&pane_id)?;
         let entry = pane.listing.entries.get(index)?;
         Some(pane.at.join(&entry.name))
+    }
+
+    /// The location, rows, and cursor of one pane.
+    fn pane_rows(&self, pane_id: PaneId) -> Option<(Location, Arc<[Entry]>, usize)> {
+        let tab = self.state.active_tab()?;
+        let pane = tab.panes.get(&pane_id)?;
+        Some((pane.at.clone(), pane.listing.entries.clone(), pane.cursor))
     }
 
     /// The right press on one pane row (R-176).

@@ -1,3 +1,4 @@
+use super::overlays::live_window;
 use super::*;
 
 use crate::gpui_prelude::test::TestWindowExt;
@@ -405,9 +406,11 @@ fn a_single_pane_click_selects_once_and_does_not_enter() {
         .expect("the tab holds a pane")
         .cursor = top;
     // The row hook takes no action for a plain single click.
-    let action = row_click_action(1, false, false);
+    let action = row_click_action(1, false, false, false);
     assert_eq!(action, PaneRowClick::Selection);
     assert!(!root.pane_row_click(PaneId(1), sub, action));
+    assert_eq!(root.mark_anchor, Some(parent.join("sub")));
+    assert!(root.state.marks.is_empty(), "a plain click marks no row");
     assert_eq!(
         focus_pane(&root.state)
             .expect("the tab holds a pane")
@@ -441,7 +444,7 @@ fn a_double_click_enters_the_directory_once() {
         .and_then(Tab::focused_mut)
         .expect("the tab holds a pane")
         .cursor = top;
-    let action = row_click_action(2, false, false);
+    let action = row_click_action(2, false, false, false);
     assert_eq!(action, PaneRowClick::Enter);
     assert!(root.pane_row_click(PaneId(1), sub, action));
     let pane = focus_pane(&root.state).expect("the tab holds a pane");
@@ -459,7 +462,7 @@ fn a_ctrl_click_toggles_the_mark_and_keeps_the_other_marks() {
         .at
         .clone();
     root.state.marks.insert(at.join("gamma.txt"));
-    let action = row_click_action(1, true, false);
+    let action = row_click_action(1, true, false, false);
     assert_eq!(action, PaneRowClick::ToggleMark);
     assert!(root.pane_row_click(PaneId(1), 1, action));
     let pane = focus_pane(&root.state).expect("the tab holds a pane");
@@ -467,16 +470,203 @@ fn a_ctrl_click_toggles_the_mark_and_keeps_the_other_marks() {
     assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
     assert!(root.state.marks.contains(&at.join("beta.txt")));
     assert!(root.state.marks.contains(&at.join("gamma.txt")));
+    assert_eq!(root.mark_anchor, Some(at.join("beta.txt")));
 
     assert!(root.pane_row_click(PaneId(1), 1, action));
     assert!(!root.state.marks.contains(&at.join("beta.txt")));
     assert!(root.state.marks.contains(&at.join("gamma.txt")));
+    assert_eq!(root.mark_anchor, Some(at.join("gamma.txt")));
 
     // A Ctrl press past START_PX leaves the click path for W4 (R-185).
-    let moved = row_click_action(1, true, true);
+    let moved = row_click_action(1, true, false, true);
     assert_eq!(moved, PaneRowClick::Selection);
     assert!(!root.pane_row_click(PaneId(1), 0, moved));
     assert!(!root.state.marks.contains(&at.join("alpha.txt")));
+}
+
+#[test]
+fn a_plain_click_then_a_shift_click_marks_the_inclusive_range() {
+    let mut root = wheel_root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let plain = row_click_action(1, false, false, false);
+    assert_eq!(plain, PaneRowClick::Selection);
+    assert!(!root.pane_row_click(PaneId(1), 1, plain));
+    assert_eq!(root.mark_anchor, Some(at.join("f1.txt")));
+    assert!(root.state.marks.is_empty(), "a plain click marks no row");
+
+    let shift = row_click_action(1, false, true, false);
+    assert_eq!(shift, PaneRowClick::RangeMark);
+    assert!(root.pane_row_click(PaneId(1), 3, shift));
+    assert!(root.stale);
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        3
+    );
+    assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+    for name in ["f1.txt", "f2.txt", "f3.txt"] {
+        assert!(
+            root.state.marks.contains(&at.join(name)),
+            "the range holds {name}"
+        );
+    }
+    assert!(!root.state.marks.contains(&at.join("f0.txt")));
+    assert!(!root.state.marks.contains(&at.join("f4.txt")));
+    assert_eq!(
+        root.mark_anchor,
+        Some(at.join("f1.txt")),
+        "the plain click anchor stays"
+    );
+}
+
+#[test]
+fn a_first_ctrl_click_then_a_shift_click_marks_the_inclusive_range() {
+    let mut root = wheel_root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let ctrl = row_click_action(1, true, false, false);
+    assert_eq!(ctrl, PaneRowClick::ToggleMark);
+    assert!(root.pane_row_click(PaneId(1), 2, ctrl));
+    assert_eq!(root.mark_anchor, Some(at.join("f2.txt")));
+
+    let shift = row_click_action(1, false, true, false);
+    assert!(root.pane_row_click(PaneId(1), 0, shift));
+    for name in ["f0.txt", "f1.txt", "f2.txt"] {
+        assert!(
+            root.state.marks.contains(&at.join(name)),
+            "the range holds {name}"
+        );
+    }
+    assert!(!root.state.marks.contains(&at.join("f3.txt")));
+    assert!(!root.state.marks.contains(&at.join("f4.txt")));
+    assert_eq!(root.mark_anchor, Some(at.join("f2.txt")));
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        0
+    );
+}
+
+#[test]
+fn repeated_shift_clicks_keep_the_anchor_and_mark_the_range() {
+    let mut root = wheel_root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let plain = row_click_action(1, false, false, false);
+    assert!(!root.pane_row_click(PaneId(1), 1, plain));
+    let shift = row_click_action(1, false, true, false);
+    assert!(root.pane_row_click(PaneId(1), 3, shift));
+    assert!(root.pane_row_click(PaneId(1), 4, shift));
+    for name in ["f1.txt", "f2.txt", "f3.txt", "f4.txt"] {
+        assert!(
+            root.state.marks.contains(&at.join(name)),
+            "the range holds {name}"
+        );
+    }
+    assert!(!root.state.marks.contains(&at.join("f0.txt")));
+    assert_eq!(
+        root.mark_anchor,
+        Some(at.join("f1.txt")),
+        "the repeated Shift clicks keep the anchor"
+    );
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        4
+    );
+}
+
+#[test]
+fn a_ctrl_click_unmarks_a_marked_row_and_keeps_the_other_marks() {
+    let mut root = root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let ctrl = row_click_action(1, true, false, false);
+    assert!(root.pane_row_click(PaneId(1), 0, ctrl));
+    assert!(root.pane_row_click(PaneId(1), 2, ctrl));
+    assert_eq!(root.mark_anchor, Some(at.join("alpha.txt")));
+
+    assert!(root.pane_row_click(PaneId(1), 0, ctrl));
+    assert!(!root.state.marks.contains(&at.join("alpha.txt")));
+    assert!(root.state.marks.contains(&at.join("gamma.txt")));
+    assert_eq!(root.state.marks.len(), 1);
+    assert_eq!(
+        root.mark_anchor,
+        Some(at.join("gamma.txt")),
+        "the anchor moves to the first remaining mark"
+    );
+}
+
+#[test]
+fn a_ctrl_click_marks_an_unmarked_row_and_sets_a_missing_anchor() {
+    let mut root = root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let ctrl = row_click_action(1, true, false, false);
+    assert!(root.pane_row_click(PaneId(1), 1, ctrl));
+    assert!(root.state.marks.contains(&at.join("beta.txt")));
+    assert_eq!(root.mark_anchor, Some(at.join("beta.txt")));
+
+    assert!(root.pane_row_click(PaneId(1), 2, ctrl));
+    assert_eq!(
+        root.mark_anchor,
+        Some(at.join("beta.txt")),
+        "a present anchor stays"
+    );
+
+    root.mark_anchor = Some(Location::new_local("/tmp/other").join("x.txt"));
+    assert!(root.pane_row_click(PaneId(1), 0, ctrl));
+    assert_eq!(root.mark_anchor, Some(at.join("alpha.txt")));
+    assert_eq!(root.state.marks.len(), 3);
+}
+
+#[test]
+fn a_shift_click_range_marks_the_directory_rows_too() {
+    let mut root = kind_root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let folder = row_index(&root, "folder");
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .listing
+            .entries[folder]
+            .kind,
+        bower_shared::Kind::Dir
+    );
+    let plain = row_click_action(1, false, false, false);
+    assert!(!root.pane_row_click(PaneId(1), 0, plain));
+    let shift = row_click_action(1, false, true, false);
+    assert!(root.pane_row_click(PaneId(1), 2, shift));
+    assert!(root.state.marks.contains(&at.join("plain.txt")));
+    assert!(root.state.marks.contains(&at.join("folder")));
+    assert!(root.state.marks.contains(&at.join("bundle.zip")));
+    assert!(!root.state.marks.contains(&at.join("run.sh")));
+}
+
+#[test]
+fn a_shift_press_past_start_stays_on_the_drag_click_path() {
+    let action = row_click_action(1, false, true, true);
+    assert_eq!(action, PaneRowClick::Selection);
+    let mut root = wheel_root();
+    assert!(!root.pane_row_click(PaneId(1), 2, action));
+    assert!(root.state.marks.is_empty(), "the drag path marks no row");
 }
 
 #[test]
@@ -757,18 +947,262 @@ fn a_live_ctrl_click_toggles_the_mark_of_the_row(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.render_frame(cx);
         window.click_with_modifiers(("row", 1usize), Modifiers::control(), cx);
-        let (cursor, marked) = view.read_with(cx, |root, _| {
+        let (cursor, marked, anchor) = view.read_with(cx, |root, _| {
             let cursor = focus_pane(&root.state)
                 .expect("the tab holds a pane")
                 .cursor;
-            (cursor, root.state.marks.contains(&at.join("beta.txt")))
+            (
+                cursor,
+                root.state.marks.contains(&at.join("beta.txt")),
+                root.mark_anchor.clone(),
+            )
         });
         assert_eq!(cursor, 1);
         assert!(marked);
+        assert_eq!(anchor, Some(at.join("beta.txt")));
         window.click_with_modifiers(("row", 1usize), Modifiers::control(), cx);
-        assert!(!view.read_with(cx, |root, _| {
-            root.state.marks.contains(&at.join("beta.txt"))
-        }));
+        let (marked, anchor) = view.read_with(cx, |root, _| {
+            (
+                root.state.marks.contains(&at.join("beta.txt")),
+                root.mark_anchor.clone(),
+            )
+        });
+        assert!(!marked);
+        assert!(anchor.is_none(), "the removed anchor leaves no mark");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_live_plain_click_and_shift_click_mark_the_inclusive_range(cx: &mut TestAppContext) {
+    let root = root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click(("row", 0usize), cx);
+        let (anchor, marks) = view.read_with(cx, |root, _| {
+            (root.mark_anchor.clone(), root.state.marks.len())
+        });
+        assert_eq!(anchor, Some(at.join("alpha.txt")));
+        assert_eq!(marks, 0, "a plain click marks no row");
+
+        window.click_with_modifiers(("row", 2usize), Modifiers::shift(), cx);
+        let (cursor, marked, anchor, clean) = view.read_with(cx, |root, _| {
+            let cursor = focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor;
+            let marked: Vec<&str> = ["alpha.txt", "beta.txt", "gamma.txt"]
+                .iter()
+                .copied()
+                .filter(|name| root.state.marks.contains(&at.join(*name)))
+                .collect();
+            let clean = root.notifier.is_empty() && root.state.open_request.is_none();
+            (cursor, marked, root.mark_anchor.clone(), clean)
+        });
+        assert_eq!(cursor, 2);
+        assert_eq!(marked, vec!["alpha.txt", "beta.txt", "gamma.txt"]);
+        assert_eq!(anchor, Some(at.join("alpha.txt")), "the anchor stays");
+        assert!(clean, "the shift click runs one action and enters no row");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_live_ctrl_click_and_shift_click_mark_the_inclusive_range(cx: &mut TestAppContext) {
+    let root = root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click_with_modifiers(("row", 1usize), Modifiers::control(), cx);
+        let (marked, anchor) = view.read_with(cx, |root, _| {
+            let marked: Vec<&str> = ["alpha.txt", "beta.txt", "gamma.txt"]
+                .iter()
+                .copied()
+                .filter(|name| root.state.marks.contains(&at.join(*name)))
+                .collect();
+            (marked, root.mark_anchor.clone())
+        });
+        assert_eq!(marked, vec!["beta.txt"]);
+        assert_eq!(anchor, Some(at.join("beta.txt")));
+
+        window.click_with_modifiers(("row", 0usize), Modifiers::shift(), cx);
+        let (cursor, marked, anchor, clean) = view.read_with(cx, |root, _| {
+            let cursor = focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor;
+            let marked: Vec<&str> = ["alpha.txt", "beta.txt", "gamma.txt"]
+                .iter()
+                .copied()
+                .filter(|name| root.state.marks.contains(&at.join(*name)))
+                .collect();
+            let clean = root.notifier.is_empty() && root.state.open_request.is_none();
+            (cursor, marked, root.mark_anchor.clone(), clean)
+        });
+        assert_eq!(cursor, 0);
+        assert_eq!(marked, vec!["alpha.txt", "beta.txt"]);
+        assert_eq!(anchor, Some(at.join("beta.txt")), "the anchor stays");
+        assert!(clean, "the shift click runs one action and enters no row");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_live_repeated_shift_click_keeps_the_anchor(cx: &mut TestAppContext) {
+    let root = wheel_root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click(("row", 1usize), cx);
+        window.click_with_modifiers(("row", 3usize), Modifiers::shift(), cx);
+        let (marked, anchor) = view.read_with(cx, |root, _| {
+            let marked: Vec<&str> = ["f0.txt", "f1.txt", "f2.txt", "f3.txt", "f4.txt"]
+                .iter()
+                .copied()
+                .filter(|name| root.state.marks.contains(&at.join(*name)))
+                .collect();
+            (marked, root.mark_anchor.clone())
+        });
+        assert_eq!(marked, vec!["f1.txt", "f2.txt", "f3.txt"]);
+        assert_eq!(anchor, Some(at.join("f1.txt")));
+
+        window.click_with_modifiers(("row", 4usize), Modifiers::shift(), cx);
+        let (cursor, marked, anchor, clean) = view.read_with(cx, |root, _| {
+            let cursor = focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor;
+            let marked: Vec<&str> = ["f0.txt", "f1.txt", "f2.txt", "f3.txt", "f4.txt"]
+                .iter()
+                .copied()
+                .filter(|name| root.state.marks.contains(&at.join(*name)))
+                .collect();
+            let clean = root.notifier.is_empty() && root.state.open_request.is_none();
+            (cursor, marked, root.mark_anchor.clone(), clean)
+        });
+        assert_eq!(cursor, 4);
+        assert_eq!(marked, vec!["f1.txt", "f2.txt", "f3.txt", "f4.txt"]);
+        assert_eq!(anchor, Some(at.join("f1.txt")), "the anchor stays");
+        assert!(clean, "the shift clicks run one action each");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_live_ctrl_click_adds_and_unmarks_rows_and_keeps_the_other_marks(cx: &mut TestAppContext) {
+    let root = root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click_with_modifiers(("row", 0usize), Modifiers::control(), cx);
+        window.click_with_modifiers(("row", 2usize), Modifiers::control(), cx);
+        let (marked, anchor) = view.read_with(cx, |root, _| {
+            let marked: Vec<&str> = ["alpha.txt", "beta.txt", "gamma.txt"]
+                .iter()
+                .copied()
+                .filter(|name| root.state.marks.contains(&at.join(*name)))
+                .collect();
+            (marked, root.mark_anchor.clone())
+        });
+        assert_eq!(marked, vec!["alpha.txt", "gamma.txt"]);
+        assert_eq!(anchor, Some(at.join("alpha.txt")));
+
+        window.click_with_modifiers(("row", 0usize), Modifiers::control(), cx);
+        let (cursor, marked, anchor, clean) = view.read_with(cx, |root, _| {
+            let cursor = focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor;
+            let marked: Vec<&str> = ["alpha.txt", "beta.txt", "gamma.txt"]
+                .iter()
+                .copied()
+                .filter(|name| root.state.marks.contains(&at.join(*name)))
+                .collect();
+            let clean = root.notifier.is_empty() && root.state.open_request.is_none();
+            (cursor, marked, root.mark_anchor.clone(), clean)
+        });
+        assert_eq!(cursor, 0);
+        assert_eq!(marked, vec!["gamma.txt"]);
+        assert_eq!(anchor, Some(at.join("gamma.txt")));
+        assert!(clean, "the Ctrl click runs one action");
+
+        window.click_with_modifiers(("row", 1usize), Modifiers::control(), cx);
+        let (cursor, marked, anchor, clean) = view.read_with(cx, |root, _| {
+            let cursor = focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor;
+            let marked: Vec<&str> = ["alpha.txt", "beta.txt", "gamma.txt"]
+                .iter()
+                .copied()
+                .filter(|name| root.state.marks.contains(&at.join(*name)))
+                .collect();
+            let clean = root.notifier.is_empty() && root.state.open_request.is_none();
+            (cursor, marked, root.mark_anchor.clone(), clean)
+        });
+        assert_eq!(cursor, 1);
+        assert_eq!(marked, vec!["beta.txt", "gamma.txt"]);
+        assert_eq!(anchor, Some(at.join("gamma.txt")));
+        assert!(clean, "the Ctrl click adds one mark");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_live_shift_click_range_includes_a_directory_row(cx: &mut TestAppContext) {
+    let root = kind_root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let plain = row_index(&root, "plain.txt");
+    let folder = row_index(&root, "folder");
+    let archive = row_index(&root, "bundle.zip");
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .listing
+            .entries[folder]
+            .kind,
+        bower_shared::Kind::Dir
+    );
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click(("row", plain), cx);
+        window.click_with_modifiers(("row", archive), Modifiers::shift(), cx);
+        let (cursor, marked, clean) = view.read_with(cx, |root, _| {
+            let cursor = focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor;
+            let marked: Vec<&str> = ["plain.txt", "folder", "bundle.zip", "run.sh"]
+                .iter()
+                .copied()
+                .filter(|name| root.state.marks.contains(&at.join(*name)))
+                .collect();
+            let clean = root.notifier.is_empty() && root.state.open_request.is_none();
+            (cursor, marked, clean)
+        });
+        assert_eq!(cursor, archive);
+        assert_eq!(marked, vec!["plain.txt", "folder", "bundle.zip"]);
+        assert!(clean, "the shift range runs one action and enters no row");
     })
     .unwrap();
 }
@@ -950,9 +1384,11 @@ fn esc_with_no_overlay_clears_the_mark_set() {
     let dir = tempfile::tempdir().unwrap();
     let mut root = preview_root(&dir, bower_core::PreviewRules::default());
     let at = focus_pane(&root.state).unwrap().at.join("alpha.txt");
+    root.mark_anchor = Some(at.clone());
     root.state.marks.insert(at);
     assert!(root.on_key("Esc", false, false, false));
     assert!(root.state.marks.is_empty(), "Esc clears the marks");
+    assert!(root.mark_anchor.is_none(), "Esc clears the mark anchor");
 }
 
 #[test]
