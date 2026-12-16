@@ -11,7 +11,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | quality-refactor | done | [requirements.md](quality-refactor/requirements.md) | [design.md](quality-refactor/design.md) | [tasks.md](quality-refactor/tasks.md) |
 | persistence | done | [requirements.md](persistence/requirements.md) | [design.md](persistence/design.md) | [tasks.md](persistence/tasks.md) |
 | mouse | done | [requirements.md](mouse/requirements.md) | [design.md](mouse/design.md) | [tasks.md](mouse/tasks.md) |
-| search | draft | [requirements.md](search/requirements.md) | [design.md](search/design.md) | — |
+| search | planned | [requirements.md](search/requirements.md) | [design.md](search/design.md) | [tasks.md](search/tasks.md) |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
