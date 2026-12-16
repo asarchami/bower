@@ -146,10 +146,10 @@ pane already exists.
 
 | Location | Sections and command ids |
 | --- | --- |
-| Pane file row | Open: `pane:enter`, `preview:open`, `file:open-with`. Edit: `file:yank`, `file:cut`, `file:duplicate`, `file:rename`, `file:trash`. Info: `file:copy-path`, `file:copy-name`, `file:properties`, `file:checksum`. Metadata: `file:chmod`, `file:chown`, `file:touch`. Select: `select:toggle`, `select:clear`. |
-| Pane folder row | Open: `pane:enter`, `preview:open`. Edit: `file:yank`, `file:cut`, `file:duplicate`, `file:rename`, `file:trash`. Info: `file:copy-path`, `file:copy-name`, `file:properties`, `file:folder-size`. Metadata: `file:chmod`, `file:chown`, `file:touch`. Select: `select:toggle`, `select:clear`. |
-| Pane archive row | The file row plus `archive:browse`, `file:extract`, `file:compress`. |
-| Pane executable row | The file row plus `file:execute`. |
+| Pane file row | Open: `pane:enter`, `file:open-with`, `preview:open`. Edit: `file:yank`, `file:cut`, `file:duplicate`, `file:rename`, `file:trash`, `file:compress`. Info: `file:copy-path`, `file:copy-name`, `file:properties`, `file:checksum`. Metadata: `file:chmod`, `file:chown`, `file:touch`. Select: `select:toggle`, `select:clear`. |
+| Pane folder row | Open: `pane:enter`. Edit: `file:yank`, `file:cut`, `file:duplicate`, `file:rename`, `file:trash`, `file:compress`. Info: `file:copy-path`, `file:copy-name`, `file:properties`, `file:folder-size`. Metadata: `file:chmod`, `file:chown`, `file:touch`. Select: `select:toggle`, `select:clear`. |
+| Pane archive row | Open: `pane:enter`, `file:open-with`, `preview:open`, `archive:browse`. Edit: `file:yank`, `file:cut`, `file:duplicate`, `file:rename`, `file:trash`, `file:extract`, `file:compress`. Info: `file:copy-path`, `file:copy-name`, `file:properties`, `file:checksum`. Metadata: `file:chmod`, `file:chown`, `file:touch`. Select: `select:toggle`, `select:clear`. |
+| Pane executable row | Open: `pane:enter`, `file:open-with`, `preview:open`, `file:execute`. Edit: `file:yank`, `file:cut`, `file:duplicate`, `file:rename`, `file:trash`, `file:compress`. Info: `file:copy-path`, `file:copy-name`, `file:properties`, `file:checksum`. Metadata: `file:chmod`, `file:chown`, `file:touch`. Select: `select:toggle`, `select:clear`. |
 | Pane empty area | Create: `file:create-dir`, `file:create-file`, `file:create-symlink`, `file:create-hardlink`, `file:paste`. View: `view:toggle-hidden`, `view:cycle-linemode`, `view:filter`, `find:current`, `find:recursive`. Sort: `view:sort-name`, `view:sort-size`, `view:sort-mtime`, `view:sort-ext`, `view:sort-reverse`. Pane: `view:split-v`, `view:split-h`, `pane:swap`, `pane:close`, `app:terminal`, `app:shell`. History: `file:undo`, `file:redo`, `undo:history`. |
 | Sidebar fixed place | Open: `sidebar:goto`. Trash only: `trash:empty`. A mount place keeps only Open. |
 | Sidebar folder favorite | Open: `sidebar:goto`. Manage: `sidebar:favorite-rename`, `sidebar:favorite-move-up`, `sidebar:favorite-move-down`, `sidebar:favorite-remove`. |
@@ -161,6 +161,10 @@ pane already exists.
 `MenuPanel` keeps `rows`, `cursor`, and `first`. `window()` gives ten rows
 from `first`. `follow()` moves `first` so the cursor stays inside the window.
 The pointer hover writes `state.menu_cursor`, so the same follow rule runs.
+
+With more than one marked entry, a pane row menu hides `pane:enter`,
+`file:open-with`, and `preview:open`. The Edit section keeps `file:compress`.
+Menu labels come from the command titles: `Open`, `Copy`, and `Decompress`.
 
 ## Mouse support
 
@@ -346,6 +350,10 @@ it.
 | D-185 | Use the press pane directory as the duplicate source directory | It matches the drag start and handles a mark set from several folders | Use each entry parent or the first mark parent | R-189 |
 | D-186 | Start drags from pane rows only in V1 | Sidebar and tab drag start need separate reorder rules | Start every kind of drag now | R-186, NG-38 |
 | D-187 | Count separators in the menu window and skip them for cursor moves | The drawn list and the cursor order stay predictable | Hide separators from the row count | R-192 |
+| D-188 | Rename command titles to `Open`, `Copy`, and `Decompress` | One title serves the palette, keymap editor, and menu | Override only the menu title | R-193 |
+| D-189 | Put `Compress` at the end of the Edit section for file rows | One Edit order serves file, folder, archive, and executable rows | Add a separate Archive section | R-194, R-196 |
+| D-190 | Treat more than one mark as multi-selection | One mark keeps the single-entry open actions | Treat any mark as multi-selection | R-196 |
+| D-191 | Batch `PlanKind::Compress` items with one target into one archive call | `archive::compress` takes a source list and one output archive | Compress one source per archive | R-195 |
 
 ## Testing
 
@@ -358,6 +366,7 @@ it.
 | R-180 | Notification click and `Notifier::dismiss` tests | `cargo test -p bower-ui notification` and `cargo test -p bower-core notifier` |
 | R-181, R-182 | Menu target rows, separators, shortcut hints, availability, anchor clamp, and target-specific rows | `cargo test -p bower-ui menu` and `cargo test -p bower-ui overlays` |
 | R-192 | Menu window follow, empty row, and pointer hover row tests | `cargo test -p bower-ui menu` |
+| R-193 to R-196 | Command titles, menu order, ready archive commands, and multi-selection filtering | `cargo test -p bower-core` and `cargo test -p bower-ui menu` |
 | R-185 to R-191 | Drag model, spring-load timer, modifier precedence, duplicate plan, and drop target tests | `cargo test -p bower-ui drag` and `cargo test -p bower-ui dropzone` |
 | R-183, R-184 | Hover tests plus a rule check on `AGENTS.md` | `cargo test -p bower-ui` and `rg -n "Mouse parity" AGENTS.md` |
 | N-34 to N-37 | Full workspace gate and manual live-window check | `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` |
@@ -391,3 +400,6 @@ overlay row clicks, backdrop close, and notice dismiss. W6 adds the anchored
 windowed context menu, shortcut hints, target rows, and hover. W7 runs the full
 gate and the manual pointer checks. The task blocks live in `tasks.md` and the
 wave files.
+
+W8 updates command titles and menu row order. It makes `file:extract` and
+`file:compress` ready, and hides single-entry open rows for multiple marks.

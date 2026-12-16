@@ -33,6 +33,10 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 | R-190 | A drag shows the target under the pointer as accepted, rejected, or duplicate. The highlight follows the pointer during the drag. |
 | R-191 | A drop on a pane body targets that pane directory. A drop on a sidebar place targets that place directory. A drop on a tab chip targets that tab directory and activates that tab. A drop on a file favorite row or the more row rejects. |
 | R-192 | The context menu shows at most ten rows in one window. The cursor and pointer hover stay inside the row window. The window scrolls across the rows. |
+| R-193 | The menu titles show `Open` for `pane:enter`, `Copy` for `file:yank`, and `Decompress` for `file:extract`. |
+| R-194 | File, archive, and executable pane menus order `Open`, `Open with`, then `Preview`. Folder menus show `Open` only, with no `Preview`. File, folder, archive, and executable menus include `Compress`, and archive menus include `Decompress`. |
+| R-195 | `file:extract` and `file:compress` are ready commands. `file:extract` builds one Extract plan for the cursor archive or the marked archives into a folder beside each archive. `file:compress` asks for one archive name in the focused directory and builds one Compress plan from the item list. Both reject inside an archive. |
+| R-196 | When more than one entry is marked, pane row menus hide `pane:enter`, `file:open-with`, and `preview:open`, and keep `file:compress`. |
 
 ## Quality attributes
 
