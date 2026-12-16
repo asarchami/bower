@@ -4,7 +4,7 @@ Depends on: W6
 Delivers: Recursive modal view, keyboard entry, rows, wheel scroll, and pointer parity.
 Shared interfaces: `RecursiveSearch` actions from W6 and `Overlay::RecursiveSearch` in design.
 
-- [ ] W7-T9 Draw the recursive modal and connect keys and pointer
+- [x] W7-T9 Draw the recursive modal and connect keys and pointer
   - Files: crates/bower-ui/src/root/{overlay.rs,keys.rs}, crates/bower-ui/src/accessibility.rs, crates/bower-ui/src/root/tests/search.rs
   - Test: `cargo test -p bower-ui search && cargo test --workspace`
   - Commit: `feat(ui): add the recursive search modal`
@@ -23,3 +23,11 @@ Shared interfaces: `RecursiveSearch` actions from W6 and `Overlay::RecursiveSear
     10. Run the full workspace test suite.
   - Done when: Both test commands pass and pointer rows call the same actions as keys.
   - Watch: Do not add a right-click menu. Do not let a backdrop click reach the pane.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W7-T9 | Used stable ids `recursive-panel`, `recursive-field`, and `("recursive-row", absolute_index)` with labels `Recursive search` and `name, parent path[, current]`. | The live pointer and screen-reader tests need stable handles. |
+| W7-T9 | Gave the cursor row `cursor_bg` priority over the row `hover_bg` tint. | The selection must stay visible while the pointer moves across rows. |
+| W7-T9 | Left M-1 to M-4 open as manual checks. | They need a live window, which the headless test environment does not provide. |

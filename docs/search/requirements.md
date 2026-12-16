@@ -1,6 +1,6 @@
 # search: requirements
 
-**Status:** planned
+**Status:** done
 **Feature:** search
 **Builds on:** [initial](../initial/requirements.md), [file-manager](../file-manager/requirements.md), [mouse](../mouse/requirements.md), [overlays](../overlays/requirements.md)
 

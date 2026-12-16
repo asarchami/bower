@@ -1728,3 +1728,560 @@ fn recursive_scroll_and_pointer_state_keep_the_selection_and_window() {
     assert_eq!(recursive(&root).list.cursor, 0);
     assert_eq!(recursive(&root).list.first, 0);
 }
+
+#[test]
+fn the_recursive_modal_derives_its_overlay_and_closes_to_none() {
+    let mut root = root();
+    assert_eq!(root.overlay, Overlay::None);
+    open_recursive(&mut root);
+    assert_eq!(root.overlay, Overlay::RecursiveSearch);
+    assert_eq!(root.derive_overlay(), Overlay::RecursiveSearch);
+    assert!(root.overlay_element().is_some());
+    root.close_search();
+    assert_eq!(root.overlay, Overlay::None);
+    assert_eq!(root.derive_overlay(), Overlay::None);
+    assert!(root.overlay_element().is_none());
+}
+
+#[test]
+fn the_recursive_labels_name_the_field_and_a_row() {
+    assert_eq!(accessibility::RECURSIVE_SEARCH_FIELD, "Recursive search");
+    assert_eq!(
+        accessibility::recursive_row_label("notes.txt", "/work", true),
+        "notes.txt, /work, current"
+    );
+}
+
+#[gpui_kit::test]
+fn the_recursive_modal_exposes_screen_reader_labels(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.on_key("*", false, false, false));
+    wait_recursive_rows_done(&mut root, &["alpha.txt", "beta.txt"]);
+    let label = {
+        let row = &recursive(&root).list.rows[0];
+        accessibility::recursive_row_label(&row.name, &row.dir, true)
+    };
+    let (window, _view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let field = window.find_by_label(accessibility::RECURSIVE_SEARCH_FIELD);
+        assert_eq!(field.role(), Some(Role::TextInput));
+        let row = window.find_by_label(&label);
+        assert_eq!(row.role(), Some(Role::ListItem));
+    })
+    .unwrap();
+}
+
+#[test]
+fn recursive_modal_keys_edit_the_query_and_consume_every_key() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    let mut root = root_at(&dir, |_| {});
+    let cursor = focus_pane(&root.state).expect("the pane").cursor;
+    let at = focus_pane(&root.state).expect("the pane").at.clone();
+    open_recursive(&mut root);
+    for key in ["a", "l", "p", "h", "a"] {
+        assert!(root.on_key(key, false, false, false), "{key} is consumed");
+    }
+    assert_eq!(root.search.as_ref().expect("the UI").query, "alpha");
+    wait_recursive_rows(&mut root, &["alpha.txt"]);
+    assert!(root.on_key("Space", false, false, false));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "alpha ");
+    assert!(root.on_key(" ", false, false, false));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "alpha  ");
+    assert!(root.on_key("Backspace", false, false, false));
+    assert!(root.on_key("Backspace", false, false, false));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "alpha");
+    assert!(root.on_key("j", false, false, false));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "alphaj");
+    assert_eq!(
+        focus_pane(&root.state).expect("the pane").cursor,
+        cursor,
+        "j edits the query and moves no pane cursor"
+    );
+    for key in ["Tab", "Delete", "F5", "Left", "Right", "PageUp", "PageDown"] {
+        assert!(root.on_key(key, false, false, false), "{key} is consumed");
+    }
+    assert_eq!(root.search.as_ref().expect("the UI").query, "alphaj");
+    assert!(root.on_key("x", true, false, false));
+    assert!(root.on_key("a", false, false, true));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "alphaj");
+    assert!(root.state.register.is_empty());
+    assert!(root.state.marks.is_empty());
+    assert!(root.state.paste_task.is_none());
+    assert!(!root.state.menu_open);
+    assert!(root.recursive_search_open());
+    assert_eq!(root.overlay, Overlay::RecursiveSearch);
+    assert_eq!(focus_pane(&root.state).expect("the pane").at, at);
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, cursor);
+}
+
+#[test]
+fn recursive_modal_keys_wrap_selection_and_esc_closes_the_modal() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    write_file(&dir, "gamma.txt");
+    let mut root = root_at(&dir, |_| {});
+    let marked = Location::new_local(dir.path().join("beta.txt"));
+    root.state.marks.insert(marked.clone());
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 2;
+    let at = focus_pane(&root.state).expect("the pane").at.clone();
+    open_recursive(&mut root);
+    assert!(root.on_key("*", false, false, false));
+    wait_recursive_rows_done(&mut root, &["alpha.txt", "beta.txt", "gamma.txt"]);
+    assert_eq!(recursive(&root).list.cursor, 0);
+    assert!(root.on_key("Down", false, false, false));
+    assert_eq!(recursive(&root).list.cursor, 1);
+    assert!(root.on_key("Up", false, false, false));
+    assert_eq!(recursive(&root).list.cursor, 0);
+    assert!(root.on_key("Up", false, false, false));
+    assert_eq!(recursive(&root).list.cursor, 2, "Up wraps to the last row");
+    assert!(root.on_key("Down", false, false, false));
+    assert_eq!(
+        recursive(&root).list.cursor,
+        0,
+        "Down wraps to the first row"
+    );
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(root.search.is_none());
+    assert_eq!(root.overlay, Overlay::None);
+    let pane = focus_pane(&root.state).expect("the pane");
+    assert_eq!(pane.at, at);
+    assert_eq!(pane.cursor, 2);
+    assert_eq!(root.state.marks.sorted(), vec![marked]);
+
+    let mut active = root_at(&dir, |_| {});
+    open_recursive(&mut active);
+    assert!(active.on_key("*", false, false, false));
+    assert!(
+        recursive(&active).workers.is_some(),
+        "the scan runs on a worker"
+    );
+    assert!(active.on_key("Esc", false, false, false));
+    assert!(active.search.is_none(), "Esc cancels the active scan");
+    assert!(active.prewarm.is_none());
+}
+
+#[test]
+fn recursive_modal_enter_opens_selected_row_and_keeps_the_modal() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "nested/target.txt");
+    let root_at_dir = Location::new_local(dir.path());
+    let parent = root_at_dir.join("nested");
+    let listing = Listing {
+        at: parent.clone(),
+        entries: Arc::from(vec![Entry::file("target.txt")]),
+        generation: 1,
+        readable: true,
+        truncated: false,
+    };
+    let (mut root, entered, release) = gated_root(&dir, listing);
+    open_recursive(&mut root);
+    assert!(root.on_key("*", false, false, false));
+    wait_recursive_rows(&mut root, &["target.txt"]);
+    assert_eq!(recursive(&root).list.cursor, 0);
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(
+        recursive(&root).opening.is_some(),
+        "Enter opens the selected row on a worker"
+    );
+    assert!(
+        root.recursive_search_open(),
+        "the modal stays open while the read runs"
+    );
+    assert_eq!(root.overlay, Overlay::RecursiveSearch);
+    assert!(
+        entered.recv_timeout(Duration::from_secs(2)).is_ok(),
+        "the parent read starts on the worker"
+    );
+    assert_eq!(focus_pane(&root.state).expect("the pane").at, root_at_dir);
+    release.send(()).expect("the read releases");
+    assert!(
+        wait_until(|| {
+            root.tick_search();
+            root.search.is_none()
+        }),
+        "the reply moves the pane and closes the modal"
+    );
+    assert_eq!(root.overlay, Overlay::None);
+    let pane = focus_pane(&root.state).expect("the pane");
+    assert_eq!(pane.at, parent);
+    assert_eq!(
+        pane.current().map(|entry| entry.name_lossy().into_owned()),
+        Some("target.txt".to_string())
+    );
+}
+
+#[test]
+fn recursive_modal_consumes_esc_and_q_before_the_preview_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = bower_core::PreviewRules {
+        program: "/bin/sh".to_string(),
+        overlay_args: vec![
+            "-c".to_string(),
+            "sleep 5".to_string(),
+            "bower-preview-stub".to_string(),
+        ],
+        ..bower_core::PreviewRules::default()
+    };
+    let mut root = preview_root(&dir, rules);
+    assert!(root.run_command(CommandId("preview:open"), None));
+    assert!(root.preview_child.is_some());
+    open_recursive(&mut root);
+    assert!(root.on_key("q", false, false, false));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "q");
+    assert!(root.preview_child.is_some(), "the modal takes q as text");
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(root.search.is_none());
+    assert!(
+        root.preview_child.is_some(),
+        "the modal takes Esc before the preview child"
+    );
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(
+        root.preview_child.is_none(),
+        "the next Esc closes the preview"
+    );
+}
+
+#[gpui_kit::test]
+fn recursive_row_hover_sets_the_state_and_the_hover_tint(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    write_file(&dir, "gamma.txt");
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows_done(&mut root, &["alpha.txt", "beta.txt", "gamma.txt"]);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.hover(("recursive-row", 1usize), cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                root.search.as_ref().and_then(|ui| ui.hover),
+                Some(SearchHover::Row(1))
+            );
+            assert_eq!(
+                root.search_row_background(1),
+                Some(crate::colour::token(&root.theme, "row", "hover_bg"))
+            );
+            assert_eq!(
+                root.search_row_background(0),
+                Some(crate::colour::token(&root.theme, "row", "cursor_bg"))
+            );
+            assert_eq!(root.search_row_background(2), None);
+        });
+        window.hover("recursive-field", cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.search.as_ref().and_then(|ui| ui.hover), None);
+            assert_eq!(root.search_row_background(1), None);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn recursive_row_click_selects_and_panel_click_keeps_the_modal(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    write_file(&dir, "gamma.txt");
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows_done(&mut root, &["alpha.txt", "beta.txt", "gamma.txt"]);
+    let pane_at = focus_pane(&root.state).expect("the pane").at.clone();
+    let pane_cursor = focus_pane(&root.state).expect("the pane").cursor;
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click(("recursive-row", 2usize), cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(recursive(root).list.cursor, 2, "click selects the row");
+            assert!(root.recursive_search_open());
+            assert_eq!(root.overlay, Overlay::RecursiveSearch);
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.at, pane_at);
+            assert_eq!(pane.cursor, pane_cursor);
+        });
+        window.click_at("recursive-panel", point(px(2.0), px(2.0)), cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.recursive_search_open());
+            assert_eq!(root.overlay, Overlay::RecursiveSearch);
+            assert_eq!(recursive(root).list.cursor, 2);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn recursive_wheel_scrolls_the_list_window_without_moving_the_cursor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    let mut names = Vec::new();
+    for index in 0..14 {
+        let name = format!("file{index:02}.txt");
+        write_file(&dir, &name);
+        names.push(name);
+    }
+    names.sort();
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    let expected: Vec<&str> = names.iter().map(String::as_str).collect();
+    wait_recursive_rows_done(&mut root, &expected);
+    assert_eq!(recursive(&root).list.first, 0);
+    assert_eq!(recursive(&root).list.cursor, 0);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.scroll(
+            ("recursive-row", 2usize),
+            ScrollDelta::Lines(point(0.0, -1.0)),
+            cx,
+        );
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                recursive(root).list.first,
+                1,
+                "the wheel down moves the visible window"
+            );
+            assert_eq!(
+                recursive(root).list.cursor,
+                0,
+                "the wheel keeps the selection"
+            );
+        });
+        window.scroll(
+            ("recursive-row", 2usize),
+            ScrollDelta::Lines(point(0.0, 1.0)),
+            cx,
+        );
+        view.read_with(cx, |root, _| {
+            assert_eq!(recursive(root).list.first, 0);
+            assert_eq!(recursive(root).list.cursor, 0);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn recursive_double_click_opens_the_row_like_enter(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "nested/target.txt");
+    let root_at_dir = Location::new_local(dir.path());
+    let parent = root_at_dir.join("nested");
+    let listing = Listing {
+        at: parent.clone(),
+        entries: Arc::from(vec![Entry::file("target.txt")]),
+        generation: 1,
+        readable: true,
+        truncated: false,
+    };
+    let (mut root, entered, release) = gated_root(&dir, listing);
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows(&mut root, &["target.txt"]);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.double_click(("recursive-row", 0usize), cx);
+        view.read_with(cx, |root, _| {
+            assert!(
+                recursive(root).opening.is_some(),
+                "double click opens the row on a worker"
+            );
+            assert!(
+                root.recursive_search_open(),
+                "the modal stays open while the read runs"
+            );
+            assert_eq!(root.overlay, Overlay::RecursiveSearch);
+            assert_eq!(focus_pane(&root.state).expect("the pane").at, root_at_dir);
+        });
+        assert!(
+            entered.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "the parent read starts on the worker"
+        );
+        release.send(()).expect("the read releases");
+        view.update(cx, |root, _| {
+            assert!(
+                wait_until(|| {
+                    root.tick_search();
+                    root.search.is_none()
+                }),
+                "the reply moves the pane and closes the modal"
+            );
+        });
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.overlay, Overlay::None);
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.at, parent);
+            assert_eq!(
+                pane.current().map(|entry| entry.name_lossy().into_owned()),
+                Some("target.txt".to_string())
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn recursive_backdrop_click_closes_the_modal_and_keeps_the_pane(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    write_file(&dir, "gamma.txt");
+    let mut root = root_at(&dir, |_| {});
+    let marked = Location::new_local(dir.path().join("beta.txt"));
+    root.state.marks.insert(marked.clone());
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 2;
+    let at = focus_pane(&root.state).expect("the pane").at.clone();
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows(&mut root, &["alpha.txt", "beta.txt", "gamma.txt"]);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        click_at(window, point(px(4.0), px(4.0)), cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.search.is_none());
+            assert_eq!(root.overlay, Overlay::None);
+            assert!(root.prewarm.is_none());
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.at, at);
+            assert_eq!(pane.cursor, 2);
+            assert_eq!(root.state.marks.sorted(), vec![marked]);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn recursive_backdrop_click_does_not_reach_the_pane_row_behind(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    write_file(&dir, "gamma.txt");
+    let mut root = root_at(&dir, |_| {});
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 0);
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows_done(&mut root, &["alpha.txt", "beta.txt", "gamma.txt"]);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let panel = window.find("recursive-panel").bounds();
+        let row = window.find(("row", 1usize)).bounds().center();
+        assert!(
+            row.y < panel.origin.y,
+            "the pane row sits above the centered modal"
+        );
+        click_at(window, row, cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.search.is_none());
+            assert_eq!(root.overlay, Overlay::None);
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.cursor, 0, "the click does not reach the row behind");
+            assert!(root.state.marks.is_empty());
+            assert_eq!(root.mark_anchor, None);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn recursive_live_keys_keep_drawing_while_a_worker_and_an_open_read_run(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "nested/target.txt");
+    write_file(&dir, "top.txt");
+    let root_at_dir = Location::new_local(dir.path());
+    let parent = root_at_dir.join("nested");
+    let listing = Listing {
+        at: parent.clone(),
+        entries: Arc::from(vec![Entry::file("target.txt")]),
+        generation: 1,
+        readable: true,
+        truncated: false,
+    };
+    let (mut root, entered, release) = gated_root(&dir, listing);
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("target"));
+    wait_recursive_rows(&mut root, &["target.txt"]);
+    assert!(
+        recursive(&root).workers.is_some(),
+        "the scan worker is present"
+    );
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        view.read_with(cx, |root, _| {
+            assert!(
+                recursive(root).opening.is_some(),
+                "Enter starts the open read on a worker"
+            );
+            assert!(root.recursive_search_open());
+        });
+        assert!(
+            entered.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "the parent read starts on the worker"
+        );
+        let started = Instant::now();
+        window.press("backspace", cx);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the key returns while the read waits"
+        );
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.search.as_ref().expect("the UI").query, "targe");
+            assert!(
+                recursive(root).opening.is_some(),
+                "the open read stays pending"
+            );
+            assert!(root.recursive_search_open());
+        });
+        window.press("x", cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.search.as_ref().expect("the UI").query, "targex");
+            assert!(recursive(root).opening.is_some());
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let _ = window.find("recursive-field");
+        release.send(()).expect("the read releases");
+        view.update(cx, |root, _| {
+            assert!(
+                wait_until(|| {
+                    root.tick_search();
+                    root.search.is_none()
+                }),
+                "the reply closes the modal after the edits"
+            );
+        });
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.overlay, Overlay::None);
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.at, parent);
+            assert_eq!(
+                pane.current().map(|entry| entry.name_lossy().into_owned()),
+                Some("target.txt".to_string())
+            );
+        });
+    })
+    .unwrap();
+}

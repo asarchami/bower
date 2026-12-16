@@ -29,6 +29,8 @@ pub const SEARCH_FIELD: &str = "Search";
 pub const SEARCH_OK: &str = "OK";
 /// The screen reader name of the current-search select-all button (N-42).
 pub const SEARCH_SELECT_ALL: &str = "Select all";
+/// The screen reader name of the recursive-search query field (N-42).
+pub const RECURSIVE_SEARCH_FIELD: &str = "Recursive search";
 
 /// Append one state word to a screen reader name.
 fn add_state(text: &mut String, state: &str) {
@@ -55,6 +57,18 @@ pub fn row_label(name: &str, marked: bool, current: bool) -> String {
     if marked {
         add_state(&mut text, ROW_MARKED);
     }
+    if current {
+        add_state(&mut text, ROW_CURRENT);
+    }
+    text
+}
+
+/// The screen reader name of one recursive result row (N-42).
+///
+/// The name holds the file name and its parent path. A current row takes
+/// `, current`.
+pub fn recursive_row_label(name: &str, dir: &str, current: bool) -> String {
+    let mut text = format!("{name}, {dir}");
     if current {
         add_state(&mut text, ROW_CURRENT);
     }
@@ -131,6 +145,19 @@ mod tests {
             "notes.txt, marked, current"
         );
         assert_eq!(row_label("notes.txt", false, false), "notes.txt");
+    }
+
+    #[test]
+    fn a_recursive_row_names_the_file_the_parent_and_the_cursor() {
+        assert_eq!(
+            recursive_row_label("notes.txt", "/work/docs", false),
+            "notes.txt, /work/docs"
+        );
+        assert_eq!(
+            recursive_row_label("notes.txt", "/work/docs", true),
+            "notes.txt, /work/docs, current"
+        );
+        assert_eq!(RECURSIVE_SEARCH_FIELD, "Recursive search");
     }
 
     #[test]

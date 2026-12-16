@@ -161,12 +161,15 @@ impl Root {
 
     /// Close the top overlay from a backdrop press (R-179, D-170).
     ///
-    /// The current search dialog closes through `close_search`, so the pane
-    /// path, cursor, and marks stay (R-202, R-214).
+    /// Both search surfaces close through `close_search`, so the pane path,
+    /// cursor, and marks stay (R-202, R-214, R-215).
     pub(super) fn close_top_overlay(&mut self) {
         let now = Instant::now();
         self.note_search_activity(now);
-        if self.overlay == Overlay::CurrentSearch {
+        if matches!(
+            self.overlay,
+            Overlay::CurrentSearch | Overlay::RecursiveSearch
+        ) {
             self.close_search();
         } else {
             let _ = self.overlay_panel_key("Esc");
@@ -189,6 +192,8 @@ impl Root {
             Overlay::Input => self.input_key(key),
             // W5 routes the current search keys before this fallback.
             Overlay::CurrentSearch => None,
+            // W7 routes the recursive modal keys before this fallback.
+            Overlay::RecursiveSearch => None,
         }
     }
 }
@@ -791,13 +796,18 @@ impl Root {
     }
 }
 
-/// Route one key to the current search surface before every other handler
-/// (R-202, R-206, R-207, D-209).
+/// Route one key to the open search surface before every other handler
+/// (R-202, R-206, R-207, R-208, D-209).
 ///
-/// The open dialog consumes every key. An active session consumes only the
-/// exact unmodified `n` and `p` keys, and ends on any other key so the normal
-/// key path runs (D-199, A-83).
+/// The open recursive modal consumes every key. The open current dialog
+/// consumes every key. An active session consumes only the exact unmodified
+/// `n` and `p` keys, and ends on any other key so the normal key path runs
+/// (D-199, A-83).
 fn search_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
+    if root.recursive_search_open() {
+        recursive_modal_key(root, press);
+        return true;
+    }
     if root.search_dialog_open() {
         search_dialog_key(root, press);
         return true;
@@ -815,6 +825,37 @@ fn search_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
         root.end_search_session();
     }
     false
+}
+
+/// Apply one key to the open recursive modal (R-208, R-211 to R-215).
+///
+/// A chord with `Ctrl` or `Alt` changes nothing.
+fn recursive_modal_key(root: &mut Root, press: &KeyPress<'_>) {
+    if press.ctrl || press.alt {
+        return;
+    }
+    match press.key {
+        "Esc" => root.close_search(),
+        "Enter" => {
+            root.open_recursive_selected();
+        }
+        "Up" => {
+            root.recursive_previous();
+        }
+        "Down" => {
+            root.recursive_next();
+        }
+        "Backspace" => {
+            root.pop_recursive_query();
+        }
+        "Space" | " " => {
+            root.push_recursive_query(" ");
+        }
+        key if key.chars().count() == 1 => {
+            root.push_recursive_query(key);
+        }
+        _ => {}
+    }
 }
 
 /// Apply one key to the open current dialog (R-202, R-205, R-207).
