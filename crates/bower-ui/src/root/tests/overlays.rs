@@ -98,9 +98,17 @@ fn enter_runs_the_palette_row_under_the_cursor() {
 
 /// Open the context menu at its first row (R-40).
 fn open_menu(root: &mut Root) {
-    root.state.menu_open = true;
-    root.state.menu_cursor = 0;
+    let target = root.keyboard_menu_target();
+    root.open_menu(target, (40.0, 60.0));
     root.refresh_overlays();
+}
+
+/// The absolute entry index of one command row in the open menu (R-192).
+fn menu_entry_index(root: &Root, id: &str) -> usize {
+    root.menu_entries()
+        .iter()
+        .position(|entry| matches!(entry, crate::menu::MenuEntry::Row(row) if row.id == id))
+        .unwrap_or_else(|| panic!("the menu holds {id}"))
 }
 
 #[test]
@@ -130,12 +138,9 @@ fn the_context_menu_cursor_moves_with_j_and_k() {
 fn enter_runs_the_context_menu_row_command() {
     let mut root = root();
     open_menu(&mut root);
-    let index = root
-        .menu_rows()
-        .iter()
-        .position(|row| row.id == "file:properties")
-        .expect("the menu holds the properties row");
+    let index = menu_entry_index(&root, "file:properties");
     root.state.menu_cursor = index;
+    root.refresh_overlays();
     assert!(root.on_key("Enter", false, false, false));
     assert!(root.state.properties_open);
     assert!(!root.state.menu_open);
@@ -282,7 +287,7 @@ use crate::gpui_prelude::{
 };
 
 /// Open one live test window over `root`.
-fn live_window(root: Root, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Root>) {
+pub(super) fn live_window(root: Root, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Root>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         let bounds = Bounds::maximized(None, cx);
@@ -299,7 +304,7 @@ fn live_window(root: Root, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<
 }
 
 /// Send one left click at a window position.
-fn click_at(window: &mut Window, at: Point<Pixels>, cx: &mut App) {
+pub(super) fn click_at(window: &mut Window, at: Point<Pixels>, cx: &mut App) {
     window.pointer_down(at, MouseButton::Left, cx);
     window.pointer_up(at, MouseButton::Left, cx);
 }
@@ -338,17 +343,17 @@ fn overlays_palette_row_click_runs_the_row_like_enter(cx: &mut TestAppContext) {
 fn overlays_menu_row_click_runs_the_row_like_enter(cx: &mut TestAppContext) {
     let mut keyboard = root();
     open_menu(&mut keyboard);
-    let index = keyboard
-        .menu_rows()
-        .iter()
-        .position(|row| row.id == "file:properties")
-        .expect("the menu holds the properties row");
+    let index = menu_entry_index(&keyboard, "file:properties");
     keyboard.state.menu_cursor = index;
+    keyboard.refresh_overlays();
     assert!(keyboard.on_key("Enter", false, false, false));
     keyboard.refresh_overlays();
 
     let mut root = root();
     open_menu(&mut root);
+    let index = menu_entry_index(&root, "file:properties");
+    root.state.menu_cursor = index;
+    root.refresh_overlays();
     let (window, view) = live_window(root, cx);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);

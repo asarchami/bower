@@ -6,11 +6,31 @@
 //! window.
 
 use bower_core::command::PaletteContext;
-use bower_core::{CommandId, Group, PlaceKind, Registry, SidebarState};
+use bower_core::{Bindings, CommandId, Group, PlaceKind, Registry, SidebarState};
 use bower_shared::Kind;
 
 /// The number of entries in one context-menu window (R-192, D-182).
 pub const MENU_WINDOW_ROWS: usize = 10;
+
+/// The window margin of the anchored context menu (R-181, D-174).
+pub const MENU_WINDOW_MARGIN: f32 = 8.0;
+
+/// The clamped top-left origin of one menu inside the window (R-181).
+///
+/// The eight pixel margin applies on each side. A menu that fills the window
+/// clamps to the top-left margin.
+pub fn clamp_menu_origin(
+    anchor: (f32, f32),
+    menu_size: (f32, f32),
+    window_size: (f32, f32),
+) -> (f32, f32) {
+    let max_x = (window_size.0 - menu_size.0 - MENU_WINDOW_MARGIN).max(MENU_WINDOW_MARGIN);
+    let max_y = (window_size.1 - menu_size.1 - MENU_WINDOW_MARGIN).max(MENU_WINDOW_MARGIN);
+    (
+        anchor.0.clamp(MENU_WINDOW_MARGIN, max_x),
+        anchor.1.clamp(MENU_WINDOW_MARGIN, max_y),
+    )
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// One row of the context menu. The id is a command id of the registry.
@@ -561,6 +581,19 @@ pub fn rows_for_target(
             entries.push(MenuEntry::Separator);
         }
         entries.extend(rows);
+    }
+    entries
+}
+
+/// Fill each row shortcut from the live key bindings (R-181, A-70).
+///
+/// A separator stays a separator. A command without a live chord keeps no
+/// shortcut, so the row draws no hint.
+pub fn with_shortcuts(mut entries: Vec<MenuEntry>, bindings: &Bindings) -> Vec<MenuEntry> {
+    for entry in &mut entries {
+        if let MenuEntry::Row(row) = entry {
+            row.shortcut = bindings.shortcut_for(CommandId(row.id));
+        }
     }
     entries
 }
@@ -1288,6 +1321,54 @@ mod tests {
         assert_eq!(target_of_place(&sidebar, 2), MenuTarget::SidebarFile);
         assert_eq!(target_of_place(&sidebar, 3), MenuTarget::SidebarMore);
         assert_eq!(target_of_place(&sidebar, 9), MenuTarget::SidebarFixed);
+    }
+
+    #[test]
+    fn each_row_takes_its_live_shortcut_and_keeps_the_separators() {
+        let registry = ready_registry();
+        let keymap = bower_config::Keymap::from_text(
+            std::path::Path::new("keymap.toml"),
+            bower_config::defaults::KEYMAP_TEXT,
+        )
+        .unwrap();
+        let bindings = bower_core::build_keymap(&keymap, &registry, "\\").unwrap();
+        let entries = rows_for_target(
+            &registry,
+            MenuTarget::PaneFile,
+            &target_context(),
+            &PaletteContext::local(),
+        );
+        let separators = entries
+            .iter()
+            .filter(|entry| matches!(entry, MenuEntry::Separator))
+            .count();
+        let entries = with_shortcuts(entries, &bindings);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| matches!(entry, MenuEntry::Separator))
+                .count(),
+            separators
+        );
+        let mut hinted = 0;
+        for entry in &entries {
+            let MenuEntry::Row(row) = entry else {
+                continue;
+            };
+            assert_eq!(row.shortcut, bindings.shortcut_for(CommandId(row.id)));
+            if row.shortcut.is_some() {
+                hinted += 1;
+            }
+        }
+        assert!(hinted > 0, "the live bindings give shortcut text");
+        let properties = entries
+            .iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Row(row) if row.id == "file:properties" => row.shortcut.clone(),
+                _ => None,
+            })
+            .expect("the properties row has a live chord");
+        assert_eq!(properties, "C-i");
     }
 
     #[test]

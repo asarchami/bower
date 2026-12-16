@@ -34,6 +34,7 @@ mod favorite_files;
 mod history;
 mod keys;
 mod lists;
+mod menu;
 mod overlays;
 mod persistence;
 mod preview;

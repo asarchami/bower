@@ -6,8 +6,11 @@ use crate::accessibility;
 use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
 use crate::gpui_prelude::{
     ClickEvent, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px, relative,
+    ParentElement, StatefulInteractiveElement, Styled, TestSupportExt, Window, anchored, deferred,
+    div, point, px, relative,
 };
+
+use crate::menu::{MENU_WINDOW_ROWS, MenuEntry};
 use crate::properties::{ChecksumPanel, PropertiesPanel};
 use crate::tasks::TaskPanel;
 use crate::undo::HistoryPanel;
@@ -67,6 +70,35 @@ impl Overlay {
 }
 
 impl Root {
+    /// Close only the open context menu (R-181).
+    pub(super) fn close_menu(&mut self) {
+        self.state.menu_open = false;
+        self.state.menu_cursor = 0;
+        self.menu_anchor = None;
+        self.menu_hover = None;
+        self.menu_first = 0;
+        self.overlay = self.derive_overlay();
+    }
+
+    /// Clear every overlay flag before a new panel or menu opens (R-181).
+    ///
+    /// One overlay holds the keyboard at a time, so a command that opens a
+    /// panel starts from no other open panel.
+    pub(super) fn clear_overlays(&mut self) {
+        self.state.palette_open = false;
+        self.state.tasks_open = false;
+        self.state.undo_history_open = false;
+        self.state.properties_open = false;
+        self.state.favorite_files_open = false;
+        self.state.checksums.clear();
+        self.state.menu_open = false;
+        self.state.menu_cursor = 0;
+        self.menu_anchor = None;
+        self.menu_hover = None;
+        self.menu_first = 0;
+        self.overlay = self.derive_overlay();
+    }
+
     /// The open overlay, read from the state flags (D-59).
     pub(super) fn derive_overlay(&self) -> Overlay {
         if self.input.is_some() {
@@ -140,6 +172,18 @@ impl Root {
                 &self.dispatcher.registry,
                 self.state.tabs.len(),
             );
+        }
+        if self.state.menu_open && self.menu_anchor.is_none() {
+            // A keyboard open with no pointer anchor falls back to the
+            // focused region (R-181, D-174).
+            self.menu_target = self.keyboard_menu_target();
+            self.menu_anchor = Some(self.keyboard_menu_anchor());
+            self.menu_hover = None;
+        }
+        if self.state.menu_open {
+            let panel = self.menu_panel();
+            self.state.menu_cursor = panel.cursor;
+            self.menu_first = panel.first;
         }
         self.prompt_retry_row();
         self.overlay = self.derive_overlay();
@@ -364,33 +408,91 @@ impl Root {
         overlay_layer(column, 0.55, cx)
     }
 
-    /// The context menu in the middle of the window (R-40, R-143).
+    /// The anchored context menu in its ten-row window (R-181, R-192).
     fn menu_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
         let cursor = self.colour("row", "cursor_bg");
-        let mut column = self.panel();
-        for (index, row) in self.menu_rows().iter().enumerate() {
-            let mut line = div().px(px(6.0)).child(row.title.clone());
-            if index == self.state.menu_cursor {
-                line = line.bg(cursor);
-            }
-            if let Some(context) = cx.as_mut() {
-                let context: &mut Context<Self> = context;
-                column = column.child(
-                    line.id(("menu-row", index))
-                        .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
-                            root.click_menu_row(index);
-                            if root.needs_rebuild() {
-                                root.rebuild_views(window, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .test_support(),
-                );
-            } else {
-                column = column.child(line);
+        let hover = self.colour("row", "hover_bg");
+        let meta = self.colour("row", "meta");
+        let border = self.colour("region", "border");
+        let panel_state = self.menu_panel();
+        let mut column = self.panel().min_w(px(220.0));
+        debug_assert!(panel_state.window().len() <= MENU_WINDOW_ROWS);
+        for (offset, entry) in panel_state.window().iter().enumerate() {
+            let absolute = panel_state.first + offset;
+            match entry {
+                MenuEntry::Separator => {
+                    column = column.child(
+                        div()
+                            .h(px(1.0))
+                            .mx(px(4.0))
+                            .my(px(2.0))
+                            .bg(border)
+                            .id(("menu-separator", absolute))
+                            .test_support(),
+                    );
+                }
+                MenuEntry::Row(row) => {
+                    let mut line = div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.0))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .child(div().child(row.title.clone()));
+                    if let Some(shortcut) = &row.shortcut {
+                        line = line.child(div().text_color(meta).child(shortcut.clone()));
+                    }
+                    if absolute == panel_state.cursor {
+                        line = line.bg(cursor);
+                    } else if self.menu_hover == Some(absolute) {
+                        line = line.bg(hover);
+                    }
+                    if let Some(context) = cx.as_mut() {
+                        let context: &mut Context<Self> = context;
+                        column = column.child(
+                            line.id(("menu-row", absolute))
+                                .on_click(context.listener(
+                                    move |root, _: &ClickEvent, window, cx| {
+                                        root.click_menu_row(absolute);
+                                        if root.needs_rebuild() {
+                                            root.rebuild_views(window, cx);
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                                .on_hover(context.listener(
+                                    move |root, hovered: &bool, _window, cx| {
+                                        root.hover_menu_row(absolute, *hovered);
+                                        cx.notify();
+                                    },
+                                ))
+                                .test_support(),
+                        );
+                    } else {
+                        column = column.child(line);
+                    }
+                }
             }
         }
-        overlay_layer(column, 0.55, cx)
+        let anchor = self.menu_anchor.unwrap_or((0.0, 0.0));
+        let anchored_menu = anchored()
+            .position(point(px(anchor.0), px(anchor.1)))
+            .snap_to_window_with_margin(px(crate::menu::MENU_WINDOW_MARGIN))
+            .child(
+                stop_pointer(column)
+                    .id(("menu-panel", 0usize))
+                    .test_support(),
+            );
+        let layer = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .child(deferred(anchored_menu));
+        overlay_backdrop(layer, cx)
     }
 }
 

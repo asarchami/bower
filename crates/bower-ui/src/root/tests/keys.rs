@@ -125,6 +125,8 @@ fn the_context_menu_holds_the_favorite_rows_for_a_file_favorite_and_not_the_more
     ];
     state.sidebar.cursor = 0;
     let mut root = Root::new(state, Theme::default(), handles());
+    let target = crate::menu::target_of_place(&root.state.sidebar, 0);
+    root.open_menu(target, (20.0, 30.0));
     let ids: Vec<&str> = root.menu_rows().into_iter().map(|row| row.id).collect();
     for id in [
         "sidebar:favorite-remove",
@@ -135,6 +137,8 @@ fn the_context_menu_holds_the_favorite_rows_for_a_file_favorite_and_not_the_more
         assert!(ids.contains(&id), "{id} leaves the file favorite menu");
     }
     root.state.sidebar.cursor = 1;
+    let target = crate::menu::target_of_place(&root.state.sidebar, 1);
+    root.open_menu(target, (20.0, 30.0));
     let ids: Vec<&str> = root.menu_rows().into_iter().map(|row| row.id).collect();
     for id in [
         "sidebar:favorite-remove",

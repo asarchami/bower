@@ -52,6 +52,7 @@ impl Root {
 
     /// Open one context menu at a window pointer position (R-181, D-174).
     pub fn open_menu(&mut self, target: MenuTarget, at: (f32, f32)) {
+        self.clear_overlays();
         self.state.menu_open = true;
         self.state.menu_cursor = 0;
         self.menu_first = 0;
@@ -60,6 +61,13 @@ impl Root {
         self.menu_anchor = Some(at);
         self.stale = true;
         self.overlay = self.derive_overlay();
+    }
+
+    /// Open the context menu from the focused region (R-181, D-174).
+    pub fn open_keyboard_menu(&mut self) {
+        let target = self.keyboard_menu_target();
+        let at = self.keyboard_menu_anchor();
+        self.open_menu(target, at);
     }
 
     /// The left press on one tab chip (R-178).

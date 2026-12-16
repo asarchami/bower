@@ -2,14 +2,14 @@
 
 use std::time::Instant;
 
-use bower_core::{Answer, Chord, FocusId, Group, Mods, PlaceKind};
-use bower_shared::PlatformKey;
+use bower_core::{Answer, Chord, FocusId, Group, Mods};
+use bower_shared::{Kind, PlatformKey};
 
 use crate::dispatch::Step;
 use crate::gpui_prelude::{App, Entity, KeyDownEvent, Window};
 use crate::hints::HintPanel;
 use crate::input::edit_text;
-use crate::menu::{self, MenuContext, MenuRow};
+use crate::menu::{self, MenuContext, MenuEntry, MenuPanel, MenuRow, MenuTarget};
 use crate::palette;
 use crate::properties::{ChecksumPanel, PropertiesPanel};
 
@@ -206,56 +206,22 @@ impl Root {
         }
     }
 
-    /// The context that the context menu filters on (R-40, R-143).
-    fn menu_context(&self) -> MenuContext {
-        let has_second_pane = self
-            .state
-            .active_tab()
-            .is_some_and(|tab| tab.panes.len() >= 2);
-        let is_favorite = self.state.sidebar.current().is_some_and(|place| {
-            matches!(place.kind, PlaceKind::Favorite | PlaceKind::FavoriteFile)
-        });
-        MenuContext {
-            group: Group::File,
-            has_selection: !self.state.marks.is_empty(),
-            has_second_pane,
-            tabs: self.state.tabs.len(),
-            is_favorite,
-            cursor_kind: bower_shared::Kind::File,
-            is_archive: false,
-            is_executable: false,
-            is_trash_place: false,
-            is_mount_place: false,
-        }
-    }
-
-    /// The rows of the open context menu (R-40, R-143).
-    pub fn menu_rows(&self) -> Vec<MenuRow> {
-        menu::rows(
-            &self.dispatcher.registry,
-            &self.menu_context(),
-            &self.palette_context,
-        )
-    }
-}
-
-impl Root {
-    /// The key path of the open context menu (R-40, R-143).
+    /// The key path of the open context menu (R-40, R-143, R-192).
     fn menu_key(&mut self, key: &str) -> Option<bool> {
-        let last = self.menu_rows().len().saturating_sub(1);
+        let mut panel = self.menu_panel();
         match key {
             "Esc" => {
-                self.state.menu_open = false;
-                self.state.menu_cursor = 0;
-                self.overlay = self.derive_overlay();
+                self.close_menu();
                 Some(true)
             }
             "j" | "Down" => {
-                self.state.menu_cursor = (self.state.menu_cursor + 1).min(last);
+                panel.down();
+                self.sync_menu_panel(panel);
                 Some(true)
             }
             "k" | "Up" => {
-                self.state.menu_cursor = self.state.menu_cursor.saturating_sub(1);
+                panel.up();
+                self.sync_menu_panel(panel);
                 Some(true)
             }
             "Enter" => {
@@ -266,27 +232,180 @@ impl Root {
         }
     }
 
-    /// Run one menu row from a pointer click, like `Enter` (R-179).
-    pub(super) fn click_menu_row(&mut self, index: usize) {
-        let last = self.menu_rows().len().saturating_sub(1);
-        self.state.menu_cursor = index.min(last);
+    /// Run one menu entry from a pointer click, like `Enter` (R-179, R-181).
+    pub(super) fn click_menu_row(&mut self, entry: usize) {
+        let last = self.menu_entries().len().saturating_sub(1);
+        self.state.menu_cursor = entry.min(last);
         self.run_menu_row();
     }
 
-    /// Run the command of the context menu cursor row (R-40, R-143).
+    /// Run the command of the context menu cursor row (R-40, R-143, R-181).
     fn run_menu_row(&mut self) {
         let id = self
-            .menu_rows()
-            .get(self.state.menu_cursor)
+            .menu_panel()
+            .selected()
             .map(|row| bower_core::CommandId(row.id));
-        self.state.menu_open = false;
-        self.state.menu_cursor = 0;
-        self.overlay = self.derive_overlay();
+        self.clear_overlays();
         let Some(id) = id else {
+            self.overlay = self.derive_overlay();
             return;
         };
         self.stale = true;
         self.run_command(id, None);
+        self.overlay = self.derive_overlay();
+    }
+
+    /// The context that the context menu filters on (R-40, D-183).
+    fn menu_context(&self, target: MenuTarget) -> MenuContext {
+        let tab = self.state.active_tab();
+        let has_second_pane = tab.is_some_and(|tab| tab.panes.len() >= 2);
+        let place = self.state.sidebar.current();
+        let (is_favorite, is_trash_place, is_mount_place) = match target {
+            MenuTarget::SidebarFixed => {
+                let is_mount = place.is_some_and(|place| place.icon.as_str() == "mount");
+                let is_trash = place.is_some_and(|place| {
+                    !is_mount
+                        && (place.icon.as_str() == "trash"
+                            || place.name.eq_ignore_ascii_case("trash"))
+                });
+                (false, is_trash, is_mount)
+            }
+            MenuTarget::SidebarFolder | MenuTarget::SidebarFile => (true, false, false),
+            _ => (false, false, false),
+        };
+        let pane = tab.and_then(|tab| tab.focused());
+        let entry = pane.and_then(|pane| pane.listing.entries.get(pane.cursor));
+        let at = pane
+            .zip(entry)
+            .map(|(pane, entry)| pane.at.join(&entry.name));
+        let cursor_kind = match target {
+            MenuTarget::SidebarFile => Kind::File,
+            MenuTarget::SidebarFixed | MenuTarget::SidebarFolder | MenuTarget::SidebarMore => {
+                Kind::Dir
+            }
+            MenuTarget::PaneFile | MenuTarget::PaneArchive | MenuTarget::PaneExecutable => {
+                Kind::File
+            }
+            MenuTarget::PaneFolder => Kind::Dir,
+            MenuTarget::PaneEmpty | MenuTarget::TabChip(_) | MenuTarget::TabBar => {
+                entry.map(|entry| entry.kind).unwrap_or(Kind::File)
+            }
+        };
+        let is_archive = matches!(target, MenuTarget::PaneArchive)
+            || (entry.is_some_and(|entry| entry.kind == Kind::File)
+                && at.as_ref().is_some_and(bower_core::preview::is_archive));
+        let is_executable = matches!(target, MenuTarget::PaneExecutable)
+            || entry.is_some_and(|entry| {
+                entry.kind == Kind::File && entry.perms.is_some_and(|perms| perms.mode & 0o111 != 0)
+            });
+        MenuContext {
+            group: Group::File,
+            has_selection: !self.state.marks.is_empty(),
+            has_second_pane,
+            tabs: self.state.tabs.len(),
+            is_favorite,
+            cursor_kind,
+            is_archive,
+            is_executable,
+            is_trash_place,
+            is_mount_place,
+        }
+    }
+
+    /// The target of a keyboard-opened context menu (R-181).
+    pub fn keyboard_menu_target(&self) -> MenuTarget {
+        match self.state.focus {
+            FocusId::Sidebar => {
+                menu::target_of_place(&self.state.sidebar, self.state.sidebar.cursor)
+            }
+            FocusId::Pane(id) => {
+                let entry = self
+                    .state
+                    .active_tab()
+                    .and_then(|tab| tab.panes.get(&id))
+                    .and_then(|pane| {
+                        pane.listing
+                            .entries
+                            .get(pane.cursor)
+                            .map(|entry| (entry, pane.at.join(&entry.name)))
+                    });
+                match entry {
+                    Some((entry, at)) => super::list::target_of_entry(entry, &at),
+                    None => MenuTarget::PaneEmpty,
+                }
+            }
+        }
+    }
+
+    /// A fallback menu position near the focused region (R-181, D-174).
+    pub fn keyboard_menu_anchor(&self) -> (f32, f32) {
+        match self.state.focus {
+            FocusId::Sidebar => (24.0, 96.0),
+            FocusId::Pane(_) => (260.0, 112.0),
+        }
+    }
+
+    /// The target of the open menu, or the keyboard fallback target (R-181).
+    fn active_menu_target(&self) -> MenuTarget {
+        if self.state.menu_open {
+            self.menu_target
+        } else {
+            self.keyboard_menu_target()
+        }
+    }
+
+    /// The entries of the open context menu (R-181, R-182, R-192).
+    pub fn menu_entries(&self) -> Vec<MenuEntry> {
+        let target = self.active_menu_target();
+        let context = self.menu_context(target);
+        let entries = menu::rows_for_target(
+            &self.dispatcher.registry,
+            target,
+            &context,
+            &self.palette_context,
+        );
+        menu::with_shortcuts(entries, &self.dispatcher.bindings)
+    }
+
+    /// The rows of the open context menu, without the separators (R-181).
+    pub fn menu_rows(&self) -> Vec<MenuRow> {
+        self.menu_entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Row(row) => Some(row),
+                MenuEntry::Separator => None,
+            })
+            .collect()
+    }
+
+    /// The context-menu panel with the stored cursor and window (R-192).
+    pub fn menu_panel(&self) -> MenuPanel {
+        let mut panel = MenuPanel::new(self.menu_entries());
+        let last = panel.rows.len().saturating_sub(1);
+        panel.cursor = self.state.menu_cursor.min(last);
+        let last_first = panel.rows.len().saturating_sub(menu::MENU_WINDOW_ROWS);
+        panel.first = self.menu_first.min(last_first);
+        panel.follow();
+        panel
+    }
+
+    /// Store one moved menu panel in the state (R-192).
+    fn sync_menu_panel(&mut self, panel: MenuPanel) {
+        self.state.menu_cursor = panel.cursor;
+        self.menu_first = panel.first;
+        self.menu_hover = None;
+    }
+
+    /// Point the menu at a row under the pointer (R-183, D-175).
+    pub(super) fn hover_menu_row(&mut self, entry: usize, hovered: bool) {
+        if hovered {
+            let mut panel = self.menu_panel();
+            panel.hover(entry);
+            self.sync_menu_panel(panel);
+            self.menu_hover = Some(entry);
+        } else if self.menu_hover == Some(entry) {
+            self.menu_hover = None;
+        }
     }
 
     /// The key path of the open task list (R-30, R-83).
@@ -708,6 +827,11 @@ fn apply_step(root: &mut Root, step: Step, key_digit: Option<u32>) -> bool {
                 && let Some(digit) = key_digit
             {
                 root.state.tab_select = digit.saturating_sub(1) as usize;
+            }
+            // The keyboard open uses the focused region target and anchor
+            // (R-181, D-174).
+            if id.as_str() == "input:context-menu" {
+                root.open_keyboard_menu();
             }
             root.run_command(id, None)
         }

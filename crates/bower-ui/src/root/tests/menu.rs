@@ -1,0 +1,607 @@
+use super::overlays::{click_at, live_window};
+use super::*;
+
+use bower_core::command::PaletteContext;
+use bower_core::{CommandId, Place, PlaceKind};
+use bower_shared::{Kind, Perms};
+
+use crate::gpui_prelude::test::TestWindowExt;
+use crate::gpui_prelude::{AppContext, TestAppContext, point, px};
+use crate::menu::{MenuEntry, MenuTarget};
+
+/// One place row for the sidebar target tests.
+fn place(name: &str, icon: &str, path: &str, kind: PlaceKind) -> Place {
+    Place {
+        name: name.to_string(),
+        icon: IconId::new(icon),
+        at: Location::new_local(path),
+        kind,
+    }
+}
+
+/// One root over four entries of each pane target kind.
+fn kind_menu_root() -> Root {
+    let at = Location::new_local("/tmp/menu");
+    let mut folder = Entry::file("folder");
+    folder.kind = Kind::Dir;
+    let archive = Entry::file("bundle.zip");
+    let mut executable = Entry::file("run.sh");
+    executable.perms = Some(Perms::new(0o755));
+    let listing = Listing {
+        at,
+        entries: Arc::from(vec![Entry::file("plain.txt"), folder, archive, executable]),
+        generation: 0,
+        readable: true,
+        truncated: false,
+    };
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    Root::new(state, Theme::default(), handles())
+}
+
+/// One root over an empty pane for the `PaneEmpty` keyboard fallback.
+fn empty_menu_root() -> Root {
+    let at = Location::new_local("/tmp/empty");
+    let listing = Listing {
+        at,
+        entries: Arc::from(Vec::<Entry>::new()),
+        generation: 0,
+        readable: true,
+        truncated: false,
+    };
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    Root::new(state, Theme::default(), handles())
+}
+
+/// The row index of one entry name in the focused pane.
+fn pane_row(root: &Root, name: &str) -> usize {
+    root.state
+        .active_tab()
+        .and_then(|tab| tab.focused())
+        .and_then(|pane| {
+            pane.listing
+                .entries
+                .iter()
+                .position(|entry| entry.name_lossy() == name)
+        })
+        .unwrap_or_else(|| panic!("the pane holds the row {name}"))
+}
+
+fn row_ids(root: &Root) -> Vec<&'static str> {
+    root.menu_rows().into_iter().map(|row| row.id).collect()
+}
+
+fn entry_ids(entries: &[MenuEntry]) -> Vec<&'static str> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Row(row) => row.id,
+            MenuEntry::Separator => "|",
+        })
+        .collect()
+}
+
+fn entry_index(root: &Root, id: &str) -> usize {
+    root.menu_entries()
+        .iter()
+        .position(|entry| matches!(entry, MenuEntry::Row(row) if row.id == id))
+        .unwrap_or_else(|| panic!("the menu holds {id}"))
+}
+
+fn assert_valid_separators(entries: &[MenuEntry], target: MenuTarget) {
+    assert!(!entries.is_empty(), "{target:?} menu holds rows");
+    let mut previous_separator = true;
+    for entry in entries {
+        match entry {
+            MenuEntry::Separator => {
+                assert!(!previous_separator, "{target:?} has adjacent separators");
+                previous_separator = true;
+            }
+            MenuEntry::Row(_) => previous_separator = false,
+        }
+    }
+    assert!(!previous_separator, "{target:?} has a trailing separator");
+}
+
+#[test]
+fn menu_every_target_uses_live_available_rows_and_valid_separators() {
+    let mut root = root();
+    let targets = [
+        MenuTarget::PaneFile,
+        MenuTarget::PaneFolder,
+        MenuTarget::PaneArchive,
+        MenuTarget::PaneExecutable,
+        MenuTarget::PaneEmpty,
+        MenuTarget::SidebarFixed,
+        MenuTarget::SidebarFolder,
+        MenuTarget::SidebarFile,
+        MenuTarget::SidebarMore,
+        MenuTarget::TabChip(0),
+        MenuTarget::TabBar,
+    ];
+    for target in targets {
+        root.open_menu(target, (20.0, 20.0));
+        let entries = root.menu_entries();
+        assert_valid_separators(&entries, target);
+        for entry in &entries {
+            let MenuEntry::Row(row) = entry else {
+                continue;
+            };
+            let command = root
+                .dispatcher
+                .registry
+                .get(CommandId(row.id))
+                .unwrap_or_else(|| panic!("{target:?} holds a missing command {}", row.id));
+            assert!(
+                command.available(&root.palette_context),
+                "{target:?} shows an unavailable row {}",
+                row.id
+            );
+            assert_eq!(
+                row.shortcut,
+                root.dispatcher.bindings.shortcut_for(CommandId(row.id)),
+                "{target:?} shortcut of {}",
+                row.id
+            );
+        }
+    }
+}
+
+#[test]
+fn menu_pane_targets_follow_the_cursor_kind_archive_and_executable() {
+    let mut root = kind_menu_root();
+    for (name, target, required, absent) in [
+        (
+            "plain.txt",
+            MenuTarget::PaneFile,
+            "file:properties",
+            "file:folder-size",
+        ),
+        (
+            "folder",
+            MenuTarget::PaneFolder,
+            "file:folder-size",
+            "file:checksum",
+        ),
+        (
+            "bundle.zip",
+            MenuTarget::PaneArchive,
+            "archive:browse",
+            "file:folder-size",
+        ),
+        (
+            "run.sh",
+            MenuTarget::PaneExecutable,
+            "file:execute",
+            "file:folder-size",
+        ),
+    ] {
+        let index = pane_row(&root, name);
+        assert!(root.right_click_pane_row(PaneId(1), index, (10.0, 20.0)));
+        assert_eq!(root.menu_target, target, "the target of {name}");
+        let ids = row_ids(&root);
+        assert!(ids.contains(&required), "{name} shows {required}");
+        assert!(!ids.contains(&absent), "{name} hides {absent}");
+    }
+    let archive_index = pane_row(&root, "bundle.zip");
+    assert!(root.right_click_pane_row(PaneId(1), archive_index, (10.0, 20.0)));
+    let ids = row_ids(&root);
+    assert!(
+        ids.contains(&"archive:browse"),
+        "an archive shows archive:browse"
+    );
+    // file:extract and file:compress are not ready in the shipped registry,
+    // so no unavailable row draws (N-36).
+    for id in ["file:extract", "file:compress"] {
+        assert!(!ids.contains(&id), "an unavailable row stays out: {id}");
+    }
+    let executable_index = pane_row(&root, "run.sh");
+    assert!(root.right_click_pane_row(PaneId(1), executable_index, (10.0, 20.0)));
+    assert!(row_ids(&root).contains(&"file:execute"));
+}
+
+#[test]
+fn menu_sidebar_targets_follow_the_row_kind_and_the_tab_target_uses_the_tab_count() {
+    let mut state = state();
+    state.sidebar.places = vec![
+        place("Home", "home", "/tmp/one", PlaceKind::Fixed),
+        place("Work", "dir", "/tmp/one/work", PlaceKind::Favorite),
+        place(
+            "Notes",
+            "file",
+            "/tmp/one/notes.txt",
+            PlaceKind::FavoriteFile,
+        ),
+        place("… 1 more", "more", "", PlaceKind::FavoriteFilesMore),
+    ];
+    let first = state.tabs[0].clone();
+    let mut second = first.clone();
+    second.id = TabId(2);
+    second.title = "two".to_string();
+    let mut third = first.clone();
+    third.id = TabId(3);
+    third.title = "three".to_string();
+    state.tabs.push(second);
+    state.tabs.push(third);
+    let mut root = Root::new(state, Theme::default(), handles());
+
+    root.right_click_sidebar(0, (10.0, 20.0));
+    assert_eq!(root.menu_target, MenuTarget::SidebarFixed);
+    assert_eq!(row_ids(&root), vec!["sidebar:goto"]);
+
+    let manage = vec![
+        "sidebar:goto",
+        "sidebar:favorite-rename",
+        "sidebar:favorite-move-up",
+        "sidebar:favorite-move-down",
+        "sidebar:favorite-remove",
+    ];
+    for index in [1usize, 2] {
+        root.right_click_sidebar(index, (10.0, 20.0));
+        assert_eq!(row_ids(&root), manage, "the favorite rows at index {index}");
+    }
+
+    root.right_click_sidebar(3, (10.0, 20.0));
+    assert_eq!(root.menu_target, MenuTarget::SidebarMore);
+    assert_eq!(row_ids(&root), vec!["sidebar:goto"]);
+
+    root.right_click_tab(1, (30.0, 10.0));
+    assert_eq!(root.menu_target, MenuTarget::TabChip(1));
+    let ids = row_ids(&root);
+    for id in [
+        "tab:new",
+        "tab:rename",
+        "tab:close",
+        "tab:close-others",
+        "tab:swap",
+    ] {
+        assert!(ids.contains(&id), "the tab chip menu shows {id}");
+    }
+
+    root.right_click_tab_bar((60.0, 10.0));
+    assert_eq!(root.menu_target, MenuTarget::TabBar);
+    assert_eq!(row_ids(&root), vec!["tab:new"]);
+
+    let mut single = super::root();
+    single.right_click_tab(0, (30.0, 10.0));
+    assert_eq!(row_ids(&single), vec!["tab:new", "tab:rename"]);
+}
+
+#[test]
+fn menu_trash_shows_empty_trash_and_a_mount_row_keeps_only_open() {
+    let mut state = state();
+    state.sidebar.places = vec![
+        place("Home", "home", "/tmp/one", PlaceKind::Fixed),
+        place("Trash", "trash", "/tmp/trash", PlaceKind::Fixed),
+        place("data", "mount", "/mnt/data", PlaceKind::Fixed),
+    ];
+    let mut root = Root::new(state, Theme::default(), handles());
+
+    root.right_click_sidebar(0, (10.0, 20.0));
+    assert_eq!(entry_ids(&root.menu_entries()), vec!["sidebar:goto"]);
+
+    root.right_click_sidebar(1, (10.0, 20.0));
+    assert_eq!(root.menu_target, MenuTarget::SidebarFixed);
+    assert_eq!(
+        entry_ids(&root.menu_entries()),
+        vec!["sidebar:goto", "|", "trash:empty"]
+    );
+
+    root.right_click_sidebar(2, (10.0, 20.0));
+    assert_eq!(root.menu_target, MenuTarget::SidebarFixed);
+    assert_eq!(entry_ids(&root.menu_entries()), vec!["sidebar:goto"]);
+}
+
+#[test]
+fn menu_archive_context_hides_write_rows_and_keeps_read_rows() {
+    let mut root = kind_menu_root();
+    let archive = pane_row(&root, "bundle.zip");
+    assert!(root.right_click_pane_row(PaneId(1), archive, (10.0, 20.0)));
+    root.palette_context = PaletteContext { in_archive: true };
+    let ids = row_ids(&root);
+    assert!(!ids.contains(&"file:trash"));
+    assert!(!ids.contains(&"file:rename"));
+    assert!(ids.contains(&"file:yank"));
+    assert!(ids.contains(&"file:copy-path"));
+}
+
+#[test]
+fn menu_shortcuts_follow_the_live_bindings() {
+    let mut root = root();
+    root.open_menu(MenuTarget::PaneFile, (20.0, 20.0));
+    let entries = root.menu_entries();
+    let mut buttons = 0;
+    for entry in &entries {
+        let MenuEntry::Row(row) = entry else {
+            continue;
+        };
+        assert_eq!(
+            row.shortcut,
+            root.dispatcher.bindings.shortcut_for(CommandId(row.id))
+        );
+        if row.shortcut.is_some() {
+            buttons += 1;
+        }
+    }
+    assert!(buttons > 0, "the menu shows live shortcut text");
+    let properties = entries
+        .iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Row(row) if row.id == "file:properties" => row.shortcut.clone(),
+            _ => None,
+        })
+        .expect("the properties row has a shortcut");
+    assert_eq!(properties, "C-i");
+}
+
+#[test]
+fn menu_keyboard_open_uses_the_focused_region_target_and_anchor() {
+    let mut pane = root();
+    assert!(pane.on_key("M", true, false, false));
+    assert!(pane.state.menu_open);
+    assert_eq!(pane.menu_target, MenuTarget::PaneFile);
+    assert_eq!(pane.menu_anchor, Some(pane.keyboard_menu_anchor()));
+    assert_eq!(pane.overlay, Overlay::Menu);
+
+    let mut folder = kind_menu_root();
+    let index = pane_row(&folder, "folder");
+    folder
+        .state
+        .active_tab_mut()
+        .and_then(Tab::focused_mut)
+        .expect("the tab holds a pane")
+        .cursor = index;
+    assert!(folder.on_key("M", true, false, false));
+    assert_eq!(folder.menu_target, MenuTarget::PaneFolder);
+
+    let mut empty = empty_menu_root();
+    assert!(empty.on_key("M", true, false, false));
+    assert_eq!(empty.menu_target, MenuTarget::PaneEmpty);
+    assert!(row_ids(&empty).contains(&"file:create-dir"));
+
+    let mut state = state();
+    state.focus = FocusId::Sidebar;
+    state.sidebar.places = vec![place("Home", "home", "/tmp/one", PlaceKind::Fixed)];
+    let mut sidebar = Root::new(state, Theme::default(), handles());
+    assert!(sidebar.on_key("M", true, false, false));
+    assert_eq!(sidebar.menu_target, MenuTarget::SidebarFixed);
+    assert_eq!(sidebar.menu_anchor, Some((24.0, 96.0)));
+    assert!(sidebar.on_key("Esc", false, false, false));
+    assert!(!sidebar.state.menu_open);
+    assert_eq!(sidebar.menu_anchor, None);
+    assert_eq!(sidebar.menu_hover, None);
+    assert_eq!(sidebar.state.menu_cursor, 0);
+    assert_eq!(sidebar.menu_first, 0);
+    assert_eq!(sidebar.state.focus, FocusId::Sidebar);
+    assert_eq!(sidebar.overlay, Overlay::None);
+}
+
+#[test]
+fn menu_keyboard_navigation_skips_separators_and_follows_the_window() {
+    let mut root = root();
+    root.open_menu(MenuTarget::PaneEmpty, (20.0, 20.0));
+    root.refresh_overlays();
+    let entries = root.menu_entries();
+    let rows: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| matches!(entry, MenuEntry::Row(_)).then_some(index))
+        .collect();
+    assert!(rows.len() > 15);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| matches!(entry, MenuEntry::Separator))
+    );
+    assert_eq!(root.state.menu_cursor, rows[0]);
+    let mut last = rows[0];
+    for &expected in rows.iter().skip(1).take(14) {
+        assert!(root.on_key("j", false, false, false));
+        assert_eq!(root.state.menu_cursor, expected);
+        assert!(expected > last);
+        last = expected;
+        let panel = root.menu_panel();
+        assert!(panel.window().len() <= crate::menu::MENU_WINDOW_ROWS);
+        assert!(panel.cursor >= panel.first);
+        assert!(panel.cursor < panel.first + crate::menu::MENU_WINDOW_ROWS);
+    }
+    assert!(root.menu_first > 0, "the window follows the cursor");
+    let before = last;
+    assert!(root.on_key("k", false, false, false));
+    assert!(root.state.menu_cursor < before);
+    let panel = root.menu_panel();
+    assert!(matches!(
+        panel.rows.get(panel.cursor),
+        Some(MenuEntry::Row(_))
+    ));
+}
+
+#[test]
+fn menu_command_opens_its_panel_and_clears_other_overlay_flags() {
+    let mut root = root();
+    root.open_menu(MenuTarget::PaneFile, (20.0, 20.0));
+    let index = entry_index(&root, "file:properties");
+    root.state.menu_cursor = index;
+    root.state.palette_open = true;
+    root.state.tasks_open = true;
+    root.state.undo_history_open = true;
+    root.state.favorite_files_open = true;
+    root.state.checksums = vec![bower_core::state::ChecksumRow {
+        at: Location::new_local("/tmp/one/alpha.txt"),
+        digest: "abcd".to_string(),
+    }];
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(root.state.properties_open);
+    assert!(!root.state.menu_open);
+    assert!(!root.state.palette_open);
+    assert!(!root.state.tasks_open);
+    assert!(!root.state.undo_history_open);
+    assert!(!root.state.favorite_files_open);
+    assert!(root.state.checksums.is_empty());
+    assert_eq!(root.overlay, Overlay::Properties);
+}
+
+#[test]
+fn menu_input_command_closes_the_menu_before_the_input_row() {
+    let mut root = root();
+    root.open_menu(MenuTarget::PaneEmpty, (20.0, 20.0));
+    let index = entry_index(&root, "file:create-dir");
+    root.state.menu_cursor = index;
+    root.refresh_overlays();
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(!root.state.menu_open);
+    assert_eq!(root.menu_anchor, None);
+    assert!(root.input.is_some());
+    assert_eq!(
+        root.input_origin.map(|id| id.as_str()),
+        Some("file:create-dir")
+    );
+    assert_eq!(root.overlay, Overlay::Input);
+}
+
+#[test]
+fn menu_esc_closes_the_menu() {
+    let mut root = root();
+    root.open_menu(MenuTarget::PaneFile, (20.0, 20.0));
+    root.menu_hover = Some(2);
+    root.menu_first = 1;
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(!root.state.menu_open);
+    assert_eq!(root.state.menu_cursor, 0);
+    assert_eq!(root.menu_anchor, None);
+    assert_eq!(root.menu_hover, None);
+    assert_eq!(root.menu_first, 0);
+    assert_eq!(root.overlay, Overlay::None);
+}
+
+#[gpui_kit::test]
+fn menu_pointer_hover_moves_the_cursor_and_follows_the_window(cx: &mut TestAppContext) {
+    let mut root = root();
+    root.open_menu(MenuTarget::PaneEmpty, (40.0, 40.0));
+    root.refresh_overlays();
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.hover(("menu-row", 2usize), cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.state.menu_cursor, 2);
+            assert_eq!(root.menu_hover, Some(2));
+        });
+        view.update(cx, |root, cx| {
+            root.hover_menu_row(12, true);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.state.menu_cursor, 12);
+            assert_eq!(root.menu_first, 3);
+            let panel = root.menu_panel();
+            assert_eq!(panel.window().len(), crate::menu::MENU_WINDOW_ROWS);
+            assert!(panel.first <= panel.cursor);
+            assert!(panel.cursor < panel.first + crate::menu::MENU_WINDOW_ROWS);
+        });
+        window.hover(("menu-row", 12usize), cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.state.menu_cursor, 12);
+            assert_eq!(root.menu_hover, Some(12));
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn menu_pointer_click_runs_the_row_and_opens_the_input_row(cx: &mut TestAppContext) {
+    let mut root = root();
+    root.open_menu(MenuTarget::PaneEmpty, (40.0, 40.0));
+    root.refresh_overlays();
+    let index = entry_index(&root, "file:create-dir");
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click(("menu-row", index), cx);
+        view.read_with(cx, |root, _| {
+            assert!(!root.state.menu_open);
+            assert!(root.input.is_some());
+            assert_eq!(
+                root.input_origin.map(|id| id.as_str()),
+                Some("file:create-dir")
+            );
+            assert_eq!(root.overlay, Overlay::Input);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn menu_outside_click_closes_the_menu(cx: &mut TestAppContext) {
+    let mut root = root();
+    root.open_menu(MenuTarget::PaneFile, (40.0, 40.0));
+    root.refresh_overlays();
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        click_at(window, point(px(4.0), px(4.0)), cx);
+        view.read_with(cx, |root, _| {
+            assert!(!root.state.menu_open);
+            assert_eq!(root.menu_anchor, None);
+            assert_eq!(root.overlay, Overlay::None);
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+fn menu_anchor_clamps_inside_the_window_with_an_eight_pixel_margin() {
+    let window = (800.0, 600.0);
+    let menu = (220.0, 200.0);
+    assert_eq!(crate::menu::MENU_WINDOW_MARGIN, 8.0);
+    assert_eq!(
+        crate::menu::clamp_menu_origin((0.0, 0.0), menu, window),
+        (8.0, 8.0),
+        "top left clamp"
+    );
+    assert_eq!(
+        crate::menu::clamp_menu_origin((-50.0, 300.0), menu, window),
+        (8.0, 300.0),
+        "left clamp"
+    );
+    assert_eq!(
+        crate::menu::clamp_menu_origin((800.0, 300.0), menu, window),
+        (572.0, 300.0),
+        "right clamp"
+    );
+    assert_eq!(
+        crate::menu::clamp_menu_origin((300.0, 600.0), menu, window),
+        (300.0, 392.0),
+        "bottom clamp"
+    );
+    assert_eq!(
+        crate::menu::clamp_menu_origin((1000.0, 1000.0), menu, window),
+        (572.0, 392.0),
+        "right and bottom clamp"
+    );
+}
+
+#[gpui_kit::test]
+fn menu_window_draws_at_most_ten_rows(cx: &mut TestAppContext) {
+    let mut root = root();
+    root.open_menu(MenuTarget::PaneEmpty, (40.0, 40.0));
+    root.refresh_overlays();
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("menu-panel", 0usize)).is_some());
+        let entries = view.read_with(cx, |root, _| root.menu_entries().len());
+        assert!(entries > crate::menu::MENU_WINDOW_ROWS);
+        let drawn = (0..crate::menu::MENU_WINDOW_ROWS + 2)
+            .filter(|index| window.try_find(("menu-row", *index)).is_some())
+            .count();
+        assert!(drawn <= crate::menu::MENU_WINDOW_ROWS);
+        assert!(window.try_find(("menu-row", 10usize)).is_none());
+    })
+    .unwrap();
+}
