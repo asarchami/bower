@@ -252,7 +252,7 @@ zl = "cursor:down"
         assert_eq!(full.len(), MAX_ROWS);
         assert!(
             full.iter()
-                .any(|row| row.key == "A" && row.title == "Add file favorite")
+                .any(|row| row.key == "A" && row.title == "Add to Favorites")
         );
     }
 

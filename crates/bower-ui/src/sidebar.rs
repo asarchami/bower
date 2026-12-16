@@ -51,6 +51,8 @@ pub struct SidebarView {
     pub focused: bool,
     /// The row under a drag, when a drag marks one.
     pub highlight: Option<usize>,
+    /// The heading anchor row under a favorite drag (R-224).
+    pub heading_highlight: Option<usize>,
     /// The row under the pointer, when the sidebar draws a hover (D-57).
     pub hover: Option<usize>,
     /// The theme of the window.
@@ -64,6 +66,7 @@ impl SidebarView {
             state,
             focused,
             highlight: None,
+            heading_highlight: None,
             hover: None,
             theme,
         }
@@ -98,9 +101,15 @@ impl SidebarView {
         self.highlight = Some(index);
     }
 
+    /// Treat one heading as the drop target under the pointer (R-224).
+    pub fn drag_over_heading(&mut self, anchor: usize) {
+        self.heading_highlight = Some(anchor);
+    }
+
     /// Drop the mark when the pointer leaves the rows (R-65).
     pub fn drag_leave(&mut self) {
         self.highlight = None;
+        self.heading_highlight = None;
     }
 
     /// The target of a drop on the row at `index` (R-61, R-64).
@@ -181,15 +190,22 @@ impl SidebarView {
     /// sidebar holds the focus (R-13). The row under a drag reads
     /// `row/marked_bg` (R-64).
     pub fn element(&self) -> Div {
-        self.element_with(|_, row| row.into_any_element())
+        self.element_with(
+            |_, row| row.into_any_element(),
+            |_, heading| heading.into_any_element(),
+        )
     }
 
     /// The column of rows, with one hook on each row (R-8, R-72, D-47).
     ///
-    /// `on_row` takes the row index and the drawn row, and it answers the
-    /// element that the column draws. The root attaches the click listener
-    /// there, so this module names no view of the window.
-    pub fn element_with(&self, mut on_row: impl FnMut(usize, Div) -> AnyElement) -> Div {
+    /// `on_row` takes the row index and the drawn row, and `on_heading` takes
+    /// the heading anchor row and the drawn heading. The root attaches pointer
+    /// listeners there, so this module names no view of the window.
+    pub fn element_with(
+        &self,
+        mut on_row: impl FnMut(usize, Div) -> AnyElement,
+        mut on_heading: impl FnMut(usize, Div) -> AnyElement,
+    ) -> Div {
         let text_colour = token(&self.theme, "row", "name");
         let cursor_colour = token(&self.theme, "row", "cursor_bg");
         let mark_colour = token(&self.theme, "row", "marked_bg");
@@ -208,17 +224,19 @@ impl SidebarView {
             .py(px(6.0));
         for row in self.rows() {
             if let Some((_, label)) = headings.iter().find(|(at, _)| *at == row.index) {
-                column = column.child(
-                    div()
-                        .mt(px(4.0))
-                        .pt(px(6.0))
-                        .border_t_1()
-                        .border_color(border_colour)
-                        .text_size(px(11.0))
-                        .text_color(meta_colour)
-                        .truncate()
-                        .child(*label),
-                );
+                let mut heading = div()
+                    .mt(px(4.0))
+                    .pt(px(6.0))
+                    .border_t_1()
+                    .border_color(border_colour)
+                    .text_size(px(11.0))
+                    .text_color(meta_colour)
+                    .truncate()
+                    .child(*label);
+                if self.heading_highlight == Some(row.index) {
+                    heading = heading.bg(mark_colour);
+                }
+                column = column.child(on_heading(row.index, heading));
             }
             let icon_colour = token(&self.theme, "icon", &row.icon.to_string());
             // The bar marks the row that a key press moves (R-13). Every row
@@ -416,6 +434,14 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_over_a_heading_sets_its_highlight_and_a_leave_clears_it() {
+        let mut view = file_view();
+        view.drag_over_heading(2);
+        assert_eq!(view.heading_highlight, Some(2));
+        view.drag_leave();
+        assert_eq!(view.heading_highlight, None);
+    }
+
     fn a_drag_over_a_row_sets_the_highlight_and_a_leave_clears_it() {
         let mut view = view();
         assert_eq!(view.highlight, None);

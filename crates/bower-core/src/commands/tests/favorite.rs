@@ -6,8 +6,12 @@ use super::*;
 fn the_favorite_commands_hold_their_ids_and_groups() {
     let commands = sidebar_commands();
     let rows = [
-        ("sidebar:favorite-add", "Add a favorite", Group::File),
-        ("file:favorite-add", "Add file favorite", Group::File),
+        (
+            "sidebar:favorite-add",
+            "Add current directory to Favorites",
+            Group::File,
+        ),
+        ("file:favorite-add", "Add to Favorites", Group::File),
         ("sidebar:favorite-remove", "Remove a favorite", Group::File),
         ("sidebar:favorite-rename", "Rename a favorite", Group::File),
         ("sidebar:favorite-move-up", "Move up", Group::File),
@@ -206,7 +210,7 @@ fn the_file_favorite_add_row_holds_the_catalog_metadata() {
         .iter()
         .find(|row| row.id == "file:favorite-add")
         .expect("the catalog holds the file favorite add row");
-    assert_eq!(row.title, "Add file favorite");
+    assert_eq!(row.title, "Add to Favorites");
     assert_eq!(row.group, Group::File);
     assert_eq!(row.section, "mgr");
     assert_eq!(row.chords, &["Ctrl+w A"]);
@@ -215,17 +219,78 @@ fn the_file_favorite_add_row_holds_the_catalog_metadata() {
 }
 
 #[test]
-fn a_file_favorite_add_rejects_a_directory() {
+fn a_file_favorite_add_adds_a_directory_to_folder_favorites() {
     let dir = tempfile::tempdir().expect("the pane directory");
     let storage: Arc<dyn Storage> = Arc::new(Local::new());
     sub_dir(&*storage, dir.path(), "sub");
     let state = local_state(dir.path(), &storage);
     let mut run = TestRun::with_storage(state, storage);
+    let sub = Location::new_local(dir.path().join("sub"));
+    assert_eq!(run.run(&FavoriteFileAdd), Outcome::Handled);
     assert_eq!(
-        run.run(&FavoriteFileAdd),
-        Outcome::rejected("a directory is not a file favorite")
+        crate::sidebar::favorite_rows(&run.state.sidebar),
+        vec![("sub".to_string(), sub.to_string())]
     );
     assert!(run.state.sidebar.favorite_files.is_empty());
+}
+
+#[test]
+fn a_file_favorite_add_asks_the_directory_prompt_for_a_directory() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    sub_dir(&*storage, dir.path(), "sub");
+    let state = local_state(dir.path(), &storage);
+    let mut run = TestRun::with_storage(state, storage).favorite_prompts(true, false);
+    assert_eq!(
+        run.run(&FavoriteFileAdd),
+        Outcome::NeedsInput(InputSpec::with_initial("Favorite name", "sub"))
+    );
+    assert_eq!(
+        run.with_answer(&FavoriteFileAdd, "Favorite name", "Projects"),
+        Outcome::Handled
+    );
+    let sub = Location::new_local(dir.path().join("sub"));
+    assert_eq!(
+        crate::sidebar::favorite_rows(&run.state.sidebar),
+        vec![("Projects".to_string(), sub.to_string())]
+    );
+}
+
+#[test]
+fn a_folder_favorite_add_inserts_before_visible_file_favorites() {
+    let mut state = sidebar_with_files(
+        &[("Work", "/work")],
+        &[("notes.txt", "/home/ada/notes.txt")],
+    );
+    let docs = Location::new_local("/docs");
+    assert!(crate::sidebar::add_favorite(
+        &mut state.sidebar,
+        "Docs",
+        &docs
+    ));
+    let kinds: Vec<PlaceKind> = state
+        .sidebar
+        .places
+        .iter()
+        .map(|place| place.kind)
+        .collect();
+    let work = kinds
+        .iter()
+        .position(|kind| *kind == PlaceKind::Favorite)
+        .expect("folder row");
+    let file = kinds
+        .iter()
+        .position(|kind| *kind == PlaceKind::FavoriteFile)
+        .expect("file row");
+    assert_eq!(
+        state.sidebar.places[work + 1].name,
+        "Docs",
+        "the new folder row follows the folder favorites"
+    );
+    assert!(
+        work + 1 < file,
+        "the new folder row sits before file favorites"
+    );
 }
 
 #[test]
@@ -383,6 +448,12 @@ fn a_favorite_move_up_reorders_two_file_rows() {
         ]
     );
     assert_eq!(run.state.sidebar.places[1].name, "b.txt");
+}
+
+#[test]
+fn the_directory_add_is_hidden_from_the_palette() {
+    assert!(!crate::commands::FavoriteAdd.in_palette());
+    assert!(crate::commands::FavoriteFileAdd.in_palette());
 }
 
 #[test]

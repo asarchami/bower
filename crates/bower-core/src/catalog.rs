@@ -313,7 +313,7 @@ const ROWS: &[CommandRow] = &[
     ),
     row(
         "sidebar:favorite-add",
-        "Add a favorite",
+        "Add current directory to Favorites",
         Group::File,
         "mgr",
         &["Ctrl+w a"],
@@ -321,7 +321,7 @@ const ROWS: &[CommandRow] = &[
     ),
     row(
         "file:favorite-add",
-        "Add file favorite",
+        "Add to Favorites",
         Group::File,
         "mgr",
         &["Ctrl+w A"],

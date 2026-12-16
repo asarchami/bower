@@ -60,10 +60,14 @@ pub struct FavoriteAdd;
 impl Command for FavoriteAdd {
     command_meta!(
         "sidebar:favorite-add",
-        "Add a favorite",
+        "Add current directory to Favorites",
         Group::File,
         &["Ctrl+w a"]
     );
+
+    fn in_palette(&self) -> bool {
+        false
+    }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some(default_name) = focused_dir_name(cx.state) else {
@@ -89,16 +93,18 @@ impl Command for FavoriteAdd {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-/// Ask for a name and add the cursor file as a file favorite (R-161).
+/// Ask for a name and add the cursor entry to the matching favorite list
+/// (R-220, D-216).
 ///
-/// The default chord `Ctrl+w A` lives in `keymap.toml` and in design section
-/// 9.1.
+/// A directory goes to folder favorites and another entry goes to file
+/// favorites. The default chord `Ctrl+w A` lives in `keymap.toml` and in
+/// design section 9.1.
 pub struct FavoriteFileAdd;
 
 impl Command for FavoriteFileAdd {
     command_meta!(
         "file:favorite-add",
-        "Add file favorite",
+        "Add to Favorites",
         Group::File,
         &["Ctrl+w A"]
     );
@@ -108,7 +114,23 @@ impl Command for FavoriteFileAdd {
             return Outcome::rejected("the pane holds no entry to act on");
         };
         if kind == Kind::Dir {
-            return Outcome::rejected("a directory is not a file favorite");
+            let default_name = match at.file_name() {
+                Some(name) => name.to_string_lossy().into_owned(),
+                None => at.to_string(),
+            };
+            let name = if cx.favorite_prompt_dir {
+                match cx.ask("Favorite name", &default_name) {
+                    Ok(name) => name,
+                    Err(need) => return need,
+                }
+            } else {
+                default_name
+            };
+            return if sidebar::add_favorite(&mut cx.state.sidebar, &name, &at) {
+                Outcome::Handled
+            } else {
+                Outcome::rejected("the place is already a favorite")
+            };
         }
         let Some(file_name) = at.file_name() else {
             return Outcome::rejected("the entry holds no name");

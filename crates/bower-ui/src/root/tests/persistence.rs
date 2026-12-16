@@ -215,7 +215,7 @@ fn a_favorite_add_with_prompts_off_saves_without_an_input_row() {
 }
 
 #[test]
-fn a_rejected_file_favorite_add_saves_no_favorites() {
+fn a_directory_favorite_add_saves_the_folder_list() {
     let dir = tempfile::tempdir().unwrap();
     let (persist, mut root) = recording_root(entered_state(&dir), true);
     root.state.focus = FocusId::Pane(PaneId(1));
@@ -230,7 +230,12 @@ fn a_rejected_file_favorite_add_saves_no_favorites() {
         .expect("the tab holds a pane")
         .cursor = index;
     assert!(root.run_command(bower_core::CommandId("file:favorite-add"), None));
-    assert!(persist.favorite_saves().is_empty());
+    assert_last_favorite_save(&persist, &root);
+    let (folders, files) = persist.last_favorites().expect("the favorite save");
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].0, "sub");
+    assert!(files.is_empty());
+    assert_eq!(persist.favorite_saves().len(), 1);
     assert!(persist.sessions().is_empty());
 }
 
@@ -301,5 +306,40 @@ fn restore_false_skips_the_session_save() {
     assert!(root.run_command(bower_core::CommandId("app:quit"), None));
     root.save_session();
     drop(root);
+    assert!(persist.sessions().is_empty());
+}
+#[test]
+fn a_favorite_drop_saves_the_new_lists_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(entered_state(&dir), true);
+    root.state.sidebar.places = vec![bower_core::Place {
+        name: "Work".to_string(),
+        icon: bower_shared::IconId::new("dir"),
+        at: Location::new_local("/work"),
+        kind: bower_core::PlaceKind::Favorite,
+    }];
+    let top = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "top.txt")
+        .expect("the folder holds top.txt");
+    assert!(root.begin_pane_drag(
+        PaneId(1),
+        top,
+        (10.0, 10.0),
+        crate::drag_ui::DragMods::default()
+    ));
+    let start = Instant::now();
+    assert!(root.drag_sidebar_heading(0, (30.0, 30.0), crate::drag_ui::DragMods::default(), start));
+    assert!(root.drag_release((30.0, 30.0), crate::drag_ui::DragMods::default()));
+    let saves = persist.favorite_saves();
+    assert_eq!(saves.len(), 1, "the drop saves the favorites one time");
+    let (folders, files) = saves[0].clone();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].0, "Work");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, "top.txt");
     assert!(persist.sessions().is_empty());
 }
