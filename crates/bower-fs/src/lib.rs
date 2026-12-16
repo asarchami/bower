@@ -33,7 +33,7 @@ pub use elevated::{
     error_kind_from_u8, error_kind_to_u8, frame, kind_from_u8, kind_to_u8, read_frame,
 };
 pub use filter::Glob;
-pub use find::{Engine, RowStream, choose, from_setting};
+pub use find::{Engine, FileListJob, RowStream, ScanCancel, choose, from_setting};
 pub use local::Local;
 pub use router::{ElevatedRouter, Router};
 pub use size::folder_size;

@@ -1,13 +1,15 @@
 //! The overlay state, overlay elements, and the centered overlay layer.
 
-use bower_core::{PlanKind, TaskState, TaskView};
+use std::time::Instant;
+
+use bower_core::{PlanKind, TaskState, TaskView, compile_query};
 
 use crate::accessibility;
 use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
 use crate::gpui_prelude::{
     ClickEvent, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, StatefulInteractiveElement, Styled, TestSupportExt, Window, anchored, deferred,
-    div, point, px, relative,
+    ParentElement, Rgba, Role, ScrollEvent, StatefulInteractiveElement, Styled, TestSupportExt,
+    Window, anchored, deferred, div, point, px, relative,
 };
 
 use crate::menu::{MENU_WINDOW_ROWS, MenuEntry};
@@ -15,7 +17,7 @@ use crate::properties::{ChecksumPanel, PropertiesPanel};
 use crate::tasks::TaskPanel;
 use crate::undo::HistoryPanel;
 
-use super::Root;
+use super::{Root, SearchHover, SearchMode};
 
 /// The label of the yes button of a confirm row (R-70).
 const YES_LABEL: &str = "Yes";
@@ -60,6 +62,10 @@ pub enum Overlay {
     Hints,
     /// The input row (R-70).
     Input,
+    /// The current-directory search dialog (R-201).
+    CurrentSearch,
+    /// The recursive search modal (R-208).
+    RecursiveSearch,
 }
 
 impl Overlay {
@@ -101,6 +107,12 @@ impl Root {
 
     /// The open overlay, read from the state flags (D-59).
     pub(super) fn derive_overlay(&self) -> Overlay {
+        if self.recursive_search_open() {
+            return Overlay::RecursiveSearch;
+        }
+        if self.search_dialog_open() {
+            return Overlay::CurrentSearch;
+        }
         if self.input.is_some() {
             return Overlay::Input;
         }
@@ -187,6 +199,7 @@ impl Root {
         }
         self.prompt_retry_row();
         self.overlay = self.derive_overlay();
+        self.sync_prewarm_change(Instant::now());
     }
 
     /// The open overlay as one absolute element (R-82, D-62).
@@ -215,6 +228,8 @@ impl Root {
             Overlay::Checksum => Some(self.checksum_element(cx)),
             Overlay::Menu => Some(self.menu_element(cx)),
             Overlay::Input => Some(self.input_overlay_element(cx)),
+            Overlay::CurrentSearch => Some(self.current_search_element(cx)),
+            Overlay::RecursiveSearch => Some(self.recursive_search_element(cx)),
         }
     }
 
@@ -592,7 +607,10 @@ impl Root {
 
     /// Run one input button key and apply the rebuild (R-70).
     fn input_button_key(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         self.input_key(key);
+        self.sync_prewarm_change(now);
         if self.needs_rebuild() {
             self.rebuild_views(window, cx);
         }
@@ -800,6 +818,309 @@ impl Root {
     }
 }
 
+impl Root {
+    /// Draw the current-directory search dialog as one top-center line
+    /// (R-201, R-214, D-194).
+    fn current_search_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let accent = self.colour("palette", "accent");
+        let text = self.colour("row", "name");
+        let background = self.colour("region", "sidebar_bg");
+        let query = self
+            .search
+            .as_ref()
+            .map(|ui| ui.query.clone())
+            .unwrap_or_default();
+        let field = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_1()
+            .min_h(px(22.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .bg(background)
+            .border_1()
+            .border_color(accent)
+            .text_color(text)
+            .child(div().child(query))
+            .child(div().w(px(2.0)).h(px(16.0)).bg(accent))
+            .id("search-field")
+            .role(Role::TextInput)
+            .aria_label(accessibility::SEARCH_FIELD)
+            .test_support();
+        let ok = self.search_button(
+            accessibility::SEARCH_OK,
+            "search-ok",
+            SearchHover::Ok,
+            cx.as_deref_mut(),
+        );
+        let select_all = self.search_button(
+            accessibility::SEARCH_SELECT_ALL,
+            "search-select-all",
+            SearchHover::SelectAll,
+            cx.as_deref_mut(),
+        );
+        let line = self
+            .panel()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .w(relative(0.55))
+            .bg(self.colour("palette", "bg").opacity(0.92))
+            .child(field)
+            .child(ok)
+            .child(select_all);
+        let panel = stop_pointer(line).id("search-panel").test_support();
+        let layer = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(8.0))
+            .child(panel);
+        overlay_backdrop(layer, cx)
+    }
+
+    /// Draw the recursive search modal as one large centered panel
+    /// (R-208, R-214, R-215).
+    ///
+    /// The field sits above the twelve-row result window. Each row takes a
+    /// left click to select and a double click to open.
+    fn recursive_search_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let accent = self.colour("palette", "accent");
+        let text = self.colour("row", "name");
+        let meta = self.colour("row", "meta");
+        let background = self.colour("region", "sidebar_bg");
+        let query = self
+            .search
+            .as_ref()
+            .map(|ui| ui.query.clone())
+            .unwrap_or_default();
+        let highlight = self
+            .search
+            .as_ref()
+            .filter(|ui| ui.mode == SearchMode::Recursive && !ui.query.is_empty())
+            .map(|ui| compile_query(&ui.query));
+        let field = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .min_h(px(22.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .bg(background)
+            .border_1()
+            .border_color(accent)
+            .text_color(text)
+            .child(div().child(query))
+            .child(div().w(px(2.0)).h(px(16.0)).bg(accent))
+            .id("recursive-field")
+            .role(Role::TextInput)
+            .aria_label(accessibility::RECURSIVE_SEARCH_FIELD)
+            .test_support();
+        let mut column = self.panel().child(field);
+        if let Some(recursive) = self.search.as_ref().and_then(|ui| ui.recursive.as_ref()) {
+            let cursor = recursive.list.cursor;
+            let first = recursive.list.first;
+            for (offset, row) in recursive
+                .list
+                .visible(crate::search::RECURSIVE_WINDOW)
+                .iter()
+                .enumerate()
+            {
+                let absolute = first + offset;
+                let name = match highlight.as_ref() {
+                    Some(query) => {
+                        let segments = crate::pane::name_segments(&row.name, query);
+                        if segments.iter().any(|(_, matched)| *matched) {
+                            let mut name = div().flex().flex_row();
+                            for (part, matched) in segments {
+                                let span = if matched {
+                                    div().text_color(accent).child(part)
+                                } else {
+                                    div().child(part)
+                                };
+                                name = name.child(span);
+                            }
+                            name
+                        } else {
+                            div().child(row.name.clone())
+                        }
+                    }
+                    None => div().child(row.name.clone()),
+                };
+                let mut line = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .child(name)
+                    .child(div().text_color(meta).child(row.dir.clone()))
+                    .id(("recursive-row", absolute))
+                    .role(Role::ListItem)
+                    .aria_label(accessibility::recursive_row_label(
+                        &row.name,
+                        &row.dir,
+                        absolute == cursor,
+                    ))
+                    .test_support();
+                if let Some(fill) = self.search_row_background(absolute) {
+                    line = line.bg(fill);
+                }
+                if let Some(context) = cx.as_mut() {
+                    let context: &mut Context<Self> = context;
+                    line = line
+                        .on_click(
+                            context.listener(move |root, event: &ClickEvent, window, cx| {
+                                if event.click_count() >= 2 {
+                                    root.open_recursive_row(absolute);
+                                } else {
+                                    root.select_recursive_row(absolute);
+                                }
+                                if root.needs_rebuild() {
+                                    root.rebuild_views(window, cx);
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                            root.hover_recursive_row(absolute, *hovered);
+                            cx.notify();
+                        }));
+                }
+                column = column.child(line);
+            }
+        }
+        if let Some(context) = cx.as_mut() {
+            let context: &mut Context<Self> = context;
+            column = column.on_scroll(context.listener(
+                move |root, event: &ScrollEvent, _window, cx| {
+                    cx.stop_propagation();
+                    root.scroll_recursive_wheel(event.delta);
+                    cx.notify();
+                },
+            ));
+        }
+        let panel = stop_pointer(column.w(relative(0.72)))
+            .id("recursive-panel")
+            .test_support();
+        let layer = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(panel);
+        overlay_backdrop(layer, cx)
+    }
+
+    /// Build one current-search button with its hover tint and action
+    /// (R-205, R-207, R-214).
+    fn search_button(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        control: SearchHover,
+        cx: Option<&mut Context<Self>>,
+    ) -> impl IntoElement + use<> {
+        let colour = if control == SearchHover::Ok {
+            self.colour("palette", "accent")
+        } else {
+            self.colour("row", "name")
+        };
+        let mut button = div()
+            .px(px(12.0))
+            .py(px(4.0))
+            .text_color(colour)
+            .child(label)
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label);
+        if let Some(background) = self.search_button_background(control) {
+            button = button.bg(background);
+        }
+        if let Some(context) = cx {
+            let context: &mut Context<Self> = context;
+            button = button
+                .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    root.click_search_button(control);
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    cx.notify();
+                }))
+                .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                    root.hover_search_control(control, *hovered);
+                    cx.notify();
+                }));
+        }
+        button.test_support()
+    }
+
+    /// The background of one current-search button: its hover tint, or none
+    /// (R-214).
+    pub(super) fn search_button_background(&self, control: SearchHover) -> Option<Rgba> {
+        let hovered = self
+            .search
+            .as_ref()
+            .is_some_and(|ui| ui.hover == Some(control));
+        hovered.then(|| self.colour("row", "hover_bg"))
+    }
+
+    /// The background of one recursive result row: its cursor tint, its
+    /// hover tint, or none (R-214, R-215).
+    pub(super) fn search_row_background(&self, index: usize) -> Option<Rgba> {
+        let ui = self.search.as_ref()?;
+        let recursive = ui.recursive.as_ref()?;
+        if recursive.list.cursor == index {
+            Some(self.colour("row", "cursor_bg"))
+        } else if ui.hover == Some(SearchHover::Row(index)) {
+            Some(self.colour("row", "hover_bg"))
+        } else {
+            None
+        }
+    }
+
+    /// Set the search control under the pointer (R-214).
+    pub(super) fn hover_search_control(&mut self, control: SearchHover, hovered: bool) {
+        let Some(ui) = self.search.as_mut() else {
+            return;
+        };
+        if hovered {
+            ui.hover = Some(control);
+        } else if ui.hover == Some(control) {
+            ui.hover = None;
+        }
+    }
+
+    /// Run one search dialog button through its action (R-205, R-207).
+    fn click_search_button(&mut self, control: SearchHover) {
+        let now = Instant::now();
+        self.note_search_activity(now);
+        match control {
+            SearchHover::Ok => {
+                self.confirm_current();
+            }
+            SearchHover::SelectAll => {
+                self.select_all_current();
+            }
+            SearchHover::Row(_) => {}
+        }
+        self.sync_prewarm_change(now);
+    }
+}
+
 /// Center one panel in an absolute full-window layer (R-82, D-62).
 ///
 /// With a window context, a backdrop left press closes the top overlay
@@ -827,11 +1148,15 @@ fn stop_pointer(panel: Div) -> Div {
 }
 
 /// Close the top overlay on a backdrop left press (R-179, D-170).
+///
+/// The press stops at the layer, so a click outside a dialog never reaches a
+/// row behind it.
 fn overlay_backdrop(layer: Div, cx: Option<&mut Context<Root>>) -> Div {
     match cx {
         Some(cx) => layer.on_mouse_down(
             MouseButton::Left,
             cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
                 root.close_top_overlay();
                 if root.needs_rebuild() {
                     root.rebuild_views(window, cx);

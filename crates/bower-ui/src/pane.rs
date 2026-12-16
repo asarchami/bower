@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use bower_config::{LineMode, Theme};
-use bower_core::{Pane, START_PX};
+use bower_core::{NameQuery, Pane, START_PX, match_indices};
 use bower_shared::{Entry, Kind, Location, PaneId};
 
 use crate::accessibility;
@@ -88,6 +88,8 @@ pub struct RowSource {
     pub at: Location,
     /// The cut or copy flag of each row (R-109).
     pub clip: Vec<Option<ClipFlag>>,
+    /// The compiled query that marks matching name characters (R-219).
+    pub highlight: Option<NameQuery>,
 }
 
 /// The inputs of one row source (R-148).
@@ -115,6 +117,7 @@ impl RowSource {
             sizes: input.sizes,
             at: input.at,
             clip: Vec::new(),
+            highlight: None,
         }
     }
 
@@ -126,6 +129,12 @@ impl RowSource {
     /// Add the cut or copy flag of each row (R-109).
     pub fn with_clip(mut self, clip: Vec<Option<ClipFlag>>) -> Self {
         self.clip = clip;
+        self
+    }
+
+    /// Add the compiled query that marks matching name characters (R-219).
+    pub fn with_highlight(mut self, highlight: Option<NameQuery>) -> Self {
+        self.highlight = highlight;
         self
     }
 
@@ -184,6 +193,45 @@ impl RowSource {
             }
             _ => entry.name_lossy().into_owned(),
         }
+    }
+}
+
+/// Split one name into plain runs and matched runs (R-219, D-215).
+///
+/// The matched flag is true for each char that `match_indices` accepts.
+pub(crate) fn name_segments(name: &str, query: &NameQuery) -> Vec<(String, bool)> {
+    let Some(indexes) = match_indices(query, name) else {
+        return single_segment(name);
+    };
+    let mut flags = vec![false; name.chars().count()];
+    for index in indexes {
+        if let Some(flag) = flags.get_mut(index) {
+            *flag = true;
+        }
+    }
+    if !flags.iter().any(|flag| *flag) {
+        return single_segment(name);
+    }
+    let mut segments: Vec<(String, bool)> = Vec::new();
+    for (character, matched) in name.chars().zip(flags) {
+        let same = segments.last().is_some_and(|(_, last)| *last == matched);
+        if same {
+            if let Some((part, _)) = segments.last_mut() {
+                part.push(character);
+            }
+        } else {
+            segments.push((character.to_string(), matched));
+        }
+    }
+    segments
+}
+
+/// One unmatched segment for a name (R-219).
+fn single_segment(name: &str) -> Vec<(String, bool)> {
+    if name.is_empty() {
+        Vec::new()
+    } else {
+        vec![(name.to_string(), false)]
     }
 }
 
@@ -369,10 +417,35 @@ impl PaneDelegate {
             .child(clip_tag(clip))
     }
 
-    /// The name cell of one row.
+    /// The name cell of one row (R-219).
     fn row_name(&self, entry: &Entry) -> impl IntoElement {
         let name = entry.name_lossy().into_owned();
-        let text = if entry.hidden {
+        let segments = self
+            .source
+            .highlight
+            .as_ref()
+            .map(|query| name_segments(&name, query))
+            .filter(|segments| segments.iter().any(|(_, matched)| *matched));
+        let text = if let Some(segments) = segments {
+            let accent = token(&self.theme, "palette", "accent");
+            let mut text = if entry.hidden {
+                div()
+                    .text_color(token(&self.theme, "row", "hidden"))
+                    .flex()
+                    .flex_row()
+            } else {
+                div().flex().flex_row()
+            };
+            for (part, matched) in segments {
+                let span = if matched {
+                    div().text_color(accent).child(part)
+                } else {
+                    div().child(part)
+                };
+                text = text.child(span);
+            }
+            text
+        } else if entry.hidden {
             div()
                 .text_color(token(&self.theme, "row", "hidden"))
                 .child(name)
@@ -651,6 +724,7 @@ mod tests {
             sizes: HashMap::new(),
             at,
             clip: Vec::new(),
+            highlight: None,
         }
     }
 
@@ -845,5 +919,75 @@ mod tests {
         )));
         assert!(click_moved_past_start(&click_event((0.0, 0.0), (4.0, 0.0))));
         assert!(click_moved_past_start(&click_event((0.0, 0.0), (3.0, 3.0))));
+    }
+
+    fn segments(name: &str, query: &str) -> Vec<(String, bool)> {
+        name_segments(name, &bower_core::compile_query(query))
+    }
+
+    #[test]
+    fn name_segments_split_plain_and_wildcard_matches() {
+        assert_eq!(
+            segments("alpha.txt", "al"),
+            vec![("al".to_string(), true), ("pha.txt".to_string(), false)]
+        );
+        assert_eq!(
+            segments("beta.txt", "ta"),
+            vec![
+                ("be".to_string(), false),
+                ("ta".to_string(), true),
+                (".txt".to_string(), false)
+            ]
+        );
+        assert_eq!(
+            segments("gamma.txt", "gm"),
+            vec![
+                ("g".to_string(), true),
+                ("a".to_string(), false),
+                ("m".to_string(), true),
+                ("ma.txt".to_string(), false)
+            ]
+        );
+        assert_eq!(
+            segments("notes.txt", "*.TXT"),
+            vec![("notes".to_string(), false), (".txt".to_string(), true)]
+        );
+        assert_eq!(
+            segments("axc.txt", "a%c*"),
+            vec![("axc".to_string(), true), (".txt".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn name_segments_follow_case_unicode_and_the_no_match_rule() {
+        assert_eq!(
+            segments("Notes.txt", "NOTE"),
+            vec![("Note".to_string(), true), ("s.txt".to_string(), false)]
+        );
+        assert_eq!(
+            segments("äöü.txt", "txt"),
+            vec![("äöü.".to_string(), false), ("txt".to_string(), true)]
+        );
+        assert_eq!(
+            segments("notes.txt", "zzz"),
+            vec![("notes.txt".to_string(), false)]
+        );
+        assert_eq!(
+            segments("notes.txt", "*"),
+            vec![("notes.txt".to_string(), false)]
+        );
+        assert_eq!(
+            segments("notes.txt", ""),
+            vec![("notes.txt".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn a_row_source_keeps_an_optional_highlight() {
+        let rows = source(2, LineMode::Name);
+        assert_eq!(rows.highlight, None);
+        let query = bower_core::compile_query("f");
+        let rows = rows.with_highlight(Some(query.clone()));
+        assert_eq!(rows.highlight, Some(query));
     }
 }

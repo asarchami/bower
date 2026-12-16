@@ -9,6 +9,10 @@ use bower_shared::Location;
 /// The row cap of the list (design section 22).
 pub const MAX_ROWS: usize = 100_000;
 
+/// The number of rows that the recursive modal draws at one time
+/// (design section 11).
+pub const RECURSIVE_WINDOW: usize = 12;
+
 #[derive(Clone, Debug, PartialEq)]
 /// One drawn row of the result list.
 ///
@@ -52,6 +56,8 @@ pub struct ResultList {
     pub rows: Vec<ResultRow>,
     /// The row under the cursor.
     pub cursor: usize,
+    /// The index of the top row of the visible window.
+    pub first: usize,
     /// True when the search task ends.
     pub done: bool,
     /// True when the list reached `MAX_ROWS`.
@@ -83,10 +89,74 @@ impl ResultList {
         self.done = true;
     }
 
+    /// Replace the rows and select the first row (R-211, D-203).
+    ///
+    /// The call resets the cursor and the visible window. The call keeps the
+    /// `done` flag because a finished scan stays finished across a new query.
+    /// The new rows set `truncated` when they reach the cap.
+    pub fn replace(&mut self, rows: impl IntoIterator<Item = (Location, bool)>) {
+        self.rows.clear();
+        self.cursor = 0;
+        self.first = 0;
+        self.truncated = false;
+        self.push_batch(rows);
+    }
+
+    /// The rows of the visible window, with at most `window` rows.
+    ///
+    /// The slice starts at `first`. A `first` past the rows gives an empty
+    /// slice.
+    pub fn visible(&self, window: usize) -> &[ResultRow] {
+        let start = self.first.min(self.rows.len());
+        let end = start.saturating_add(window).min(self.rows.len());
+        &self.rows[start..end]
+    }
+
+    /// Move the visible window by `delta` rows and keep the cursor (D-207).
+    ///
+    /// A positive delta moves the window down, so later rows show. The window
+    /// stays full when the rows can fill it. The selection stays unchanged.
+    pub fn scroll(&mut self, delta: i32, window: usize) {
+        let max_first = self.rows.len().saturating_sub(window);
+        let next = if delta >= 0 {
+            self.first.saturating_add(delta as usize)
+        } else {
+            self.first.saturating_sub(delta.unsigned_abs() as usize)
+        };
+        self.first = next.min(max_first);
+    }
+
+    /// Move the visible window so that the cursor stays inside it (D-207).
+    ///
+    /// The call clamps the cursor to the last row when the rows shrink. The
+    /// call keeps the window full when the rows can fill it.
+    pub fn follow_cursor(&mut self, window: usize) {
+        if self.rows.is_empty() {
+            self.cursor = 0;
+            self.first = 0;
+            return;
+        }
+        if self.cursor >= self.rows.len() {
+            self.cursor = self.rows.len() - 1;
+        }
+        if window == 0 {
+            self.first = self.cursor;
+            return;
+        }
+        if self.cursor < self.first {
+            self.first = self.cursor;
+        } else if self.cursor >= self.first.saturating_add(window) {
+            self.first = self.cursor + 1 - window;
+        }
+        let max_first = self.rows.len().saturating_sub(window);
+        self.first = self.first.min(max_first);
+    }
+
     /// Drop the rows and reset the flags and the cursor.
     pub fn clear(&mut self) {
         self.rows.clear();
         self.cursor = 0;
+        self.first = 0;
         self.done = false;
         self.truncated = false;
     }
@@ -216,6 +286,109 @@ mod tests {
         assert_eq!(list.selected().unwrap().name, "one");
         list.down();
         assert_eq!(list.selected().unwrap().name, "two");
+    }
+
+    #[test]
+    fn replace_resets_the_rows_cursor_and_window_and_keeps_done() {
+        let mut list = rows(&[("/a/one", false), ("/a/two", false)]);
+        list.finish();
+        list.cursor = 1;
+        list.first = 1;
+        list.replace([(loc("/b/three"), false), (loc("/b/four"), false)]);
+        assert_eq!(list.rows.len(), 2);
+        assert_eq!(list.rows[0].name, "three");
+        assert_eq!(list.cursor, 0);
+        assert_eq!(list.first, 0);
+        assert!(list.done);
+        assert!(!list.truncated);
+    }
+
+    #[test]
+    fn replace_sets_truncated_at_the_cap() {
+        let mut list = rows(&[("/a/one", false)]);
+        let full = (0..=MAX_ROWS).map(|index| (loc(&format!("/b/{index}")), false));
+        list.replace(full);
+        assert_eq!(list.rows.len(), MAX_ROWS);
+        assert!(list.truncated);
+    }
+
+    #[test]
+    fn visible_returns_the_window_slice_and_clamps_at_the_end() {
+        let mut list = rows(&[
+            ("/a/0", false),
+            ("/a/1", false),
+            ("/a/2", false),
+            ("/a/3", false),
+        ]);
+        assert_eq!(list.visible(2).len(), 2);
+        assert_eq!(list.visible(2)[0].name, "0");
+        list.first = 2;
+        let window = list.visible(2);
+        assert_eq!(window.len(), 2);
+        assert_eq!(window[0].name, "2");
+        assert_eq!(window[1].name, "3");
+        list.first = 3;
+        assert_eq!(list.visible(12).len(), 1);
+        list.first = 10;
+        assert!(list.visible(12).is_empty());
+    }
+
+    #[test]
+    fn scroll_moves_the_window_without_moving_the_cursor() {
+        let mut list = ResultList::new();
+        let rows: Vec<(Location, bool)> = (0..20)
+            .map(|index| (loc(&format!("/a/{index}")), false))
+            .collect();
+        list.replace(rows);
+        list.cursor = 3;
+        list.scroll(4, 12);
+        assert_eq!(list.first, 4);
+        assert_eq!(list.cursor, 3, "the wheel keeps the selection");
+        list.scroll(100, 12);
+        assert_eq!(list.first, 8, "the window stays full when rows fill it");
+        list.scroll(-3, 12);
+        assert_eq!(list.first, 5);
+        list.scroll(-100, 12);
+        assert_eq!(list.first, 0);
+        assert_eq!(list.cursor, 3);
+    }
+
+    #[test]
+    fn scroll_keeps_the_window_at_zero_when_rows_fit() {
+        let mut list = rows(&[("/a/0", false), ("/a/1", false)]);
+        list.scroll(5, 12);
+        assert_eq!(list.first, 0);
+        assert_eq!(list.visible(12).len(), 2);
+    }
+
+    #[test]
+    fn follow_cursor_keeps_the_cursor_inside_the_window() {
+        let mut list = ResultList::new();
+        let rows: Vec<(Location, bool)> = (0..20)
+            .map(|index| (loc(&format!("/a/{index}")), false))
+            .collect();
+        list.replace(rows);
+        list.cursor = 13;
+        list.follow_cursor(12);
+        assert_eq!(list.first, 2);
+        assert!(list.visible(12).iter().any(|row| row.name == "13"));
+        list.cursor = 1;
+        list.follow_cursor(12);
+        assert_eq!(list.first, 1);
+        list.cursor = 19;
+        list.follow_cursor(12);
+        assert_eq!(list.first, 8);
+    }
+
+    #[test]
+    fn push_batch_keeps_the_cursor_and_window() {
+        let mut list = rows(&[("/a/0", false), ("/a/1", false)]);
+        list.cursor = 1;
+        list.first = 0;
+        list.push_batch([(loc("/a/2"), false)]);
+        assert_eq!(list.cursor, 1);
+        assert_eq!(list.first, 0);
+        assert_eq!(list.rows.len(), 3);
     }
 
     #[test]

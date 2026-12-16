@@ -74,6 +74,18 @@ impl Root {
     /// Walk one parsed key press through the preview, the overlays, and the
     /// keymap (design section 9, R-42).
     pub(super) fn on_key_press(&mut self, press: KeyPress<'_>) -> bool {
+        let now = Instant::now();
+        self.note_search_activity(now);
+        let handled = self.on_key_press_inner(press);
+        self.sync_prewarm_change(now);
+        handled
+    }
+
+    /// Run one parsed key press after the idle activity hook (R-217).
+    fn on_key_press_inner(&mut self, press: KeyPress<'_>) -> bool {
+        if search_key(self, &press) {
+            return true;
+        }
         if press.key == "Esc" && !press.ctrl && !press.alt && self.drag.is_some() {
             self.cancel_drag();
             return true;
@@ -148,8 +160,21 @@ impl Root {
     }
 
     /// Close the top overlay from a backdrop press (R-179, D-170).
+    ///
+    /// Both search surfaces close through `close_search`, so the pane path,
+    /// cursor, and marks stay (R-202, R-214, R-215).
     pub(super) fn close_top_overlay(&mut self) {
-        let _ = self.overlay_panel_key("Esc");
+        let now = Instant::now();
+        self.note_search_activity(now);
+        if matches!(
+            self.overlay,
+            Overlay::CurrentSearch | Overlay::RecursiveSearch
+        ) {
+            self.close_search();
+        } else {
+            let _ = self.overlay_panel_key("Esc");
+        }
+        self.sync_prewarm_change(now);
     }
 
     /// Give one unmodified key to the open overlay (R-83).
@@ -165,6 +190,10 @@ impl Root {
             Overlay::Menu => self.menu_key(key),
             Overlay::Hints => self.hint_key(key),
             Overlay::Input => self.input_key(key),
+            // W5 routes the current search keys before this fallback.
+            Overlay::CurrentSearch => None,
+            // W7 routes the recursive modal keys before this fallback.
+            Overlay::RecursiveSearch => None,
         }
     }
 }
@@ -234,9 +263,12 @@ impl Root {
 
     /// Run one menu entry from a pointer click, like `Enter` (R-179, R-181).
     pub(super) fn click_menu_row(&mut self, entry: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         let last = self.menu_entries().len().saturating_sub(1);
         self.state.menu_cursor = entry.min(last);
         self.run_menu_row();
+        self.sync_prewarm_change(now);
     }
 
     /// Run the command of the context menu cursor row (R-40, R-143, R-181).
@@ -440,6 +472,7 @@ impl Root {
 
     /// Select one task row from a pointer click (R-179).
     pub(super) fn select_task_row(&mut self, index: usize) {
+        self.note_search_activity(Instant::now());
         let last = self.task_panel.rows().len().saturating_sub(1);
         self.state.task_cursor = index.min(last);
         self.refresh_overlays();
@@ -447,6 +480,7 @@ impl Root {
 
     /// Cancel the task of one row from its cancel label (R-179).
     pub(super) fn click_task_cancel(&mut self, index: usize) {
+        self.note_search_activity(Instant::now());
         self.select_task_row(index);
         let id = bower_core::CommandId("task:cancel");
         self.run_command(id, None);
@@ -570,9 +604,12 @@ impl Root {
 
     /// Run one history row from a pointer click, like `Enter` (R-179).
     pub(super) fn click_history_row(&mut self, index: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         let last = self.history.rows.len().saturating_sub(1);
         self.history.cursor = index.min(last);
         self.run_history_row();
+        self.sync_prewarm_change(now);
     }
 
     /// Send the action of the cursor row and stop at the first failed step
@@ -603,11 +640,14 @@ impl Root {
 
     /// Run one palette row from a pointer click, like `Enter` (R-179).
     pub(super) fn click_palette_row(&mut self, index: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         let last = self.palette.rows.len().saturating_sub(1);
         self.palette.cursor = index.min(last);
         self.palette.follow();
         self.state.palette_cursor = self.palette.cursor;
         self.run_palette_row();
+        self.sync_prewarm_change(now);
     }
 
     /// Run the palette row or the `:` line (R-84).
@@ -753,6 +793,95 @@ impl Root {
             .iter()
             .map(|command| command.id())
             .find(|id| id.as_str() == name)
+    }
+}
+
+/// Route one key to the open search surface before every other handler
+/// (R-202, R-206, R-207, R-208, D-209).
+///
+/// The open recursive modal consumes every key. The open current dialog
+/// consumes every key. An active session consumes only the exact unmodified
+/// `n` and `p` keys, and ends on any other key so the normal key path runs
+/// (D-199, A-83).
+fn search_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
+    if root.recursive_search_open() {
+        recursive_modal_key(root, press);
+        return true;
+    }
+    if root.search_dialog_open() {
+        search_dialog_key(root, press);
+        return true;
+    }
+    if root.search_session_active() {
+        let plain = !press.ctrl && !press.alt && !press.shift;
+        if plain && press.key == "n" {
+            root.search_next();
+            return true;
+        }
+        if plain && press.key == "p" {
+            root.search_previous();
+            return true;
+        }
+        root.end_search_session();
+    }
+    false
+}
+
+/// Apply one key to the open recursive modal (R-208, R-211 to R-215).
+///
+/// A chord with `Ctrl` or `Alt` changes nothing.
+fn recursive_modal_key(root: &mut Root, press: &KeyPress<'_>) {
+    if press.ctrl || press.alt {
+        return;
+    }
+    match press.key {
+        "Esc" => root.close_search(),
+        "Enter" => {
+            root.open_recursive_selected();
+        }
+        "Up" => {
+            root.recursive_previous();
+        }
+        "Down" => {
+            root.recursive_next();
+        }
+        "Backspace" => {
+            root.pop_recursive_query();
+        }
+        "Space" | " " => {
+            root.push_recursive_query(" ");
+        }
+        key if key.chars().count() == 1 => {
+            root.push_recursive_query(key);
+        }
+        _ => {}
+    }
+}
+
+/// Apply one key to the open current dialog (R-202, R-205, R-207).
+fn search_dialog_key(root: &mut Root, press: &KeyPress<'_>) {
+    if press.ctrl && !press.alt && press.key == "Enter" {
+        root.select_all_current();
+        return;
+    }
+    if press.ctrl || press.alt {
+        return;
+    }
+    match press.key {
+        "Esc" => root.close_search(),
+        "Enter" => {
+            root.confirm_current();
+        }
+        "Backspace" => {
+            root.pop_search_query();
+        }
+        "Space" | " " => {
+            root.push_search_query(" ");
+        }
+        key if key.chars().count() == 1 => {
+            root.push_search_query(key);
+        }
+        _ => {}
     }
 }
 

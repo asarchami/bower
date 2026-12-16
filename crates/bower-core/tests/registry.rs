@@ -111,6 +111,7 @@ fn real_commands() -> Vec<Box<dyn Command>> {
     commands.extend(commands::select_commands());
     commands.extend(commands::tab_commands());
     commands.extend(commands::sidebar_commands());
+    commands.extend(commands::search_commands());
     commands
 }
 
@@ -163,7 +164,13 @@ fn a_wired_command_runs_in_place_of_its_stub() {
     let notify = Notifier::new();
     let registry = full_registry();
     let mut app = state();
-    for id in ["view:toggle-hidden", "view:sort-size", "app:shell"] {
+    for id in [
+        "view:toggle-hidden",
+        "view:sort-size",
+        "app:shell",
+        "find:current",
+        "find:recursive",
+    ] {
         let command = registry
             .get(CommandId(id))
             .unwrap_or_else(|| panic!("the registry holds {id}"));
@@ -187,4 +194,64 @@ fn a_wired_command_runs_in_place_of_its_stub() {
             "{id} still runs the stub: {outcome:?}"
         );
     }
+}
+
+#[test]
+fn the_find_commands_are_ready_in_the_full_registry() {
+    let registry = full_registry();
+    let rows = rows();
+    let local = bower_core::command::PaletteContext::local();
+    let archive = bower_core::command::PaletteContext { in_archive: true };
+    let storage: Arc<dyn bower_fs::Storage> = Arc::new(bower_fs::Local::new());
+    let tasks = TaskEngine::new(1, Arc::clone(&storage));
+    let notify = Notifier::new();
+    let mut app = state();
+    for (id, keys) in [
+        ("find:current", &["/", "<leader>f"][..]),
+        ("find:recursive", &["<leader>/"][..]),
+    ] {
+        let command = registry
+            .get(CommandId(id))
+            .unwrap_or_else(|| panic!("the registry holds {id}"));
+        assert!(command.is_ready(), "{id}");
+        assert!(command.in_palette(), "{id}");
+        assert_eq!(command.group(), bower_core::Group::Navigate, "{id}");
+        assert_eq!(command.default_keys(), keys, "{id}");
+        let row = rows
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap_or_else(|| panic!("the table holds the row {id}"));
+        assert_eq!(row.chords, keys, "{id}");
+        assert!(command.available(&local), "{id}");
+        let mut cx = CmdCtx {
+            state: &mut app,
+            storage: &storage,
+            tasks: &tasks,
+            notify: &notify,
+            target: bower_core::FocusId::Pane(PaneId(1)),
+            shell_template: "",
+            terminal_template: "",
+            opener_rules: &[],
+            preview: &PreviewRules::default(),
+            favorite_prompt_dir: false,
+            favorite_prompt_file: false,
+            answer: None,
+        };
+        assert_eq!(command.run(&mut cx), Outcome::Handled, "{id}");
+    }
+    let current = registry
+        .get(CommandId("find:current"))
+        .expect("the registry holds find:current");
+    let recursive = registry
+        .get(CommandId("find:recursive"))
+        .expect("the registry holds find:recursive");
+    assert!(
+        current.available(&archive),
+        "find:current runs in an archive"
+    );
+    assert!(
+        !recursive.available(&archive),
+        "find:recursive hides in an archive"
+    );
+    assert!(!recursive.archive_ok());
 }
