@@ -26,7 +26,7 @@ Shared interfaces: design.md sections "Data and interfaces" and "Components".
   - Done when: The three test commands pass. One encoder serves the tree.
   - Watch: Keep `/` unescaped. Escape every other byte outside the unreserved set.
 
-- [ ] W1-T3 Add install script core and tests | files: scripts/install-file-picker.sh, crates/bower/tests/portal_install.rs | test: `cargo test -p bower portal_install && bash -n scripts/install-file-picker.sh` | commit: `feat(script): install portal backend files and config`
+- [x] W1-T3 Add install script core and tests | files: scripts/install-file-picker.sh, crates/bower/tests/portal_install.rs | test: `cargo test -p bower portal_install && bash -n scripts/install-file-picker.sh` | commit: `feat(script): install portal backend files and config`
   - Why: R-230, C-48, AG-35, D-224, D-225
   - Context: Read `design.md` sections "Approach" steps 11 to 13 and "Data and interfaces". Read `install.sh` for the XDG fallback rule.
   - Steps:
