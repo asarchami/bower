@@ -35,6 +35,7 @@ use crate::favorite_files::FavoriteFilesPanel;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{Entity, FocusHandle, Rgba};
 use crate::hints::HintPanel;
+use crate::menu::MenuTarget;
 use crate::palette::Palette;
 use crate::pane::PaneDelegate;
 use crate::properties::{ChecksumPanel, PropertiesPanel};
@@ -215,6 +216,14 @@ pub struct Root {
     session_saved: bool,
     /// True when the session loads and saves (D-151).
     session_restore: bool,
+    /// The surface that owns the open context menu (R-181, R-182).
+    pub menu_target: MenuTarget,
+    /// The window pointer position of the open context menu (R-181, D-174).
+    pub menu_anchor: Option<(f32, f32)>,
+    /// The menu row under the pointer (R-183, D-175).
+    pub menu_hover: Option<usize>,
+    /// The first drawn entry of the ten-row menu window (R-192, D-182).
+    pub menu_first: usize,
 }
 
 impl Root {
@@ -297,6 +306,10 @@ impl Root {
             persist: handles.persist,
             session_saved: false,
             session_restore: handles.session_restore,
+            menu_target: MenuTarget::PaneEmpty,
+            menu_anchor: None,
+            menu_hover: None,
+            menu_first: 0,
         }
     }
 

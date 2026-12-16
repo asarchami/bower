@@ -8,8 +8,9 @@ use bower_shared::{Location, PaneId};
 use crate::colour::token;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{
-    ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, Rgba, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    AnyElement, ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Rgba,
+    StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use crate::notification::{self, NotificationArea};
 use crate::pane::{PaneDelegate, PaneView};
@@ -78,7 +79,7 @@ impl Root {
     }
 
     /// The middle column: the tab bar over the pane list.
-    fn main_column(&self, text_colour: Rgba) -> Div {
+    fn main_column(&self, text_colour: Rgba, cx: &mut Context<Self>) -> Div {
         let body = match (&self.list, &self.second) {
             // Two panes draw side by side or stacked, at the split ratio (R-11).
             (Some(list), Some((id, second))) => self.split_column(list, *id, second),
@@ -89,7 +90,7 @@ impl Root {
             .flex()
             .flex_col()
             .flex_1()
-            .child(self.tabbar.element())
+            .child(self.tab_bar_element(cx))
             .child(body);
         if let Some(prompt) = self.prompt_row() {
             column = column.child(prompt);
@@ -214,19 +215,30 @@ impl Root {
     }
 
     /// Build the sidebar with the row press and hover handlers (R-8, R-72,
-    /// D-47, D-57).
+    /// R-173, R-174, D-47, D-57).
     fn sidebar_element(&self, cx: &mut Context<Self>) -> Div {
+        let context: &Context<Self> = cx;
         self.sidebar.element_with(|index, row| {
             row.id(("sidebar-row", index))
-                .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
                     root.click_sidebar(index);
                     if root.needs_rebuild() {
                         root.rebuild_views(window, cx);
                     }
                     cx.notify();
                 }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    context.listener(move |root, event: &MouseDownEvent, window, cx| {
+                        root.right_click_sidebar(index, anchor_of(event.position));
+                        if root.needs_rebuild() {
+                            root.rebuild_views(window, cx);
+                        }
+                        cx.notify();
+                    }),
+                )
                 // A row under the pointer takes the light hover tint (D-57).
-                .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
                     if std::env::var_os("BOWER_KEY_LOG").is_some() {
                         eprintln!("bower hover: row {index} hovered={hovered}");
                     }
@@ -238,6 +250,67 @@ impl Root {
                 }))
                 .into_any_element()
         })
+    }
+
+    /// Build the tab bar with the chip and bar pointer handlers (R-178,
+    /// R-183).
+    fn tab_bar_element(&self, cx: &mut Context<Self>) -> AnyElement {
+        let context: &Context<Self> = cx;
+        self.tabbar.element_with(
+            |index, chip| {
+                chip.id(("tab-chip", index))
+                    .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                        root.click_tab(index);
+                        if root.needs_rebuild() {
+                            root.rebuild_views(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        context.listener(move |root, _: &MouseDownEvent, window, cx| {
+                            root.middle_click_tab(index);
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        context.listener(move |root, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            root.right_click_tab(index, anchor_of(event.position));
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                        let next = hovered.then_some(index);
+                        if root.tabbar.hover != next {
+                            root.tabbar.hover = next;
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            },
+            |bar| {
+                bar.id("tab-bar")
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        context.listener(move |root, event: &MouseDownEvent, window, cx| {
+                            root.right_click_tab_bar(anchor_of(event.position));
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element()
+            },
+        )
     }
 }
 
@@ -455,6 +528,11 @@ impl Root {
     }
 }
 
+/// The window position of one pointer event as `(x, y)` (R-181, D-174).
+fn anchor_of(position: Point<Pixels>) -> (f32, f32) {
+    (position.x.as_f32(), position.y.as_f32())
+}
+
 /// One region of the window (R-1).
 ///
 /// `left_edge` marks the region with a left border. The sidebar draws none, so
@@ -482,7 +560,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_frame(window, cx);
         let sidebar = self.sidebar_element(cx);
-        let main = self.main_column(self.colour("row", "name"));
+        let main = self.main_column(self.colour("row", "name"), cx);
         // gpui binds a key listener to an element, so the root element holds
         // the handler. A prefix waits and a command run redraws the frame.
         let keys = cx.listener(|root, event: &KeyDownEvent, window, cx| {

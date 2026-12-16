@@ -6,7 +6,7 @@
 //! window.
 
 use bower_core::command::PaletteContext;
-use bower_core::{CommandId, Group, Registry};
+use bower_core::{CommandId, Group, PlaceKind, Registry, SidebarState};
 use bower_shared::Kind;
 
 /// The number of entries in one context-menu window (R-192, D-182).
@@ -249,6 +249,19 @@ pub fn can_run(id: &str, context: &MenuContext) -> bool {
         | "sidebar:favorite-move-down" => context.is_favorite,
         "select:visual" | "select:clear" => context.has_selection,
         _ => true,
+    }
+}
+
+/// The context-menu target of one sidebar row (R-174, R-182).
+///
+/// A missing index gives the fixed-place target, so the caller still has a
+/// menu target.
+pub fn target_of_place(sidebar: &SidebarState, index: usize) -> MenuTarget {
+    match sidebar.places.get(index).map(|place| place.kind) {
+        Some(PlaceKind::Favorite) => MenuTarget::SidebarFolder,
+        Some(PlaceKind::FavoriteFile) => MenuTarget::SidebarFile,
+        Some(PlaceKind::FavoriteFilesMore) => MenuTarget::SidebarMore,
+        Some(PlaceKind::Fixed) | None => MenuTarget::SidebarFixed,
     }
 }
 
@@ -1246,6 +1259,35 @@ mod tests {
         panel.follow();
         assert_eq!(panel.first, 0);
         assert_eq!(panel.selected().map(|row| row.id), Some("r0"));
+    }
+
+    #[test]
+    fn a_sidebar_place_maps_to_its_menu_target() {
+        use bower_core::Place;
+        use bower_shared::{IconId, Location};
+
+        let place = |kind| Place {
+            name: "row".to_string(),
+            icon: IconId::new("dir"),
+            at: Location::new_local("/tmp/row"),
+            kind,
+        };
+        let sidebar = SidebarState {
+            places: vec![
+                place(PlaceKind::Fixed),
+                place(PlaceKind::Favorite),
+                place(PlaceKind::FavoriteFile),
+                place(PlaceKind::FavoriteFilesMore),
+            ],
+            cursor: 0,
+            collapsed: false,
+            favorite_files: Vec::new(),
+        };
+        assert_eq!(target_of_place(&sidebar, 0), MenuTarget::SidebarFixed);
+        assert_eq!(target_of_place(&sidebar, 1), MenuTarget::SidebarFolder);
+        assert_eq!(target_of_place(&sidebar, 2), MenuTarget::SidebarFile);
+        assert_eq!(target_of_place(&sidebar, 3), MenuTarget::SidebarMore);
+        assert_eq!(target_of_place(&sidebar, 9), MenuTarget::SidebarFixed);
     }
 
     #[test]

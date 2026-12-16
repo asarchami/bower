@@ -10,7 +10,7 @@ use bower_shared::Scheme;
 use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px,
+    AnyElement, Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,21 +90,56 @@ pub struct TabBar {
     pub chips: Vec<TabChip>,
     /// The theme of the window.
     pub theme: Theme,
+    /// The chip under the pointer, when a chip draws a hover tint (R-183).
+    pub hover: Option<usize>,
 }
 
 impl TabBar {
     /// Build the tab bar from one chip list and one theme.
     pub fn new(chips: Vec<TabChip>, theme: Theme) -> Self {
-        Self { chips, theme }
+        Self {
+            chips,
+            theme,
+            hover: None,
+        }
+    }
+
+    /// The background colour of one chip: active, hover, or none (R-183).
+    pub fn chip_background(&self, index: usize) -> Option<Rgba> {
+        let chip = self.chips.get(index)?;
+        if chip.active {
+            Some(token(&self.theme, "row", "cursor_bg"))
+        } else if self.hover == Some(index) {
+            Some(token(&self.theme, "row", "hover_bg"))
+        } else {
+            None
+        }
     }
 
     /// The row of chips.
-    pub fn element(&self) -> Div {
+    pub fn element(&self) -> AnyElement {
+        self.element_with(
+            |_, chip| chip.into_any_element(),
+            |row| row.into_any_element(),
+        )
+    }
+
+    /// The row of chips, with one hook on each chip and one hook on the row
+    /// (R-178, R-183).
+    ///
+    /// `on_chip` takes the chip index and the drawn chip. `on_bar` takes the
+    /// drawn row, which covers the empty area of the bar. The root attaches
+    /// the pointer listeners there, so this module names no view of the
+    /// window.
+    pub fn element_with(
+        &self,
+        mut on_chip: impl FnMut(usize, Div) -> AnyElement,
+        on_bar: impl FnOnce(Div) -> AnyElement,
+    ) -> AnyElement {
         let text_colour = token(&self.theme, "row", "name");
         let muted_colour = token(&self.theme, "row", "meta");
-        let active_bg = token(&self.theme, "row", "cursor_bg");
         let mut row = div().flex().flex_row().gap(px(4.0)).px(px(8.0)).py(px(4.0));
-        for chip in &self.chips {
+        for (index, chip) in self.chips.iter().enumerate() {
             let mut chip_row = div()
                 .flex()
                 .flex_row()
@@ -117,12 +152,12 @@ impl TabBar {
                     muted_colour
                 })
                 .child(chip_text(chip));
-            if chip.active {
-                chip_row = chip_row.bg(active_bg);
+            if let Some(background) = self.chip_background(index) {
+                chip_row = chip_row.bg(background);
             }
-            row = row.child(chip_row);
+            row = row.child(on_chip(index, chip_row));
         }
-        row
+        on_bar(row)
     }
 }
 
@@ -235,6 +270,49 @@ mod tests {
         assert_eq!(chips[0].title, "archive:/tmp/a.zip:/inner/sub");
         assert!(chip_text(&chips[0]).contains("a.zip"));
         assert!(chip_text(&chips[0]).contains("/inner/sub"));
+    }
+
+    #[test]
+    fn a_hovered_chip_takes_the_theme_hover_tint_and_the_active_chip_keeps_its_own() {
+        let theme = Theme::default();
+        let mut bar = TabBar::new(chips(&three_tabs(), 1, &[]), theme.clone());
+        assert_eq!(bar.hover, None);
+        assert_eq!(bar.chip_background(0), None);
+        assert_eq!(
+            bar.chip_background(1),
+            Some(token(&theme, "row", "cursor_bg"))
+        );
+        bar.hover = Some(2);
+        assert_eq!(
+            bar.chip_background(2),
+            Some(token(&theme, "row", "hover_bg"))
+        );
+        assert_eq!(bar.chip_background(0), None);
+        bar.hover = Some(1);
+        assert_eq!(
+            bar.chip_background(1),
+            Some(token(&theme, "row", "cursor_bg"))
+        );
+        assert_eq!(bar.chip_background(9), None);
+    }
+
+    #[test]
+    fn element_with_calls_one_hook_for_each_chip_and_the_bar() {
+        let bar = TabBar::new(chips(&three_tabs(), 1, &[]), Theme::default());
+        let mut seen = Vec::new();
+        let mut bar_seen = false;
+        let _ = bar.element_with(
+            |index, chip| {
+                seen.push(index);
+                chip.into_any_element()
+            },
+            |row| {
+                bar_seen = true;
+                row.into_any_element()
+            },
+        );
+        assert_eq!(seen, vec![0, 1, 2]);
+        assert!(bar_seen);
     }
 
     #[test]

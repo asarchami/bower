@@ -1,12 +1,13 @@
 //! Selection sync, list rebuild, pane list, and view rebuild.
 
 use bower_config::{LineMode, Theme};
-use bower_core::{AppState, FocusId, Pane, PlaceKind};
+use bower_core::{AppState, CommandId, FocusId, Pane, PlaceKind};
 use bower_shared::Location;
 
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{App, Context, Entity, ScrollStrategy, Window};
+use crate::menu::{self, MenuTarget};
 use crate::pane::{PaneDelegate, PaneView};
 use crate::sidebar::SidebarView;
 use crate::tabbar::{TabBar, chips};
@@ -17,23 +18,93 @@ use super::model::{
 };
 
 impl Root {
-    /// The press on one sidebar row (R-8, R-72, D-47).
+    /// The left press on one sidebar row (R-8, R-173, D-168).
     ///
-    /// The press names the sidebar as the region and the row as the cursor. A
-    /// press on the row that already holds the cursor opens the place in the
-    /// focused pane (R-8).
+    /// The press names the sidebar as the region and the row as the cursor.
+    /// The same press opens the place in the focused pane, and the row stays
+    /// selected.
     pub fn click_sidebar(&mut self, index: usize) {
         if index >= self.state.sidebar.places.len() {
             return;
         }
-        let opens = self.state.focus == FocusId::Sidebar && self.state.sidebar.cursor == index;
         self.state.focus = FocusId::Sidebar;
         self.state.sidebar.cursor = index;
         self.sidebar.focused = true;
         self.stale = true;
-        if opens {
-            self.open_place(index);
+        self.open_place(index);
+    }
+
+    /// The right press on one sidebar row (R-174).
+    ///
+    /// The press selects and focuses the row without opening it, then opens
+    /// the row menu at the pointer.
+    pub fn right_click_sidebar(&mut self, index: usize, at: (f32, f32)) {
+        if index >= self.state.sidebar.places.len() {
+            return;
         }
+        self.state.focus = FocusId::Sidebar;
+        self.state.sidebar.cursor = index;
+        self.sidebar.focused = true;
+        self.stale = true;
+        let target = menu::target_of_place(&self.state.sidebar, index);
+        self.open_menu(target, at);
+    }
+
+    /// Open one context menu at a window pointer position (R-181, D-174).
+    pub fn open_menu(&mut self, target: MenuTarget, at: (f32, f32)) {
+        self.state.menu_open = true;
+        self.state.menu_cursor = 0;
+        self.menu_first = 0;
+        self.menu_hover = None;
+        self.menu_target = target;
+        self.menu_anchor = Some(at);
+        self.stale = true;
+        self.overlay = self.derive_overlay();
+    }
+
+    /// The left press on one tab chip (R-178).
+    ///
+    /// The press selects the tab through `tab:select`.
+    pub fn click_tab(&mut self, index: usize) {
+        self.select_tab(index);
+    }
+
+    /// The middle press on one tab chip (R-178).
+    ///
+    /// `tab:close` acts on the active tab, so the press selects the chip first.
+    pub fn middle_click_tab(&mut self, index: usize) {
+        if index >= self.state.tabs.len() {
+            return;
+        }
+        self.select_tab(index);
+        self.run_command(CommandId("tab:close"), None);
+    }
+
+    /// The right press on one tab chip (R-178).
+    ///
+    /// The press selects the chip, then opens the tab-chip menu at the
+    /// pointer.
+    pub fn right_click_tab(&mut self, index: usize, at: (f32, f32)) {
+        if index >= self.state.tabs.len() {
+            return;
+        }
+        self.select_tab(index);
+        self.open_menu(MenuTarget::TabChip(index), at);
+    }
+
+    /// The right press on the empty tab bar (R-178).
+    pub fn right_click_tab_bar(&mut self, at: (f32, f32)) {
+        self.open_menu(MenuTarget::TabBar, at);
+    }
+
+    /// Put one tab index in the state and run `tab:select` (R-178, N-34).
+    fn select_tab(&mut self, index: usize) {
+        if index >= self.state.tabs.len() {
+            return;
+        }
+        self.state.tab_select = index;
+        self.stale = true;
+        self.run_command(CommandId("tab:select"), None);
     }
 
     /// The press on one row of the pane list (R-72, D-47).

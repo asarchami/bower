@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: Sidebar and tab clicks, right-click menu anchors, root menu state, and tab hover.
 Shared interfaces: `design.md` Data and interfaces; `menu::MenuTarget`, `menu::target_of_place`.
 
-- [ ] W2-T1 Wire sidebar and tab pointer actions and root menu state | files: crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/list.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/keys.rs, crates/bower-ui/src/tabbar.rs, crates/bower-ui/src/sidebar.rs, crates/bower-ui/src/menu.rs, crates/bower-ui/src/root/tests | test: `cargo test -p bower-ui lists` and `cargo test -p bower-ui tabbar` and `cargo test -p bower-ui root` | commit: `feat(ui): add sidebar and tab pointer actions`
+- [x] W2-T1 Wire sidebar and tab pointer actions and root menu state | files: crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/list.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/keys.rs, crates/bower-ui/src/tabbar.rs, crates/bower-ui/src/sidebar.rs, crates/bower-ui/src/menu.rs, crates/bower-ui/src/root/tests | test: `cargo test -p bower-ui lists` and `cargo test -p bower-ui tabbar` and `cargo test -p bower-ui root` | commit: `feat(ui): add sidebar and tab pointer actions`
   - Why: R-173, R-174, R-178, R-183, N-34, D-168, D-175
   - Context: Read `design.md` Approach steps 1, 4, 8, and 9. Read `root/list.rs::click_sidebar`, `root/render.rs::sidebar_element`, and `tabbar.rs::TabBar::element`.
   - Steps:
