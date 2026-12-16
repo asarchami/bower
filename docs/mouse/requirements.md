@@ -38,6 +38,8 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 | R-195 | `file:extract` and `file:compress` are ready commands. `file:extract` builds one Extract plan for the cursor archive or the marked archives into a folder beside each archive. `file:compress` asks for one archive name in the focused directory and builds one Compress plan from the item list. Both reject inside an archive. |
 | R-196 | When more than one entry is marked, pane row menus hide `pane:enter`, `file:open-with`, and `preview:open`, and keep `file:compress`. |
 | R-197 | `file:compress` suggests `<entry name>.tar.gz` for one entry. For several entries it suggests `<focused folder name>.tar.gz`, with `archive.tar.gz` as the fallback. |
+| R-198 | A `Shift` plus left click on a pane row marks every entry from the first selected row to the clicked row, inclusive. The click moves the cursor and focus to the row. |
+| R-199 | A `Ctrl` plus left click on a marked row removes that mark and keeps other marks. A `Ctrl` plus left click on an unmarked row adds that row to the marks. |
 
 ## Quality attributes
 
