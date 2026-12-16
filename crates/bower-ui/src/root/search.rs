@@ -351,6 +351,15 @@ impl Root {
             self.close_search();
             return;
         };
+        let focused = self
+            .state
+            .active_tab()
+            .and_then(|tab| tab.focused())
+            .map(|pane| pane.id);
+        if self.search_session_active() && focused != Some(pane_id) {
+            self.end_search_session();
+            return;
+        }
         if let Some(ui) = self.search.as_ref()
             && let Some(session) = ui.session.as_ref()
         {

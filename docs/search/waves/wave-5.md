@@ -4,7 +4,7 @@ Depends on: W4
 Delivers: Current search key entry, `n` and `p` traversal, and session end paths.
 Shared interfaces: `SearchSession` actions from W3 and `Overlay::CurrentSearch` from W4.
 
-- [ ] W5-T7 Route current search keys and traversal lifetime
+- [x] W5-T7 Route current search keys and traversal lifetime
   - Files: crates/bower-ui/src/root/{keys.rs,list.rs,search.rs}, crates/bower-ui/src/root/tests/search.rs
   - Test: `cargo test -p bower-ui search`
   - Commit: `feat(ui): route search keys and traversal`
@@ -21,3 +21,9 @@ Shared interfaces: `SearchSession` actions from W3 and `Overlay::CurrentSearch` 
     8. Add tests for key paths, marks, traversal wrap, `p` paste fallback, and click end.
   - Done when: `cargo test -p bower-ui search` passes and `p` runs paste after traversal ends.
   - Watch: `overlay_key` drops control chords. Do not let `close_preview_key` take search `Esc`.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W5-T7 | Ended the traversal session in `tick_search` when the active tab focus differs from the captured pane, and at the `list.rs` click entry points. | Tab, focus, and pointer changes do not pass through one command hook. |

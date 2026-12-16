@@ -6,6 +6,7 @@ use bower_core::CommandId;
 use crate::accessibility;
 use crate::gpui_prelude::test::{TestQueryExt, TestWindowExt};
 use crate::gpui_prelude::{AppContext, Role, TestAppContext, point, px};
+use crate::pane::PaneRowClick;
 
 /// Wait until the dialog accepts the reply of the current generation.
 fn settle(root: &mut Root) {
@@ -663,4 +664,276 @@ fn search_backdrop_click_does_not_reach_the_pane_row_behind(cx: &mut TestAppCont
         });
     })
     .unwrap();
+}
+
+#[test]
+fn slash_opens_the_current_search_and_esc_closes_without_a_pane_change() {
+    let mut root = root();
+    let marked = Location::new_local("/tmp/one/beta.txt");
+    root.state.marks.insert(marked.clone());
+    let at = focus_pane(&root.state).expect("the pane").at.clone();
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 2;
+    assert!(root.on_key("/", false, false, false));
+    assert!(root.search_dialog_open());
+    assert_eq!(root.overlay, Overlay::CurrentSearch);
+    settle(&mut root);
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(root.search.is_none());
+    assert!(!root.search_dialog_open());
+    assert_eq!(root.overlay, Overlay::None);
+    let pane = focus_pane(&root.state).expect("the pane");
+    assert_eq!(pane.at, at);
+    assert_eq!(pane.cursor, 2);
+    assert_eq!(root.state.marks.sorted(), vec![marked]);
+}
+
+#[test]
+fn typing_space_and_backspace_edit_the_current_query() {
+    let mut root = root();
+    assert!(root.on_key("/", false, false, false));
+    settle(&mut root);
+    for key in ["b", "e", "t", "a"] {
+        assert!(root.on_key(key, false, false, false));
+    }
+    assert_eq!(root.search.as_ref().expect("the UI").query, "beta");
+    settle(&mut root);
+    assert_eq!(rows(&root), vec![1]);
+    assert!(root.on_key("Space", false, false, false));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "beta ");
+    assert!(root.on_key(" ", false, false, false));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "beta  ");
+    assert!(root.on_key("Backspace", false, false, false));
+    assert!(root.on_key("Backspace", false, false, false));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "beta");
+    settle(&mut root);
+    assert_eq!(rows(&root), vec![1], "the filter runs after the edit");
+    assert!(root.on_key("Backspace", false, false, false));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "bet");
+}
+
+#[test]
+fn the_dialog_consumes_every_key_and_drops_modifier_chords() {
+    let mut root = root();
+    open_current(&mut root);
+    settle(&mut root);
+    for key in ["Up", "Down", "Tab", "Delete", "F5"] {
+        assert!(root.on_key(key, false, false, false), "{key} is consumed");
+    }
+    assert_eq!(root.search.as_ref().expect("the UI").query, "");
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 0);
+    assert!(root.on_key("x", true, false, false));
+    assert!(root.on_key("a", false, false, true));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "");
+    assert!(root.state.register.is_empty());
+    assert!(root.search_dialog_open());
+}
+
+#[test]
+fn enter_key_keeps_the_marks_and_moves_the_cursor_to_the_first_match() {
+    let mut root = root();
+    let kept = Location::new_local("/tmp/one/gamma.txt");
+    root.state.marks.insert(kept.clone());
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 2;
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.push_search_query("beta"));
+    settle(&mut root);
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(!root.search_dialog_open());
+    assert!(root.search_session_active());
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 1);
+    assert_eq!(root.state.marks.sorted(), vec![kept]);
+}
+
+#[test]
+fn ctrl_enter_selects_all_matches_and_closes_without_a_session() {
+    let mut root = root();
+    root.state
+        .marks
+        .insert(Location::new_local("/tmp/other/old.txt"));
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.on_key("Enter", true, false, false));
+    assert!(root.search.is_none());
+    assert!(!root.search_dialog_open());
+    assert!(!root.search_session_active());
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 0);
+    let expected = vec![
+        Location::new_local("/tmp/one/alpha.txt"),
+        Location::new_local("/tmp/one/beta.txt"),
+        Location::new_local("/tmp/one/gamma.txt"),
+    ];
+    assert_eq!(root.state.marks.sorted(), expected);
+    assert_eq!(root.mark_anchor, Some(expected[0].clone()));
+}
+
+#[test]
+fn session_keys_traverse_with_wrap_and_previous_is_not_paste() {
+    let mut root = root();
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.on_key("Enter", false, false, false));
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 0);
+    assert!(root.search_session_active());
+    assert!(root.on_key("n", false, false, false));
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 1);
+    assert!(root.on_key("n", false, false, false));
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 2);
+    assert!(root.on_key("n", false, false, false));
+    assert_eq!(
+        focus_pane(&root.state).expect("the pane").cursor,
+        0,
+        "n wraps to the first match"
+    );
+    assert!(root.on_key("p", false, false, false));
+    assert_eq!(
+        focus_pane(&root.state).expect("the pane").cursor,
+        2,
+        "p moves to the previous match"
+    );
+    assert_eq!(root.state.paste_task, None);
+    assert!(root.search_session_active());
+    assert!(root.on_key("p", false, false, false));
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 1);
+    assert!(root.on_key("p", false, false, false));
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 0);
+    assert!(root.on_key("p", false, false, false));
+    assert_eq!(
+        focus_pane(&root.state).expect("the pane").cursor,
+        2,
+        "p wraps to the last match"
+    );
+}
+
+#[test]
+fn another_key_ends_the_session_and_p_runs_paste_afterwards() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut root = entered_root(&dir);
+    let source = Location::new_local(dir.path().join("top.txt"));
+    root.state.register.set_yank(vec![source]);
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(root.search_session_active());
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 0);
+    assert!(root.on_key("j", false, false, false));
+    assert!(!root.search_session_active());
+    assert!(root.search.is_none());
+    assert_eq!(
+        focus_pane(&root.state).expect("the pane").cursor,
+        1,
+        "j continues as cursor:down after the session ends"
+    );
+    assert!(root.on_key("p", false, false, false));
+    assert!(root.search.is_none());
+    let id = root
+        .state
+        .paste_task
+        .expect("p runs file:paste after the traversal ends");
+    root.tasks
+        .wait(id, Duration::from_secs(2))
+        .expect("the paste task ends");
+}
+
+#[test]
+fn click_row_ends_the_session_and_moves_the_cursor() {
+    let mut root = root();
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(root.search_session_active());
+    assert!(root.click_row(2));
+    assert!(!root.search_session_active());
+    assert!(root.search.is_none());
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 2);
+}
+
+#[test]
+fn pane_row_click_ends_the_session_and_sets_the_mark_anchor() {
+    let mut root = root();
+    root.state
+        .marks
+        .insert(Location::new_local("/tmp/other/old.txt"));
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(root.search_session_active());
+    assert!(root.pane_row_click(PaneId(1), 1, PaneRowClick::Selection));
+    assert!(!root.search_session_active());
+    assert!(root.search.is_none());
+    assert_eq!(
+        root.mark_anchor,
+        Some(Location::new_local("/tmp/one/beta.txt"))
+    );
+    assert!(root.state.marks.is_empty());
+}
+
+#[test]
+fn a_focus_change_to_the_other_pane_ends_the_session() {
+    let mut root = root();
+    let other = root
+        .state
+        .active_tab_mut()
+        .expect("the tab")
+        .split(Axis::Horizontal, 0.5)
+        .expect("the split");
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(root.search_session_active());
+    root.state.active_tab_mut().expect("the tab").focus = other;
+    root.tick_search();
+    assert!(!root.search_session_active());
+    assert!(root.search.is_none());
+}
+
+#[test]
+fn a_tab_switch_ends_the_session() {
+    let mut root = root();
+    let at = focus_pane(&root.state).expect("the pane").at.clone();
+    root.state.tabs.push(Tab::new(
+        TabId(2),
+        Pane::new(PaneId(2), Listing::empty(at, 0)),
+    ));
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(root.search_session_active());
+    root.state.active = 1;
+    root.tick_search();
+    assert!(!root.search_session_active());
+    assert!(root.search.is_none());
+}
+
+#[test]
+fn search_consumes_esc_before_the_preview_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = bower_core::PreviewRules {
+        program: "/bin/sh".to_string(),
+        overlay_args: vec![
+            "-c".to_string(),
+            "sleep 5".to_string(),
+            "bower-preview-stub".to_string(),
+        ],
+        ..bower_core::PreviewRules::default()
+    };
+    let mut root = preview_root(&dir, rules);
+    assert!(root.run_command(CommandId("preview:open"), None));
+    assert!(root.preview_child.is_some());
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.on_key("q", false, false, false));
+    assert_eq!(root.search.as_ref().expect("the UI").query, "q");
+    assert!(root.preview_child.is_some(), "the dialog takes q as text");
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(root.search.is_none());
+    assert!(
+        root.preview_child.is_some(),
+        "the dialog takes Esc before the preview child"
+    );
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(
+        root.preview_child.is_none(),
+        "the next Esc closes the preview"
+    );
 }

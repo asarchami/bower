@@ -74,6 +74,9 @@ impl Root {
     /// Walk one parsed key press through the preview, the overlays, and the
     /// keymap (design section 9, R-42).
     pub(super) fn on_key_press(&mut self, press: KeyPress<'_>) -> bool {
+        if search_key(self, &press) {
+            return true;
+        }
         if press.key == "Esc" && !press.ctrl && !press.alt && self.drag.is_some() {
             self.cancel_drag();
             return true;
@@ -762,6 +765,59 @@ impl Root {
             .iter()
             .map(|command| command.id())
             .find(|id| id.as_str() == name)
+    }
+}
+
+/// Route one key to the current search surface before every other handler
+/// (R-202, R-206, R-207, D-209).
+///
+/// The open dialog consumes every key. An active session consumes only the
+/// exact unmodified `n` and `p` keys, and ends on any other key so the normal
+/// key path runs (D-199, A-83).
+fn search_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
+    if root.search_dialog_open() {
+        search_dialog_key(root, press);
+        return true;
+    }
+    if root.search_session_active() {
+        let plain = !press.ctrl && !press.alt && !press.shift;
+        if plain && press.key == "n" {
+            root.search_next();
+            return true;
+        }
+        if plain && press.key == "p" {
+            root.search_previous();
+            return true;
+        }
+        root.end_search_session();
+    }
+    false
+}
+
+/// Apply one key to the open current dialog (R-202, R-205, R-207).
+fn search_dialog_key(root: &mut Root, press: &KeyPress<'_>) {
+    if press.ctrl && !press.alt && press.key == "Enter" {
+        root.select_all_current();
+        return;
+    }
+    if press.ctrl || press.alt {
+        return;
+    }
+    match press.key {
+        "Esc" => root.close_search(),
+        "Enter" => {
+            root.confirm_current();
+        }
+        "Backspace" => {
+            root.pop_search_query();
+        }
+        "Space" | " " => {
+            root.push_search_query(" ");
+        }
+        key if key.chars().count() == 1 => {
+            root.push_search_query(key);
+        }
+        _ => {}
     }
 }
 
