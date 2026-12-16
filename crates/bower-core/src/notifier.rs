@@ -63,6 +63,16 @@ impl Notifier {
         });
     }
 
+    /// Remove the notice at `index` (R-180).
+    ///
+    /// An out-of-range index changes nothing.
+    pub fn dismiss(&self, index: usize) {
+        let mut entries = lock(&self.entries);
+        if index < entries.len() {
+            entries.remove(index);
+        }
+    }
+
     /// Remove every notice.
     pub fn clear(&self) {
         lock(&self.entries).clear();
@@ -143,6 +153,32 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].kind, NoticeKind::Error);
         assert_eq!(left[0].text, "three");
+    }
+
+    #[test]
+    fn a_dismiss_removes_only_the_indexed_notice() {
+        let notifier = Notifier::new();
+        notifier.push(notice("one"));
+        notifier.push(notice("two"));
+        notifier.push(notice("three"));
+        notifier.dismiss(1);
+        assert_eq!(notifier.snapshot(), vec![notice("one"), notice("three")]);
+    }
+
+    #[test]
+    fn an_out_of_range_dismiss_changes_nothing() {
+        let notifier = Notifier::new();
+        notifier.push(notice("one"));
+        notifier.push(notice("two"));
+        notifier.dismiss(5);
+        assert_eq!(notifier.snapshot(), vec![notice("one"), notice("two")]);
+    }
+
+    #[test]
+    fn a_dismiss_on_an_empty_list_keeps_it_empty() {
+        let notifier = Notifier::new();
+        notifier.dismiss(0);
+        assert!(notifier.is_empty());
     }
 
     #[test]

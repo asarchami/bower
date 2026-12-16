@@ -13,7 +13,7 @@ Shared interfaces: `design.md` Data and interfaces.
     3. Add tests for a default chord, a remapped chord, a command with several chords, and a missing command.
   - Done when: The shortcut text follows the live bindings and the keymap tests pass.
 
-- [ ] W1-T2 Add notice dismissal by index | files: crates/bower-core/src/notifier.rs | test: `cargo test -p bower-core notifier` | commit: `feat(core): dismiss notices by index`
+- [x] W1-T2 Add notice dismissal by index | files: crates/bower-core/src/notifier.rs | test: `cargo test -p bower-core notifier` | commit: `feat(core): dismiss notices by index`
   - Why: R-180, D-171
   - Context: Read `crates/bower-core/src/notifier.rs` around `Notice` and `Notifier`.
   - Steps:
