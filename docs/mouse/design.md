@@ -354,6 +354,7 @@ it.
 | D-189 | Put `Compress` at the end of the Edit section for file rows | One Edit order serves file, folder, archive, and executable rows | Add a separate Archive section | R-194, R-196 |
 | D-190 | Treat more than one mark as multi-selection | One mark keeps the single-entry open actions | Treat any mark as multi-selection | R-196 |
 | D-191 | Batch `PlanKind::Compress` items with one target into one archive call | `archive::compress` takes a source list and one output archive | Compress one source per archive | R-195 |
+| D-192 | Default compress names use `.tar.gz` and the item or folder name | A single file keeps its name and multiple marks use the current folder | Use `selection.zip` for every compress | R-197 |
 
 ## Testing
 
@@ -367,6 +368,7 @@ it.
 | R-181, R-182 | Menu target rows, separators, shortcut hints, availability, anchor clamp, and target-specific rows | `cargo test -p bower-ui menu` and `cargo test -p bower-ui overlays` |
 | R-192 | Menu window follow, empty row, and pointer hover row tests | `cargo test -p bower-ui menu` |
 | R-193 to R-196 | Command titles, menu order, ready archive commands, and multi-selection filtering | `cargo test -p bower-core` and `cargo test -p bower-ui menu` |
+| R-197 | Compress default names for one entry, several entries, and a missing folder name | `cargo test -p bower-core compress` |
 | R-185 to R-191 | Drag model, spring-load timer, modifier precedence, duplicate plan, and drop target tests | `cargo test -p bower-ui drag` and `cargo test -p bower-ui dropzone` |
 | R-183, R-184 | Hover tests plus a rule check on `AGENTS.md` | `cargo test -p bower-ui` and `rg -n "Mouse parity" AGENTS.md` |
 | N-34 to N-37 | Full workspace gate and manual live-window check | `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` |

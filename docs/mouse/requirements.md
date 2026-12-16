@@ -37,6 +37,7 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 | R-194 | File, archive, and executable pane menus order `Open`, `Open with`, then `Preview`. Folder menus show `Open` only, with no `Preview`. File, folder, archive, and executable menus include `Compress`, and archive menus include `Decompress`. |
 | R-195 | `file:extract` and `file:compress` are ready commands. `file:extract` builds one Extract plan for the cursor archive or the marked archives into a folder beside each archive. `file:compress` asks for one archive name in the focused directory and builds one Compress plan from the item list. Both reject inside an archive. |
 | R-196 | When more than one entry is marked, pane row menus hide `pane:enter`, `file:open-with`, and `preview:open`, and keep `file:compress`. |
+| R-197 | `file:compress` suggests `<entry name>.tar.gz` for one entry. For several entries it suggests `<focused folder name>.tar.gz`, with `archive.tar.gz` as the fallback. |
 
 ## Quality attributes
 
