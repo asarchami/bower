@@ -480,8 +480,13 @@ fn a_ctrl_click_toggles_the_mark_and_keeps_the_other_marks() {
     // A Ctrl press past START_PX leaves the click path for W4 (R-185).
     let moved = row_click_action(1, true, false, true);
     assert_eq!(moved, PaneRowClick::Selection);
-    assert!(!root.pane_row_click(PaneId(1), 0, moved));
+    assert!(root.pane_row_click(PaneId(1), 0, moved));
     assert!(!root.state.marks.contains(&at.join("alpha.txt")));
+    assert!(
+        root.state.marks.is_empty(),
+        "the plain selection clears the existing mark (R-200)"
+    );
+    assert_eq!(root.mark_anchor, Some(at.join("alpha.txt")));
 }
 
 #[test]
@@ -632,6 +637,53 @@ fn a_ctrl_click_marks_an_unmarked_row_and_sets_a_missing_anchor() {
     assert!(root.pane_row_click(PaneId(1), 0, ctrl));
     assert_eq!(root.mark_anchor, Some(at.join("alpha.txt")));
     assert_eq!(root.state.marks.len(), 3);
+}
+
+#[test]
+fn a_plain_click_on_an_unmarked_row_clears_every_mark() {
+    let mut root = wheel_root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    root.state.marks.insert(at.join("f1.txt"));
+    root.state.marks.insert(at.join("f3.txt"));
+    root.mark_anchor = Some(at.join("f1.txt"));
+    root.stale = false;
+    let plain = row_click_action(1, false, false, false);
+    assert_eq!(plain, PaneRowClick::Selection);
+    assert!(root.pane_row_click(PaneId(1), 2, plain));
+    assert!(
+        root.state.marks.is_empty(),
+        "the plain click clears all marks"
+    );
+    assert_eq!(root.mark_anchor, Some(at.join("f2.txt")));
+    assert!(root.stale, "the cleared marks mark the views stale");
+}
+
+#[test]
+fn a_plain_click_on_a_marked_row_keeps_the_mark_set() {
+    let mut root = wheel_root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    root.state.marks.insert(at.join("f1.txt"));
+    root.state.marks.insert(at.join("f3.txt"));
+    root.mark_anchor = Some(at.join("f1.txt"));
+    root.stale = false;
+    let plain = row_click_action(1, false, false, false);
+    assert_eq!(plain, PaneRowClick::Selection);
+    assert!(!root.pane_row_click(PaneId(1), 3, plain));
+    assert_eq!(root.state.marks.len(), 2);
+    assert!(root.state.marks.contains(&at.join("f1.txt")));
+    assert!(root.state.marks.contains(&at.join("f3.txt")));
+    assert_eq!(
+        root.mark_anchor,
+        Some(at.join("f3.txt")),
+        "the anchor moves to the clicked marked row"
+    );
+    assert!(!root.stale, "a kept mark set needs no rebuild");
 }
 
 #[test]
@@ -1008,6 +1060,47 @@ fn a_live_plain_click_and_shift_click_mark_the_inclusive_range(cx: &mut TestAppC
         assert_eq!(marked, vec!["alpha.txt", "beta.txt", "gamma.txt"]);
         assert_eq!(anchor, Some(at.join("alpha.txt")), "the anchor stays");
         assert!(clean, "the shift click runs one action and enters no row");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_live_plain_click_clears_the_visible_marks(cx: &mut TestAppContext) {
+    let mut root = root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    root.state.marks.insert(at.join("alpha.txt"));
+    root.state.marks.insert(at.join("gamma.txt"));
+    root.mark_anchor = Some(at.join("alpha.txt"));
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let drawn = view.read_with(cx, |root, cx| {
+            let list = root.list.as_ref().expect("the pane list");
+            let delegate = list.read(cx).delegate();
+            (delegate.source.is_marked(0), delegate.source.is_marked(2))
+        });
+        assert_eq!(drawn, (true, true), "the live list draws both marks");
+
+        window.click(("row", 1usize), cx);
+        let (marks, anchor, drawn) = view.read_with(cx, |root, cx| {
+            let list = root.list.as_ref().expect("the pane list");
+            let delegate = list.read(cx).delegate();
+            let drawn: Vec<bool> = (0..3)
+                .map(|index| delegate.source.is_marked(index))
+                .collect();
+            (root.state.marks.len(), root.mark_anchor.clone(), drawn)
+        });
+        assert_eq!(marks, 0, "the plain click clears the state marks");
+        assert_eq!(anchor, Some(at.join("beta.txt")));
+        assert_eq!(
+            drawn,
+            vec![false, false, false],
+            "the rebuilt rows show no mark"
+        );
     })
     .unwrap();
 }

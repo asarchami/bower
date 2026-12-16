@@ -180,12 +180,14 @@ impl Root {
     }
 
     /// The action of one pane row left click (R-175, R-185, R-198, R-199,
-    /// AG-30).
+    /// R-200, AG-30).
     ///
-    /// A plain single click sets the range anchor and answers false, because
-    /// the kit selection and `sync_list_selection` own the selection. A double
-    /// click runs `pane:enter` one time. A `Shift` click marks the range from
-    /// the anchor, and a `Ctrl` click toggles the mark of the row.
+    /// A plain single click sets the range anchor. A plain click on an
+    /// unmarked row clears every mark and answers true. A click with no mark
+    /// to clear answers false, because the kit selection and
+    /// `sync_list_selection` own the selection. A double click runs
+    /// `pane:enter` one time. A `Shift` click marks the range from the anchor,
+    /// and a `Ctrl` click toggles the mark of the row.
     pub fn pane_row_click(&mut self, pane_id: PaneId, index: usize, action: PaneRowClick) -> bool {
         match action {
             PaneRowClick::Selection => self.set_mark_anchor(pane_id, index),
@@ -196,7 +198,7 @@ impl Root {
     }
 
     /// Apply one pane row left click and rebuild the views (R-175, R-185,
-    /// R-198, R-199).
+    /// R-198, R-199, R-200).
     pub fn handle_pane_row_click(
         &mut self,
         pane_id: PaneId,
@@ -211,12 +213,23 @@ impl Root {
         cx.notify();
     }
 
-    /// Set the range anchor to one pane row without a visual change (R-198).
+    /// Set the range anchor to one pane row (R-198, R-200).
+    ///
+    /// A plain click on an unmarked row clears every mark and answers true.
+    /// A click on a marked row keeps the marks, and an empty mark set keeps
+    /// its answer false.
     fn set_mark_anchor(&mut self, pane_id: PaneId, index: usize) -> bool {
-        if let Some(at) = self.pane_entry_at(pane_id, index) {
-            self.mark_anchor = Some(at);
+        let Some(at) = self.pane_entry_at(pane_id, index) else {
+            return false;
+        };
+        let marked = self.state.marks.contains(&at);
+        self.mark_anchor = Some(at);
+        if marked || self.state.marks.is_empty() {
+            return false;
         }
-        false
+        self.state.marks.clear();
+        self.stale = true;
+        true
     }
 
     /// Mark every row from the anchor to one pane row, inclusive (R-198).

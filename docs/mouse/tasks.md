@@ -1,6 +1,6 @@
 # mouse: tasks
 
-**Progress:** 15/15 tasks across 10 waves
+**Progress:** 16/16 tasks across 11 waves
 
 - [x] W1 5/5 [wave-1.md](waves/wave-1.md) Core seams, menu model, drag model, and drop duplicate flag
 - [x] W2 1/1 [wave-2.md](waves/wave-2.md) Sidebar and tab pointer actions plus root menu state
@@ -12,3 +12,4 @@
 - [x] W8 2/2 [wave-8.md](waves/wave-8.md) Menu labels, order, Decompress and Compress, and multi-selection
 - [x] W9 1/1 [wave-9.md](waves/wave-9.md) Compress default name from the file or folder
 - [x] W10 1/1 [wave-10.md](waves/wave-10.md) Shift range marks and Ctrl mark toggle
+- [x] W11 1/1 [wave-11.md](waves/wave-11.md) Plain click clears marks on an unmarked row
