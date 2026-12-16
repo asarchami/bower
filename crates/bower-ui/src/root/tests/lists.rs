@@ -1,6 +1,11 @@
 use super::*;
 
-use crate::pane::RowInput;
+use crate::gpui_prelude::test::TestWindowExt;
+use crate::gpui_prelude::{
+    AppContext, Bounds, Modifiers, ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point,
+    px,
+};
+use crate::pane::{PaneRowClick, RowInput, row_click_action};
 
 #[test]
 fn the_boot_rows_hold_the_three_names_of_the_focused_pane() {
@@ -337,6 +342,472 @@ fn a_pane_click_sets_the_app_cursor_and_the_focus() {
         2
     );
     assert!(!root.sidebar.focused);
+}
+
+/// The row index of one entry name in the focused pane.
+fn row_index(root: &Root, name: &str) -> usize {
+    focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == name)
+        .unwrap_or_else(|| panic!("the row {name} is present"))
+}
+
+/// One root with one row of each context-menu kind.
+fn kind_root() -> Root {
+    let at = Location::new_local("/tmp/menu");
+    let mut folder = Entry::file("folder");
+    folder.kind = bower_shared::Kind::Dir;
+    let archive = Entry::file("bundle.zip");
+    let mut executable = Entry::file("run.sh");
+    executable.perms = Some(bower_shared::Perms::new(0o755));
+    let plain = Entry::file("plain.txt");
+    let listing = Listing {
+        at,
+        entries: Arc::from(vec![plain, folder, archive, executable]),
+        generation: 0,
+        readable: true,
+        truncated: false,
+    };
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    Root::new(state, Theme::default(), handles())
+}
+
+/// One root over five plain rows for the wheel tests.
+fn wheel_root() -> Root {
+    let at = Location::new_local("/tmp/wheel");
+    let entries: Vec<Entry> = (0..5)
+        .map(|index| Entry::file(format!("f{index}.txt")))
+        .collect();
+    let listing = Listing {
+        at,
+        entries: Arc::from(entries),
+        generation: 0,
+        readable: true,
+        truncated: false,
+    };
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    Root::new(state, Theme::default(), handles())
+}
+
+#[test]
+fn a_single_pane_click_selects_once_and_does_not_enter() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut root = entered_root(&dir);
+    let parent = Location::new_local(dir.path());
+    let sub = row_index(&root, "sub");
+    let top = row_index(&root, "top.txt");
+    root.state
+        .active_tab_mut()
+        .and_then(Tab::focused_mut)
+        .expect("the tab holds a pane")
+        .cursor = top;
+    // The row hook takes no action for a plain single click.
+    let action = row_click_action(1, false, false);
+    assert_eq!(action, PaneRowClick::Selection);
+    assert!(!root.pane_row_click(PaneId(1), sub, action));
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        top
+    );
+    // The kit selection and sync_list_selection own the single selection.
+    assert!(root.click_row(sub));
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        sub
+    );
+    assert_eq!(
+        focus_pane(&root.state).expect("the tab holds a pane").at,
+        parent,
+        "a single click never enters"
+    );
+    assert!(boot_rows(&root.state).iter().any(|row| row == "top.txt"));
+}
+
+#[test]
+fn a_double_click_enters_the_directory_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut root = entered_root(&dir);
+    let sub = row_index(&root, "sub");
+    let top = row_index(&root, "top.txt");
+    root.state
+        .active_tab_mut()
+        .and_then(Tab::focused_mut)
+        .expect("the tab holds a pane")
+        .cursor = top;
+    let action = row_click_action(2, false, false);
+    assert_eq!(action, PaneRowClick::Enter);
+    assert!(root.pane_row_click(PaneId(1), sub, action));
+    let pane = focus_pane(&root.state).expect("the tab holds a pane");
+    assert_eq!(pane.at, Location::new_local(dir.path().join("sub")));
+    assert_eq!(boot_rows(&root.state), ["inner.txt"]);
+    assert_eq!(pane.back_stack.len(), 1, "one enter records one step");
+    assert!(root.notifier.is_empty());
+}
+
+#[test]
+fn a_ctrl_click_toggles_the_mark_and_keeps_the_other_marks() {
+    let mut root = root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    root.state.marks.insert(at.join("gamma.txt"));
+    let action = row_click_action(1, true, false);
+    assert_eq!(action, PaneRowClick::ToggleMark);
+    assert!(root.pane_row_click(PaneId(1), 1, action));
+    let pane = focus_pane(&root.state).expect("the tab holds a pane");
+    assert_eq!(pane.cursor, 1);
+    assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+    assert!(root.state.marks.contains(&at.join("beta.txt")));
+    assert!(root.state.marks.contains(&at.join("gamma.txt")));
+
+    assert!(root.pane_row_click(PaneId(1), 1, action));
+    assert!(!root.state.marks.contains(&at.join("beta.txt")));
+    assert!(root.state.marks.contains(&at.join("gamma.txt")));
+
+    // A Ctrl press past START_PX leaves the click path for W4 (R-185).
+    let moved = row_click_action(1, true, true);
+    assert_eq!(moved, PaneRowClick::Selection);
+    assert!(!root.pane_row_click(PaneId(1), 0, moved));
+    assert!(!root.state.marks.contains(&at.join("alpha.txt")));
+}
+
+#[test]
+fn a_pane_right_click_opens_the_target_menu_for_each_entry_kind() {
+    let mut root = kind_root();
+    for (name, target) in [
+        ("plain.txt", MenuTarget::PaneFile),
+        ("folder", MenuTarget::PaneFolder),
+        ("bundle.zip", MenuTarget::PaneArchive),
+        ("run.sh", MenuTarget::PaneExecutable),
+    ] {
+        let index = row_index(&root, name);
+        root.state.focus = FocusId::Sidebar;
+        assert!(root.right_click_pane_row(PaneId(1), index, (10.0, 20.0)));
+        assert_eq!(root.menu_target, target, "the menu target of {name}");
+        assert_eq!(root.menu_anchor, Some((10.0, 20.0)));
+        assert!(root.state.menu_open);
+        assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+        assert_eq!(
+            focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor,
+            index,
+            "the unmarked row takes the cursor"
+        );
+        assert_eq!(root.overlay, Overlay::Menu);
+    }
+}
+
+#[test]
+fn a_marked_pane_row_keeps_its_marks_and_cursor_on_right_click() {
+    let mut root = kind_root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let archive = row_index(&root, "bundle.zip");
+    let plain = row_index(&root, "plain.txt");
+    root.state.marks.insert(at.join("bundle.zip"));
+    root.state
+        .active_tab_mut()
+        .and_then(Tab::focused_mut)
+        .expect("the tab holds a pane")
+        .cursor = plain;
+    assert!(root.right_click_pane_row(PaneId(1), archive, (30.0, 40.0)));
+    assert_eq!(root.menu_target, MenuTarget::PaneArchive);
+    assert_eq!(root.menu_anchor, Some((30.0, 40.0)));
+    assert!(root.state.menu_open);
+    assert_eq!(root.state.marks.len(), 1);
+    assert!(root.state.marks.contains(&at.join("bundle.zip")));
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        plain,
+        "a marked row keeps the cursor"
+    );
+}
+
+#[test]
+fn a_right_click_on_empty_pane_opens_the_background_menu_without_moving_the_cursor() {
+    let mut root = root();
+    root.state
+        .active_tab_mut()
+        .and_then(Tab::focused_mut)
+        .expect("the tab holds a pane")
+        .cursor = 1;
+    assert!(root.right_click_pane_empty(PaneId(1), (33.0, 44.0)));
+    assert!(root.state.menu_open);
+    assert_eq!(root.menu_target, MenuTarget::PaneEmpty);
+    assert_eq!(root.menu_anchor, Some((33.0, 44.0)));
+    assert_eq!(root.overlay, Overlay::Menu);
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        1,
+        "the background right click keeps the cursor"
+    );
+}
+
+#[test]
+fn the_wheel_moves_the_cursor_and_clamps_at_both_ends() {
+    let mut root = wheel_root();
+    root.state
+        .active_tab_mut()
+        .and_then(Tab::focused_mut)
+        .expect("the tab holds a pane")
+        .cursor = 2;
+    assert!(root.scroll_pane(PaneId(1), ScrollDelta::Lines(point(0.0, -1.0))));
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        3,
+        "a wheel line down moves the cursor down one row"
+    );
+    assert!(root.scroll_pane(PaneId(1), ScrollDelta::Lines(point(0.0, 1.0))));
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        2
+    );
+    assert!(root.scroll_pane(PaneId(1), ScrollDelta::Pixels(point(px(0.0), px(-88.0)))));
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        4,
+        "a pixel delta divides by the theme row height"
+    );
+    assert!(!root.scroll_pane(PaneId(1), ScrollDelta::Lines(point(0.0, -5.0))));
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        4,
+        "the cursor clamps at the last row"
+    );
+    assert!(root.scroll_pane(PaneId(1), ScrollDelta::Pixels(point(px(0.0), px(1000.0)))));
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        0,
+        "the cursor clamps at the first row"
+    );
+    assert!(!root.scroll_pane(PaneId(1), ScrollDelta::Lines(point(0.0, 5.0))));
+    assert_eq!(
+        focus_pane(&root.state)
+            .expect("the tab holds a pane")
+            .cursor,
+        0
+    );
+}
+
+#[gpui_kit::test]
+fn a_live_pane_click_runs_one_action_and_double_click_enters(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let state = entered_state(&dir);
+    let sub = state
+        .active_tab()
+        .and_then(Tab::focused)
+        .and_then(|pane| {
+            pane.listing
+                .entries
+                .iter()
+                .position(|entry| entry.name_lossy() == "sub")
+        })
+        .expect("the sub directory row");
+    let top = state
+        .active_tab()
+        .and_then(Tab::focused)
+        .and_then(|pane| {
+            pane.listing
+                .entries
+                .iter()
+                .position(|entry| entry.name_lossy() == "top.txt")
+        })
+        .expect("the file row");
+    let mut root = Root::new(state, Theme::default(), handles());
+    root.state
+        .active_tab_mut()
+        .and_then(Tab::focused_mut)
+        .expect("the tab holds a pane")
+        .cursor = top;
+    let (window, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        let bounds = Bounds::maximized(None, cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            cx,
+            |_, cx| cx.new(|_| root),
+        )
+        .expect("the test window opens")
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click(("row", sub), cx);
+        let (cursor, at) = view.read_with(cx, |root, _| {
+            let pane = focus_pane(&root.state).expect("the tab holds a pane");
+            (pane.cursor, pane.at.clone())
+        });
+        assert_eq!(cursor, sub, "one click selects the row");
+        assert_eq!(
+            at,
+            Location::new_local(dir.path()),
+            "one click never enters"
+        );
+        assert!(
+            view.read_with(cx, |root, _| root.notifier.is_empty()),
+            "one click starts no command"
+        );
+        window.double_click(("row", sub), cx);
+        let at = view.read_with(cx, |root, _| {
+            focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .at
+                .clone()
+        });
+        assert_eq!(at, Location::new_local(dir.path().join("sub")));
+        assert!(view.read_with(cx, |root, _| {
+            root.notifier.is_empty() && root.state.open_request.is_none()
+        }));
+        assert!(!view.read_with(cx, |root, app| {
+            root.list
+                .as_ref()
+                .is_some_and(|list| list.read(app).right_clicked_index().is_some())
+        }));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_live_pane_right_click_clears_the_kit_right_clicked_index(cx: &mut TestAppContext) {
+    let root = kind_root();
+    let plain = row_index(&root, "plain.txt");
+    let (window, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        let bounds = Bounds::maximized(None, cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            cx,
+            |_, cx| cx.new(|_| root),
+        )
+        .expect("the test window opens")
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.right_click(("row", plain), cx);
+        let (target, right_clicked, cursor) = view.read_with(cx, |root, cx| {
+            let right_clicked = root
+                .list
+                .as_ref()
+                .and_then(|list| list.read(cx).right_clicked_index());
+            let cursor = focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor;
+            (root.menu_target, right_clicked, cursor)
+        });
+        assert_eq!(target, MenuTarget::PaneFile);
+        assert_eq!(right_clicked, None);
+        assert_eq!(cursor, plain);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_live_ctrl_click_toggles_the_mark_of_the_row(cx: &mut TestAppContext) {
+    let root = root();
+    let at = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .at
+        .clone();
+    let (window, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        let bounds = Bounds::maximized(None, cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            cx,
+            |_, cx| cx.new(|_| root),
+        )
+        .expect("the test window opens")
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click_with_modifiers(("row", 1usize), Modifiers::control(), cx);
+        let (cursor, marked) = view.read_with(cx, |root, _| {
+            let cursor = focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor;
+            (cursor, root.state.marks.contains(&at.join("beta.txt")))
+        });
+        assert_eq!(cursor, 1);
+        assert!(marked);
+        window.click_with_modifiers(("row", 1usize), Modifiers::control(), cx);
+        assert!(!view.read_with(cx, |root, _| {
+            root.state.marks.contains(&at.join("beta.txt"))
+        }));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_live_wheel_moves_the_pane_cursor(cx: &mut TestAppContext) {
+    let root = root();
+    let (window, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        let bounds = Bounds::maximized(None, cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            cx,
+            |_, cx| cx.new(|_| root),
+        )
+        .expect("the test window opens")
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.scroll(("row", 1usize), ScrollDelta::Lines(point(0.0, -1.0)), cx);
+        let cursor = view.read_with(cx, |root, _| {
+            focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor
+        });
+        assert_eq!(cursor, 1, "the wheel down moves the cursor one row");
+        window.scroll(("row", 1usize), ScrollDelta::Lines(point(0.0, 1.0)), cx);
+        let cursor = view.read_with(cx, |root, _| {
+            focus_pane(&root.state)
+                .expect("the tab holds a pane")
+                .cursor
+        });
+        assert_eq!(cursor, 0, "the wheel up moves the cursor back");
+    })
+    .unwrap();
 }
 
 #[test]

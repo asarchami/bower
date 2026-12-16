@@ -7,16 +7,18 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bower_config::{LineMode, Theme};
-use bower_core::Pane;
-use bower_shared::{Entry, Kind, Location};
+use bower_core::{Pane, START_PX};
+use bower_shared::{Entry, Kind, Location, PaneId};
 
 use crate::accessibility;
 use crate::colour::token;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListState};
 use crate::gpui_prelude::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Rgba, Styled, Window, div, px,
+    App, AppContext, ClickEvent, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Rgba, Styled, WeakEntity, Window, div, px,
 };
+use crate::root::Root;
 
 /// The height of one row at the default text size, in logical pixels.
 pub const ROW_HEIGHT: f32 = 22.0;
@@ -173,6 +175,60 @@ impl RowSource {
     }
 }
 
+/// The root callback of one pane list row (R-175, R-176).
+#[derive(Clone)]
+pub struct PanePointerSink {
+    /// The root view that receives the row pointer actions.
+    pub root: WeakEntity<Root>,
+    /// The pane that the rows show.
+    pub pane: PaneId,
+}
+
+impl PanePointerSink {
+    /// Build the sink of one pane list (R-175, R-176).
+    pub fn new(root: WeakEntity<Root>, pane: PaneId) -> Self {
+        Self { root, pane }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The action of one pane row left click (R-175, R-185).
+pub enum PaneRowClick {
+    /// The kit selects the row and the root syncs the cursor (R-175).
+    Selection,
+    /// Toggle the mark of the row and move the cursor to it (R-185).
+    ToggleMark,
+    /// Run `pane:enter` for the row (R-175).
+    Enter,
+}
+
+/// The action of one pane row left click (R-175, R-185, AG-30).
+///
+/// A single click without `Ctrl` leaves the selection to the kit, so the row
+/// hook and `sync_list_selection` run one selection. A `Ctrl` click past
+/// `START_PX` leaves the click path for the drag of W4.
+pub fn row_click_action(click_count: usize, ctrl: bool, moved_past_start: bool) -> PaneRowClick {
+    if click_count >= 2 {
+        return PaneRowClick::Enter;
+    }
+    if ctrl && !moved_past_start {
+        return PaneRowClick::ToggleMark;
+    }
+    PaneRowClick::Selection
+}
+
+/// True when the press and release points differ by `START_PX` (R-185).
+pub fn click_moved_past_start(event: &ClickEvent) -> bool {
+    match event {
+        ClickEvent::Mouse(click) => {
+            let dx = (click.up.position.x - click.down.position.x).as_f32();
+            let dy = (click.up.position.y - click.down.position.y).as_f32();
+            (dx * dx + dy * dy).sqrt() >= START_PX
+        }
+        ClickEvent::Keyboard(_) | ClickEvent::Touch(_) => false,
+    }
+}
+
 /// The inputs of one pane delegate (R-148).
 struct DelegateInput {
     source: RowSource,
@@ -200,6 +256,8 @@ pub struct PaneDelegate {
     pub focused: bool,
     /// The row under the pointer (D-57).
     pub hover: Option<usize>,
+    /// The root callback of the row pointer handlers (R-175, R-176).
+    pub pointer: Option<PanePointerSink>,
 }
 
 impl PaneDelegate {
@@ -212,6 +270,7 @@ impl PaneDelegate {
             theme: input.theme,
             focused: input.focused,
             hover: None,
+            pointer: None,
         }
     }
 
@@ -319,7 +378,7 @@ impl ListDelegate for PaneDelegate {
         &mut self,
         ix: IndexPath,
         _window: &mut Window,
-        _cx: &mut Context<ListState<Self>>,
+        cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let index = ix.row;
         let entry = self.source.entry(index)?;
@@ -336,7 +395,7 @@ impl ListDelegate for PaneDelegate {
         // sets that token to the cursor tint. The row paints the other states
         // itself, so two layers never stack (D-57).
         let background = self.row_background(state);
-        let row = ListItem::new(("row", index))
+        let mut row = ListItem::new(("row", index))
             .accessibility_label(label)
             .h(px(row_height(theme)))
             .text_size(px(theme.text.size))
@@ -346,6 +405,46 @@ impl ListDelegate for PaneDelegate {
             .border_l(px(2.0))
             .border_color(self.row_border(state, background))
             .child(self.row_content(index, entry));
+        if let Some(sink) = self.pointer.clone() {
+            let click_sink = sink.clone();
+            row = row.on_click(move |event: &ClickEvent, window, cx| {
+                let action = row_click_action(
+                    event.click_count(),
+                    event.modifiers().control,
+                    click_moved_past_start(event),
+                );
+                if action == PaneRowClick::Selection {
+                    return;
+                }
+                let Some(root) = click_sink.root.upgrade() else {
+                    return;
+                };
+                root.update(cx, |root, cx| {
+                    root.handle_pane_row_click(click_sink.pane, index, action, window, cx);
+                });
+                if action == PaneRowClick::Enter {
+                    cx.stop_propagation();
+                }
+            });
+            let right_sink = sink;
+            let list = cx.weak_entity();
+            row = row.on_mouse_down(
+                MouseButton::Right,
+                move |event: &MouseDownEvent, window, cx| {
+                    let Some(root) = right_sink.root.upgrade() else {
+                        return;
+                    };
+                    let at = (event.position.x.as_f32(), event.position.y.as_f32());
+                    cx.stop_propagation();
+                    root.update(cx, |root, cx| {
+                        root.handle_right_click_pane_row(right_sink.pane, index, at, window, cx);
+                    });
+                    let _ = list.update(cx, |state, cx| {
+                        state.set_right_clicked_index(None, window, cx);
+                    });
+                },
+            );
+        }
         Some(row)
     }
 
@@ -449,6 +548,7 @@ impl PaneView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpui_prelude::{Modifiers, MouseClickEvent, MouseUpEvent, point};
     use bower_shared::{Listing, Location, PaneId};
     use std::sync::Arc;
 
@@ -607,5 +707,40 @@ mod tests {
         assert!(rows.is_marked(1));
         assert!(!rows.is_marked(0));
         assert!(!rows.is_marked(99));
+    }
+
+    fn click_event(from: (f32, f32), to: (f32, f32)) -> ClickEvent {
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(px(from.0), px(from.1)),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: point(px(to.0), px(to.1)),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        };
+        ClickEvent::Mouse(MouseClickEvent { down, up })
+    }
+
+    #[test]
+    fn a_pane_row_click_maps_to_one_action() {
+        assert_eq!(row_click_action(1, false, false), PaneRowClick::Selection);
+        assert_eq!(row_click_action(1, true, false), PaneRowClick::ToggleMark);
+        assert_eq!(row_click_action(1, true, true), PaneRowClick::Selection);
+        assert_eq!(row_click_action(2, false, false), PaneRowClick::Enter);
+    }
+
+    #[test]
+    fn a_short_press_is_a_click_and_a_long_one_passes_the_drag_start() {
+        assert!(!click_moved_past_start(&click_event(
+            (0.0, 0.0),
+            (3.0, 0.0)
+        )));
+        assert!(click_moved_past_start(&click_event((0.0, 0.0), (4.0, 0.0))));
+        assert!(click_moved_past_start(&click_event((0.0, 0.0), (3.0, 3.0))));
     }
 }

@@ -2,13 +2,13 @@
 
 use bower_config::{LineMode, Theme};
 use bower_core::{AppState, CommandId, FocusId, Pane, PlaceKind};
-use bower_shared::Location;
+use bower_shared::{Entry, Kind, Location, PaneId};
 
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
-use crate::gpui_prelude::{App, Context, Entity, ScrollStrategy, Window};
+use crate::gpui_prelude::{App, Context, Entity, ScrollDelta, ScrollStrategy, Window};
 use crate::menu::{self, MenuTarget};
-use crate::pane::{PaneDelegate, PaneView};
+use crate::pane::{PaneDelegate, PanePointerSink, PaneRowClick, PaneView};
 use crate::sidebar::SidebarView;
 use crate::tabbar::{TabBar, chips};
 
@@ -115,21 +115,236 @@ impl Root {
         let Some(id) = focus_pane(&self.state).map(|pane| pane.id) else {
             return false;
         };
-        let focus_moved = self.state.focus != FocusId::Pane(id);
-        let Some(pane) = focus_pane_mut(&mut self.state) else {
-            return false;
+        self.click_row_in(id, index)
+    }
+
+    /// The left click on one row of one pane (R-175).
+    ///
+    /// The click names the pane as the region, gives the pane the tab focus,
+    /// and puts the app cursor on the row. True means the state changed.
+    pub fn click_row_in(&mut self, pane_id: PaneId, index: usize) -> bool {
+        let (row_moved, pane_focus_moved) = {
+            let Some(tab) = self.state.active_tab_mut() else {
+                return false;
+            };
+            let Some(pane) = tab.panes.get_mut(&pane_id) else {
+                return false;
+            };
+            if pane.listing.entries.is_empty() {
+                return false;
+            }
+            let cursor = index.min(pane.listing.entries.len() - 1);
+            let row_moved = pane.cursor != cursor;
+            pane.cursor = cursor;
+            let pane_focus_moved = tab.focus != pane_id;
+            tab.focus = pane_id;
+            (row_moved, pane_focus_moved)
         };
-        if pane.listing.entries.is_empty() {
-            return false;
-        }
-        let cursor = index.min(pane.listing.entries.len() - 1);
-        let row_moved = pane.cursor != cursor;
-        pane.cursor = cursor;
-        self.state.focus = FocusId::Pane(id);
+        let focus_moved = self.state.focus != FocusId::Pane(pane_id);
+        self.state.focus = FocusId::Pane(pane_id);
         self.sidebar.focused = false;
         self.stale = true;
-        row_moved || focus_moved
+        row_moved || focus_moved || pane_focus_moved
     }
+
+    /// Give the focus to one pane without moving its cursor (R-176).
+    fn focus_pane_region(&mut self, pane_id: PaneId) -> bool {
+        let pane_focus_moved = {
+            let Some(tab) = self.state.active_tab_mut() else {
+                return false;
+            };
+            if !tab.panes.contains_key(&pane_id) {
+                return false;
+            }
+            let moved = tab.focus != pane_id;
+            tab.focus = pane_id;
+            moved
+        };
+        let focus_moved = self.state.focus != FocusId::Pane(pane_id);
+        self.state.focus = FocusId::Pane(pane_id);
+        self.sidebar.focused = false;
+        if pane_focus_moved || focus_moved {
+            self.stale = true;
+        }
+        pane_focus_moved || focus_moved
+    }
+
+    /// The action of one pane row left click (R-175, R-185, AG-30).
+    ///
+    /// A plain single click answers false, because the kit selection and
+    /// `sync_list_selection` own it. A double click runs `pane:enter` one
+    /// time, and a `Ctrl` click toggles the mark of the row.
+    pub fn pane_row_click(&mut self, pane_id: PaneId, index: usize, action: PaneRowClick) -> bool {
+        match action {
+            PaneRowClick::Selection => false,
+            PaneRowClick::ToggleMark => self.toggle_pane_mark(pane_id, index),
+            PaneRowClick::Enter => self.enter_pane_row(pane_id, index),
+        }
+    }
+
+    /// Apply one pane row left click and rebuild the views (R-175, R-185).
+    pub fn handle_pane_row_click(
+        &mut self,
+        pane_id: PaneId,
+        index: usize,
+        action: PaneRowClick,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pane_row_click(pane_id, index, action) && self.needs_rebuild() {
+            self.rebuild_views(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Toggle the mark of one row and move the cursor to it (R-185).
+    fn toggle_pane_mark(&mut self, pane_id: PaneId, index: usize) -> bool {
+        let Some(at) = self.pane_entry_at(pane_id, index) else {
+            return false;
+        };
+        self.click_row_in(pane_id, index);
+        self.state.marks.toggle(at);
+        self.stale = true;
+        true
+    }
+
+    /// Run `pane:enter` on one row of one pane (R-175).
+    fn enter_pane_row(&mut self, pane_id: PaneId, index: usize) -> bool {
+        if self.pane_entry_at(pane_id, index).is_none() {
+            return false;
+        }
+        self.click_row_in(pane_id, index);
+        self.run_command(CommandId("pane:enter"), None)
+    }
+
+    /// The location of one row of one pane.
+    fn pane_entry_at(&self, pane_id: PaneId, index: usize) -> Option<Location> {
+        let tab = self.state.active_tab()?;
+        let pane = tab.panes.get(&pane_id)?;
+        let entry = pane.listing.entries.get(index)?;
+        Some(pane.at.join(&entry.name))
+    }
+
+    /// The right press on one pane row (R-176).
+    ///
+    /// An unmarked row takes the cursor and the focus first. A marked row
+    /// keeps its marks and its cursor, and still opens the row menu. True
+    /// means the row exists and the menu opens.
+    pub fn right_click_pane_row(&mut self, pane_id: PaneId, index: usize, at: (f32, f32)) -> bool {
+        let Some((target, marked)) = self.pane_row_target(pane_id, index) else {
+            return false;
+        };
+        if marked {
+            self.focus_pane_region(pane_id);
+        } else {
+            self.click_row_in(pane_id, index);
+        }
+        self.open_menu(target, at);
+        true
+    }
+
+    /// Apply one pane row right click and rebuild the views (R-176).
+    pub fn handle_right_click_pane_row(
+        &mut self,
+        pane_id: PaneId,
+        index: usize,
+        at: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.right_click_pane_row(pane_id, index, at) && self.needs_rebuild() {
+            self.rebuild_views(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The target and mark state of one pane row (R-176, R-182).
+    fn pane_row_target(&self, pane_id: PaneId, index: usize) -> Option<(MenuTarget, bool)> {
+        let tab = self.state.active_tab()?;
+        let pane = tab.panes.get(&pane_id)?;
+        let entry = pane.listing.entries.get(index)?;
+        let at = pane.at.join(&entry.name);
+        let target = target_of_entry(entry, &at);
+        let marked = self.state.marks.contains(&at);
+        Some((target, marked))
+    }
+
+    /// The right press on the empty area of one pane (R-176).
+    ///
+    /// The pane takes the focus without a cursor move, and the background
+    /// menu opens at the pointer.
+    pub fn right_click_pane_empty(&mut self, pane_id: PaneId, at: (f32, f32)) -> bool {
+        let exists = self
+            .state
+            .active_tab()
+            .is_some_and(|tab| tab.panes.contains_key(&pane_id));
+        if !exists {
+            return false;
+        }
+        self.focus_pane_region(pane_id);
+        self.open_menu(MenuTarget::PaneEmpty, at);
+        true
+    }
+
+    /// Move the cursor of one pane by one wheel delta (R-177, D-169).
+    ///
+    /// A wheel line moves the cursor by one row. A pixel delta divides by the
+    /// theme row height and rounds. The cursor clamps to the row range. True
+    /// means the cursor moved.
+    pub fn scroll_pane(&mut self, pane_id: PaneId, delta: ScrollDelta) -> bool {
+        let steps = wheel_row_steps(delta, crate::pane::row_height(&self.theme));
+        let Some(tab) = self.state.active_tab_mut() else {
+            return false;
+        };
+        let Some(pane) = tab.panes.get_mut(&pane_id) else {
+            return false;
+        };
+        let old = pane.cursor;
+        let next = if steps >= 0 {
+            old.saturating_add(steps as usize)
+        } else {
+            old.saturating_sub(steps.unsigned_abs() as usize)
+        };
+        let cursor = pane.listing.clamp_cursor(next);
+        pane.cursor = cursor;
+        if cursor != old {
+            self.stale = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// The cursor row step of one wheel delta (R-177, D-169).
+///
+/// A positive delta moves the wheel up, so the cursor steps up. A negative
+/// delta moves the wheel down, so the cursor steps down.
+pub fn wheel_row_steps(delta: ScrollDelta, row_height: f32) -> i32 {
+    let rows = match delta {
+        ScrollDelta::Lines(point) => point.y.round(),
+        ScrollDelta::Pixels(point) => {
+            if row_height <= 0.0 {
+                return 0;
+            }
+            (point.y.as_f32() / row_height).round()
+        }
+    };
+    -(rows as i32)
+}
+
+/// The context-menu target of one pane row (R-176, R-182).
+pub(super) fn target_of_entry(entry: &Entry, at: &Location) -> MenuTarget {
+    if entry.kind == Kind::Dir {
+        return MenuTarget::PaneFolder;
+    }
+    if entry.kind == Kind::File && bower_core::preview::is_archive(at) {
+        return MenuTarget::PaneArchive;
+    }
+    if entry.kind == Kind::File && entry.perms.is_some_and(|perms| perms.mode & 0o111 != 0) {
+        return MenuTarget::PaneExecutable;
+    }
+    MenuTarget::PaneFile
 }
 
 impl Root {
@@ -234,26 +449,43 @@ impl Root {
 
 impl Root {
     /// Read the row selection of the kit and apply it to the state (R-72,
-    /// D-47).
+    /// D-47, R-175).
     ///
     /// The kit sets its own selection on a press and on an arrow key. The
     /// root moves the app cursor and the focus when that selection differs
-    /// from the app cursor. True means the state changed.
+    /// from the app cursor. The second pane of a split uses its own list.
+    /// True means the state changed.
     pub(super) fn sync_list_selection(&mut self, cx: &App) -> bool {
-        let Some(list) = &self.list else {
+        let Some(focused_id) = focus_pane(&self.state).map(|pane| pane.id) else {
+            return false;
+        };
+        if let Some(list) = &self.list
+            && let Some(index) = list.read(cx).selected_index().map(|path| path.row)
+        {
+            let cursor = self
+                .state
+                .active_tab()
+                .and_then(|tab| tab.panes.get(&focused_id))
+                .map(|pane| pane.cursor);
+            if cursor.is_some_and(|cursor| cursor != index) {
+                return self.click_row_in(focused_id, index);
+            }
+        }
+        let Some((id, list)) = &self.second else {
             return false;
         };
         let Some(index) = list.read(cx).selected_index().map(|path| path.row) else {
             return false;
         };
-        let unread = match focus_pane(&self.state) {
-            Some(pane) => pane.cursor != index,
-            None => return false,
-        };
-        if !unread {
-            return false;
+        let changed = self
+            .state
+            .active_tab()
+            .and_then(|tab| tab.panes.get(id))
+            .is_some_and(|pane| pane.cursor != index);
+        if changed {
+            return self.click_row_in(*id, index);
         }
-        self.click_row(index)
+        false
     }
 
     /// Give the keyboard focus to the region under the app focus.
@@ -378,13 +610,16 @@ impl Root {
             theme,
         } = spec;
         let cursor = pane.cursor;
+        let pane_id = pane.id;
         let source = row_source(state, pane, linemode);
+        let root = cx.weak_entity();
         if let Some(list) = existing {
             list.update(cx, |state, cx| {
                 state.delegate_mut().source = source;
                 // The focus tint belongs to the delegate, so a region move
                 // must swap it too (D-55).
                 state.delegate_mut().focused = focused;
+                state.delegate_mut().pointer = Some(PanePointerSink::new(root.clone(), pane_id));
                 // The kit paints `list_active` through its selected index, so an
                 // unfocused pane holds no selection and shows the quiet tint (D-57).
                 let selection = focused.then(|| IndexPath::new(cursor));
@@ -403,6 +638,7 @@ impl Root {
         }
         .state(window, cx);
         list.update(cx, |state, cx| {
+            state.delegate_mut().pointer = Some(PanePointerSink::new(root, pane_id));
             // The kit paints `list_active` through its selected index, so an
             // unfocused pane holds no selection and shows the quiet tint (D-57).
             let selection = focused.then(|| IndexPath::new(cursor));

@@ -6,11 +6,12 @@ use bower_core::Axis;
 use bower_shared::{Location, PaneId};
 
 use crate::colour::token;
+use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{
     AnyElement, ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Rgba,
-    StatefulInteractiveElement, Styled, Window, div, px, relative,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Rgba, ScrollEvent,
+    ScrollStrategy, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use crate::notification::{self, NotificationArea};
 use crate::pane::{PaneDelegate, PaneView};
@@ -58,32 +59,85 @@ impl Root {
         }
     }
 
-    /// Add one pane list below its header row (R-125, R-11).
+    /// Add one pane list below its header row (R-125, R-11, R-176, R-177).
+    #[allow(deprecated)]
     fn pane_box(
         &self,
         boxed: Div,
-        pane: Option<&(Location, bool)>,
+        pane: Option<(PaneId, Location, bool)>,
         list: &Entity<ListState<PaneDelegate>>,
-    ) -> Div {
-        self.add_pane_header(boxed, pane)
-            .child(PaneView::element(list))
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let header = pane.as_ref().map(|(_, at, root)| (at.clone(), *root));
+        let body = self
+            .add_pane_header(boxed, header.as_ref())
+            .child(PaneView::element(list));
+        let Some(pane_id) = pane.map(|(id, _, _)| id) else {
+            return body.into_any_element();
+        };
+        let context: &Context<Self> = cx;
+        let right_list = list.clone();
+        let scroll_list = list.clone();
+        body.id(("pane-box", pane_id.0))
+            .on_mouse_down(
+                MouseButton::Right,
+                context.listener(move |root, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    root.right_click_pane_empty(pane_id, anchor_of(event.position));
+                    right_list.update(cx, |state, cx| {
+                        state.set_right_clicked_index(None, window, cx);
+                    });
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_scroll_wheel(
+                context.listener(move |root, event: &ScrollEvent, window, cx| {
+                    cx.stop_propagation();
+                    let changed = root.scroll_pane(pane_id, event.delta);
+                    if changed && root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    let cursor = root
+                        .state
+                        .active_tab()
+                        .and_then(|tab| tab.panes.get(&pane_id))
+                        .map(|pane| pane.cursor);
+                    if let Some(cursor) = cursor {
+                        scroll_list.update(cx, |state, cx| {
+                            state.scroll_to_item(
+                                IndexPath::new(cursor),
+                                ScrollStrategy::Nearest,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
     }
 
     /// The location and root flag of the pane at one leaf of the active tab
     /// (R-125, R-103).
-    fn pane_state_of_leaf(&self, index: usize) -> Option<(Location, bool)> {
+    fn pane_state_of_leaf(&self, index: usize) -> Option<(PaneId, Location, bool)> {
         let tab = self.state.active_tab()?;
         let leaves = tab.root.leaves();
-        let id = leaves.get(index)?;
-        tab.panes.get(id).map(|pane| (pane.at.clone(), pane.root))
+        let id = *leaves.get(index)?;
+        tab.panes
+            .get(&id)
+            .map(|pane| (pane.id, pane.at.clone(), pane.root))
     }
 
     /// The middle column: the tab bar over the pane list.
     fn main_column(&self, text_colour: Rgba, cx: &mut Context<Self>) -> Div {
         let body = match (&self.list, &self.second) {
             // Two panes draw side by side or stacked, at the split ratio (R-11).
-            (Some(list), Some((id, second))) => self.split_column(list, *id, second),
-            (Some(list), None) => self.single_column(list),
+            (Some(list), Some((id, second))) => self.split_column(list, *id, second, cx),
+            (Some(list), None) => self.single_column(list, cx),
             (None, _) => self.empty_column(text_colour),
         };
         let mut column = div()
@@ -104,6 +158,7 @@ impl Root {
         list: &Entity<ListState<PaneDelegate>>,
         id: PaneId,
         second: &Entity<ListState<PaneDelegate>>,
+        cx: &mut Context<Self>,
     ) -> Div {
         let (axis, ratio) = split_plan(&self.state).unwrap_or((Axis::Horizontal, 0.5));
         // The tree names the order, so a swap moves the panes (R-93).
@@ -138,14 +193,19 @@ impl Root {
             split.flex_col()
         };
         split
-            .child(self.pane_box(near_box, near_pane.as_ref(), near_list))
-            .child(self.pane_box(far_box, far_pane.as_ref(), far_list))
+            .child(self.pane_box(near_box, near_pane, near_list, cx))
+            .child(self.pane_box(far_box, far_pane, far_list, cx))
     }
 
     /// Build the body of a tab with one pane (R-11).
-    fn single_column(&self, list: &Entity<ListState<PaneDelegate>>) -> Div {
-        let pane = focus_pane(&self.state).map(|pane| (pane.at.clone(), pane.root));
-        self.pane_box(div().flex().flex_col().flex_1(), pane.as_ref(), list)
+    fn single_column(&self, list: &Entity<ListState<PaneDelegate>>, cx: &mut Context<Self>) -> Div {
+        let pane = focus_pane(&self.state).map(|pane| (pane.id, pane.at.clone(), pane.root));
+        div().flex().flex_col().flex_1().child(self.pane_box(
+            div().flex().flex_col().flex_1(),
+            pane,
+            list,
+            cx,
+        ))
     }
 
     /// Build the body of a tab before the first list builds (design section 5).

@@ -4,7 +4,7 @@ Depends on: W2
 Delivers: Pane click, double-click, Ctrl-click, right-click targets, and wheel cursor movement.
 Shared interfaces: `design.md` Approach steps 2, 3, 11, and step 1's pane menu targets.
 
-- [ ] W3-T1 Add pane pointer actions | files: crates/bower-ui/src/pane.rs, crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/list.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests | test: `cargo test -p bower-ui pane` and `cargo test -p bower-ui lists` | commit: `feat(ui): add pane pointer actions`
+- [x] W3-T1 Add pane pointer actions | files: crates/bower-ui/src/pane.rs, crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/list.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests | test: `cargo test -p bower-ui pane` and `cargo test -p bower-ui lists` | commit: `feat(ui): add pane pointer actions`
   - Why: R-175, R-176, R-177, R-185, AG-30, D-169
   - Context: Read `design.md` Approach steps 2, 3, and 11. Read `pane.rs::PaneDelegate::render_item`, `root/list.rs::sync_list_selection`, and `root/render.rs::pane_box`.
   - Steps:
