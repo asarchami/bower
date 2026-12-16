@@ -11,9 +11,9 @@
 //! call, so this module holds the data that the hook reads. A test reads the
 //! payload as text and needs no window.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use bower_shared::uri::percent_decode;
+use bower_shared::uri::{file_uri, percent_decode};
 use bower_shared::{Location, Scheme};
 
 /// The one message of a native drag that starts in an archive (R-122, D-133).
@@ -21,13 +21,16 @@ pub const ARCHIVE_NATIVE_DRAG_MESSAGE: &str = "a native drag out of an archive i
 
 /// The `text/uri-list` payload of one native drag out (R-66).
 ///
-/// Each entry gives one `file://` line, and the line ends with `\r\n`, because
-/// the drag protocol reads that form.
+/// Each local entry gives one `file://` line, and the line ends with `\r\n`,
+/// because the drag protocol reads that form. An entry of another scheme gives
+/// no line.
 pub fn uri_list(entries: &[Location]) -> String {
     let mut out = String::new();
     for entry in entries {
-        out.push_str(&uri_of(entry));
-        out.push_str("\r\n");
+        if let Some(uri) = file_uri(entry) {
+            out.push_str(&uri);
+            out.push_str("\r\n");
+        }
     }
     out
 }
@@ -49,50 +52,6 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
         return None;
     }
     Some(path_from_bytes(percent_decode(rest)?))
-}
-
-/// The `file://` URI of one entry.
-///
-/// The call writes one `%XX` group for each byte that is not unreserved and
-/// not `/`.
-fn uri_of(entry: &Location) -> String {
-    let mut out = String::from("file://");
-    for byte in path_bytes(&entry.path) {
-        if is_unreserved(byte) || byte == b'/' {
-            out.push(byte as char);
-        } else {
-            out.push('%');
-            out.push(hex_digit(byte >> 4));
-            out.push(hex_digit(byte & 0x0f));
-        }
-    }
-    out
-}
-
-/// True for the unreserved characters of RFC 3986.
-fn is_unreserved(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
-}
-
-/// The hex character of one value below 16.
-fn hex_digit(value: u8) -> char {
-    match value {
-        0..=9 => (b'0' + value) as char,
-        _ => (b'a' + (value - 10)) as char,
-    }
-}
-
-/// The bytes of one path. A byte of a non-UTF-8 name keeps its value on Unix.
-fn path_bytes(path: &Path) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        path.as_os_str().as_bytes().to_vec()
-    }
-    #[cfg(not(unix))]
-    {
-        path.to_string_lossy().into_owned().into_bytes()
-    }
 }
 
 /// Build one path from a decoded byte list.

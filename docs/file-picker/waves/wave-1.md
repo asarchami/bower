@@ -16,7 +16,7 @@ Shared interfaces: design.md sections "Data and interfaces" and "Components".
   - Done when: Both test commands pass. The core crate keeps no file system call.
   - Watch: Reuse `keep_both_name` for `name (1).ext`. Add no MIME crate. Filters stay advisory.
 
-- [ ] W1-T2 Add shared byte path URI encoder | files: crates/bower-shared/src/uri.rs, crates/bower-core/src/register.rs, crates/bower-ui/src/native_drag.rs | test: `cargo test -p bower-shared uri && cargo test -p bower-core register && cargo test -p bower-ui native_drag` | commit: `feat(shared): add shared file uri encoder`
+- [x] W1-T2 Add shared byte path URI encoder | files: crates/bower-shared/src/uri.rs, crates/bower-core/src/register.rs, crates/bower-ui/src/native_drag.rs | test: `cargo test -p bower-shared uri && cargo test -p bower-core register && cargo test -p bower-ui native_drag` | commit: `feat(shared): add shared file uri encoder`
   - Why: R-226, R-227, AG-38, D-221
   - Context: Read `crates/bower-shared/src/uri.rs`, `crates/bower-core/src/register.rs`, and `crates/bower-ui/src/native_drag.rs`.
   - Steps:

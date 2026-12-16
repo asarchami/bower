@@ -1,12 +1,12 @@
 # file-picker: tasks
 
-**Progress:** 1/9 tasks across 4 waves
+**Progress:** 2/9 tasks across 4 waves
 
 The four waves build the pure contract first. Then the portal mapping and UI
 model run in parallel. Then the D-Bus service and picker window run in
 parallel. The last wave wires the binary, script helpers, and README.
 
-- [x] W1 1/3 [wave-1.md](waves/wave-1.md) Core picker types, URI helper, and install script core
+- [x] W1 2/3 [wave-1.md](waves/wave-1.md) Core picker types, URI helper, and install script core
 - [ ] W2 0/2 [wave-2.md](waves/wave-2.md) D-Bus mapping and picker model and actions
 - [ ] W3 0/2 [wave-3.md](waves/wave-3.md) D-Bus service and picker window view
 - [ ] W4 0/2 [wave-4.md](waves/wave-4.md) Binary modes, diagnostic, script routing, and README

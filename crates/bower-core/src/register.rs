@@ -10,12 +10,11 @@
 //! optional, so a missing program changes nothing (R-111). This module builds
 //! no plan and starts no child outside `WaylandClipboard`.
 
-use std::fmt::Write as _;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use bower_shared::uri::percent_decode;
-use bower_shared::{BowerError, ErrorKind, Location, Result, Scheme};
+use bower_shared::uri::{file_uri, percent_decode};
+use bower_shared::{BowerError, ErrorKind, Location, Result};
 
 use crate::process;
 use crate::state::AppState;
@@ -109,30 +108,12 @@ pub fn item_list(state: &AppState) -> Vec<Location> {
 pub fn uri_list(items: &[Location]) -> String {
     let mut out = String::new();
     for item in items {
-        if item.scheme != Scheme::Local {
-            continue;
+        if let Some(uri) = file_uri(item) {
+            out.push_str(&uri);
+            out.push('\n');
         }
-        out.push_str(FILE_PREFIX);
-        push_encoded_path(&mut out, item.path.as_os_str().as_bytes());
-        out.push('\n');
     }
     out
-}
-
-/// Push one absolute path as a URI path (R-111).
-fn push_encoded_path(out: &mut String, bytes: &[u8]) {
-    for byte in bytes {
-        if is_unreserved(*byte) || *byte == b'/' {
-            out.push(*byte as char);
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-}
-
-/// True for a byte of the unreserved set of RFC 3986.
-fn is_unreserved(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
 }
 
 /// The items and the messages of one `text/uri-list` text (R-111, R-136).
@@ -267,7 +248,7 @@ pub fn system_paste(clipboard: &dyn Clipboard) -> Result<Option<(Vec<Location>, 
 mod tests {
     use std::sync::Mutex;
 
-    use bower_shared::{Entry, Listing, PaneId, TabId};
+    use bower_shared::{Entry, Listing, PaneId, Scheme, TabId};
 
     use super::*;
     use crate::FocusId;
