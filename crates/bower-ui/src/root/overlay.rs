@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use bower_core::{PlanKind, TaskState, TaskView};
+use bower_core::{PlanKind, TaskState, TaskView, compile_query};
 
 use crate::accessibility;
 use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
@@ -17,7 +17,7 @@ use crate::properties::{ChecksumPanel, PropertiesPanel};
 use crate::tasks::TaskPanel;
 use crate::undo::HistoryPanel;
 
-use super::{Root, SearchHover};
+use super::{Root, SearchHover, SearchMode};
 
 /// The label of the yes button of a confirm row (R-70).
 const YES_LABEL: &str = "Yes";
@@ -900,6 +900,11 @@ impl Root {
             .as_ref()
             .map(|ui| ui.query.clone())
             .unwrap_or_default();
+        let highlight = self
+            .search
+            .as_ref()
+            .filter(|ui| ui.mode == SearchMode::Recursive && !ui.query.is_empty())
+            .map(|ui| compile_query(&ui.query));
         let field = div()
             .flex()
             .flex_row()
@@ -929,6 +934,26 @@ impl Root {
                 .enumerate()
             {
                 let absolute = first + offset;
+                let name = match highlight.as_ref() {
+                    Some(query) => {
+                        let segments = crate::pane::name_segments(&row.name, query);
+                        if segments.iter().any(|(_, matched)| *matched) {
+                            let mut name = div().flex().flex_row();
+                            for (part, matched) in segments {
+                                let span = if matched {
+                                    div().text_color(accent).child(part)
+                                } else {
+                                    div().child(part)
+                                };
+                                name = name.child(span);
+                            }
+                            name
+                        } else {
+                            div().child(row.name.clone())
+                        }
+                    }
+                    None => div().child(row.name.clone()),
+                };
                 let mut line = div()
                     .flex()
                     .flex_row()
@@ -936,7 +961,7 @@ impl Root {
                     .gap(px(8.0))
                     .px(px(6.0))
                     .py(px(2.0))
-                    .child(div().child(row.name.clone()))
+                    .child(name)
                     .child(div().text_color(meta).child(row.dir.clone()))
                     .id(("recursive-row", absolute))
                     .role(Role::ListItem)

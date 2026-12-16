@@ -333,6 +333,43 @@ ids.
 | `p` with no active session | Run the normal `file:paste` key path. | R-206, A-83 |
 | Search key with a preview child open | Search consumes the key first. | R-202, R-213 |
 
+## Match highlight and live preview
+
+Current search filters a snapshot on a worker and keeps the pane cursor until
+`Enter`. Pane rows render through `RowSource` and `PaneDelegate` in
+`bower-ui/src/pane.rs`, and the recursive rows render in
+`root/overlay.rs`. Neither path colours matched characters.
+
+1. **Match indices in core.** Add `match_indices(query: &NameQuery, name: &str)
+   -> Option<Vec<usize>>` to `bower-core/src/search.rs` and export it. The call
+   returns the char indexes of the name that the fuzzy or wildcard matcher
+   accepts. A `*` match returns no indexes. Case folding follows the existing
+   matcher (D-195, D-213).
+2. **Live cursor preview.** Store the original cursor in `CurrentSearch` when
+   the current dialog opens. On an accepted filter reply for a non-empty query,
+   move the captured pane cursor to the first ranked row. On an empty query,
+   close without confirm, or backdrop close, restore the original cursor. A
+   confirmed search and select-all keep the first match. Do not change marks
+   (R-218, D-214).
+3. **Pane highlight.** Give `RowSource` an optional compiled `NameQuery`. Build
+   it in `Root::pane_search_highlight` while the current dialog or confirmed
+   session reads the pane snapshot. `PaneDelegate` splits each matching row name
+   into unmatched and matched text spans, and colours matched spans with
+   `palette.accent`. A non-matching row keeps the plain name style (R-219).
+4. **Recursive highlight.** Compute the same spans for each visible recursive
+   row name in `root/overlay.rs`. The parent path stays in the meta colour
+   (R-219).
+
+| Case | Behaviour | Serves |
+| --- | --- | --- |
+| Query is empty | The current dialog keeps the saved cursor and shows no highlight. | R-218, A-96 |
+| Query has no match | The cursor stays at its last position and the dialog stays open. | R-218, R-205 |
+| Current query changes between matches | The cursor follows the first row of each accepted reply. | R-218 |
+| Dialog closes by `Esc`, backdrop, or listing change | The pane cursor returns to the saved position, clamped to the row count. | R-218, R-202 |
+| Current search confirms or selects all | The cursor stays on the first match and the highlight remains during the session. | R-218, R-219 |
+| Name has case or Unicode characters | The highlight follows the case-folded matcher and maps each matched character back to the original name. | R-219 |
+| Recursive result arrives from a worker | Only rows for the current generation render, and their matched characters use the accent colour. | R-219, N-40 |
+
 ## Decisions
 
 | ID | Decision | Why | Rejected | Serves |
@@ -356,6 +393,9 @@ ids.
 | D-210 | Cancel the active recursive child on every close path and keep finished warm rows. | Esc, backdrop close, and open free the child. The warm slot stays useful. | Cancel only on Esc or drop finished rows. | R-213, R-215, A-90 |
 | D-211 | Prewarm after 500 ms idle with one slot and config flags. | It hides scan startup with bounded CPU and memory. | Scan on every enter or always scan `/`. | R-217, N-44, A-94, A-95 |
 | D-212 | Run result parent reads on a generation-keyed worker. | Slow storage cannot block drawing or key handling. | Read the parent on the UI thread. | R-212, R-213, N-44 |
+| D-213 | Put match index extraction in `bower-core` beside the matcher. | The pane and the modal need the same character positions. | Reimplement matching in the UI. | R-219 |
+| D-214 | Preview the cursor only for a non-empty query and restore it on empty or cancel. | Opening the dialog with no text must not move the pane cursor. | Move the cursor for the empty query too. | R-218, A-96 |
+| D-215 | Use accent-coloured name spans for both surfaces. | One visual rule serves the pane and the recursive rows. | Colour the whole matching row instead. | R-219, A-97 |
 
 ## Testing
 
@@ -367,6 +407,7 @@ ids.
 | R-208 to R-211, N-40, N-41, N-44 | Worker, runner, generation drop, depth cap, row cap, stream chunk, cancel, and UI-poll tests. | `cargo test -p bower-fs find` and `cargo test -p bower-ui search` |
 | R-212, R-213, N-44 | Open-result, pending-read, stale-reply, failure, archive rejection, and root-mode rejection tests. | `cargo test -p bower-ui search` |
 | R-216, R-217 | Registry, keymap, palette, menu, prewarm config, timer, cache reuse, root skip, and cancel tests. Manual CPU check. | `cargo test -p bower-core registry`, `cargo test -p bower-config`, `cargo test -p bower-ui menu`, `cargo test -p bower-ui palette`, `cargo test -p bower-ui search`, and M-4 |
+| R-218, R-219 | Match index unit tests, live cursor tests for typed and cleared queries, restore tests on `Esc`, and span tests for pane and recursive names. | `cargo test -p bower-core search`, `cargo test -p bower-ui search`, and `cargo test --workspace` |
 
 ## Risks
 
@@ -395,4 +436,4 @@ independent.
 
 W3-T5 depends on W1-T1, W1-T2, and W2-T4. W4-T6 depends on W3-T5. W5-T7
 depends on W4-T6. W6-T8 depends on W5-T7 because both waves edit
-`root/tests/search.rs`. W7-T9 depends on W6-T8.
+`root/tests/search.rs`. W7-T9 depends on W6-T8. W8-T10 depends on W7-T9.

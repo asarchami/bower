@@ -1,7 +1,7 @@
 use super::overlays::{click_at, live_window};
 use super::*;
 
-use bower_core::CommandId;
+use bower_core::{CommandId, compile_query};
 
 use crate::accessibility;
 use crate::gpui_prelude::test::{TestQueryExt, TestWindowExt};
@@ -35,6 +35,11 @@ fn rows(root: &Root) -> Vec<usize> {
         .and_then(|ui| ui.current.as_ref())
         .map(|current| current.rows.clone())
         .unwrap_or_default()
+}
+
+/// The cursor row of the focused pane.
+fn pane_cursor(root: &Root) -> usize {
+    focus_pane(&root.state).expect("the pane").cursor
 }
 
 #[test]
@@ -153,6 +158,202 @@ fn typed_queries_filter_and_backspace_restores_rows() {
     assert!(root.clear_search_query());
     settle(&mut root);
     assert_eq!(rows(&root), vec![0, 1, 2]);
+}
+
+#[test]
+fn typing_a_current_query_previews_the_first_match_and_restores_on_empty() {
+    let mut root = root();
+    let marked = Location::new_local("/tmp/one/beta.txt");
+    root.state.marks.insert(marked.clone());
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 1;
+    open_current(&mut root);
+    settle(&mut root);
+    assert_eq!(pane_cursor(&root), 1, "an empty query moves no cursor");
+    assert!(root.push_search_query("a"));
+    settle(&mut root);
+    assert_eq!(rows(&root), vec![0, 1, 2]);
+    assert_eq!(pane_cursor(&root), 0, "a query moves to its first match");
+    assert_eq!(root.state.marks.sorted(), vec![marked.clone()]);
+    assert!(root.clear_search_query());
+    assert_eq!(pane_cursor(&root), 1, "an empty edit restores the cursor");
+    settle(&mut root);
+    assert_eq!(pane_cursor(&root), 1, "an empty reply moves no cursor");
+    assert!(root.push_search_query("g"));
+    settle(&mut root);
+    assert_eq!(rows(&root), vec![2]);
+    assert_eq!(
+        pane_cursor(&root),
+        2,
+        "the cursor follows the new first match"
+    );
+    assert_eq!(root.state.marks.sorted(), vec![marked]);
+}
+
+#[test]
+fn closing_after_a_preview_restores_the_cursor_and_keeps_marks() {
+    let mut root = root();
+    let marked = Location::new_local("/tmp/one/beta.txt");
+    root.state.marks.insert(marked.clone());
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 1;
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.push_search_query("g"));
+    settle(&mut root);
+    assert_eq!(pane_cursor(&root), 2);
+    root.close_search();
+    assert!(root.search.is_none());
+    assert_eq!(pane_cursor(&root), 1);
+    assert_eq!(root.state.marks.sorted(), vec![marked]);
+}
+
+#[test]
+fn esc_after_a_preview_restores_the_cursor() {
+    let mut root = root();
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 1;
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.push_search_query("a"));
+    settle(&mut root);
+    assert_eq!(pane_cursor(&root), 0);
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(root.search.is_none());
+    assert_eq!(pane_cursor(&root), 1);
+}
+
+#[test]
+fn a_no_match_query_keeps_the_cursor_and_the_dialog() {
+    let mut root = root();
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 1;
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.push_search_query("zzzz"));
+    settle(&mut root);
+    assert_eq!(rows(&root), Vec::<usize>::new());
+    assert_eq!(pane_cursor(&root), 1, "a no-match query keeps the cursor");
+    assert!(root.search_dialog_open());
+    assert!(root.clear_search_query());
+    settle(&mut root);
+    assert!(root.push_search_query("a"));
+    settle(&mut root);
+    assert_eq!(pane_cursor(&root), 0);
+    assert!(root.push_search_query("q"));
+    settle(&mut root);
+    assert_eq!(rows(&root), Vec::<usize>::new());
+    assert_eq!(
+        pane_cursor(&root),
+        0,
+        "a later no-match query keeps the last position"
+    );
+    assert!(root.search_dialog_open());
+}
+
+#[test]
+fn a_confirmed_current_search_keeps_the_highlight_until_the_session_ends() {
+    let mut root = root();
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 1;
+    open_current(&mut root);
+    settle(&mut root);
+    let pane = focus_pane(&root.state).expect("the pane").clone();
+    assert_eq!(root.pane_search_highlight(&pane), None);
+    assert!(root.push_search_query("g"));
+    assert_eq!(
+        root.pane_search_highlight(&pane),
+        Some(compile_query("g")),
+        "the highlight uses the edited query"
+    );
+    settle(&mut root);
+    assert_eq!(pane_cursor(&root), 2);
+    assert_eq!(root.pane_search_highlight(&pane), Some(compile_query("g")));
+    assert!(root.confirm_current());
+    assert!(root.search_session_active());
+    assert_eq!(pane_cursor(&root), 2);
+    assert_eq!(
+        root.pane_search_highlight(&pane),
+        Some(compile_query("g")),
+        "the session keeps the highlight"
+    );
+    assert!(root.end_search_session());
+    assert!(root.search.is_none());
+    assert_eq!(root.pane_search_highlight(&pane), None);
+    assert_eq!(pane_cursor(&root), 2, "the confirmed match stays selected");
+}
+
+#[test]
+fn select_all_after_a_preview_keeps_the_first_match_and_ends_the_highlight() {
+    let mut root = root();
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 0;
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.push_search_query("g"));
+    settle(&mut root);
+    assert_eq!(pane_cursor(&root), 2);
+    assert!(root.select_all_current());
+    assert!(root.search.is_none());
+    assert_eq!(pane_cursor(&root), 2);
+    let pane = focus_pane(&root.state).expect("the pane");
+    assert_eq!(root.pane_search_highlight(pane), None);
+    assert_eq!(
+        root.state.marks.sorted(),
+        vec![Location::new_local("/tmp/one/gamma.txt")]
+    );
+}
+
+#[test]
+fn pane_search_highlight_needs_the_matching_pane_and_snapshot() {
+    let mut root = root();
+    open_current(&mut root);
+    settle(&mut root);
+    let pane = focus_pane(&root.state).expect("the pane").clone();
+    assert_eq!(root.pane_search_highlight(&pane), None);
+    assert!(root.push_search_query("b"));
+    assert_eq!(root.pane_search_highlight(&pane), Some(compile_query("b")));
+    settle(&mut root);
+    let mut other = pane.clone();
+    other.id = PaneId(2);
+    assert_eq!(root.pane_search_highlight(&other), None);
+    {
+        let current = focus_pane_mut(&mut root.state).expect("the pane");
+        current.listing.entries = Arc::from(vec![Entry::file("delta.txt")]);
+    }
+    let changed = focus_pane(&root.state).expect("the pane").clone();
+    assert_eq!(
+        root.pane_search_highlight(&changed),
+        None,
+        "the snapshot no longer matches the pane"
+    );
+    root.tick_search();
+    assert_eq!(
+        root.pane_search_highlight(&changed),
+        Some(compile_query("b")),
+        "a refreshed snapshot restores the highlight"
+    );
+    root.close_search();
+    assert_eq!(root.pane_search_highlight(&changed), None);
+}
+
+#[gpui_kit::test]
+fn search_backdrop_click_after_a_preview_restores_the_cursor(cx: &mut TestAppContext) {
+    let mut root = root();
+    let marked = Location::new_local("/tmp/one/beta.txt");
+    root.state.marks.insert(marked.clone());
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 1;
+    open_current(&mut root);
+    settle(&mut root);
+    assert!(root.push_search_query("g"));
+    settle(&mut root);
+    assert_eq!(pane_cursor(&root), 2);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        click_at(window, point(px(4.0), px(4.0)), cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.search.is_none());
+            assert_eq!(pane_cursor(&root), 1);
+            assert_eq!(root.state.marks.sorted(), vec![marked]);
+        });
+    })
+    .unwrap();
 }
 
 #[test]
@@ -1148,6 +1349,58 @@ fn recursive_selection_wraps_and_query_edit_resets_the_cursor() {
     assert!(root.push_recursive_query("beta"));
     wait_recursive_rows(&mut root, &["beta.txt"]);
     assert_eq!(recursive(&root).list.cursor, 0);
+}
+
+#[test]
+fn recursive_results_highlight_the_query_and_follow_the_first_match() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    write_file(&dir, "gamma.txt");
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("al"));
+    wait_recursive_rows(&mut root, &["alpha.txt"]);
+    let selected = recursive(&root)
+        .list
+        .selected()
+        .expect("the query shows rows");
+    assert_eq!(selected.name, "alpha.txt");
+    assert_eq!(
+        crate::pane::name_segments(&selected.name, &compile_query("al")),
+        vec![("al".to_string(), true), ("pha.txt".to_string(), false)]
+    );
+    assert!(root.clear_recursive_query());
+    wait_recursive_rows(&mut root, &[]);
+    assert!(root.push_recursive_query("gm"));
+    wait_recursive_rows(&mut root, &["gamma.txt"]);
+    let selected = recursive(&root)
+        .list
+        .selected()
+        .expect("the query shows rows");
+    assert_eq!(selected.name, "gamma.txt");
+    assert_eq!(
+        crate::pane::name_segments(&selected.name, &compile_query("gm")),
+        vec![
+            ("g".to_string(), true),
+            ("a".to_string(), false),
+            ("m".to_string(), true),
+            ("ma.txt".to_string(), false)
+        ]
+    );
+    assert!(root.clear_recursive_query());
+    wait_recursive_rows(&mut root, &[]);
+    assert!(root.push_recursive_query("be"));
+    wait_recursive_rows(&mut root, &["beta.txt"]);
+    let selected = recursive(&root)
+        .list
+        .selected()
+        .expect("the query shows rows");
+    assert_eq!(selected.name, "beta.txt");
+    assert_eq!(
+        crate::pane::name_segments(&selected.name, &compile_query("be")),
+        vec![("be".to_string(), true), ("ta.txt".to_string(), false)]
+    );
 }
 
 #[test]

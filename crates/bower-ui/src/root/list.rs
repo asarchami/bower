@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bower_config::{LineMode, Theme};
-use bower_core::{AppState, CommandId, FocusId, Pane, PlaceKind};
+use bower_core::{AppState, CommandId, FocusId, NameQuery, Pane, PlaceKind};
 use bower_shared::{Entry, Kind, Location, PaneId};
 
 use crate::gpui_prelude::component::IndexPath;
@@ -688,12 +688,14 @@ impl Root {
         };
         let focused = matches!(self.state.focus, FocusId::Pane(_)) && self.window_active;
         let existing = self.list.clone();
+        let highlight = self.pane_search_highlight(&focus);
         let spec = PaneListSpec {
             state: &self.state,
             pane: &focus,
             linemode,
             focused,
             theme: &theme,
+            highlight,
         };
         self.list = Some(Self::pane_list(existing, spec, window, cx));
         // The second pane of a split draws beside the focused pane (R-11).
@@ -728,12 +730,14 @@ impl Root {
             .as_ref()
             .filter(|(id, _)| *id == pane.id)
             .map(|(_, list)| list.clone());
+        let highlight = self.pane_search_highlight(&pane);
         let spec = PaneListSpec {
             state: &self.state,
             pane: &pane,
             linemode,
             focused: false,
             theme: &theme,
+            highlight,
         };
         let list = Self::pane_list(existing, spec, window, cx);
         self.second = Some((pane.id, list));
@@ -756,10 +760,11 @@ impl Root {
             linemode,
             focused,
             theme,
+            highlight,
         } = spec;
         let cursor = pane.cursor;
         let pane_id = pane.id;
-        let source = row_source(state, pane, linemode);
+        let source = row_source(state, pane, linemode).with_highlight(highlight);
         let root = cx.weak_entity();
         if let Some(list) = existing {
             list.update(cx, |state, cx| {
@@ -824,4 +829,5 @@ struct PaneListSpec<'a> {
     linemode: LineMode,
     focused: bool,
     theme: &'a Theme,
+    highlight: Option<NameQuery>,
 }

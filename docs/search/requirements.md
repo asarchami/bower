@@ -31,6 +31,9 @@ it.
 | R-216 | `find:current` and `find:recursive` are ready commands in the registry, palette, keymap, and pane context menu. The pane context menu shows them in a View section for every pane target and hides recursive search inside an archive. |
 | R-217 | With `[search].prewarm = true`, the focused local pane starts one background scan after 500 ms idle. Any key, click, pane or tab change, overlay open, or listing change resets the idle timer before it fires. A pane, tab, overlay, or listing change cancels an active warm scan, except the recursive modal which attaches to it. The timer starts no scan for an archive pane, root-mode pane, or filesystem root `/` when `[search].prewarm_root = false`. One warm slot exists for the focused pane. A finished scan stays cached for a reopen. |
 
+| R-218 | In current search, as a non-empty query filters, the cursor moves to the first ranked match in the focused pane. A changed query moves it to the new first match. Clearing the query or closing without confirm restores the cursor from before the dialog opened. |
+| R-219 | Both search surfaces highlight the name characters that match the query in the accent colour. Current search highlights matching loaded rows in the pane. Each recursive result highlights its matching name characters. |
+
 ## Quality attributes
 
 | ID | Requirement |
@@ -90,3 +93,5 @@ Override any row by telling me the ID and what you want instead.
 | A-93 | Recursive open target | Capture the focused pane id on open and reveal the file in that pane. | The modal holds the keyboard, so the target pane stays stable. |
 | A-94 | Background prewarm | Default on after 500 ms idle with one slot. Keep a finished scan for the focused pane. | It hides scan startup with bounded CPU and memory. |
 | A-95 | Root warm skip | Skip filesystem root `/` unless `[search].prewarm_root = true`. | `/` can cause heavy I/O for a search that may never happen. |
+| A-96 | Live cursor preview | Move the pane cursor only for a non-empty query. An empty query, a cancel, or a backdrop close restores the saved cursor. | Opening `/` with no text must not jump the cursor. |
+| A-97 | Match highlight | Colour the matching name characters with the accent colour in the pane and in recursive result rows. Keep the highlight during a confirmed current-search session. | This gives every matching file a visible mark like yazi. |

@@ -81,6 +81,136 @@ pub fn match_name(query: &NameQuery, name: &str) -> Option<u32> {
     }
 }
 
+/// The match indexes of one compiled query in one name, or `None` for no
+/// match.
+///
+/// The call returns the char indexes of the original name that the matcher
+/// accepts (D-213). A plain query uses the order of `score`: start,
+/// substring, then the leftmost fuzzy subsequence. A wildcard query matches
+/// the whole name. A `*` token consumes no index. An empty query returns an
+/// empty list.
+pub fn match_indices(query: &NameQuery, name: &str) -> Option<Vec<usize>> {
+    match query {
+        NameQuery::Fuzzy(query) => fuzzy_indices(query, name),
+        NameQuery::Wildcard(tokens) => wildcard_indices(tokens, name),
+    }
+}
+
+/// The lower-case characters of one name and their original char index.
+fn folded_chars(name: &str) -> Vec<(char, usize)> {
+    name.chars()
+        .enumerate()
+        .flat_map(|(index, character)| character.to_lowercase().map(move |lower| (lower, index)))
+        .collect()
+}
+
+/// Add one original char index when it differs from the last one.
+fn push_index(indexes: &mut Vec<usize>, index: usize) {
+    if indexes.last() != Some(&index) {
+        indexes.push(index);
+    }
+}
+
+/// The match indexes of one lower-case plain query.
+fn fuzzy_indices(query: &str, name: &str) -> Option<Vec<usize>> {
+    if query.is_empty() {
+        return Some(Vec::new());
+    }
+    let name = folded_chars(name);
+    let query: Vec<char> = query.chars().collect();
+    let mut indexes = Vec::new();
+    if let Some(prefix) = name.get(..query.len())
+        && prefix
+            .iter()
+            .zip(&query)
+            .all(|((character, _), wanted)| character == wanted)
+    {
+        for &(_, index) in prefix {
+            push_index(&mut indexes, index);
+        }
+        return Some(indexes);
+    }
+    if let Some(start) = name.windows(query.len()).position(|window| {
+        window
+            .iter()
+            .zip(&query)
+            .all(|((character, _), wanted)| character == wanted)
+    }) {
+        for &(_, index) in &name[start..start + query.len()] {
+            push_index(&mut indexes, index);
+        }
+        return Some(indexes);
+    }
+    let mut wanted = query.iter();
+    let mut target = wanted.next()?;
+    for (character, index) in name {
+        if character != *target {
+            continue;
+        }
+        push_index(&mut indexes, index);
+        match wanted.next() {
+            Some(next) => target = next,
+            None => return Some(indexes),
+        }
+    }
+    None
+}
+
+/// The lower-case name characters with their original char index.
+type FoldedPeek = std::iter::Peekable<std::vec::IntoIter<(char, usize)>>;
+
+/// The match indexes of one wildcard query.
+///
+/// A `Literal` or `Percent` token records the char indexes that it consumes.
+/// A `Star` token consumes characters with no index.
+fn wildcard_indices(tokens: &[WildcardToken], name: &str) -> Option<Vec<usize>> {
+    let mut chars: FoldedPeek = folded_chars(name).into_iter().peekable();
+    let mut index = 0;
+    let mut star: Option<(usize, FoldedPeek, usize)> = None;
+    let mut indexes = Vec::new();
+    loop {
+        if index == tokens.len() {
+            if chars.peek().is_none() {
+                return Some(indexes);
+            }
+        } else {
+            match &tokens[index] {
+                WildcardToken::Star => {
+                    index += 1;
+                    star = Some((index, chars.clone(), indexes.len()));
+                    continue;
+                }
+                WildcardToken::Percent => {
+                    if let Some((_, original)) = chars.next() {
+                        push_index(&mut indexes, original);
+                        index += 1;
+                        continue;
+                    }
+                }
+                WildcardToken::Literal(character) => {
+                    if let Some((next, original)) = chars.peek().copied()
+                        && next == *character
+                    {
+                        chars.next();
+                        push_index(&mut indexes, original);
+                        index += 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let Some((star_index, star_chars, star_len)) = star.as_mut() else {
+            return None;
+        };
+        if star_chars.next().is_none() {
+            return None;
+        }
+        index = *star_index;
+        indexes.truncate(*star_len);
+        chars = star_chars.clone();
+    }
+}
+
 /// The score of one query against one name, or `None` for no match.
 ///
 /// The comparison ignores the case. A match at the start of the name gives
@@ -457,6 +587,72 @@ mod tests {
             vec![0, 2],
             "a wildcard ignores case"
         );
+    }
+
+    #[test]
+    fn match_indices_finds_plain_start_substring_and_fuzzy_chars() {
+        assert_eq!(
+            match_indices(&compile_query("Al"), "alpha.txt"),
+            Some(vec![0, 1])
+        );
+        assert_eq!(
+            match_indices(&compile_query("ta"), "beta.txt"),
+            Some(vec![2, 3])
+        );
+        assert_eq!(
+            match_indices(&compile_query("gm"), "gamma.txt"),
+            Some(vec![0, 2])
+        );
+        assert_eq!(
+            match_indices(&compile_query("stx"), "notes.txt"),
+            Some(vec![4, 6, 7])
+        );
+        assert_eq!(match_indices(&compile_query("zzz"), "alpha.txt"), None);
+        assert_eq!(
+            match_indices(&compile_query(""), "alpha.txt"),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn match_indices_maps_wildcards_to_literal_and_percent_chars() {
+        assert_eq!(
+            match_indices(&compile_query("*.TXT"), "Notes.TxT"),
+            Some(vec![5, 6, 7, 8])
+        );
+        assert_eq!(
+            match_indices(&compile_query("a%c"), "abc"),
+            Some(vec![0, 1, 2])
+        );
+        assert_eq!(
+            match_indices(&compile_query("a%c*"), "axc.txt"),
+            Some(vec![0, 1, 2])
+        );
+        assert_eq!(match_indices(&compile_query("a%c"), "ac"), None);
+        assert_eq!(
+            match_indices(&compile_query("*"), "notes.txt"),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            match_indices(&compile_query("*a*b*c*"), "xxaxbxcxx"),
+            Some(vec![2, 4, 6])
+        );
+        assert_eq!(match_indices(&compile_query("*a*b*c*"), "xxaxcxbxx"), None);
+    }
+
+    #[test]
+    fn match_indices_ignores_case_and_maps_unicode_characters() {
+        assert_eq!(
+            match_indices(&compile_query("NOTE"), "Notes.txt"),
+            Some(vec![0, 1, 2, 3])
+        );
+        assert_eq!(match_indices(&compile_query("ä"), "Äpfel"), Some(vec![0]));
+        assert_eq!(
+            match_indices(&compile_query("txt"), "äöü.txt"),
+            Some(vec![4, 5, 6])
+        );
+        assert_eq!(match_indices(&compile_query("x"), "İx"), Some(vec![1]));
+        assert_eq!(match_indices(&compile_query("*Ä"), "xÄ"), Some(vec![1]));
     }
 
     #[test]

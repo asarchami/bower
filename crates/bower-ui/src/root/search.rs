@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bower_core::{FocusId, search_entries};
+use bower_core::{FocusId, NameQuery, Pane, compile_query, search_entries};
 use bower_shared::{Entry, Listing, Location, PaneId, Scheme};
 
 use crate::gpui_prelude::{App, Entity, ScrollDelta, Window};
@@ -136,6 +136,8 @@ pub struct CurrentSearch {
     pub rows: Vec<usize>,
     /// The generation of the last accepted reply (N-40).
     pub applied_generation: u64,
+    /// The captured pane cursor when the dialog opened (R-218, D-214).
+    pub original_cursor: usize,
 }
 
 /// One traversal session after `Enter` or `OK` (R-206).
@@ -217,7 +219,12 @@ fn filter_loop(jobs: mpsc::Receiver<FilterJob>, replies: mpsc::Sender<FilterRepl
 
 impl SearchUi {
     /// Build the current dialog over one snapshot and worker (R-201).
-    fn current(pane: PaneId, entries: Arc<[Entry]>, worker: FilterWorker) -> Self {
+    fn current(
+        pane: PaneId,
+        entries: Arc<[Entry]>,
+        original_cursor: usize,
+        worker: FilterWorker,
+    ) -> Self {
         Self {
             mode: SearchMode::Current,
             pane,
@@ -229,6 +236,7 @@ impl SearchUi {
                 entries,
                 rows: Vec::new(),
                 applied_generation: 0,
+                original_cursor,
             }),
             recursive: None,
             worker: Some(worker),
@@ -338,6 +346,7 @@ impl Root {
         };
         let pane_id = pane.id;
         let entries = Arc::clone(&pane.listing.entries);
+        let cursor = pane.cursor;
         let pane_root = pane.at.clone();
         let is_archive = matches!(pane.at.scheme, Scheme::Archive { .. });
         let is_root = pane.root;
@@ -353,13 +362,18 @@ impl Root {
         }
         self.clear_overlays();
         match mode {
-            SearchMode::Current => self.open_current_search(pane_id, entries),
+            SearchMode::Current => self.open_current_search(pane_id, entries, cursor),
             SearchMode::Recursive => self.open_recursive_search(pane_id, pane_root),
         }
     }
 
     /// Start the current dialog worker and the empty-query job (R-201, A-85).
-    fn open_current_search(&mut self, pane_id: PaneId, entries: Arc<[Entry]>) -> bool {
+    fn open_current_search(
+        &mut self,
+        pane_id: PaneId,
+        entries: Arc<[Entry]>,
+        cursor: usize,
+    ) -> bool {
         let worker = match FilterWorker::start() {
             Ok(worker) => worker,
             Err(error) => {
@@ -367,7 +381,7 @@ impl Root {
                 return false;
             }
         };
-        self.search = Some(SearchUi::current(pane_id, entries, worker));
+        self.search = Some(SearchUi::current(pane_id, entries, cursor, worker));
         self.send_current_filter_job();
         self.stale = true;
         self.overlay = self.derive_overlay();
@@ -428,6 +442,24 @@ impl Root {
         })
     }
 
+    /// The compiled highlight query for one pane while current search reads
+    /// its snapshot (R-219, D-213, D-215).
+    pub(super) fn pane_search_highlight(&self, pane: &Pane) -> Option<NameQuery> {
+        let ui = self.search.as_ref()?;
+        if ui.mode != SearchMode::Current || ui.query.is_empty() || ui.pane != pane.id {
+            return None;
+        }
+        let snapshot = match (ui.current.as_ref(), ui.session.as_ref()) {
+            (Some(current), _) => &current.entries,
+            (None, Some(_)) => ui.session_entries.as_ref()?,
+            (None, None) => return None,
+        };
+        if !Arc::ptr_eq(snapshot, &pane.listing.entries) {
+            return None;
+        }
+        Some(compile_query(&ui.query))
+    }
+
     /// True while a confirmed traversal session is active (R-206).
     pub fn search_session_active(&self) -> bool {
         self.search.as_ref().is_some_and(|ui| ui.session.is_some())
@@ -458,6 +490,11 @@ impl Root {
         };
         match ui.mode {
             SearchMode::Current => {
+                if ui.session.is_none()
+                    && let Some(current) = ui.current.as_ref()
+                {
+                    self.restore_current_cursor(ui.pane, current.original_cursor);
+                }
                 self.stale = true;
                 self.overlay = self.derive_overlay();
                 self.note_search_change(now);
@@ -679,9 +716,49 @@ impl Root {
             }
         }
         if changed {
+            self.preview_current_cursor();
             self.stale = true;
             self.overlay = self.derive_overlay();
         }
+    }
+
+    /// Move the captured pane cursor to the first match of a non-empty query
+    /// (R-218, D-214).
+    fn preview_current_cursor(&mut self) {
+        let Some((pane_id, row)) = self.search.as_ref().and_then(|ui| {
+            if ui.mode != SearchMode::Current || ui.session.is_some() || ui.query.is_empty() {
+                return None;
+            }
+            let current = ui.current.as_ref()?;
+            if current.applied_generation != ui.generation {
+                return None;
+            }
+            Some((ui.pane, *current.rows.first()?))
+        }) else {
+            return;
+        };
+        let Some(pane) = self
+            .state
+            .active_tab_mut()
+            .and_then(|tab| tab.panes.get_mut(&pane_id))
+        else {
+            return;
+        };
+        let cursor = row.min(pane.listing.entries.len().saturating_sub(1));
+        pane.cursor = cursor;
+    }
+
+    /// Put the captured pane cursor back at the saved row (R-218, D-214).
+    fn restore_current_cursor(&mut self, pane_id: PaneId, original_cursor: usize) {
+        let Some(pane) = self
+            .state
+            .active_tab_mut()
+            .and_then(|tab| tab.panes.get_mut(&pane_id))
+        else {
+            return;
+        };
+        let cursor = pane.listing.clamp_cursor(original_cursor);
+        pane.cursor = cursor;
     }
 
     /// Poll the recursive worker replies and drop stale generations (N-40,
@@ -1189,6 +1266,7 @@ impl Root {
         if query == before {
             return false;
         }
+        let mut restore = None;
         {
             let Some(ui) = self.search.as_mut() else {
                 return false;
@@ -1196,9 +1274,17 @@ impl Root {
             let Some(current) = ui.current.as_mut() else {
                 return false;
             };
+            let pane_id = ui.pane;
+            let original = current.original_cursor;
             ui.query = query;
             ui.generation = ui.generation.wrapping_add(1);
             current.rows.clear();
+            if ui.query.is_empty() {
+                restore = Some((pane_id, original));
+            }
+        }
+        if let Some((pane_id, original)) = restore {
+            self.restore_current_cursor(pane_id, original);
         }
         self.send_current_filter_job();
         self.stale = true;

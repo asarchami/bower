@@ -55,8 +55,8 @@ pub use register::{
 };
 pub use registry::Registry;
 pub use search::{
-    NameQuery, SearchState, WILDCARD_POINTS, WildcardToken, compile_query, filter_rows, match_name,
-    score, search_entries,
+    NameQuery, SearchState, WILDCARD_POINTS, WildcardToken, compile_query, filter_rows,
+    match_indices, match_name, score, search_entries,
 };
 pub use sidebar::{
     FixedFolders, add_favorite, add_favorite_file, favorite_file_places, favorite_file_rows,
