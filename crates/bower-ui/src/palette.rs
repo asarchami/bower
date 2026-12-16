@@ -708,6 +708,11 @@ mod tests {
             has_second_pane: true,
             tabs: 3,
             is_favorite: true,
+            cursor_kind: bower_shared::Kind::File,
+            is_archive: false,
+            is_executable: false,
+            is_trash_place: false,
+            is_mount_place: false,
         };
         for place in [PaletteContext::local(), PaletteContext { in_archive: true }] {
             let mut palette_ids: Vec<&str> = rows(&registry, "", &place)

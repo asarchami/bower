@@ -6,7 +6,11 @@
 //! window.
 
 use bower_core::command::PaletteContext;
-use bower_core::{Group, Registry};
+use bower_core::{CommandId, Group, Registry};
+use bower_shared::Kind;
+
+/// The number of entries in one context-menu window (R-192, D-182).
+pub const MENU_WINDOW_ROWS: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// One row of the context menu. The id is a command id of the registry.
@@ -20,12 +24,59 @@ pub struct MenuRow {
     pub title: String,
     /// The command group of the row.
     pub group: Group,
+    /// The live key hint of the command (R-181).
+    pub shortcut: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// The state that the context menu filters on (R-40).
+/// The surface that owns one context menu (R-182).
+pub enum MenuTarget {
+    /// One file row in a pane.
+    PaneFile,
+    /// One folder row in a pane.
+    PaneFolder,
+    /// One archive row in a pane.
+    PaneArchive,
+    /// One executable row in a pane.
+    PaneExecutable,
+    /// The empty area of a pane.
+    PaneEmpty,
+    /// One fixed place row in the sidebar.
+    SidebarFixed,
+    /// One folder favorite row in the sidebar.
+    SidebarFolder,
+    /// One file favorite row in the sidebar.
+    SidebarFile,
+    /// The more row in the sidebar.
+    SidebarMore,
+    /// One tab chip at this index.
+    TabChip(usize),
+    /// The empty area of the tab bar.
+    TabBar,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// One entry of one context menu (R-192).
+pub enum MenuEntry {
+    /// A live command row.
+    Row(MenuRow),
+    /// One divider between two sections.
+    Separator,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One named section of a target table (D-173).
+pub struct MenuSection {
+    /// The section title.
+    pub title: &'static str,
+    /// The command ids of the section, in table order.
+    pub ids: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The state that the context menu filters on (R-40, D-183).
 pub struct MenuContext {
-    /// The command group of the menu.
+    /// The command group of the old group-based menu.
     pub group: Group,
     /// True when the cursor holds a selection.
     pub has_selection: bool,
@@ -35,6 +86,131 @@ pub struct MenuContext {
     pub tabs: usize,
     /// True when the cursor holds a favorite place.
     pub is_favorite: bool,
+    /// The kind of the cursor entry.
+    pub cursor_kind: Kind,
+    /// True when the cursor entry is an archive.
+    pub is_archive: bool,
+    /// True when the cursor entry is executable.
+    pub is_executable: bool,
+    /// True when the sidebar row is the Trash place.
+    pub is_trash_place: bool,
+    /// True when the sidebar row is a mount place.
+    pub is_mount_place: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// One context menu with its cursor and its first drawn entry (R-192).
+pub struct MenuPanel {
+    /// The entries of the menu, with separators counted as rows.
+    pub rows: Vec<MenuEntry>,
+    /// The absolute index of the cursor entry.
+    pub cursor: usize,
+    /// The absolute index of the first entry in the window.
+    pub first: usize,
+}
+
+impl MenuPanel {
+    /// Build a panel with the cursor on the first row.
+    pub fn new(rows: Vec<MenuEntry>) -> Self {
+        let mut panel = Self {
+            rows,
+            cursor: 0,
+            first: 0,
+        };
+        if let Some(index) = panel.find_after(0) {
+            panel.cursor = index;
+        }
+        panel.follow();
+        panel
+    }
+
+    /// The entries that the ten-row window shows (R-192).
+    pub fn window(&self) -> &[MenuEntry] {
+        let start = self.first.min(self.rows.len());
+        let end = (start + MENU_WINDOW_ROWS).min(self.rows.len());
+        &self.rows[start..end]
+    }
+
+    /// Move `first` so the cursor stays inside the ten-row window (R-192).
+    pub fn follow(&mut self) {
+        if self.rows.is_empty() {
+            self.cursor = 0;
+            self.first = 0;
+            return;
+        }
+        if self.cursor >= self.rows.len() {
+            self.cursor = self.rows.len() - 1;
+        }
+        if self.cursor < self.first {
+            self.first = self.cursor;
+        }
+        if self.cursor >= self.first + MENU_WINDOW_ROWS {
+            self.first = self.cursor + 1 - MENU_WINDOW_ROWS;
+        }
+        let last_first = self.rows.len().saturating_sub(MENU_WINDOW_ROWS);
+        self.first = self.first.min(last_first);
+    }
+
+    /// Move the cursor down and skip each separator (R-192).
+    pub fn down(&mut self) {
+        if let Some(index) = self.find_after(self.cursor.saturating_add(1)) {
+            self.cursor = index;
+        }
+        self.follow();
+    }
+
+    /// Move the cursor up and skip each separator (R-192).
+    pub fn up(&mut self) {
+        if let Some(index) = self.find_before(self.cursor) {
+            self.cursor = index;
+        }
+        self.follow();
+    }
+
+    /// Point the cursor at the row with the absolute index `row` (R-183).
+    ///
+    /// A separator skips to the next row in the travel direction.
+    pub fn hover(&mut self, row: usize) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let index = row.min(self.rows.len() - 1);
+        if self.is_row(index) {
+            self.cursor = index;
+        } else {
+            let next = if index >= self.cursor {
+                self.find_after(index).or_else(|| self.find_before(index))
+            } else {
+                self.find_before(index).or_else(|| self.find_after(index))
+            };
+            if let Some(next) = next {
+                self.cursor = next;
+            }
+        }
+        self.follow();
+    }
+
+    /// The command row under the cursor.
+    pub fn selected(&self) -> Option<&MenuRow> {
+        match self.rows.get(self.cursor) {
+            Some(MenuEntry::Row(row)) => Some(row),
+            _ => None,
+        }
+    }
+
+    fn is_row(&self, index: usize) -> bool {
+        matches!(self.rows.get(index), Some(MenuEntry::Row(_)))
+    }
+
+    fn find_after(&self, from: usize) -> Option<usize> {
+        (from..self.rows.len()).find(|&index| self.is_row(index))
+    }
+
+    fn find_before(&self, from: usize) -> Option<usize> {
+        (0..from.min(self.rows.len()))
+            .rev()
+            .find(|&index| self.is_row(index))
+    }
 }
 
 /// The tab commands that need at least two tabs open (R-40, R-95).
@@ -57,15 +233,16 @@ pub fn tab_ready(id: &str, tabs: usize) -> bool {
 
 /// Whether one command can run in the context (R-40).
 ///
-/// A paste command needs a second pane. A tab command needs two tabs. A
-/// favorite row command needs a favorite under the cursor. A selection command
-/// needs a selection. Each other command always runs.
+/// A paste, close, or swap command needs a second pane. A split needs one pane.
+/// A tab command needs two tabs. A favorite row command needs a favorite under
+/// the cursor. A selection command needs a selection. Each other command runs.
 pub fn can_run(id: &str, context: &MenuContext) -> bool {
     if TWO_TAB_COMMANDS.contains(&id) {
         return tab_ready(id, context.tabs);
     }
     match id {
-        "paste:copy" | "paste:move" => context.has_second_pane,
+        "paste:copy" | "paste:move" | "pane:close" | "pane:swap" => context.has_second_pane,
+        "view:split-v" | "view:split-h" => !context.has_second_pane,
         "sidebar:favorite-remove"
         | "sidebar:favorite-rename"
         | "sidebar:favorite-move-up"
@@ -73,6 +250,306 @@ pub fn can_run(id: &str, context: &MenuContext) -> bool {
         "select:visual" | "select:clear" => context.has_selection,
         _ => true,
     }
+}
+
+/// The ordered sections of the target table (R-182, D-173).
+///
+/// The section titles and ids follow the design table. The filter drops a
+/// missing id or an unavailable row later.
+pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
+    match target {
+        MenuTarget::PaneFile => vec![
+            MenuSection {
+                title: "Open",
+                ids: &["pane:enter", "preview:open", "file:open-with"],
+            },
+            MenuSection {
+                title: "Edit",
+                ids: &[
+                    "file:yank",
+                    "file:cut",
+                    "file:duplicate",
+                    "file:rename",
+                    "file:trash",
+                ],
+            },
+            MenuSection {
+                title: "Info",
+                ids: &[
+                    "file:copy-path",
+                    "file:copy-name",
+                    "file:properties",
+                    "file:checksum",
+                ],
+            },
+            MenuSection {
+                title: "Metadata",
+                ids: &["file:chmod", "file:chown", "file:touch"],
+            },
+            MenuSection {
+                title: "Select",
+                ids: &["select:toggle", "select:clear"],
+            },
+        ],
+        MenuTarget::PaneFolder => vec![
+            MenuSection {
+                title: "Open",
+                ids: &["pane:enter", "preview:open"],
+            },
+            MenuSection {
+                title: "Edit",
+                ids: &[
+                    "file:yank",
+                    "file:cut",
+                    "file:duplicate",
+                    "file:rename",
+                    "file:trash",
+                ],
+            },
+            MenuSection {
+                title: "Info",
+                ids: &[
+                    "file:copy-path",
+                    "file:copy-name",
+                    "file:properties",
+                    "file:folder-size",
+                ],
+            },
+            MenuSection {
+                title: "Metadata",
+                ids: &["file:chmod", "file:chown", "file:touch"],
+            },
+            MenuSection {
+                title: "Select",
+                ids: &["select:toggle", "select:clear"],
+            },
+        ],
+        MenuTarget::PaneArchive => vec![
+            MenuSection {
+                title: "Open",
+                ids: &[
+                    "pane:enter",
+                    "preview:open",
+                    "file:open-with",
+                    "archive:browse",
+                ],
+            },
+            MenuSection {
+                title: "Edit",
+                ids: &[
+                    "file:yank",
+                    "file:cut",
+                    "file:duplicate",
+                    "file:rename",
+                    "file:trash",
+                    "file:extract",
+                    "file:compress",
+                ],
+            },
+            MenuSection {
+                title: "Info",
+                ids: &[
+                    "file:copy-path",
+                    "file:copy-name",
+                    "file:properties",
+                    "file:checksum",
+                ],
+            },
+            MenuSection {
+                title: "Metadata",
+                ids: &["file:chmod", "file:chown", "file:touch"],
+            },
+            MenuSection {
+                title: "Select",
+                ids: &["select:toggle", "select:clear"],
+            },
+        ],
+        MenuTarget::PaneExecutable => vec![
+            MenuSection {
+                title: "Open",
+                ids: &[
+                    "pane:enter",
+                    "preview:open",
+                    "file:open-with",
+                    "file:execute",
+                ],
+            },
+            MenuSection {
+                title: "Edit",
+                ids: &[
+                    "file:yank",
+                    "file:cut",
+                    "file:duplicate",
+                    "file:rename",
+                    "file:trash",
+                ],
+            },
+            MenuSection {
+                title: "Info",
+                ids: &[
+                    "file:copy-path",
+                    "file:copy-name",
+                    "file:properties",
+                    "file:checksum",
+                ],
+            },
+            MenuSection {
+                title: "Metadata",
+                ids: &["file:chmod", "file:chown", "file:touch"],
+            },
+            MenuSection {
+                title: "Select",
+                ids: &["select:toggle", "select:clear"],
+            },
+        ],
+        MenuTarget::PaneEmpty => vec![
+            MenuSection {
+                title: "Create",
+                ids: &[
+                    "file:create-dir",
+                    "file:create-file",
+                    "file:create-symlink",
+                    "file:create-hardlink",
+                    "file:paste",
+                ],
+            },
+            MenuSection {
+                title: "View",
+                ids: &[
+                    "view:toggle-hidden",
+                    "view:cycle-linemode",
+                    "view:filter",
+                    "find:current",
+                    "find:recursive",
+                ],
+            },
+            MenuSection {
+                title: "Sort",
+                ids: &[
+                    "view:sort-name",
+                    "view:sort-size",
+                    "view:sort-mtime",
+                    "view:sort-ext",
+                    "view:sort-reverse",
+                ],
+            },
+            MenuSection {
+                title: "Pane",
+                ids: &[
+                    "view:split-v",
+                    "view:split-h",
+                    "pane:swap",
+                    "pane:close",
+                    "app:terminal",
+                    "app:shell",
+                ],
+            },
+            MenuSection {
+                title: "History",
+                ids: &["file:undo", "file:redo", "undo:history"],
+            },
+        ],
+        MenuTarget::SidebarFixed => vec![
+            MenuSection {
+                title: "Open",
+                ids: &["sidebar:goto"],
+            },
+            MenuSection {
+                title: "Trash",
+                ids: &["trash:empty"],
+            },
+        ],
+        MenuTarget::SidebarFolder | MenuTarget::SidebarFile => vec![
+            MenuSection {
+                title: "Open",
+                ids: &["sidebar:goto"],
+            },
+            MenuSection {
+                title: "Manage",
+                ids: &[
+                    "sidebar:favorite-rename",
+                    "sidebar:favorite-move-up",
+                    "sidebar:favorite-move-down",
+                    "sidebar:favorite-remove",
+                ],
+            },
+        ],
+        MenuTarget::SidebarMore => vec![MenuSection {
+            title: "Open",
+            ids: &["sidebar:goto"],
+        }],
+        MenuTarget::TabChip(_) => vec![MenuSection {
+            title: "Tab",
+            ids: &[
+                "tab:new",
+                "tab:rename",
+                "tab:close",
+                "tab:close-others",
+                "tab:swap",
+            ],
+        }],
+        MenuTarget::TabBar => vec![MenuSection {
+            title: "Tab",
+            ids: &["tab:new"],
+        }],
+    }
+}
+
+/// Whether the target state keeps the id (R-182, D-183, D-184).
+fn context_allows_row(target: MenuTarget, id: &str, context: &MenuContext) -> bool {
+    if matches!(target, MenuTarget::SidebarFixed) {
+        if context.is_mount_place {
+            return id == "sidebar:goto";
+        }
+        if id == "trash:empty" {
+            return context.is_trash_place;
+        }
+    }
+    true
+}
+
+/// The entries of the context menu for one target (R-181, R-182, R-192).
+///
+/// Each id drops when the registry lacks it or a filter rejects it. A
+/// separator sits between two non-empty sections, and no empty section stays.
+pub fn rows_for_target(
+    registry: &Registry,
+    target: MenuTarget,
+    context: &MenuContext,
+    place: &PaletteContext,
+) -> Vec<MenuEntry> {
+    let mut entries = Vec::new();
+    for section in ids_for_target(target) {
+        let mut rows = Vec::new();
+        for &id in section.ids {
+            if !context_allows_row(target, id, context) {
+                continue;
+            }
+            if !can_run(id, context) {
+                continue;
+            }
+            let Some(command) = registry.get(CommandId(id)) else {
+                continue;
+            };
+            if !command.available(place) {
+                continue;
+            }
+            rows.push(MenuEntry::Row(MenuRow {
+                id: command.id().as_str(),
+                title: command.title().to_string(),
+                group: command.group(),
+                shortcut: None,
+            }));
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        if !entries.is_empty() {
+            entries.push(MenuEntry::Separator);
+        }
+        entries.extend(rows);
+    }
+    entries
 }
 
 /// The rows of the context menu for the place `place` (R-40, R-143).
@@ -92,6 +569,7 @@ pub fn rows(registry: &Registry, context: &MenuContext, place: &PaletteContext) 
             id: command.id().as_str(),
             title: command.title().to_string(),
             group: command.group(),
+            shortcut: None,
         })
         .collect()
 }
@@ -100,7 +578,8 @@ pub fn rows(registry: &Registry, context: &MenuContext, place: &PaletteContext) 
 mod tests {
     use super::*;
     use bower_core::{
-        Command, CommandId, file_commands, full_registry, sidebar_commands, tab_commands,
+        CmdCtx, Command, CommandId, Outcome, file_commands, full_registry, sidebar_commands,
+        tab_commands,
     };
 
     /// One registry that holds the given commands, in the given order.
@@ -120,6 +599,11 @@ mod tests {
             has_second_pane: true,
             tabs: 3,
             is_favorite: true,
+            cursor_kind: Kind::File,
+            is_archive: false,
+            is_executable: false,
+            is_trash_place: false,
+            is_mount_place: false,
         }
     }
 
@@ -334,5 +818,481 @@ mod tests {
                 assert_eq!(row.title, command.title());
             }
         }
+    }
+
+    /// One ready command for the target tests.
+    struct TableCommand {
+        row: bower_core::CommandRow,
+    }
+
+    impl Command for TableCommand {
+        fn id(&self) -> CommandId {
+            CommandId(self.row.id)
+        }
+
+        fn title(&self) -> &'static str {
+            self.row.title
+        }
+
+        fn group(&self) -> Group {
+            self.row.group
+        }
+
+        fn default_keys(&self) -> &'static [&'static str] {
+            self.row.chords
+        }
+
+        fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+            Outcome::Handled
+        }
+    }
+
+    /// A registry where every catalog row is ready and accepts an archive.
+    fn ready_registry() -> Registry {
+        let mut registry = Registry::new();
+        for row in bower_core::rows() {
+            registry
+                .add(Box::new(TableCommand { row: *row }))
+                .expect("one row for each id");
+        }
+        registry
+    }
+
+    /// A context where every target filter passes.
+    fn target_context() -> MenuContext {
+        MenuContext {
+            group: Group::File,
+            has_selection: true,
+            has_second_pane: true,
+            tabs: 3,
+            is_favorite: true,
+            cursor_kind: Kind::File,
+            is_archive: false,
+            is_executable: false,
+            is_trash_place: false,
+            is_mount_place: false,
+        }
+    }
+
+    fn entry_ids(entries: &[MenuEntry]) -> Vec<&'static str> {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Row(row) => row.id,
+                MenuEntry::Separator => "|",
+            })
+            .collect()
+    }
+
+    /// The flat ids of the given sections, with one separator between them.
+    fn expected(sections: &[&[&'static str]]) -> Vec<&'static str> {
+        let mut entries = Vec::new();
+        for section in sections {
+            if section.is_empty() {
+                continue;
+            }
+            if !entries.is_empty() {
+                entries.push("|");
+            }
+            entries.extend(section.iter().copied());
+        }
+        entries
+    }
+
+    fn menu_row(id: &'static str) -> MenuEntry {
+        MenuEntry::Row(MenuRow {
+            id,
+            title: id.to_string(),
+            group: Group::File,
+            shortcut: None,
+        })
+    }
+
+    #[test]
+    fn every_target_uses_the_table_section_titles() {
+        let cases = [
+            (
+                MenuTarget::PaneFile,
+                vec!["Open", "Edit", "Info", "Metadata", "Select"],
+            ),
+            (
+                MenuTarget::PaneFolder,
+                vec!["Open", "Edit", "Info", "Metadata", "Select"],
+            ),
+            (
+                MenuTarget::PaneArchive,
+                vec!["Open", "Edit", "Info", "Metadata", "Select"],
+            ),
+            (
+                MenuTarget::PaneExecutable,
+                vec!["Open", "Edit", "Info", "Metadata", "Select"],
+            ),
+            (
+                MenuTarget::PaneEmpty,
+                vec!["Create", "View", "Sort", "Pane", "History"],
+            ),
+            (MenuTarget::SidebarFixed, vec!["Open", "Trash"]),
+            (MenuTarget::SidebarFolder, vec!["Open", "Manage"]),
+            (MenuTarget::SidebarFile, vec!["Open", "Manage"]),
+            (MenuTarget::SidebarMore, vec!["Open"]),
+            (MenuTarget::TabChip(0), vec!["Tab"]),
+            (MenuTarget::TabBar, vec!["Tab"]),
+        ];
+        for (target, want) in cases {
+            let got: Vec<&str> = ids_for_target(target)
+                .into_iter()
+                .map(|section| section.title)
+                .collect();
+            assert_eq!(got, want, "{target:?}");
+        }
+    }
+
+    #[test]
+    fn every_target_builds_the_expected_entries() {
+        let registry = ready_registry();
+        let context = target_context();
+        let place = PaletteContext::local();
+        let file_open: &[&'static str] = &["pane:enter", "preview:open", "file:open-with"];
+        let file_edit: &[&'static str] = &[
+            "file:yank",
+            "file:cut",
+            "file:duplicate",
+            "file:rename",
+            "file:trash",
+        ];
+        let file_info: &[&'static str] = &[
+            "file:copy-path",
+            "file:copy-name",
+            "file:properties",
+            "file:checksum",
+        ];
+        let metadata: &[&'static str] = &["file:chmod", "file:chown", "file:touch"];
+        let select: &[&'static str] = &["select:toggle", "select:clear"];
+        let folder_open: &[&'static str] = &["pane:enter", "preview:open"];
+        let folder_info: &[&'static str] = &[
+            "file:copy-path",
+            "file:copy-name",
+            "file:properties",
+            "file:folder-size",
+        ];
+        let archive_open: &[&'static str] = &[
+            "pane:enter",
+            "preview:open",
+            "file:open-with",
+            "archive:browse",
+        ];
+        let archive_edit: &[&'static str] = &[
+            "file:yank",
+            "file:cut",
+            "file:duplicate",
+            "file:rename",
+            "file:trash",
+            "file:extract",
+            "file:compress",
+        ];
+        let executable_open: &[&'static str] = &[
+            "pane:enter",
+            "preview:open",
+            "file:open-with",
+            "file:execute",
+        ];
+        let create: &[&'static str] = &[
+            "file:create-dir",
+            "file:create-file",
+            "file:create-symlink",
+            "file:create-hardlink",
+            "file:paste",
+        ];
+        let view: &[&'static str] = &[
+            "view:toggle-hidden",
+            "view:cycle-linemode",
+            "view:filter",
+            "find:current",
+            "find:recursive",
+        ];
+        let sort: &[&'static str] = &[
+            "view:sort-name",
+            "view:sort-size",
+            "view:sort-mtime",
+            "view:sort-ext",
+            "view:sort-reverse",
+        ];
+        let pane_two: &[&'static str] = &["pane:swap", "pane:close", "app:terminal", "app:shell"];
+        let history: &[&'static str] = &["file:undo", "file:redo", "undo:history"];
+        let open_goto: &[&'static str] = &["sidebar:goto"];
+        let manage: &[&'static str] = &[
+            "sidebar:favorite-rename",
+            "sidebar:favorite-move-up",
+            "sidebar:favorite-move-down",
+            "sidebar:favorite-remove",
+        ];
+        let tab_chip: &[&'static str] = &[
+            "tab:new",
+            "tab:rename",
+            "tab:close",
+            "tab:close-others",
+            "tab:swap",
+        ];
+        let tab_bar: &[&'static str] = &["tab:new"];
+        let cases: Vec<(MenuTarget, Vec<&'static str>)> = vec![
+            (
+                MenuTarget::PaneFile,
+                expected(&[file_open, file_edit, file_info, metadata, select]),
+            ),
+            (
+                MenuTarget::PaneFolder,
+                expected(&[folder_open, file_edit, folder_info, metadata, select]),
+            ),
+            (
+                MenuTarget::PaneArchive,
+                expected(&[archive_open, archive_edit, file_info, metadata, select]),
+            ),
+            (
+                MenuTarget::PaneExecutable,
+                expected(&[executable_open, file_edit, file_info, metadata, select]),
+            ),
+            (
+                MenuTarget::PaneEmpty,
+                expected(&[create, view, sort, pane_two, history]),
+            ),
+            (MenuTarget::SidebarFixed, expected(&[open_goto])),
+            (MenuTarget::SidebarFolder, expected(&[open_goto, manage])),
+            (MenuTarget::SidebarFile, expected(&[open_goto, manage])),
+            (MenuTarget::SidebarMore, expected(&[open_goto])),
+            (MenuTarget::TabChip(2), expected(&[tab_chip])),
+            (MenuTarget::TabBar, expected(&[tab_bar])),
+        ];
+        for (target, want) in cases {
+            let entries = rows_for_target(&registry, target, &context, &place);
+            assert_eq!(entry_ids(&entries), want, "{target:?}");
+            for entry in &entries {
+                if let MenuEntry::Row(row) = entry {
+                    assert_eq!(row.shortcut, None, "{}", row.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_trash_fixed_row_adds_empty_trash_and_a_mount_row_keeps_open_only() {
+        let registry = ready_registry();
+        let place = PaletteContext::local();
+        let trash = MenuContext {
+            is_trash_place: true,
+            ..target_context()
+        };
+        assert_eq!(
+            entry_ids(&rows_for_target(
+                &registry,
+                MenuTarget::SidebarFixed,
+                &trash,
+                &place
+            )),
+            vec!["sidebar:goto", "|", "trash:empty"]
+        );
+        let mount = MenuContext {
+            is_trash_place: true,
+            is_mount_place: true,
+            ..target_context()
+        };
+        assert_eq!(
+            entry_ids(&rows_for_target(
+                &registry,
+                MenuTarget::SidebarFixed,
+                &mount,
+                &place
+            )),
+            vec!["sidebar:goto"]
+        );
+    }
+
+    #[test]
+    fn an_archive_place_hides_write_rows_and_drops_empty_sections() {
+        let registry = full_registry();
+        let context = target_context();
+        let place = PaletteContext { in_archive: true };
+        let entries = rows_for_target(&registry, MenuTarget::PaneFile, &context, &place);
+        assert_eq!(
+            entry_ids(&entries),
+            vec![
+                "pane:enter",
+                "preview:open",
+                "|",
+                "file:yank",
+                "|",
+                "file:copy-path",
+                "file:copy-name",
+                "file:properties",
+                "file:checksum",
+                "|",
+                "select:toggle",
+                "select:clear",
+            ]
+        );
+        for hidden in [
+            "file:open-with",
+            "file:cut",
+            "file:duplicate",
+            "file:rename",
+            "file:trash",
+            "file:chmod",
+            "file:chown",
+            "file:touch",
+        ] {
+            assert!(!entry_ids(&entries).contains(&hidden), "{hidden}");
+        }
+    }
+
+    #[test]
+    fn a_missing_id_drops_and_leaves_no_empty_section() {
+        let registry = registry(file_commands());
+        let entries = rows_for_target(
+            &registry,
+            MenuTarget::PaneFile,
+            &target_context(),
+            &PaletteContext::local(),
+        );
+        assert_eq!(
+            entry_ids(&entries),
+            vec![
+                "file:yank",
+                "file:cut",
+                "file:duplicate",
+                "file:rename",
+                "file:trash",
+            ]
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| matches!(entry, MenuEntry::Separator))
+        );
+    }
+
+    #[test]
+    fn the_pane_menu_swaps_split_rows_for_close_and_swap_rows() {
+        let registry = ready_registry();
+        let place = PaletteContext::local();
+        let one = MenuContext {
+            has_second_pane: false,
+            ..target_context()
+        };
+        let two = MenuContext {
+            has_second_pane: true,
+            ..target_context()
+        };
+        let one_ids = entry_ids(&rows_for_target(
+            &registry,
+            MenuTarget::PaneEmpty,
+            &one,
+            &place,
+        ));
+        let two_ids = entry_ids(&rows_for_target(
+            &registry,
+            MenuTarget::PaneEmpty,
+            &two,
+            &place,
+        ));
+        assert!(one_ids.contains(&"view:split-v"));
+        assert!(one_ids.contains(&"view:split-h"));
+        assert!(!one_ids.contains(&"pane:swap"));
+        assert!(!one_ids.contains(&"pane:close"));
+        assert!(two_ids.contains(&"pane:swap"));
+        assert!(two_ids.contains(&"pane:close"));
+        assert!(!two_ids.contains(&"view:split-v"));
+        assert!(!two_ids.contains(&"view:split-h"));
+        for id in ["pane:close", "pane:swap"] {
+            assert!(can_run(id, &two));
+            assert!(!can_run(id, &one));
+        }
+        for id in ["view:split-v", "view:split-h"] {
+            assert!(can_run(id, &one));
+            assert!(!can_run(id, &two));
+        }
+    }
+
+    #[test]
+    fn a_panel_follows_the_cursor_at_both_ends() {
+        const IDS: [&str; 15] = [
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
+            "r14",
+        ];
+        let rows: Vec<MenuEntry> = IDS.iter().map(|&id| menu_row(id)).collect();
+        let mut panel = MenuPanel::new(rows);
+        assert_eq!(panel.cursor, 0);
+        assert_eq!(panel.first, 0);
+        assert_eq!(panel.window().len(), MENU_WINDOW_ROWS);
+        assert_eq!(panel.selected().map(|row| row.id), Some("r0"));
+        panel.cursor = 10;
+        panel.follow();
+        assert_eq!(panel.first, 1);
+        assert!(
+            panel
+                .window()
+                .iter()
+                .any(|entry| matches!(entry, MenuEntry::Row(row) if row.id == "r10"))
+        );
+        panel.cursor = 14;
+        panel.follow();
+        assert_eq!(panel.first, 5);
+        assert_eq!(panel.window().len(), MENU_WINDOW_ROWS);
+        assert!(
+            panel
+                .window()
+                .iter()
+                .any(|entry| matches!(entry, MenuEntry::Row(row) if row.id == "r14"))
+        );
+        panel.cursor = 0;
+        panel.follow();
+        assert_eq!(panel.first, 0);
+        assert_eq!(panel.selected().map(|row| row.id), Some("r0"));
+    }
+
+    #[test]
+    fn separators_count_as_rows_and_skip_for_moves_and_hover() {
+        let rows = vec![
+            menu_row("r0"),
+            menu_row("r1"),
+            MenuEntry::Separator,
+            menu_row("r2"),
+            MenuEntry::Separator,
+            menu_row("r3"),
+            menu_row("r4"),
+            menu_row("r5"),
+            menu_row("r6"),
+            menu_row("r7"),
+            menu_row("r8"),
+            menu_row("r9"),
+        ];
+        let mut panel = MenuPanel::new(rows);
+        assert_eq!(panel.cursor, 0);
+        assert_eq!(panel.window().len(), MENU_WINDOW_ROWS);
+        assert_eq!(
+            panel
+                .window()
+                .iter()
+                .filter(|entry| matches!(entry, MenuEntry::Separator))
+                .count(),
+            2
+        );
+        panel.down();
+        assert_eq!(panel.cursor, 1);
+        panel.down();
+        assert_eq!(panel.cursor, 3);
+        assert_eq!(panel.selected().map(|row| row.id), Some("r2"));
+        panel.up();
+        assert_eq!(panel.cursor, 1);
+        panel.hover(2);
+        assert_eq!(panel.cursor, 3);
+        panel.hover(4);
+        assert_eq!(panel.cursor, 5);
+        panel.hover(6);
+        assert_eq!(panel.cursor, 6);
+        panel.hover(4);
+        assert_eq!(panel.cursor, 3);
+        panel.hover(11);
+        assert_eq!(panel.cursor, 11);
+        assert_eq!(panel.first, 2);
+        assert_eq!(panel.selected().map(|row| row.id), Some("r9"));
     }
 }

@@ -212,6 +212,11 @@ impl Root {
             has_second_pane,
             tabs: self.state.tabs.len(),
             is_favorite,
+            cursor_kind: bower_shared::Kind::File,
+            is_archive: false,
+            is_executable: false,
+            is_trash_place: false,
+            is_mount_place: false,
         }
     }
 

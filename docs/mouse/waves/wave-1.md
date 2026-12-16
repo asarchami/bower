@@ -21,7 +21,7 @@ Shared interfaces: `design.md` Data and interfaces.
     2. Add tests for a middle removal, an out-of-range index, and an empty list.
   - Done when: A valid index removes only that notice and the notifier tests pass.
 
-- [ ] W1-T3 Add the menu target, context, entry, and window model | files: crates/bower-ui/src/menu.rs | test: `cargo test -p bower-ui menu` | commit: `feat(ui): add menu targets and entries`
+- [x] W1-T3 Add the menu target, context, entry, and window model | files: crates/bower-ui/src/menu.rs | test: `cargo test -p bower-ui menu` | commit: `feat(ui): add menu targets and entries`
   - Why: R-181, R-182, R-192, N-36, N-39, D-173, D-182, D-183, D-184
   - Context: Read `docs/mouse/design.md` sections "Context menus by location", "Data and interfaces", and "Decisions". Read `crates/bower-ui/src/menu.rs`.
   - Steps:
