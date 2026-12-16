@@ -189,10 +189,8 @@ fn menu_pane_targets_follow_the_cursor_kind_archive_and_executable() {
         ids.contains(&"archive:browse"),
         "an archive shows archive:browse"
     );
-    // file:extract and file:compress are not ready in the shipped registry,
-    // so no unavailable row draws (N-36).
     for id in ["file:extract", "file:compress"] {
-        assert!(!ids.contains(&id), "an unavailable row stays out: {id}");
+        assert!(ids.contains(&id), "an archive shows {id}");
     }
     let executable_index = pane_row(&root, "run.sh");
     assert!(root.right_click_pane_row(PaneId(1), executable_index, (10.0, 20.0)));
@@ -289,6 +287,51 @@ fn menu_trash_shows_empty_trash_and_a_mount_row_keeps_only_open() {
     root.right_click_sidebar(2, (10.0, 20.0));
     assert_eq!(root.menu_target, MenuTarget::SidebarFixed);
     assert_eq!(entry_ids(&root.menu_entries()), vec!["sidebar:goto"]);
+}
+
+#[test]
+fn menu_pane_rows_hide_open_rows_for_multiple_marks_and_keep_compress() {
+    let mut root = kind_menu_root();
+    for name in ["plain.txt", "folder", "bundle.zip", "run.sh"] {
+        root.state
+            .marks
+            .insert(Location::new_local("/tmp/menu").join(name));
+    }
+    for (name, target) in [
+        ("plain.txt", MenuTarget::PaneFile),
+        ("folder", MenuTarget::PaneFolder),
+        ("bundle.zip", MenuTarget::PaneArchive),
+        ("run.sh", MenuTarget::PaneExecutable),
+    ] {
+        let index = pane_row(&root, name);
+        assert!(root.right_click_pane_row(PaneId(1), index, (10.0, 20.0)));
+        assert_eq!(root.menu_target, target);
+        let ids = row_ids(&root);
+        for hidden in ["pane:enter", "file:open-with", "preview:open"] {
+            assert!(!ids.contains(&hidden), "{name} hides {hidden}");
+        }
+        assert!(ids.contains(&"file:compress"), "{name} keeps file:compress");
+    }
+    let archive = pane_row(&root, "bundle.zip");
+    assert!(root.right_click_pane_row(PaneId(1), archive, (10.0, 20.0)));
+    let ids = row_ids(&root);
+    assert!(ids.contains(&"archive:browse"));
+    assert!(ids.contains(&"file:extract"));
+    let executable = pane_row(&root, "run.sh");
+    assert!(root.right_click_pane_row(PaneId(1), executable, (10.0, 20.0)));
+    assert!(row_ids(&root).contains(&"file:execute"));
+
+    let mut single = kind_menu_root();
+    single
+        .state
+        .marks
+        .insert(Location::new_local("/tmp/menu/plain.txt"));
+    let index = pane_row(&single, "plain.txt");
+    assert!(single.right_click_pane_row(PaneId(1), index, (10.0, 20.0)));
+    let ids = row_ids(&single);
+    assert!(ids.contains(&"pane:enter"));
+    assert!(ids.contains(&"file:open-with"));
+    assert!(ids.contains(&"preview:open"));
 }
 
 #[test]

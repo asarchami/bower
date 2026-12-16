@@ -301,6 +301,7 @@ impl Root {
         MenuContext {
             group: Group::File,
             has_selection: !self.state.marks.is_empty(),
+            multi_selection: self.state.marks.len() > 1,
             has_second_pane,
             tabs: self.state.tabs.len(),
             is_favorite,

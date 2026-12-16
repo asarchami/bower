@@ -595,8 +595,6 @@ mod tests {
             "app:keymap-editor",
             "app:open-config",
             "drag:cancel",
-            "file:compress",
-            "file:extract",
             "file:keymap-reset",
             "file:keymap-reset-all",
             "find:current",
@@ -612,6 +610,9 @@ mod tests {
             ids.contains(&"file:create-dir"),
             "file:create-dir holds no row"
         );
+        for id in ["file:compress", "file:extract"] {
+            assert!(ids.contains(&id), "{id} holds no row");
+        }
     }
 
     #[test]
@@ -651,7 +652,7 @@ mod tests {
         // root-mode rows join the view group (R-103, R-104).
         //
         // The file favorite add row joins the file group (R-161).
-        assert_eq!(palette.rows.len(), 79);
+        assert_eq!(palette.rows.len(), 81);
     }
 
     /// One file command that an archive allows and one that it rejects.
@@ -705,6 +706,7 @@ mod tests {
         let menu_context = MenuContext {
             group: Group::File,
             has_selection: true,
+            multi_selection: false,
             has_second_pane: true,
             tabs: 3,
             is_favorite: true,

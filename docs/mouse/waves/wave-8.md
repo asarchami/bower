@@ -16,7 +16,7 @@ Shared interfaces: `MenuContext`, `menu::ids_for_target`, `commands::file_comman
     6. Add command, plan, multi-source archive, undo, and archive-rejection tests.
   - Done when: Core tests pass and the full registry uses the ready commands with the new titles.
 
-- [ ] W8-T2 Update menu order and multi-selection | files: crates/bower-ui/src/{menu.rs,root/keys.rs,palette.rs,root/tests} | test: `cargo test -p bower-ui menu` and `cargo test -p bower-ui root` | commit: `feat(ui): update context menu order and multi-selection`
+- [x] W8-T2 Update menu order and multi-selection | files: crates/bower-ui/src/{menu.rs,root/keys.rs,palette.rs,root/tests} | test: `cargo test -p bower-ui menu` and `cargo test -p bower-ui root` | commit: `feat(ui): update context menu order and multi-selection`
   - Why: R-193, R-194, R-196, D-189, D-190
   - Context: Read `crates/bower-ui/src/menu.rs`, `root/keys.rs::menu_context`, and menu tests.
   - Steps:
@@ -25,3 +25,11 @@ Shared interfaces: `MenuContext`, `menu::ids_for_target`, `commands::file_comman
     3. Hide `pane:enter`, `file:open-with`, and `preview:open` for pane row menus when `multi_selection` is true.
     4. Update all `MenuContext` literals and add menu tests for titles, order, folder no Preview, Decompress and Compress rows, and multi-selection hiding and keeping Compress.
   - Done when: Menu and root tests pass with no unavailable row and the new titles.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W8-T1 | Prompt `Archive name` with default `selection.zip` | The initial design asks for one archive name in the focused directory |
+| W8-T2 | Folder menus keep `Open` only and no `Open with` | The user asked to remove Preview and folder rows never had Open with |
+| W8-T2 | Decompress stays on archive rows; Compress spans item rows | Extract acts on archives and compress acts on any item list |

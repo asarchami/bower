@@ -100,6 +100,8 @@ pub struct MenuContext {
     pub group: Group,
     /// True when the cursor holds a selection.
     pub has_selection: bool,
+    /// True when the user marks more than one pane entry (R-196, D-190).
+    pub multi_selection: bool,
     /// True when the tab holds a second pane.
     pub has_second_pane: bool,
     /// The count of the open tabs.
@@ -294,7 +296,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
         MenuTarget::PaneFile => vec![
             MenuSection {
                 title: "Open",
-                ids: &["pane:enter", "preview:open", "file:open-with"],
+                ids: &["pane:enter", "file:open-with", "preview:open"],
             },
             MenuSection {
                 title: "Edit",
@@ -304,6 +306,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "file:duplicate",
                     "file:rename",
                     "file:trash",
+                    "file:compress",
                 ],
             },
             MenuSection {
@@ -327,7 +330,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
         MenuTarget::PaneFolder => vec![
             MenuSection {
                 title: "Open",
-                ids: &["pane:enter", "preview:open"],
+                ids: &["pane:enter"],
             },
             MenuSection {
                 title: "Edit",
@@ -337,6 +340,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "file:duplicate",
                     "file:rename",
                     "file:trash",
+                    "file:compress",
                 ],
             },
             MenuSection {
@@ -362,8 +366,8 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                 title: "Open",
                 ids: &[
                     "pane:enter",
-                    "preview:open",
                     "file:open-with",
+                    "preview:open",
                     "archive:browse",
                 ],
             },
@@ -402,8 +406,8 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                 title: "Open",
                 ids: &[
                     "pane:enter",
-                    "preview:open",
                     "file:open-with",
+                    "preview:open",
                     "file:execute",
                 ],
             },
@@ -415,6 +419,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "file:duplicate",
                     "file:rename",
                     "file:trash",
+                    "file:compress",
                 ],
             },
             MenuSection {
@@ -528,8 +533,20 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
     }
 }
 
-/// Whether the target state keeps the id (R-182, D-183, D-184).
+/// Whether the target state keeps the id (R-182, D-183, D-184, R-196).
 fn context_allows_row(target: MenuTarget, id: &str, context: &MenuContext) -> bool {
+    if context.multi_selection
+        && matches!(
+            target,
+            MenuTarget::PaneFile
+                | MenuTarget::PaneFolder
+                | MenuTarget::PaneArchive
+                | MenuTarget::PaneExecutable
+        )
+        && matches!(id, "pane:enter" | "file:open-with" | "preview:open")
+    {
+        return false;
+    }
     if matches!(target, MenuTarget::SidebarFixed) {
         if context.is_mount_place {
             return id == "sidebar:goto";
@@ -642,6 +659,7 @@ mod tests {
         MenuContext {
             group,
             has_selection: true,
+            multi_selection: false,
             has_second_pane: true,
             tabs: 3,
             is_favorite: true,
@@ -672,6 +690,7 @@ mod tests {
             row_ids.extend(["paste:copy", "paste:move"]);
         }
         row_ids.extend(["file:undo", "file:redo", "undo:history"]);
+        row_ids.extend(["file:extract", "file:compress"]);
         row_ids
     }
 
@@ -813,6 +832,8 @@ mod tests {
         assert_eq!(
             row_ids,
             vec![
+                "file:compress",
+                "file:extract",
                 "undo:history",
                 "file:redo",
                 "file:undo",
@@ -909,6 +930,7 @@ mod tests {
         MenuContext {
             group: Group::File,
             has_selection: true,
+            multi_selection: false,
             has_second_pane: true,
             tabs: 3,
             is_favorite: true,
@@ -952,6 +974,17 @@ mod tests {
             group: Group::File,
             shortcut: None,
         })
+    }
+
+    /// The row with `id` in `entries`.
+    fn find_row<'a>(entries: &'a [MenuEntry], id: &str) -> &'a MenuRow {
+        entries
+            .iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Row(row) if row.id == id => Some(row),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the menu holds {id}"))
     }
 
     #[test]
@@ -998,13 +1031,14 @@ mod tests {
         let registry = ready_registry();
         let context = target_context();
         let place = PaletteContext::local();
-        let file_open: &[&'static str] = &["pane:enter", "preview:open", "file:open-with"];
+        let file_open: &[&'static str] = &["pane:enter", "file:open-with", "preview:open"];
         let file_edit: &[&'static str] = &[
             "file:yank",
             "file:cut",
             "file:duplicate",
             "file:rename",
             "file:trash",
+            "file:compress",
         ];
         let file_info: &[&'static str] = &[
             "file:copy-path",
@@ -1014,7 +1048,7 @@ mod tests {
         ];
         let metadata: &[&'static str] = &["file:chmod", "file:chown", "file:touch"];
         let select: &[&'static str] = &["select:toggle", "select:clear"];
-        let folder_open: &[&'static str] = &["pane:enter", "preview:open"];
+        let folder_open: &[&'static str] = &["pane:enter"];
         let folder_info: &[&'static str] = &[
             "file:copy-path",
             "file:copy-name",
@@ -1023,8 +1057,8 @@ mod tests {
         ];
         let archive_open: &[&'static str] = &[
             "pane:enter",
-            "preview:open",
             "file:open-with",
+            "preview:open",
             "archive:browse",
         ];
         let archive_edit: &[&'static str] = &[
@@ -1038,8 +1072,8 @@ mod tests {
         ];
         let executable_open: &[&'static str] = &[
             "pane:enter",
-            "preview:open",
             "file:open-with",
+            "preview:open",
             "file:execute",
         ];
         let create: &[&'static str] = &[
@@ -1206,6 +1240,7 @@ mod tests {
                 "file:duplicate",
                 "file:rename",
                 "file:trash",
+                "file:compress",
             ]
         );
         assert!(
@@ -1213,6 +1248,145 @@ mod tests {
                 .iter()
                 .any(|entry| matches!(entry, MenuEntry::Separator))
         );
+    }
+
+    #[test]
+    fn the_menu_titles_show_open_copy_and_decompress() {
+        let registry = full_registry();
+        let place = PaletteContext::local();
+        let file = rows_for_target(&registry, MenuTarget::PaneFile, &target_context(), &place);
+        assert_eq!(find_row(&file, "pane:enter").title, "Open");
+        assert_eq!(find_row(&file, "file:yank").title, "Copy");
+        let archive = rows_for_target(
+            &registry,
+            MenuTarget::PaneArchive,
+            &target_context(),
+            &place,
+        );
+        assert_eq!(find_row(&archive, "file:extract").title, "Decompress");
+        assert_eq!(find_row(&archive, "file:compress").title, "Compress");
+    }
+
+    #[test]
+    fn a_folder_menu_shows_open_without_preview_or_open_with() {
+        let entries = rows_for_target(
+            &full_registry(),
+            MenuTarget::PaneFolder,
+            &target_context(),
+            &PaletteContext::local(),
+        );
+        let ids = entry_ids(&entries);
+        assert_eq!(&ids[..2], ["pane:enter", "|"]);
+        assert!(!ids.contains(&"preview:open"));
+        assert!(!ids.contains(&"file:open-with"));
+    }
+
+    #[test]
+    fn file_archive_and_executable_menus_order_open_with_before_preview() {
+        let registry = full_registry();
+        let place = PaletteContext::local();
+        let cases: [(MenuTarget, Vec<&'static str>); 3] = [
+            (
+                MenuTarget::PaneFile,
+                vec!["pane:enter", "file:open-with", "preview:open"],
+            ),
+            (
+                MenuTarget::PaneArchive,
+                vec![
+                    "pane:enter",
+                    "file:open-with",
+                    "preview:open",
+                    "archive:browse",
+                ],
+            ),
+            (
+                MenuTarget::PaneExecutable,
+                vec![
+                    "pane:enter",
+                    "file:open-with",
+                    "preview:open",
+                    "file:execute",
+                ],
+            ),
+        ];
+        for (target, open) in cases {
+            let entries = rows_for_target(&registry, target, &target_context(), &place);
+            let ids = entry_ids(&entries);
+            let got: Vec<&str> = ids.iter().take(open.len()).copied().collect();
+            assert_eq!(got, open, "{target:?}");
+            assert_eq!(ids[open.len()], "|", "{target:?} closes the Open section");
+        }
+    }
+
+    #[test]
+    fn file_folder_archive_and_executable_menus_include_compress() {
+        let registry = full_registry();
+        let place = PaletteContext::local();
+        for target in [
+            MenuTarget::PaneFile,
+            MenuTarget::PaneFolder,
+            MenuTarget::PaneArchive,
+            MenuTarget::PaneExecutable,
+        ] {
+            let entries = rows_for_target(&registry, target, &target_context(), &place);
+            assert_eq!(find_row(&entries, "file:compress").title, "Compress");
+        }
+    }
+
+    #[test]
+    fn only_the_archive_menu_includes_decompress() {
+        let registry = full_registry();
+        let place = PaletteContext::local();
+        let archive = rows_for_target(
+            &registry,
+            MenuTarget::PaneArchive,
+            &target_context(),
+            &place,
+        );
+        assert_eq!(find_row(&archive, "file:extract").title, "Decompress");
+        for target in [
+            MenuTarget::PaneFile,
+            MenuTarget::PaneFolder,
+            MenuTarget::PaneExecutable,
+        ] {
+            let entries = rows_for_target(&registry, target, &target_context(), &place);
+            assert!(
+                !entry_ids(&entries).contains(&"file:extract"),
+                "{target:?} hides file:extract"
+            );
+        }
+    }
+
+    #[test]
+    fn multi_selection_hides_the_three_open_rows_and_keeps_compress() {
+        let registry = full_registry();
+        let place = PaletteContext::local();
+        let context = MenuContext {
+            multi_selection: true,
+            ..target_context()
+        };
+        for target in [
+            MenuTarget::PaneFile,
+            MenuTarget::PaneFolder,
+            MenuTarget::PaneArchive,
+            MenuTarget::PaneExecutable,
+        ] {
+            let entries = rows_for_target(&registry, target, &context, &place);
+            let ids = entry_ids(&entries);
+            for hidden in ["pane:enter", "file:open-with", "preview:open"] {
+                assert!(!ids.contains(&hidden), "{target:?} hides {hidden}");
+            }
+            assert!(
+                ids.contains(&"file:compress"),
+                "{target:?} keeps file:compress"
+            );
+        }
+        let archive = rows_for_target(&registry, MenuTarget::PaneArchive, &context, &place);
+        let archive_ids = entry_ids(&archive);
+        assert!(archive_ids.contains(&"archive:browse"));
+        assert!(archive_ids.contains(&"file:extract"));
+        let executable = rows_for_target(&registry, MenuTarget::PaneExecutable, &context, &place);
+        assert!(entry_ids(&executable).contains(&"file:execute"));
     }
 
     #[test]
