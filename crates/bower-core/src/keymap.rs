@@ -156,6 +156,24 @@ impl Bindings {
             .is_some_and(|trie| trie.is_prefix(sequence))
     }
 
+    /// The first live chord text of one command across the sections.
+    ///
+    /// The lookup checks `Mgr` first, then `Sidebar`, then the remaining
+    /// sections in design order (R-181).
+    pub fn shortcut_for(&self, id: CommandId) -> Option<String> {
+        let preferred = [Section::Mgr, Section::Sidebar];
+        let rest = Section::ALL
+            .iter()
+            .map(|(section, _)| *section)
+            .filter(|section| !preferred.contains(section));
+        preferred
+            .into_iter()
+            .chain(rest)
+            .filter_map(|section| self.sections.get(&section))
+            .find_map(|trie| trie.first_sequence(id))
+            .map(|sequence| sequence.to_string())
+    }
+
     /// The next chords below one prefix, with the command of each.
     pub fn children(&self, section: Section, prefix: &[Chord]) -> Vec<(Chord, Option<CommandId>)> {
         match self.sections.get(&section) {
@@ -568,6 +586,58 @@ mod tests {
             bindings.lookup(Section::Tab, &sequence("1")),
             Some(CommandId("tab:select"))
         );
+    }
+
+    #[test]
+    fn a_shortcut_uses_the_default_chord() {
+        let bindings = build(&empty(), &registry(), "\\").unwrap();
+        assert_eq!(
+            bindings.shortcut_for(CommandId("sidebar:toggle")),
+            Some("C-b".into())
+        );
+    }
+
+    #[test]
+    fn a_shortcut_follows_a_remapped_chord() {
+        let text = "[mgr]\n\"C-b\" = \"view:split-v\"\n\"C-w v\" = \"sidebar:toggle\"\n";
+        let bindings = build(&keymap("/tmp/keymap.toml", text), &registry(), "\\").unwrap();
+        assert_eq!(
+            bindings.shortcut_for(CommandId("sidebar:toggle")),
+            Some("C-w v".into())
+        );
+        assert_eq!(
+            bindings.shortcut_for(CommandId("view:split-v")),
+            Some("C-b".into())
+        );
+    }
+
+    #[test]
+    fn a_shortcut_uses_the_first_of_several_chords() {
+        let mut registry = registry();
+        registry
+            .add(fixed("file:trash", &["Ctrl+m", "Ctrl+k"]))
+            .unwrap();
+        let bindings = build(&empty(), &registry, "\\").unwrap();
+        assert_eq!(
+            bindings.shortcut_for(CommandId("file:trash")),
+            Some("C-k".into())
+        );
+    }
+
+    #[test]
+    fn a_shortcut_prefers_the_mgr_section() {
+        let text = "[sidebar]\n\"C-s\" = \"sidebar:toggle\"\n";
+        let bindings = build(&keymap("/tmp/keymap.toml", text), &registry(), "\\").unwrap();
+        assert_eq!(
+            bindings.shortcut_for(CommandId("sidebar:toggle")),
+            Some("C-b".into())
+        );
+    }
+
+    #[test]
+    fn a_missing_command_has_no_shortcut() {
+        let bindings = build(&empty(), &registry(), "\\").unwrap();
+        assert_eq!(bindings.shortcut_for(CommandId("no:such")), None);
     }
 
     #[test]

@@ -258,6 +258,26 @@ impl Trie {
             .collect()
     }
 
+    /// The first sequence that calls one command, in stable chord order.
+    ///
+    /// The walk reads the root first, then the children in chord order.
+    pub fn first_sequence(&self, id: CommandId) -> Option<Sequence> {
+        fn walk(node: &Node, id: CommandId, prefix: &mut Vec<Chord>) -> Option<Sequence> {
+            if node.command == Some(id) {
+                return Some(Sequence(prefix.clone().into_boxed_slice()));
+            }
+            for (chord, child) in &node.children {
+                prefix.push(chord.clone());
+                if let Some(found) = walk(child, id, prefix) {
+                    return Some(found);
+                }
+                prefix.pop();
+            }
+            None
+        }
+        walk(&self.root, id, &mut Vec::new())
+    }
+
     /// The number of command rows.
     pub fn len(&self) -> usize {
         fn count(node: &Node) -> usize {
@@ -328,6 +348,21 @@ mod tests {
         assert_eq!(trie.children(g.chords()).len(), 1);
         assert_eq!(trie.len(), 2);
         assert!(trie.lookup(&parse_sequence("x").unwrap()).is_none());
+    }
+
+    #[test]
+    fn the_first_sequence_follows_the_trie_order() {
+        let mut trie = Trie::new();
+        let id = CommandId("cursor:top");
+        trie.insert(&parse_sequence("g g").unwrap(), id).unwrap();
+        trie.insert(&parse_sequence("b").unwrap(), id).unwrap();
+        trie.insert(&parse_sequence("x").unwrap(), CommandId("cursor:bottom"))
+            .unwrap();
+        assert_eq!(
+            trie.first_sequence(id).map(|sequence| sequence.to_string()),
+            Some("b".into())
+        );
+        assert!(trie.first_sequence(CommandId("no:such")).is_none());
     }
 
     #[test]

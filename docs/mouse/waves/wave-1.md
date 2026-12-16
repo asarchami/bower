@@ -4,7 +4,7 @@ Depends on: none
 Delivers: Core shortcut lookup, notice dismissal, menu target model, drag state model, and drop duplicate flag.
 Shared interfaces: `design.md` Data and interfaces.
 
-- [ ] W1-T1 Add live command shortcut lookup | files: crates/bower-core/src/keymap.rs, crates/bower-core/src/chord.rs | test: `cargo test -p bower-core keymap` | commit: `feat(core): add command shortcut lookup`
+- [x] W1-T1 Add live command shortcut lookup | files: crates/bower-core/src/keymap.rs, crates/bower-core/src/chord.rs | test: `cargo test -p bower-core keymap` | commit: `feat(core): add command shortcut lookup`
   - Why: R-181, A-70, C-36
   - Context: Read `crates/bower-core/src/keymap.rs` around `Bindings` and `crates/bower-core/src/chord.rs` around `Trie`.
   - Steps:
