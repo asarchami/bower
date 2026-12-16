@@ -34,6 +34,9 @@ pub struct ZoneAnswer {
     pub target: Location,
     /// True when the zone accepts the drop.
     pub accepts: bool,
+    /// True when `Ctrl` on the drag-start directory makes a duplicate
+    /// (R-189, R-190).
+    pub duplicate: bool,
     /// The action of the drop, from the `Shift` key.
     pub action: DragAction,
     /// The one message of a rejected drop that the user must see (R-122).
@@ -83,6 +86,7 @@ fn zone_answer(request: ZoneRequest<'_>) -> ZoneAnswer {
         kind,
         target: zone.target,
         accepts: zone.accepts,
+        duplicate: false,
         action: DragAction::from_shift(shift),
         message: None,
     };
@@ -91,6 +95,30 @@ fn zone_answer(request: ZoneRequest<'_>) -> ZoneAnswer {
         answer.message = Some(ARCHIVE_DROP_MESSAGE.to_string());
     } else if archive_drag(session) {
         answer.action = DragAction::Copy;
+    }
+    answer
+}
+
+/// True when one target is the drag-start directory.
+fn is_source_dir(session: &DragSession, target: &Location) -> bool {
+    source_dir(session).is_some_and(|dir| dir == *target)
+}
+
+/// Apply the `Ctrl` modifier to one zone answer (R-189, D-179, D-185).
+///
+/// `Ctrl` forces `Copy`. When the target is the drag-start directory, the
+/// answer becomes an accepted duplicate. The archive rule and the tab reorder
+/// rule still reject. A drop on the source directory without `Ctrl` stays
+/// rejected.
+pub fn with_ctrl(mut answer: ZoneAnswer, session: &DragSession, ctrl: bool) -> ZoneAnswer {
+    if !ctrl {
+        return answer;
+    }
+    answer.action = DragAction::Copy;
+    let reorder = answer.kind == ZoneKind::Tab && session.origin == DragOrigin::Tab;
+    if !in_archive(&answer.target) && !reorder && is_source_dir(session, &answer.target) {
+        answer.accepts = true;
+        answer.duplicate = true;
     }
     answer
 }
@@ -203,7 +231,69 @@ mod tests {
         let source = Location::new_local("/tmp/source");
         let answer = pane_zone(&drag, &source, false);
         assert!(!answer.accepts);
+        assert!(!answer.duplicate);
         assert_eq!(answer.target, source);
+        assert_eq!(plan_for(&drag, &answer), None);
+    }
+
+    #[test]
+    fn a_plain_copy_to_another_directory_is_not_a_duplicate() {
+        let drag = source_drag();
+        let target = Location::new_local("/tmp/target");
+        let answer = with_ctrl(pane_zone(&drag, &target, false), &drag, false);
+        assert!(answer.accepts);
+        assert!(!answer.duplicate);
+        assert_eq!(answer.action, DragAction::Copy);
+        let plan = plan_for(&drag, &answer).expect("a plain copy plan");
+        assert_eq!(plan.kind, PlanKind::Copy);
+    }
+
+    #[test]
+    fn a_shift_drop_to_another_directory_is_a_move_and_not_a_duplicate() {
+        let drag = source_drag();
+        let target = Location::new_local("/tmp/target");
+        let answer = with_ctrl(pane_zone(&drag, &target, true), &drag, false);
+        assert!(answer.accepts);
+        assert!(!answer.duplicate);
+        assert_eq!(answer.action, DragAction::Move);
+        let plan = plan_for(&drag, &answer).expect("a move plan");
+        assert_eq!(plan.kind, PlanKind::Move);
+    }
+
+    #[test]
+    fn ctrl_copies_to_another_directory_and_is_not_a_duplicate() {
+        let drag = source_drag();
+        let target = Location::new_local("/tmp/target");
+        let answer = with_ctrl(pane_zone(&drag, &target, true), &drag, true);
+        assert!(answer.accepts);
+        assert!(!answer.duplicate);
+        assert_eq!(answer.action, DragAction::Copy);
+        let plan = plan_for(&drag, &answer).expect("a Ctrl copy plan");
+        assert_eq!(plan.kind, PlanKind::Copy);
+    }
+
+    #[test]
+    fn ctrl_on_the_source_directory_is_an_accepted_duplicate() {
+        let drag = source_drag();
+        let source = Location::new_local("/tmp/source");
+        let plain = pane_zone(&drag, &source, false);
+        assert!(!plain.accepts);
+        assert!(!plain.duplicate);
+        let answer = with_ctrl(plain, &drag, true);
+        assert!(answer.accepts);
+        assert!(answer.duplicate);
+        assert_eq!(answer.action, DragAction::Copy);
+        assert_eq!(answer.target, source);
+        assert_eq!(answer.message, None);
+    }
+
+    #[test]
+    fn without_ctrl_the_source_directory_drop_stays_rejected() {
+        let drag = source_drag();
+        let source = Location::new_local("/tmp/source");
+        let answer = with_ctrl(pane_zone(&drag, &source, false), &drag, false);
+        assert!(!answer.accepts);
+        assert!(!answer.duplicate);
         assert_eq!(plan_for(&drag, &answer), None);
     }
 
@@ -215,6 +305,7 @@ mod tests {
         assert_eq!(answer.kind, ZoneKind::Place);
         assert!(answer.accepts);
         assert_eq!(answer.action, DragAction::Copy);
+        assert!(!answer.duplicate);
         let plan = plan_for(&drag, &answer).expect("a plan for the accepted place");
         assert_eq!(plan.kind, PlanKind::Copy);
         assert_eq!(plan.len(), 2);

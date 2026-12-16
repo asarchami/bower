@@ -42,7 +42,7 @@ Shared interfaces: `design.md` Data and interfaces.
     3. Add tests for threshold start, marked-set entries, Ctrl-without-move, Ctrl-with-move, Shift move, Ctrl over Shift, 600 ms due, nested hover keeping the original directory, move-off reset, and cancel.
   - Done when: The drag state tests pass with no window and no file call.
 
-- [ ] W1-T5 Add the duplicate flag to drop answers | files: crates/bower-ui/src/dropzone.rs | test: `cargo test -p bower-ui dropzone` | commit: `feat(ui): mark duplicate drop answers`
+- [x] W1-T5 Add the duplicate flag to drop answers | files: crates/bower-ui/src/dropzone.rs | test: `cargo test -p bower-ui dropzone` | commit: `feat(ui): mark duplicate drop answers`
   - Why: R-189, R-190, D-179, D-185
   - Context: Read `crates/bower-ui/src/dropzone.rs` around `ZoneAnswer` and `plan_for`.
   - Steps:
@@ -50,3 +50,9 @@ Shared interfaces: `design.md` Data and interfaces.
     2. Add a helper that sets `duplicate` when Ctrl is held and the target equals the drag-start directory. Keep `accepts` false for the normal no-Ctrl source-directory drop.
     3. Add tests for plain copy, Shift move, Ctrl copy to another directory, Ctrl duplicate on the source directory, and no Ctrl source rejection.
   - Done when: The duplicate answer is explicit and the dropzone tests pass.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W1-T3 | Updated the `MenuContext` literals in `root/keys.rs` and `palette.rs` with default new fields | The new required fields break those two literals without this small caller update |
