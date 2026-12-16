@@ -40,6 +40,7 @@ surface. It also adds a project rule so later features cannot skip mouse work.
 | R-197 | `file:compress` suggests `<entry name>.tar.gz` for one entry. For several entries it suggests `<focused folder name>.tar.gz`, with `archive.tar.gz` as the fallback. |
 | R-198 | A `Shift` plus left click on a pane row marks every entry from the first selected row to the clicked row, inclusive. The click moves the cursor and focus to the row. |
 | R-199 | A `Ctrl` plus left click on a marked row removes that mark and keeps other marks. A `Ctrl` plus left click on an unmarked row adds that row to the marks. |
+| R-200 | A plain left click on an unmarked row clears every existing mark and sets the selection anchor to the clicked row. |
 
 ## Quality attributes
 

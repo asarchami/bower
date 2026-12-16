@@ -57,6 +57,7 @@ rule so later features carry their own pointer work.
 
    A `Shift` left click marks every row between the selection anchor and the
    clicked row. A plain click or the first mark sets the anchor (R-198).
+   A plain click on an unmarked row clears the old marks (R-200).
 3. **Pane background and wheel.** Wrap each pane box in `Root::pane_box` with
    a right-button handler that opens `MenuTarget::PaneEmpty` when the pointer
    is not on a row. Add an `on_scroll_wheel` handler on the pane wrapper. It
@@ -359,6 +360,7 @@ it.
 | D-191 | Batch `PlanKind::Compress` items with one target into one archive call | `archive::compress` takes a source list and one output archive | Compress one source per archive | R-195 |
 | D-192 | Default compress names use `.tar.gz` and the item or folder name | A single file keeps its name and multiple marks use the current folder | Use `selection.zip` for every compress | R-197 |
 | D-193 | A plain click or first mark sets the range anchor, and Shift click keeps it | Repeated Shift clicks extend from the first selected row | Move the anchor on each Shift click | R-198, R-199 |
+| D-194 | A plain click on an unmarked row clears all marks and sets the anchor | One plain click returns to one focused row | Keep old marks until Esc | R-200 |
 
 ## Testing
 
@@ -374,6 +376,7 @@ it.
 | R-193 to R-196 | Command titles, menu order, ready archive commands, and multi-selection filtering | `cargo test -p bower-core` and `cargo test -p bower-ui menu` |
 | R-197 | Compress default names for one entry, several entries, and a missing folder name | `cargo test -p bower-core compress` |
 | R-198, R-199 | Shift-click range marks and Ctrl-click mark toggles | `cargo test -p bower-ui lists` |
+| R-200 | Plain click on an unmarked row clears all marks | `cargo test -p bower-ui lists` |
 | R-185 to R-191 | Drag model, spring-load timer, modifier precedence, duplicate plan, and drop target tests | `cargo test -p bower-ui drag` and `cargo test -p bower-ui dropzone` |
 | R-183, R-184 | Hover tests plus a rule check on `AGENTS.md` | `cargo test -p bower-ui` and `rg -n "Mouse parity" AGENTS.md` |
 | N-34 to N-37 | Full workspace gate and manual live-window check | `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` |
