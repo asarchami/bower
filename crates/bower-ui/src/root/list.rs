@@ -98,7 +98,7 @@ impl Root {
     }
 
     /// Put one tab index in the state and run `tab:select` (R-178, N-34).
-    fn select_tab(&mut self, index: usize) {
+    pub(super) fn select_tab(&mut self, index: usize) {
         if index >= self.state.tabs.len() {
             return;
         }
@@ -551,6 +551,7 @@ impl Root {
         self.list = Some(Self::pane_list(existing, spec, window, cx));
         // The second pane of a split draws beside the focused pane (R-11).
         self.rebuild_second_list(&focus, window, cx);
+        self.sync_drag_lists(cx);
     }
 
     /// Clamp the cursor and record the facts of the drawn list (R-4).

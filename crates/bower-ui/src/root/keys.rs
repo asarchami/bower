@@ -74,6 +74,10 @@ impl Root {
     /// Walk one parsed key press through the preview, the overlays, and the
     /// keymap (design section 9, R-42).
     pub(super) fn on_key_press(&mut self, press: KeyPress<'_>) -> bool {
+        if press.key == "Esc" && !press.ctrl && !press.alt && self.drag.is_some() {
+            self.cancel_drag();
+            return true;
+        }
         if close_preview_key(self, &press) {
             return true;
         }
@@ -524,11 +528,18 @@ impl Root {
     /// Close the input row without an answer (R-70).
     fn cancel_input(&mut self) -> bool {
         self.input = None;
-        self.input_origin = None;
+        let origin = self.input_origin.take();
         self.retry_task = None;
         self.input_text.clear();
         self.input_cursor = 0;
         self.overlay = self.derive_overlay();
+        if origin
+            .as_ref()
+            .is_some_and(|id| id.as_str() == super::drag::DRAG_DROP_COMMAND)
+        {
+            self.pending_drop = None;
+            return true;
+        }
         let id = bower_core::CommandId("input:cancel");
         self.run_command(id, None);
         true
@@ -564,6 +575,10 @@ impl Root {
         self.input_text.clear();
         self.input_cursor = 0;
         self.overlay = self.derive_overlay();
+        if id.as_str() == super::drag::DRAG_DROP_COMMAND {
+            self.submit_drag_conflict(&text);
+            return;
+        }
         let answer = Answer::new(spec.prompt, text);
         self.run_command(id, Some(&answer));
     }

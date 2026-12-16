@@ -1,0 +1,722 @@
+//! Drag navigation, modifiers, drop, and cancel (design sections 11 to 14,
+//! R-186 to R-191).
+//!
+//! The module holds the `Root` drag helpers. It reads and writes the state and
+//! calls the storage and task seams, so it makes no file system call (N-35).
+
+use std::time::Instant;
+
+use bower_core::{
+    ConflictPolicy, InputSpec, PlaceKind, PlanKind, PlanRequest, Priority, build_plan,
+};
+use bower_shared::{Kind, Location, PaneId, Scheme};
+
+use crate::drag_ui::{DragHover, DragMods, DragUi};
+use crate::dropzone::{self, ZoneAnswer, plan_for};
+use crate::gpui_prelude::component::list::ListState;
+use crate::gpui_prelude::{App, Context, Entity, Rgba, Window};
+use crate::pane::{DropLook, PaneDelegate};
+
+use super::Root;
+use super::model::{focus_pane, pane_mut_by_id};
+
+/// The command id of the drag drop conflict row (R-27).
+pub(super) const DRAG_DROP_COMMAND: &str = "drag:drop";
+
+/// The prompt of the conflict row of a drop (R-27).
+const CONFLICT_PROMPT: &str = "The target holds an entry with this name";
+
+/// The drop target under the pointer during a drag (R-187, R-191).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum DragTarget {
+    /// The body of one pane (R-191).
+    PaneBody { pane: PaneId, at: Location },
+    /// One row of one pane (R-187, R-191).
+    PaneRow {
+        pane: PaneId,
+        index: usize,
+        row: Location,
+        pane_at: Location,
+        dir: bool,
+    },
+    /// One sidebar place row (R-187, R-191).
+    SidebarRow {
+        index: usize,
+        at: Location,
+        kind: PlaceKind,
+    },
+    /// One tab chip (R-191).
+    TabChip { index: usize, at: Location },
+}
+
+impl DragTarget {
+    /// True when the row rejects a drop (R-191).
+    fn rejects(&self) -> bool {
+        match self {
+            DragTarget::SidebarRow { at, kind, .. } => {
+                matches!(kind, PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore)
+                    || at.scheme != Scheme::Local
+            }
+            _ => false,
+        }
+    }
+
+    /// The directory that takes the drop (R-191).
+    fn directory(&self) -> Location {
+        match self {
+            DragTarget::PaneBody { at, .. } => at.clone(),
+            DragTarget::PaneRow {
+                row, pane_at, dir, ..
+            } => {
+                if *dir {
+                    row.clone()
+                } else {
+                    pane_at.clone()
+                }
+            }
+            DragTarget::SidebarRow { at, .. } => at.clone(),
+            DragTarget::TabChip { at, .. } => at.clone(),
+        }
+    }
+
+    /// The directory that starts the spring-load timer (R-187).
+    fn hover_directory(&self) -> Option<Location> {
+        match self {
+            DragTarget::PaneRow { row, dir: true, .. } => Some(row.clone()),
+            DragTarget::SidebarRow { at, kind, .. }
+                if matches!(kind, PlaceKind::Fixed | PlaceKind::Favorite)
+                    && at.scheme == Scheme::Local =>
+            {
+                Some(at.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The sidebar row that the drag highlights.
+    fn sidebar_index(&self) -> Option<usize> {
+        match self {
+            DragTarget::SidebarRow { index, .. } => Some(*index),
+            _ => None,
+        }
+    }
+}
+
+/// The drop data that waits for a conflict answer (R-27).
+pub(super) struct PendingDrop {
+    pub(super) kind: PlanKind,
+    pub(super) entries: Vec<Location>,
+    pub(super) target: Location,
+}
+
+/// The look of one drop target from its zone answer (R-190).
+fn look_of(answer: &ZoneAnswer) -> DropLook {
+    if !answer.accepts {
+        DropLook::Reject
+    } else if answer.duplicate {
+        DropLook::Duplicate
+    } else {
+        DropLook::Accept
+    }
+}
+
+/// True when one directory lives inside an archive (R-122).
+fn in_archive(at: &Location) -> bool {
+    matches!(at.scheme, Scheme::Archive { .. })
+}
+
+/// The zone answer of one target with the modifier and source rules applied
+/// (R-188, R-189, D-179, D-185).
+fn answer_for(drag: &DragUi, target: &DragTarget) -> ZoneAnswer {
+    let session = &drag.session;
+    let shift = drag.mods.shift;
+    let ctrl = drag.mods.ctrl;
+    let base = match target {
+        DragTarget::PaneBody { at, .. } => dropzone::pane_zone(session, at, shift),
+        DragTarget::PaneRow { .. } => dropzone::pane_zone(session, &target.directory(), shift),
+        DragTarget::SidebarRow { at, .. } => dropzone::place_zone(session, at, shift),
+        DragTarget::TabChip { at, .. } => dropzone::tab_zone(session, at, shift),
+    };
+    let mut answer = dropzone::with_ctrl(base, session, ctrl);
+    if target.rejects() {
+        answer.accepts = false;
+        answer.duplicate = false;
+        return answer;
+    }
+    let target_dir = answer.target.clone();
+    let archive = in_archive(&target_dir);
+    if target_dir == drag.original && !archive {
+        if ctrl {
+            answer.accepts = true;
+        } else {
+            answer.accepts = false;
+            answer.duplicate = false;
+        }
+    }
+    answer.duplicate = answer.accepts && !archive && drag.duplicate(&answer.target);
+    answer
+}
+
+impl Root {
+    /// The location of one pane across every tab.
+    fn pane_at_of(&self, id: PaneId) -> Option<Location> {
+        self.state
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.panes.values())
+            .find(|pane| pane.id == id)
+            .map(|pane| pane.at.clone())
+    }
+
+    /// Start a pending drag on a pane row left press (R-186).
+    pub fn begin_pane_drag(
+        &mut self,
+        pane: PaneId,
+        index: usize,
+        at: (f32, f32),
+        mods: DragMods,
+    ) -> bool {
+        let Some(tab) = self.state.active_tab() else {
+            return false;
+        };
+        let Some(pane_state) = tab.panes.get(&pane) else {
+            return false;
+        };
+        let Some(entry) = pane_state.listing.entries.get(index) else {
+            return false;
+        };
+        let press_row = pane_state.at.join(&entry.name);
+        let marked = self.state.marks.sorted();
+        self.drag = Some(DragUi::start(
+            pane,
+            pane_state.at.clone(),
+            press_row,
+            &marked,
+            at,
+            mods,
+        ));
+        self.drag_target = None;
+        self.drag_answer = None;
+        self.drag_target_at = None;
+        self.drag_restore.clear();
+        self.drag_suppress_click = false;
+        self.drag_frame_scheduled = false;
+        self.sidebar.drag_leave();
+        true
+    }
+
+    /// The drop target of one pane body.
+    fn pane_body_drag_target(&self, pane_id: PaneId) -> Option<DragTarget> {
+        let tab = self.state.active_tab()?;
+        let pane = tab.panes.get(&pane_id)?;
+        Some(DragTarget::PaneBody {
+            pane: pane_id,
+            at: pane.at.clone(),
+        })
+    }
+
+    /// The drop target of one pane row.
+    fn pane_row_drag_target(&self, pane_id: PaneId, index: usize) -> Option<DragTarget> {
+        let tab = self.state.active_tab()?;
+        let pane = tab.panes.get(&pane_id)?;
+        let entry = pane.listing.entries.get(index)?;
+        Some(DragTarget::PaneRow {
+            pane: pane_id,
+            index,
+            row: pane.at.join(&entry.name),
+            pane_at: pane.at.clone(),
+            dir: entry.kind == Kind::Dir,
+        })
+    }
+
+    /// The drop target of one sidebar row.
+    fn sidebar_target(&self, index: usize) -> Option<DragTarget> {
+        let place = self.state.sidebar.places.get(index)?;
+        Some(DragTarget::SidebarRow {
+            index,
+            at: place.at.clone(),
+            kind: place.kind,
+        })
+    }
+
+    /// The drop target of one tab chip (R-191).
+    fn tab_chip_target(&self, index: usize) -> Option<DragTarget> {
+        let tab = self.state.tabs.get(index)?;
+        let pane = tab.focused()?;
+        Some(DragTarget::TabChip {
+            index,
+            at: pane.at.clone(),
+        })
+    }
+
+    /// Update the drag pointer, modifiers, target, and answer (R-186 to R-190).
+    fn apply_drag_move(
+        &mut self,
+        target: Option<DragTarget>,
+        at: (f32, f32),
+        mods: DragMods,
+        now: Instant,
+    ) -> bool {
+        let Some(drag) = self.drag.as_mut() else {
+            return false;
+        };
+        let started = drag.moved(at);
+        drag.set_mods(mods);
+        let action = drag.effective_action();
+        drag.session.set_action(action);
+        if started {
+            self.drag_suppress_click = true;
+        }
+        if !drag.session.started() {
+            self.drag_target = None;
+            self.drag_answer = None;
+            drag.set_hover(None, now);
+            self.sidebar.drag_leave();
+            return false;
+        }
+        let answer = target.as_ref().map(|target| answer_for(drag, target));
+        let hover = target
+            .as_ref()
+            .and_then(DragTarget::hover_directory)
+            .map(DragHover::directory);
+        drag.set_hover(hover, now);
+        let sidebar_index = target.as_ref().and_then(DragTarget::sidebar_index);
+        self.drag_target = target;
+        self.drag_answer = answer;
+        self.sidebar.drag_leave();
+        if let Some(index) = sidebar_index {
+            self.sidebar.drag_over(index);
+        }
+        true
+    }
+
+    /// Handle a full-window pointer move (R-187, R-188).
+    pub fn drag_move(&mut self, at: (f32, f32), mods: DragMods, now: Instant) -> bool {
+        if self.drag.is_none() {
+            self.drag_target_at = None;
+            return false;
+        }
+        if self.drag_target_at == Some(at) {
+            return false;
+        }
+        self.drag_target_at = Some(at);
+        self.apply_drag_move(None, at, mods, now)
+    }
+
+    /// Handle a pointer move over the body of one pane (R-191).
+    pub fn drag_pane_body(
+        &mut self,
+        pane: PaneId,
+        at: (f32, f32),
+        mods: DragMods,
+        now: Instant,
+    ) -> bool {
+        if self.drag.is_none() {
+            return false;
+        }
+        if self.drag_target_at == Some(at) {
+            return false;
+        }
+        self.drag_target_at = Some(at);
+        let target = self.pane_body_drag_target(pane);
+        self.apply_drag_move(target, at, mods, now)
+    }
+
+    /// Handle a pointer move over one pane row (R-187, R-191).
+    pub fn drag_pane_row(
+        &mut self,
+        pane: PaneId,
+        index: usize,
+        at: (f32, f32),
+        mods: DragMods,
+        now: Instant,
+    ) -> bool {
+        if self.drag.is_none() {
+            return false;
+        }
+        self.drag_target_at = Some(at);
+        let target = self.pane_row_drag_target(pane, index);
+        self.apply_drag_move(target, at, mods, now)
+    }
+
+    /// Handle a pointer move over one sidebar row (R-187, R-191).
+    pub fn drag_sidebar_row(
+        &mut self,
+        index: usize,
+        at: (f32, f32),
+        mods: DragMods,
+        now: Instant,
+    ) -> bool {
+        if self.drag.is_none() {
+            return false;
+        }
+        self.drag_target_at = Some(at);
+        let target = self.sidebar_target(index);
+        self.apply_drag_move(target, at, mods, now)
+    }
+
+    /// Handle a pointer move over one tab chip (R-191).
+    pub fn drag_tab_chip(
+        &mut self,
+        index: usize,
+        at: (f32, f32),
+        mods: DragMods,
+        now: Instant,
+    ) -> bool {
+        if self.drag.is_none() {
+            return false;
+        }
+        self.drag_target_at = Some(at);
+        let target = self.tab_chip_target(index);
+        self.apply_drag_move(target, at, mods, now)
+    }
+
+    /// Handle a left button release and complete the drop (R-187, R-189 to
+    /// R-191).
+    pub fn drag_release(&mut self, at: (f32, f32), mods: DragMods) -> bool {
+        let Some(mut drag) = self.drag.take() else {
+            self.drag_target_at = None;
+            return false;
+        };
+        let was_started = drag.session.started();
+        let mut dropped = false;
+        if was_started {
+            drag.moved(at);
+            drag.set_mods(mods);
+            let action = drag.effective_action();
+            drag.session.set_action(action);
+            let target = self.drag_target.take();
+            let answer = target.as_ref().map(|target| answer_for(&drag, target));
+            if let Some(answer) = answer {
+                if answer.accepts {
+                    if let Some(DragTarget::TabChip { index, .. }) = target {
+                        self.select_tab(index);
+                    }
+                    dropped = self.submit_drop_plan(&drag, &answer);
+                } else if let Some(message) = answer.message.clone() {
+                    self.notify_error(message);
+                }
+            }
+        }
+        self.drag_target = None;
+        self.drag_answer = None;
+        self.drag_target_at = None;
+        self.drag_restore.clear();
+        self.sidebar.drag_leave();
+        self.drag_suppress_click = was_started;
+        if was_started || dropped {
+            self.stale = true;
+        }
+        dropped
+    }
+
+    /// Submit the plan of one accepted drop (R-188 to R-190, D-179).
+    fn submit_drop_plan(&mut self, drag: &DragUi, answer: &ZoneAnswer) -> bool {
+        if answer.duplicate {
+            let request = PlanRequest {
+                kind: PlanKind::Copy,
+                sources: drag.session.entries.clone(),
+                target: answer.target.clone(),
+                policy: ConflictPolicy::KeepBoth,
+                storage: self.storage.as_ref(),
+            };
+            return match build_plan(&request) {
+                Ok(plan) if !plan.is_empty() => {
+                    self.tasks.submit(plan, Priority::User);
+                    true
+                }
+                Ok(_) => false,
+                Err(error) => {
+                    self.notify_error(error.to_string());
+                    false
+                }
+            };
+        }
+        let Some(plan) = plan_for(&drag.session, answer) else {
+            return false;
+        };
+        if plan.is_empty() {
+            return false;
+        }
+        let conflict = plan
+            .items
+            .iter()
+            .any(|item| self.storage.stat(&item.to).is_ok());
+        if conflict {
+            self.start_drag_conflict(drag, answer, plan.kind);
+            return false;
+        }
+        self.tasks.submit(plan, Priority::User);
+        true
+    }
+
+    /// Open the conflict row for one drop (R-27, R-189).
+    fn start_drag_conflict(&mut self, drag: &DragUi, answer: &ZoneAnswer, kind: PlanKind) {
+        self.pending_drop = Some(PendingDrop {
+            kind,
+            entries: drag.session.entries.clone(),
+            target: answer.target.clone(),
+        });
+        let spec = InputSpec::with_initial(CONFLICT_PROMPT, "replace");
+        self.input_text = spec.initial.clone();
+        self.input_cursor = spec.initial.chars().count();
+        self.input = Some(spec);
+        self.input_origin = Some(bower_core::CommandId(DRAG_DROP_COMMAND));
+        self.overlay = self.derive_overlay();
+        self.stale = true;
+    }
+
+    /// Apply one conflict answer to the waiting drop (R-27).
+    pub(super) fn submit_drag_conflict(&mut self, answer: &str) -> bool {
+        let Some(pending) = self.pending_drop.take() else {
+            return false;
+        };
+        let Some(policy) = conflict_policy(answer) else {
+            self.notify_error("the answer names no conflict policy");
+            return false;
+        };
+        let request = PlanRequest {
+            kind: pending.kind,
+            sources: pending.entries,
+            target: pending.target,
+            policy,
+            storage: self.storage.as_ref(),
+        };
+        match build_plan(&request) {
+            Ok(plan) if !plan.is_empty() => {
+                self.tasks.submit(plan, Priority::User);
+                self.stale = true;
+                true
+            }
+            Ok(_) => false,
+            Err(error) => {
+                self.notify_error(error.to_string());
+                false
+            }
+        }
+    }
+
+    /// Cancel one drag and restore the original pane directories (R-187,
+    /// AG-31, D-181).
+    pub fn cancel_drag(&mut self) -> bool {
+        let Some(mut drag) = self.drag.take() else {
+            self.drag_target_at = None;
+            return false;
+        };
+        let was_started = drag.session.started();
+        drag.cancel();
+        let mut restores = std::mem::take(&mut self.drag_restore);
+        if restores.is_empty()
+            && was_started
+            && self
+                .pane_at_of(drag.press_pane)
+                .is_some_and(|at| at != drag.original)
+        {
+            restores.push((drag.press_pane, drag.original.clone()));
+        }
+        for (pane, original) in restores {
+            match self.storage.read_dir(&original) {
+                Ok(listing) => {
+                    if let Some(pane) = pane_mut_by_id(&mut self.state, pane)
+                        && pane.at != original
+                    {
+                        pane.move_to(original, listing);
+                    }
+                }
+                Err(error) => self.notify_error(error.to_string()),
+            }
+        }
+        self.drag_target = None;
+        self.drag_answer = None;
+        self.drag_target_at = None;
+        self.sidebar.drag_leave();
+        self.drag_suppress_click = was_started;
+        self.stale = true;
+        true
+    }
+
+    /// True while the spring-load timer needs a frame tick (R-187, D-178).
+    pub fn drag_walking(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| {
+            drag.session.started() && drag.hover.is_some() && !drag.spring_opened
+        })
+    }
+
+    /// Open the hovered directory after `SPRING_LOAD_DELAY` (R-187, N-38).
+    pub fn tick_drag(&mut self, now: Instant) -> bool {
+        let Some(drag) = self.drag.as_ref() else {
+            return false;
+        };
+        if !drag.spring_due(now) {
+            return false;
+        }
+        let Some(hover) = drag.hover.clone() else {
+            return false;
+        };
+        let dir = hover.target;
+        let press_pane = drag.press_pane;
+        let target_pane = match self.drag_target.as_ref() {
+            Some(DragTarget::PaneRow { pane, .. }) => *pane,
+            Some(DragTarget::SidebarRow { .. }) => press_pane,
+            _ => press_pane,
+        };
+        let before_at = self.pane_at_of(target_pane);
+        let listing = match self.storage.read_dir(&dir) {
+            Ok(listing) => listing,
+            Err(error) => {
+                if let Some(drag) = self.drag.as_mut() {
+                    drag.set_hover(None, now);
+                }
+                self.notify_error(error.to_string());
+                return false;
+            }
+        };
+        let mut moved = false;
+        if let Some(current) = &before_at
+            && *current != dir
+        {
+            if !self.drag_restore.iter().any(|(id, _)| *id == target_pane) {
+                self.drag_restore.push((target_pane, current.clone()));
+            }
+            if let Some(pane) = pane_mut_by_id(&mut self.state, target_pane) {
+                pane.move_to(dir.clone(), listing);
+                moved = true;
+            }
+        }
+        if let Some(drag) = self.drag.as_mut() {
+            drag.nested_open();
+        }
+        let target = match self.drag_target.as_ref() {
+            Some(DragTarget::PaneRow { pane, .. }) if *pane == target_pane => {
+                Some(DragTarget::PaneBody {
+                    pane: target_pane,
+                    at: dir,
+                })
+            }
+            Some(other) => Some(other.clone()),
+            None => None,
+        };
+        let answer = match (&self.drag, &target) {
+            (Some(drag), Some(target)) => Some(answer_for(drag, target)),
+            _ => None,
+        };
+        self.drag_target = target;
+        self.drag_answer = answer;
+        if moved {
+            self.stale = true;
+        }
+        moved
+    }
+
+    /// The look of the target under the pointer (R-190).
+    pub fn drag_look(&self) -> Option<DropLook> {
+        self.drag_answer.as_ref().map(look_of)
+    }
+
+    /// The theme colour of one drag highlight (R-190).
+    pub(crate) fn drag_colour(&self, look: DropLook) -> Rgba {
+        match look {
+            DropLook::Accept => self.colour("row", "marked_bg"),
+            DropLook::Reject => self.colour("palette", "rejected"),
+            DropLook::Duplicate => self.colour("palette", "accent"),
+        }
+    }
+
+    /// The highlighted pane row with its look (R-190).
+    pub(crate) fn pane_row_highlight(&self) -> Option<(PaneId, usize, DropLook)> {
+        let look = self.drag_look()?;
+        match self.drag_target.as_ref()? {
+            DragTarget::PaneRow { pane, index, .. } => Some((*pane, *index, look)),
+            _ => None,
+        }
+    }
+
+    /// The highlighted sidebar row and colour (R-190).
+    pub(crate) fn sidebar_drop_mark(&self) -> Option<(usize, Rgba)> {
+        let look = self.drag_look()?;
+        match self.drag_target.as_ref()? {
+            DragTarget::SidebarRow { index, .. } => Some((*index, self.drag_colour(look))),
+            _ => None,
+        }
+    }
+
+    /// The highlighted tab chip and colour (R-190).
+    pub(crate) fn tab_chip_drop_mark(&self) -> Option<(usize, Rgba)> {
+        let look = self.drag_look()?;
+        match self.drag_target.as_ref()? {
+            DragTarget::TabChip { index, .. } => Some((*index, self.drag_colour(look))),
+            _ => None,
+        }
+    }
+
+    /// The highlight colour of one pane body (R-190).
+    pub(crate) fn pane_body_colour(&self, pane: PaneId) -> Option<Rgba> {
+        let look = self.drag_look()?;
+        match self.drag_target.as_ref()? {
+            DragTarget::PaneBody { pane: target, .. } if *target == pane => {
+                Some(self.drag_colour(look))
+            }
+            _ => None,
+        }
+    }
+
+    /// Sync the pane list delegates with the drag highlight (R-190).
+    pub(crate) fn sync_drag_lists(&self, cx: &mut Context<Root>) {
+        let highlight = self.pane_row_highlight();
+        if let Some(list) = self.list.clone() {
+            let focused = focus_pane(&self.state).map(|pane| pane.id);
+            let row = highlight
+                .and_then(|(pane, index, look)| (Some(pane) == focused).then_some((index, look)));
+            update_delegate_highlight(&list, row, cx);
+        }
+        if let Some((id, list)) = self.second.clone() {
+            let row =
+                highlight.and_then(|(pane, index, look)| (pane == id).then_some((index, look)));
+            update_delegate_highlight(&list, row, cx);
+        }
+    }
+}
+
+/// One conflict policy from a typed answer (R-27, DR-9).
+fn conflict_policy(answer: &str) -> Option<ConflictPolicy> {
+    match answer.trim().to_ascii_lowercase().as_str() {
+        "replace" => Some(ConflictPolicy::Replace),
+        "keep both" | "keep-both" => Some(ConflictPolicy::KeepBoth),
+        "skip" => Some(ConflictPolicy::Skip),
+        "ask each" | "ask-each" => Some(ConflictPolicy::Ask),
+        _ => None,
+    }
+}
+
+/// Update one pane list delegate with the drag highlight (R-190).
+fn update_delegate_highlight(
+    list: &Entity<ListState<PaneDelegate>>,
+    highlight: Option<(usize, DropLook)>,
+    cx: &mut Context<Root>,
+) {
+    list.update(cx, |state, cx| {
+        if state.delegate().drop_highlight != highlight {
+            state.delegate_mut().drop_highlight = highlight;
+            cx.notify();
+        }
+    });
+}
+
+/// Walk one frame of the spring-load timer (R-187, D-178).
+pub(super) fn walk_drag(entity: Entity<Root>, window: &mut Window, cx: &mut App) {
+    entity.update(cx, |root, cx| {
+        root.drag_frame_scheduled = false;
+        let moved = root.tick_drag(Instant::now());
+        if moved {
+            root.rebuild_views(window, cx);
+        }
+        root.sync_drag_lists(cx);
+        cx.notify();
+    });
+    if entity.read(cx).drag_walking() {
+        entity.update(cx, |root, _| {
+            root.drag_frame_scheduled = true;
+        });
+        window.on_next_frame(move |window, cx| walk_drag(entity, window, cx));
+    }
+}

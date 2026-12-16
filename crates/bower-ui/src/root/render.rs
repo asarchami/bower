@@ -1,17 +1,19 @@
 //! The `Render` impl, main column, pane box, status, and notification area.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bower_core::Axis;
 use bower_shared::{Location, PaneId};
 
 use crate::colour::token;
+use crate::drag_ui::DragMods;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{
     AnyElement, ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Rgba, ScrollEvent,
-    ScrollStrategy, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, Rgba, ScrollEvent, ScrollStrategy, StatefulInteractiveElement, Styled, Window, div, px,
+    relative,
 };
 use crate::notification::{self, NotificationArea};
 use crate::pane::{PaneDelegate, PaneView};
@@ -19,6 +21,7 @@ use crate::shell::STATUS_HEIGHT;
 use crate::status::StatusView;
 
 use super::Root;
+use super::drag::walk_drag;
 use super::keys::{KeyPress, key_of_event, walk_hint};
 use super::model::{focus_pane, pane_header_text, split_plan};
 use super::root_mode::walk_root_mode;
@@ -69,10 +72,17 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let header = pane.as_ref().map(|(_, at, root)| (at.clone(), *root));
+        let pane_id = pane.as_ref().map(|(id, _, _)| *id);
+        let mut boxed = boxed;
+        if let Some(id) = pane_id
+            && let Some(colour) = self.pane_body_colour(id)
+        {
+            boxed = boxed.border_1().border_color(colour);
+        }
         let body = self
             .add_pane_header(boxed, header.as_ref())
             .child(PaneView::element(list));
-        let Some(pane_id) = pane.map(|(id, _, _)| id) else {
+        let Some(pane_id) = pane_id else {
             return body.into_any_element();
         };
         let context: &Context<Self> = cx;
@@ -90,6 +100,21 @@ impl Root {
                     if root.needs_rebuild() {
                         root.rebuild_views(window, cx);
                     }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(
+                context.listener(move |root, event: &MouseMoveEvent, _window, cx| {
+                    if root.drag.is_none() {
+                        return;
+                    }
+                    let at = anchor_of(event.position);
+                    let mods = DragMods {
+                        shift: event.modifiers.shift,
+                        ctrl: event.modifiers.control,
+                    };
+                    root.drag_pane_body(pane_id, at, mods, Instant::now());
+                    root.sync_drag_lists(cx);
                     cx.notify();
                 }),
             )
@@ -278,7 +303,15 @@ impl Root {
     /// R-173, R-174, D-47, D-57).
     fn sidebar_element(&self, cx: &mut Context<Self>) -> Div {
         let context: &Context<Self> = cx;
+        let drop_mark = self.sidebar_drop_mark();
         self.sidebar.element_with(|index, row| {
+            let row = if let Some((mark, colour)) = drop_mark
+                && mark == index
+            {
+                row.bg(colour)
+            } else {
+                row
+            };
             row.id(("sidebar-row", index))
                 .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
                     root.click_sidebar(index);
@@ -297,6 +330,21 @@ impl Root {
                         cx.notify();
                     }),
                 )
+                .on_mouse_move(context.listener(
+                    move |root, event: &MouseMoveEvent, _window, cx| {
+                        if root.drag.is_none() {
+                            return;
+                        }
+                        let at = anchor_of(event.position);
+                        let mods = DragMods {
+                            shift: event.modifiers.shift,
+                            ctrl: event.modifiers.control,
+                        };
+                        root.drag_sidebar_row(index, at, mods, Instant::now());
+                        root.sync_drag_lists(cx);
+                        cx.notify();
+                    },
+                ))
                 // A row under the pointer takes the light hover tint (D-57).
                 .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
                     if std::env::var_os("BOWER_KEY_LOG").is_some() {
@@ -316,8 +364,16 @@ impl Root {
     /// R-183).
     fn tab_bar_element(&self, cx: &mut Context<Self>) -> AnyElement {
         let context: &Context<Self> = cx;
+        let chip_drop = self.tab_chip_drop_mark();
         self.tabbar.element_with(
             |index, chip| {
+                let chip = if let Some((mark, colour)) = chip_drop
+                    && mark == index
+                {
+                    chip.bg(colour)
+                } else {
+                    chip
+                };
                 chip.id(("tab-chip", index))
                     .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
                         root.click_tab(index);
@@ -347,6 +403,21 @@ impl Root {
                             cx.notify();
                         }),
                     )
+                    .on_mouse_move(context.listener(
+                        move |root, event: &MouseMoveEvent, _window, cx| {
+                            if root.drag.is_none() {
+                                return;
+                            }
+                            let at = anchor_of(event.position);
+                            let mods = DragMods {
+                                shift: event.modifiers.shift,
+                                ctrl: event.modifiers.control,
+                            };
+                            root.drag_tab_chip(index, at, mods, Instant::now());
+                            root.sync_drag_lists(cx);
+                            cx.notify();
+                        },
+                    ))
                     .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
                         let next = hovered.then_some(index);
                         if root.tabbar.hover != next {
@@ -560,6 +631,13 @@ impl Root {
         if self.task_tick_active() && !self.task_poll_active {
             self.start_task_poll(cx);
         }
+        // A directory hover waits on the frame loop for the spring-load delay
+        // (R-187, D-178).
+        if self.drag_walking() && !self.drag_frame_scheduled {
+            self.drag_frame_scheduled = true;
+            let entity = cx.entity();
+            window.on_next_frame(move |window, cx| walk_drag(entity, window, cx));
+        }
     }
 
     /// Start the background task poll loop for the window (R-102, R-126,
@@ -629,5 +707,34 @@ impl Render for Root {
         let root = self.frame_element(sidebar, main, cx);
         self.schedule_frames(window, cx);
         root.on_key_down(keys)
+            .on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _window, cx| {
+                if root.drag.is_none() {
+                    return;
+                }
+                let at = anchor_of(event.position);
+                let mods = DragMods {
+                    shift: event.modifiers.shift,
+                    ctrl: event.modifiers.control,
+                };
+                root.drag_move(at, mods, Instant::now());
+                root.sync_drag_lists(cx);
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|root, event: &MouseUpEvent, _window, cx| {
+                    if root.drag.is_none() {
+                        return;
+                    }
+                    let at = anchor_of(event.position);
+                    let mods = DragMods {
+                        shift: event.modifiers.shift,
+                        ctrl: event.modifiers.control,
+                    };
+                    root.drag_release(at, mods);
+                    root.sync_drag_lists(cx);
+                    cx.notify();
+                }),
+            )
     }
 }

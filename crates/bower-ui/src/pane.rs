@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use bower_config::{LineMode, Theme};
 use bower_core::{Pane, START_PX};
@@ -12,11 +12,12 @@ use bower_shared::{Entry, Kind, Location, PaneId};
 
 use crate::accessibility;
 use crate::colour::token;
+use crate::drag_ui::DragMods;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListState};
 use crate::gpui_prelude::{
     App, AppContext, ClickEvent, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Rgba, Styled, WeakEntity, Window, div, px,
+    MouseMoveEvent, ParentElement, Rgba, Styled, WeakEntity, Window, div, px,
 };
 use crate::root::Root;
 
@@ -58,6 +59,17 @@ pub enum ClipFlag {
     Cut,
     /// The row is staged for a copy (R-109).
     Copy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The look of one drop target (R-190).
+pub enum DropLook {
+    /// The zone accepts the drop.
+    Accept,
+    /// The zone rejects the drop.
+    Reject,
+    /// The zone makes a keep-both duplicate.
+    Duplicate,
 }
 
 /// The text of one row, for the current column mode (R-35).
@@ -258,6 +270,8 @@ pub struct PaneDelegate {
     pub hover: Option<usize>,
     /// The root callback of the row pointer handlers (R-175, R-176).
     pub pointer: Option<PanePointerSink>,
+    /// The row under a drag and the look of its target (R-190).
+    pub drop_highlight: Option<(usize, DropLook)>,
 }
 
 impl PaneDelegate {
@@ -271,6 +285,7 @@ impl PaneDelegate {
             focused: input.focused,
             hover: None,
             pointer: None,
+            drop_highlight: None,
         }
     }
 
@@ -283,8 +298,17 @@ impl PaneDelegate {
         }
     }
 
-    /// The background colour of one row (D-57).
-    fn row_background(&self, state: RowState) -> Rgba {
+    /// The background colour of one row (D-57, R-190).
+    fn row_background(&self, index: usize, state: RowState) -> Rgba {
+        if let Some((row, look)) = self.drop_highlight
+            && row == index
+        {
+            return match look {
+                DropLook::Accept => token(&self.theme, "row", "marked_bg"),
+                DropLook::Reject => token(&self.theme, "palette", "rejected"),
+                DropLook::Duplicate => token(&self.theme, "palette", "accent"),
+            };
+        }
         let marked = (state.current && !self.focused) || state.marked || state.clip.is_some();
         if marked {
             token(&self.theme, "row", "marked_bg")
@@ -394,7 +418,7 @@ impl ListDelegate for PaneDelegate {
         // The kit paints the selected row from `list_active`, and the root
         // sets that token to the cursor tint. The row paints the other states
         // itself, so two layers never stack (D-57).
-        let background = self.row_background(state);
+        let background = self.row_background(index, state);
         let mut row = ListItem::new(("row", index))
             .accessibility_label(label)
             .h(px(row_height(theme)))
@@ -413,18 +437,61 @@ impl ListDelegate for PaneDelegate {
                     event.modifiers().control,
                     click_moved_past_start(event),
                 );
-                if action == PaneRowClick::Selection {
-                    return;
-                }
                 let Some(root) = click_sink.root.upgrade() else {
                     return;
                 };
-                root.update(cx, |root, cx| {
-                    root.handle_pane_row_click(click_sink.pane, index, action, window, cx);
+                let suppressed = root.update(cx, |root, cx| {
+                    if root.take_drag_suppress_click() {
+                        return true;
+                    }
+                    if action != PaneRowClick::Selection {
+                        root.handle_pane_row_click(click_sink.pane, index, action, window, cx);
+                    }
+                    false
                 });
-                if action == PaneRowClick::Enter {
+                if suppressed || action == PaneRowClick::Enter {
                     cx.stop_propagation();
                 }
+            });
+            let left_sink = sink.clone();
+            row = row.on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, _window, cx| {
+                    let Some(root) = left_sink.root.upgrade() else {
+                        return;
+                    };
+                    let at = (event.position.x.as_f32(), event.position.y.as_f32());
+                    let mods = DragMods {
+                        shift: event.modifiers.shift,
+                        ctrl: event.modifiers.control,
+                    };
+                    let pane = left_sink.pane;
+                    root.update(cx, |root, cx| {
+                        root.begin_pane_drag(pane, index, at, mods);
+                        root.sync_drag_lists(cx);
+                        cx.notify();
+                    });
+                },
+            );
+            let move_sink = sink.clone();
+            row = row.on_mouse_enter(move |event: &MouseMoveEvent, _window, cx| {
+                let Some(root) = move_sink.root.upgrade() else {
+                    return;
+                };
+                let at = (event.position.x.as_f32(), event.position.y.as_f32());
+                let mods = DragMods {
+                    shift: event.modifiers.shift,
+                    ctrl: event.modifiers.control,
+                };
+                let pane = move_sink.pane;
+                root.update(cx, |root, cx| {
+                    if root.drag.is_none() {
+                        return;
+                    }
+                    root.drag_pane_row(pane, index, at, mods, Instant::now());
+                    root.sync_drag_lists(cx);
+                    cx.notify();
+                });
             });
             let right_sink = sink;
             let list = cx.weak_entity();

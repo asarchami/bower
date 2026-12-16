@@ -8,6 +8,7 @@
 //! (design section 3.3, R-42).
 
 mod commands;
+mod drag;
 mod keys;
 mod list;
 mod model;
@@ -27,10 +28,11 @@ use bower_config::Theme;
 use bower_core::command::PaletteContext;
 use bower_core::{AppState, FocusId, Notifier, TaskEngine, TaskId};
 use bower_fs::{ElevatedStorage, Storage};
-use bower_shared::PaneId;
+use bower_shared::{Location, PaneId};
 
 use crate::colour::token;
 use crate::dispatch::Dispatcher;
+use crate::drag_ui::DragUi;
 use crate::favorite_files::FavoriteFilesPanel;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{Entity, FocusHandle, Rgba};
@@ -224,6 +226,22 @@ pub struct Root {
     pub menu_hover: Option<usize>,
     /// The first drawn entry of the ten-row menu window (R-192, D-182).
     pub menu_first: usize,
+    /// The active pointer drag (R-186 to R-191).
+    pub drag: Option<DragUi>,
+    /// The drop target under the pointer during a drag.
+    drag_target: Option<drag::DragTarget>,
+    /// The answer of the drop zone under the pointer.
+    drag_answer: Option<crate::dropzone::ZoneAnswer>,
+    /// The pointer position that a target handler saw.
+    drag_target_at: Option<(f32, f32)>,
+    /// The original pane directories to restore on `Esc` (D-181).
+    drag_restore: Vec<(PaneId, Location)>,
+    /// True after a drag started, so the release click is suppressed (R-186).
+    drag_suppress_click: bool,
+    /// True while the spring-load frame walk is scheduled (D-178).
+    drag_frame_scheduled: bool,
+    /// The drop that waits for a conflict answer (R-27).
+    pending_drop: Option<drag::PendingDrop>,
 }
 
 impl Root {
@@ -310,7 +328,25 @@ impl Root {
             menu_anchor: None,
             menu_hover: None,
             menu_first: 0,
+            drag: None,
+            drag_target: None,
+            drag_answer: None,
+            drag_target_at: None,
+            drag_restore: Vec::new(),
+            drag_suppress_click: false,
+            drag_frame_scheduled: false,
+            pending_drop: None,
         }
+    }
+
+    /// True when a drag is active or waits for the start threshold (R-186).
+    pub fn drag_active(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Take the row-click suppression flag of a finished drag (R-186).
+    pub fn take_drag_suppress_click(&mut self) -> bool {
+        std::mem::take(&mut self.drag_suppress_click)
     }
 
     /// Save the session one time when session restore is on (R-152, D-149,
