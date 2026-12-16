@@ -18,7 +18,7 @@ Shared interfaces: design.md sections "Data and interfaces" and "Mouse support".
   - Done when: `cargo test -p bower-portal` passes. The crate has no extra dependency.
   - Watch: `current_filter` is a full filter, not an id. `SaveFile` returns exactly one URI. Save modes create no file.
 
-- [ ] W2-T2 Add picker model and actions | files: crates/bower-ui/src/picker/{mod.rs,model.rs,actions.rs,keys.rs} | test: `cargo test -p bower-ui picker` | commit: `feat(ui): add picker model and actions`
+- [x] W2-T2 Add picker model and actions | files: crates/bower-ui/src/picker/{mod.rs,model.rs,actions.rs,keys.rs} | test: `cargo test -p bower-ui picker` | commit: `feat(ui): add picker model and actions`
   - Why: R-229, R-234, R-235, R-236, N-48, C-44, C-46, A-109, A-110, A-111, A-112, A-113, A-114, A-115, D-230, D-235, D-236
   - Context: Read `design.md` sections "Data and interfaces", "Mouse support", "Keyboard and accessibility", and "Edge cases and errors". Read `Storage` in `crates/bower-fs/src/storage.rs` and `DirHistory` in `crates/bower-core/src/history.rs`.
   - Steps:
@@ -30,3 +30,11 @@ Shared interfaces: design.md sections "Data and interfaces" and "Mouse support".
     6. Add tests with fake entries and storage calls for each action, filter, choice, save flow, path error, and label.
   - Done when: `cargo test -p bower-ui picker` passes. The UI makes no direct file call.
   - Watch: Support multiple folders when `multiple` and `directory` are true. Keep Accept disabled on an empty save name. Drop late actions after close.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W2-T1, W2-T2 | Added `PickerRequest.current_folder` for every mode under D-237. | `Open` and `SaveFiles` had no folder field, so R-238 could not start from `current_folder`. |
+| W2-T1 | The service fills `parent_window` from its method argument after decode. | The design decode signature has no `parent_window` parameter. |
+| W2-T2 | Added `pub mod picker` in `crates/bower-ui/src/lib.rs` and completed the task after the child timed out. | The task file list omitted the module export needed by `cargo test -p bower-ui picker`. |
