@@ -14,7 +14,7 @@ scans files below the focused directory and filters them while the user types.
   `walk_rows`, `RowStream`, and `spawn`. The pattern paths print newline
   paths. No raw file-list stream or cancel handle exists.
 - `crates/bower-config/src/defaults.rs` holds `[search]` keys. The keys are
-  `recursive_engine` and `max_depth`.
+  `recursive_engine` and `max_depth`. It has no prewarm keys.
 - `crates/bower-ui/src/search.rs` holds `ResultRow` and `ResultList`. The list
   has a 100,000 row cap, wrapping `up` and `down`, and `enter`. It lacks a
   visible window, replace call, and wheel scroll.
@@ -26,7 +26,8 @@ scans files below the focused directory and filters them while the user types.
   find rows only in the `PaneEmpty` View section.
 - `root/overlay.rs`, `root/keys.rs`, `root/tick.rs`, and `root/render.rs` own
   overlay state, key order, and frame polling. `root/mod.rs` owns root state.
-  `WindowHandles` has no search config.
+  It has no prewarm timer, warm cache, or async open state. `WindowHandles`
+  has no search config.
 - `overlay_backdrop` does not stop propagation. `overlay_key` drops control
   chords. `close_preview_key` runs before overlay keys.
 - `root/commands.rs::run_command` runs commands for keys, palette, and menu
@@ -123,20 +124,18 @@ scans files below the focused directory and filters them while the user types.
    cancel and sets `truncated` (R-209, R-210, N-41, C-38, D-206, A-89).
 
 9. **Recursive workers.** `open_search(Recursive)` rejects a missing pane,
-   archive pane, or root-mode pane with a notice. It creates an empty
-   `RecursiveSearch`.
+   archive pane, or root-mode pane with a notice. It takes an active or
+   finished warm scan for the same pane and root. It starts one scan thread
+   and one filter worker when no warm scan exists and a query is non-empty.
 
-   The first non-empty query starts one scan thread and one filter worker.
    The scan thread sends 512-row chunks. The filter worker owns raw rows up
-   to the cap.
+   to the cap. A query edit coalesces edits, bumps generation, clears
+   results, and scores raw rows in chunks.
 
-   A query edit coalesces edits, bumps generation, clears results, and scores
-   raw rows in chunks. New scan rows score only with the current query and
-   append. Replies carry generation and stale generations drop.
-
-   Empty queries clear rows. A started scan keeps running and keeps raw rows.
-   A scan failure shows a notice and marks done (R-208 to R-211, N-40, N-41,
-   D-196, D-204, A-85, A-86, A-88, A-90).
+   New scan rows score only with the current query and append. Replies carry
+   generation and stale generations drop. Empty queries clear rows and
+   start no modal scan. A scan failure shows a notice and marks done
+   (R-208 to R-211, N-40, N-41, D-196, D-204, A-85, A-86, A-88, A-90).
 
 10. **Recursive rows and open.** Reuse `ResultRow` and `ResultList`. Add
     `first`, `replace`, `visible`, `scroll`, and `follow_cursor`.
@@ -145,12 +144,14 @@ scans files below the focused directory and filters them while the user types.
     chunks keep the cursor. Up and Down wrap and stay visible. The wheel
     scrolls the window.
 
-    `Enter` reads the file parent through storage and checks the file. On
-    success it moves the captured pane with history, selects the file,
-    cancels the scan, clears search, and closes.
+    `Enter` sends a parent read through storage on a worker. The modal stays
+    open and ignores a second open while the read runs. The UI keeps drawing
+    and handling keys.
 
-    Failure shows a notice and keeps the modal. Every close cancels the
-    worker and child (R-211 to R-215, D-203, D-207, D-210, A-93).
+    On success the reply moves the captured pane with history and selects the
+    file. It cancels the scan, clears search, and closes. Failure shows a
+    notice and keeps the modal. Close bumps the open generation and drops
+    stale replies (R-211 to R-215, N-44, D-203, D-207, D-210, A-93).
 
 11. **Recursive view, keys, and pointer.** Add `Overlay::RecursiveSearch`
     with a large centered panel. Put the field above a 12-row result window
@@ -167,13 +168,35 @@ scans files below the focused directory and filters them while the user types.
     change. There is no right-click menu (R-208, R-211 to R-215, N-42, C-40,
     D-200).
 
-12. **Config and frame loop.** Add `search_engine: bower_fs::Engine` and
-    `search_max_depth: u32` to `WindowHandles`. Map `Config.search` in
-    `bower/src/main.rs` and set test defaults.
+12. **Config and frame loop.** Add `search_engine: bower_fs::Engine`,
+    `search_max_depth: u32`, `search_prewarm: bool`, and
+    `search_prewarm_root: bool` to `WindowHandles`. Map `Config.search` in
+    `bower/src/main.rs` and set test defaults. Add `prewarm = true` and
+    `prewarm_root = false` to `[search]` defaults and config.
 
-    `schedule_frames` schedules `walk_search` while search work runs.
-    `tick_search` polls replies and session lifetime (R-206, R-210, N-40,
-    N-41).
+    `schedule_frames` schedules `walk_search` while search work, prewarm, or
+    an open read runs. `tick_search` polls replies, the prewarm deadline,
+    open replies, and session lifetime (R-206, R-210, R-217, N-40, N-41,
+    N-44).
+
+13. **Background prewarm.** `Root` owns one `prewarm: Option<WarmScan>`,
+    one `prewarm_due: Option<Instant>`, and the two prewarm flags. A focused
+    local pane starts the timer when it is not an archive, not root mode,
+    and not filesystem root `/` with `prewarm_root` false.
+
+    Any key, click, pane or tab change, overlay open, or listing change
+    clears the unfired deadline. When the deadline passes, one
+    `SearchWorkers` scan starts with no query. The filter worker holds raw
+    rows and emits no rows. A key or click does not cancel an active scan.
+
+    A pane, tab, overlay, or listing change cancels the active child and
+    drops the slot. The recursive modal is the one overlay that takes the
+    warm worker and sends its query. A modal close cancels an active warm
+    child and drops partial rows. A finished scan stays in the slot while
+    the pane stays in the directory.
+
+    `prewarm = false` disables the timer and cache. The modal starts its scan
+    on the first non-empty query (R-217, N-44, D-211, A-94, A-95).
 
 ## Mouse support
 
@@ -214,6 +237,8 @@ pub struct WindowHandles {
     // existing fields
     pub search_engine: bower_fs::Engine,
     pub search_max_depth: u32,
+    pub search_prewarm: bool,
+    pub search_prewarm_root: bool,
 }
 
 // crates/bower-ui/src/search.rs
@@ -252,12 +277,22 @@ pub struct RecursiveSearch {
     pub pane: PaneId,
     pub root: Location,
     pub list: ResultList,
+    pub opening: Option<u64>,
     /* worker senders, reply receiver, and ScanCancel */
+}
+pub struct WarmScan {
+    pub pane: PaneId,
+    pub root: Location,
+    pub done: bool,
+    /* SearchWorkers with raw rows */
 }
 ```
 
-`Root` adds `search: Option<SearchUi>`, `search_engine`, and
-`search_max_depth`. `Overlay` adds `CurrentSearch` and `RecursiveSearch`.
+`Root` adds `search: Option<SearchUi>`, `prewarm: Option<WarmScan>`, and
+`prewarm_due: Option<Instant>`. It also holds `search_engine`,
+`search_max_depth`, `search_prewarm`, and `search_prewarm_root`.
+`Overlay` adds `CurrentSearch` and `RecursiveSearch`. `OpenReply` carries the
+open generation and the parent listing result.
 
 `find:current` row chords become `["/", "<leader>f"]` and the command
 `default_keys` matches the row. `find:recursive` keeps `["<leader>/"]`.
@@ -274,7 +309,15 @@ ids.
 | Current listing reloads while dialog is open | Re-snapshot the listing, bump generation, and drop old rows. | R-203, A-92 |
 | Current pane closes while dialog is open | Close the dialog and end any session. | R-202, R-206 |
 | Traversal key is not `n` or `p` | End the session and run the normal key path. | R-206, A-83 |
-| Recursive query is empty | Show no rows and start no scan. A started scan keeps running. | R-209, R-210, A-85 |
+| Recursive query is empty | Show no rows. A warm or started scan keeps running. | R-209, R-210, A-85 |
+| Focused pane stays idle 500 ms | Start one warm scan for the pane when prewarm is on. | R-217, A-94 |
+| Key, click, or overlay opens before the deadline | Reset the prewarm deadline and start no scan. | R-217 |
+| Key or click after warm scan starts | Keep the active warm scan running. | R-217 |
+| Overlay, tab, pane, or listing changes after warm starts | Cancel the warm child, drop the slot, and reset the deadline. | R-217, A-90 |
+| Warm scan finishes and modal opens | Attach the warm worker and filter its raw rows with the query. | R-210, R-217 |
+| Modal closes during an active warm scan | Cancel the child and drop partial rows. | R-213, A-90 |
+| Filesystem root `/` with `prewarm_root = false` | Start no warm scan. The modal scan still works on query. | R-217, A-95 |
+| `prewarm = false` | Skip the idle timer and warm cache. | R-217, A-94 |
 | Recursive pane is an archive or root mode | Reject with a notice and open no modal. | R-209, A-88 |
 | Recursive engine is absent | Fall back through `choose` to the walk scan. | R-210, A-89 |
 | Recursive scan fails | Show an error notice, mark scan done, and keep the modal. | R-213 |
@@ -283,6 +326,8 @@ ids.
 | New scan rows arrive after query edit | Score with the current query and append only to the current generation. | R-210, N-40 |
 | `Esc` or backdrop during a recursive scan | Cancel the child, clear rows, and close without a pane change. | R-213, R-215, A-90 |
 | Parent disappears or file is missing on `Enter` | Show a notice and keep the modal open. | R-213 |
+| Parent read is pending on `Enter` | Ignore a second open and keep the UI responsive. | R-212, R-213, N-44 |
+| Close while the parent read runs | Drop the stale reply and keep the close result. | R-213, N-44 |
 | Backdrop click or `Esc` closes current search | Stop propagation, close search, and keep pane path and marks. | R-202, R-215 |
 | `Space` in a search field | Insert one space character in the query. | R-202, R-211 |
 | `p` with no active session | Run the normal `file:paste` key path. | R-206, A-83 |
@@ -308,7 +353,9 @@ ids.
 | D-207 | Wrap Up and Down and let the wheel move only the visible window. | This matches `ResultList` and keeps the selection stable. | Clamp selection or move selection with the wheel. | R-211, R-215 |
 | D-208 | Add a View section with both find rows to every pane target and reject recursive search in archives. | Pointer parity holds on every pane surface. | Keep the rows only on the empty-pane menu. | R-216, R-209, C-40 |
 | D-209 | Route search keys before preview close and generic overlay keys. | `Esc` closes search and `Ctrl+Enter` reaches the dialog. | Extend the generic overlay key filter. | R-202, R-207, R-213 |
-| D-210 | Cancel the recursive scan on every close path. | Esc, backdrop close, and open all free the child and workers. | Cancel only on Esc. | R-213, R-215, A-90 |
+| D-210 | Cancel the active recursive child on every close path and keep finished warm rows. | Esc, backdrop close, and open free the child. The warm slot stays useful. | Cancel only on Esc or drop finished rows. | R-213, R-215, A-90 |
+| D-211 | Prewarm after 500 ms idle with one slot and config flags. | It hides scan startup with bounded CPU and memory. | Scan on every enter or always scan `/`. | R-217, N-44, A-94, A-95 |
+| D-212 | Run result parent reads on a generation-keyed worker. | Slow storage cannot block drawing or key handling. | Read the parent on the UI thread. | R-212, R-213, N-44 |
 
 ## Testing
 
@@ -317,9 +364,9 @@ ids.
 | R-201, R-202, R-214, R-215, N-42 | Pointer and key tests for fields, buttons, rows, hover, wheel, double click, and backdrop. Manual check for layout and translucency. | `cargo test -p bower-ui search` and M-1, M-2 |
 | R-203, R-204, N-43 | Fuzzy and wildcard unit tests plus a 100,000 entry release benchmark. | `cargo test -p bower-core search` and `cargo test --release -p bower-core --test search_perf` |
 | R-205 to R-207 | Key tests for Enter, OK, Ctrl+Enter, Select all, n, p, Esc, marks, and session end. | `cargo test -p bower-ui search` |
-| R-208 to R-211, N-40, N-41 | Worker, runner, generation drop, depth cap, row cap, stream chunk, and cancel tests. | `cargo test -p bower-fs find` and `cargo test -p bower-ui search` |
-| R-212, R-213 | Open-result, missing-file, archive rejection, root-mode rejection, and failure tests. | `cargo test -p bower-ui search` |
-| R-216 | Registry, keymap, palette, and menu tests for ready rows, chords, and archive visibility. | `cargo test -p bower-core registry`, `cargo test -p bower-config`, `cargo test -p bower-ui menu`, `cargo test -p bower-ui palette` |
+| R-208 to R-211, N-40, N-41, N-44 | Worker, runner, generation drop, depth cap, row cap, stream chunk, cancel, and UI-poll tests. | `cargo test -p bower-fs find` and `cargo test -p bower-ui search` |
+| R-212, R-213, N-44 | Open-result, pending-read, stale-reply, failure, archive rejection, and root-mode rejection tests. | `cargo test -p bower-ui search` |
+| R-216, R-217 | Registry, keymap, palette, menu, prewarm config, timer, cache reuse, root skip, and cancel tests. Manual CPU check. | `cargo test -p bower-core registry`, `cargo test -p bower-config`, `cargo test -p bower-ui menu`, `cargo test -p bower-ui palette`, `cargo test -p bower-ui search`, and M-4 |
 
 ## Risks
 
@@ -336,6 +383,9 @@ ids.
 | Search inside an archive starts a local child | Reject archive and root-mode panes before spawning a scan. |
 | Newline file names split into false rows | Use NUL-delimited raw output and parse tokens at NUL. |
 | Existing mouse menu tests break on new View sections | Update the exact target expectations with the new rows. |
+| Rapid directory movement starts many warm children | Debounce for 500 ms, keep one slot, and cancel on every change. |
+| Prewarm burns CPU or memory for a search that never starts | One slot, config opt-out, root skip by default, and the existing row cap. |
+| A slow parent read freezes the window | Run the read on a worker with an open generation and drop stale replies. |
 
 ## Wave order
 

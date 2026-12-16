@@ -8,7 +8,7 @@ Shared interfaces: `RecursiveSearch` actions from W6 and `Overlay::RecursiveSear
   - Files: crates/bower-ui/src/root/{overlay.rs,keys.rs}, crates/bower-ui/src/accessibility.rs, crates/bower-ui/src/root/tests/search.rs
   - Test: `cargo test -p bower-ui search && cargo test --workspace`
   - Commit: `feat(ui): add the recursive search modal`
-  - Why: R-208, R-211, R-212, R-213, R-214, R-215, N-42, C-40, D-200, D-207, D-209
+  - Why: R-208, R-211, R-212, R-213, R-214, R-215, N-42, N-44, C-40, D-200, D-207, D-209
   - Context: Read `overlay.rs`, `keys.rs`, `RecursiveSearch` from W6, and `Mouse support` in design.
   - Steps:
     1. Add `Overlay::RecursiveSearch` and derive it while the modal is open.
@@ -19,6 +19,7 @@ Shared interfaces: `RecursiveSearch` actions from W6 and `Overlay::RecursiveSear
     6. Route wheel scroll to the list window. Stop panel pointer events.
     7. Stop backdrop propagation and route its close to cancel and close.
     8. Add live pointer tests for row select, double click, hover, wheel, and backdrop.
-    9. Run the full workspace test suite.
+    9. Add a live key test while a worker and an open read run. The app keeps drawing.
+    10. Run the full workspace test suite.
   - Done when: Both test commands pass and pointer rows call the same actions as keys.
   - Watch: Do not add a right-click menu. Do not let a backdrop click reach the pane.
