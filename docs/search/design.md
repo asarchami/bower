@@ -215,7 +215,7 @@ opens. The backdrop click calls one close path for both dialogs.
 
 ```rust
 // crates/bower-core/src/search.rs
-pub enum NameQuery { Fuzzy, Wildcard(Vec<WildcardToken>) }
+pub enum NameQuery { Fuzzy(String), Wildcard(Vec<WildcardToken>) }
 pub enum WildcardToken { Star, Percent, Literal(char) }
 pub fn compile_query(query: &str) -> NameQuery;
 pub fn match_name(query: &NameQuery, name: &str) -> Option<u32>;

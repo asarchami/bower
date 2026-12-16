@@ -53,7 +53,10 @@ pub use register::{
     wl_copy, wl_paste,
 };
 pub use registry::Registry;
-pub use search::{SearchState, filter_rows, score, search_entries};
+pub use search::{
+    NameQuery, SearchState, WILDCARD_POINTS, WildcardToken, compile_query, filter_rows, match_name,
+    score, search_entries,
+};
 pub use sidebar::{
     FixedFolders, add_favorite, add_favorite_file, favorite_file_places, favorite_file_rows,
     favorite_places, favorite_rows, fixed_places, mount_places, move_favorite, move_favorite_file,

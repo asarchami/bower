@@ -4,7 +4,7 @@ Depends on: none
 Delivers: Whole-name wildcard matching and a cancellable raw file listing job.
 Shared interfaces: `Data and interfaces` in [design.md](../design.md).
 
-- [ ] W1-T1 Add the wildcard name matcher and search perf gate
+- [x] W1-T1 Add the wildcard name matcher and search perf gate
   - Files: crates/bower-core/src/{search.rs,lib.rs}, crates/bower-core/tests/search_perf.rs
   - Test: `cargo test -p bower-core search && cargo test --release -p bower-core --test search_perf`
   - Commit: `feat(core): add wildcard name matcher`
@@ -38,3 +38,9 @@ Shared interfaces: `Data and interfaces` in [design.md](../design.md).
     8. Add tests for raw args, NUL paths, hidden files, links, depth, chunks, cap, and cancel.
   - Done when: `cargo test -p bower-fs find` passes and the existing find tests still pass.
   - Watch: Do not leave a child process after the row cap or cancel. Do not parse raw output at newlines.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W1-T1 | Changed `NameQuery::Fuzzy` to `NameQuery::Fuzzy(String)` and stored the lower-case query at compile time. | `match_name` needs the query text, and lower-casing once avoids per-entry work in the 100k gate. |
