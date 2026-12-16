@@ -33,7 +33,7 @@ Shared interfaces: `design.md` Data and interfaces.
     6. Add tests for every target, archive hiding, executable row, Trash row, mount row, one-pane and two-pane rows, separator skip and count, and `MenuPanel` follow at both ends.
   - Done when: Every target table builds the expected entries and the panel follows the cursor in a ten-row window.
 
-- [ ] W1-T4 Add the plain drag state model | files: crates/bower-ui/src/drag_ui.rs, crates/bower-ui/src/lib.rs | test: `cargo test -p bower-ui drag_ui` | commit: `feat(ui): add drag state model`
+- [x] W1-T4 Add the plain drag state model | files: crates/bower-ui/src/drag_ui.rs, crates/bower-ui/src/lib.rs | test: `cargo test -p bower-ui drag_ui` | commit: `feat(ui): add drag state model`
   - Why: R-186 to R-191, N-38, D-177, D-178, D-180, D-185, D-186
   - Context: Read `docs/mouse/design.md` Approach steps 11 to 14 and Data and interfaces. Read `crates/bower-core/src/drag.rs`.
   - Steps:

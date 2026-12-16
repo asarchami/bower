@@ -4,6 +4,7 @@
 pub mod accessibility;
 pub mod colour;
 pub mod dispatch;
+pub mod drag_ui;
 pub mod dropzone;
 pub mod favorite_files;
 pub mod gpui_prelude;
