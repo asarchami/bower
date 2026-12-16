@@ -696,7 +696,7 @@ const ROWS: &[CommandRow] = &[
         "Find here",
         Group::Navigate,
         "mgr",
-        &["<leader>f"],
+        &["/", "<leader>f"],
         "R-73",
     ),
     row(
@@ -903,6 +903,7 @@ pub fn full_registry() -> Registry {
         .chain(commands::trash_commands())
         .chain(commands::app_commands())
         .chain(commands::root_commands())
+        .chain(commands::search_commands())
         .chain(crate::nav_commands());
     for command in shipped {
         let _ = registry.add(command);

@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: Ready search commands in the registry, keymap, palette, menus, and prewarm config plumbing.
 Shared interfaces: `Data and interfaces` in [design.md](../design.md).
 
-- [ ] W2-T3 Make find commands ready with menu and palette rows
+- [x] W2-T3 Make find commands ready with menu and palette rows
   - Files: crates/bower-core/src/{commands/search_cmds.rs,commands/mod.rs,catalog.rs,lib.rs}, crates/bower-core/tests/registry.rs, crates/bower-ui/src/{menu.rs,palette.rs}
   - Test: `cargo test -p bower-core registry && cargo test -p bower-ui menu && cargo test -p bower-ui palette`
   - Commit: `feat(search): make find commands ready`
@@ -38,3 +38,10 @@ Shared interfaces: `Data and interfaces` in [design.md](../design.md).
     7. Update every `WindowHandles` initializer and config test.
   - Done when: All three test commands pass and `Root` holds all four search config values.
   - Watch: Search every `WindowHandles` literal before editing. Keep defaults equal to `Config::default()`.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W2-T3 | Added a View section with `find:current` and `find:recursive` only to the non-empty pane targets. | D-208 requires both rows on every pane target. The empty pane keeps its existing View rows and order. |
+| W2-T4 | Kept the `SearchEngine` to `bower_fs::Engine` mapping in `bower/src/main.rs`. | The config crate stays free of a `bower-fs` dependency. |

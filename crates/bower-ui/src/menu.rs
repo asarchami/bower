@@ -326,6 +326,10 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                 title: "Select",
                 ids: &["select:toggle", "select:clear"],
             },
+            MenuSection {
+                title: "View",
+                ids: &["find:current", "find:recursive"],
+            },
         ],
         MenuTarget::PaneFolder => vec![
             MenuSection {
@@ -359,6 +363,10 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
             MenuSection {
                 title: "Select",
                 ids: &["select:toggle", "select:clear"],
+            },
+            MenuSection {
+                title: "View",
+                ids: &["find:current", "find:recursive"],
             },
         ],
         MenuTarget::PaneArchive => vec![
@@ -400,6 +408,10 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                 title: "Select",
                 ids: &["select:toggle", "select:clear"],
             },
+            MenuSection {
+                title: "View",
+                ids: &["find:current", "find:recursive"],
+            },
         ],
         MenuTarget::PaneExecutable => vec![
             MenuSection {
@@ -438,6 +450,10 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
             MenuSection {
                 title: "Select",
                 ids: &["select:toggle", "select:clear"],
+            },
+            MenuSection {
+                title: "View",
+                ids: &["find:current", "find:recursive"],
             },
         ],
         MenuTarget::PaneEmpty => vec![
@@ -992,19 +1008,19 @@ mod tests {
         let cases = [
             (
                 MenuTarget::PaneFile,
-                vec!["Open", "Edit", "Info", "Metadata", "Select"],
+                vec!["Open", "Edit", "Info", "Metadata", "Select", "View"],
             ),
             (
                 MenuTarget::PaneFolder,
-                vec!["Open", "Edit", "Info", "Metadata", "Select"],
+                vec!["Open", "Edit", "Info", "Metadata", "Select", "View"],
             ),
             (
                 MenuTarget::PaneArchive,
-                vec!["Open", "Edit", "Info", "Metadata", "Select"],
+                vec!["Open", "Edit", "Info", "Metadata", "Select", "View"],
             ),
             (
                 MenuTarget::PaneExecutable,
-                vec!["Open", "Edit", "Info", "Metadata", "Select"],
+                vec!["Open", "Edit", "Info", "Metadata", "Select", "View"],
             ),
             (
                 MenuTarget::PaneEmpty,
@@ -1048,6 +1064,7 @@ mod tests {
         ];
         let metadata: &[&'static str] = &["file:chmod", "file:chown", "file:touch"];
         let select: &[&'static str] = &["select:toggle", "select:clear"];
+        let find: &[&'static str] = &["find:current", "find:recursive"];
         let folder_open: &[&'static str] = &["pane:enter"];
         let folder_info: &[&'static str] = &[
             "file:copy-path",
@@ -1117,19 +1134,33 @@ mod tests {
         let cases: Vec<(MenuTarget, Vec<&'static str>)> = vec![
             (
                 MenuTarget::PaneFile,
-                expected(&[file_open, file_edit, file_info, metadata, select]),
+                expected(&[file_open, file_edit, file_info, metadata, select, find]),
             ),
             (
                 MenuTarget::PaneFolder,
-                expected(&[folder_open, file_edit, folder_info, metadata, select]),
+                expected(&[folder_open, file_edit, folder_info, metadata, select, find]),
             ),
             (
                 MenuTarget::PaneArchive,
-                expected(&[archive_open, archive_edit, file_info, metadata, select]),
+                expected(&[
+                    archive_open,
+                    archive_edit,
+                    file_info,
+                    metadata,
+                    select,
+                    find,
+                ]),
             ),
             (
                 MenuTarget::PaneExecutable,
-                expected(&[executable_open, file_edit, file_info, metadata, select]),
+                expected(&[
+                    executable_open,
+                    file_edit,
+                    file_info,
+                    metadata,
+                    select,
+                    find,
+                ]),
             ),
             (
                 MenuTarget::PaneEmpty,
@@ -1150,6 +1181,51 @@ mod tests {
                     assert_eq!(row.shortcut, None, "{}", row.id);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_pane_target_shows_the_find_rows_in_a_view_section() {
+        let registry = full_registry();
+        let place = PaletteContext::local();
+        let context = target_context();
+        for target in [
+            MenuTarget::PaneFile,
+            MenuTarget::PaneFolder,
+            MenuTarget::PaneArchive,
+            MenuTarget::PaneExecutable,
+            MenuTarget::PaneEmpty,
+        ] {
+            let sections = ids_for_target(target);
+            let view = sections
+                .iter()
+                .find(|section| section.title == "View")
+                .unwrap_or_else(|| panic!("{target:?} holds a View section"));
+            assert!(view.ids.contains(&"find:current"), "{target:?}");
+            assert!(view.ids.contains(&"find:recursive"), "{target:?}");
+            let entries = rows_for_target(&registry, target, &context, &place);
+            let ids = entry_ids(&entries);
+            assert!(ids.contains(&"find:current"), "{target:?}");
+            assert!(ids.contains(&"find:recursive"), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn an_archive_place_hides_recursive_find_and_keeps_current_find() {
+        let registry = full_registry();
+        let place = PaletteContext { in_archive: true };
+        let context = target_context();
+        for target in [
+            MenuTarget::PaneFile,
+            MenuTarget::PaneFolder,
+            MenuTarget::PaneArchive,
+            MenuTarget::PaneExecutable,
+            MenuTarget::PaneEmpty,
+        ] {
+            let entries = rows_for_target(&registry, target, &context, &place);
+            let ids = entry_ids(&entries);
+            assert!(ids.contains(&"find:current"), "{target:?}");
+            assert!(!ids.contains(&"find:recursive"), "{target:?}");
         }
     }
 
@@ -1207,6 +1283,8 @@ mod tests {
                 "|",
                 "select:toggle",
                 "select:clear",
+                "|",
+                "find:current",
             ]
         );
         for hidden in [

@@ -11,6 +11,7 @@ mod file_cmds;
 mod metadata_cmds;
 mod nav_cmds;
 mod operation_cmds;
+mod search_cmds;
 mod select_cmds;
 mod sidebar_cmds;
 mod tab_cmds;
@@ -57,6 +58,7 @@ pub use operation_cmds::{
 };
 #[cfg(test)]
 pub(crate) use operation_cmds::{copy_names, copy_paths};
+pub use search_cmds::{FindCurrent, FindRecursive};
 pub use select_cmds::{
     InputCancel, SelectAll, SelectClear, SelectGlob, SelectInvert, SelectNone, SelectSameExt,
     SelectToggle, SelectVisual,
@@ -219,6 +221,14 @@ pub fn trash_commands() -> Vec<Box<dyn Command>> {
         Box::new(TrashRestore),
         Box::new(TrashEmpty),
     ]
+}
+
+/// The search commands that wave 2 ships (R-216, D-198).
+///
+/// The catalog holds the chords of both ids (D-29). Root intercepts both ids
+/// before dispatch, so each run answers `Outcome::Handled`.
+pub fn search_commands() -> Vec<Box<dyn Command>> {
+    vec![Box::new(FindCurrent), Box::new(FindRecursive)]
 }
 
 /// The metadata and operation commands that wave 6 ships (R-113 to R-127).

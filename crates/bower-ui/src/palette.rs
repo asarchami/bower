@@ -597,8 +597,6 @@ mod tests {
             "drag:cancel",
             "file:keymap-reset",
             "file:keymap-reset-all",
-            "find:current",
-            "find:recursive",
             "sidebar:toggle",
         ];
         let ids: Vec<&str> = palette.rows.iter().map(|row| row.id).collect();
@@ -651,8 +649,22 @@ mod tests {
         // R-119, R-116). `pane:follow-link` stays in Navigate. The wave 7
         // root-mode rows join the view group (R-103, R-104).
         //
-        // The file favorite add row joins the file group (R-161).
-        assert_eq!(palette.rows.len(), 81);
+        // The file favorite add row joins the file group (R-161). The two
+        // find rows join the palette in Navigate (R-216, D-201).
+        assert_eq!(palette.rows.len(), 83);
+    }
+
+    #[test]
+    fn the_find_rows_are_ready_locally_and_recursive_hides_in_an_archive() {
+        let registry = bower_core::catalog::full_registry();
+        let local = Palette::new(&registry, &PaletteContext::local());
+        let local_ids: Vec<&str> = local.rows.iter().map(|row| row.id).collect();
+        assert!(local_ids.contains(&"find:current"));
+        assert!(local_ids.contains(&"find:recursive"));
+        let archive = Palette::new(&registry, &PaletteContext { in_archive: true });
+        let archive_ids: Vec<&str> = archive.rows.iter().map(|row| row.id).collect();
+        assert!(archive_ids.contains(&"find:current"));
+        assert!(!archive_ids.contains(&"find:recursive"));
     }
 
     /// One file command that an archive allows and one that it rejects.

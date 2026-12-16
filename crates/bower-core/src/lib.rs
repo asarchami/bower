@@ -30,12 +30,13 @@ pub use command::{Answer, CmdCtx, Command, CommandId, Group, InputSpec, Outcome}
 pub use commands::{
     AppPalette, AppShell, AppTerminal, CursorBottom, CursorDown, CursorPageDown, CursorPageUp,
     CursorTop, CursorUp, CycleLinemode, FavoriteAdd, FavoriteFileAdd, FavoriteMoveDown,
-    FavoriteMoveUp, FavoriteRemove, FavoriteRename, FileTrash, FocusDown, FocusLeft, FocusNext,
-    FocusRight, FocusUp, InputCancel, PaneClose, PaneEnter, PaneHistoryBack, PaneHistoryForward,
-    PaneParent, PasteCopy, PasteMove, SelectClear, SelectToggle, SelectVisual, SortExt, SortMtime,
-    SortName, SortReverse, SortSize, SplitH, SplitV, TabClose, TabNew, TabNext, TabPrev, TabRename,
-    TabSelect, TabSwap, TaskCancel, TaskList, ToggleHidden, ViewFilter, app_commands, apply_filter,
-    file_commands, shell_spec, sidebar_commands, tab_commands, task_commands, view_commands,
+    FavoriteMoveUp, FavoriteRemove, FavoriteRename, FileTrash, FindCurrent, FindRecursive,
+    FocusDown, FocusLeft, FocusNext, FocusRight, FocusUp, InputCancel, PaneClose, PaneEnter,
+    PaneHistoryBack, PaneHistoryForward, PaneParent, PasteCopy, PasteMove, SelectClear,
+    SelectToggle, SelectVisual, SortExt, SortMtime, SortName, SortReverse, SortSize, SplitH,
+    SplitV, TabClose, TabNew, TabNext, TabPrev, TabRename, TabSelect, TabSwap, TaskCancel,
+    TaskList, ToggleHidden, ViewFilter, app_commands, apply_filter, file_commands, search_commands,
+    shell_spec, sidebar_commands, tab_commands, task_commands, view_commands,
 };
 pub use drag::{DragAction, DragOrigin, DragSession, DropZone, START_PX, plan_of, zone_for};
 pub use focus::FocusId;
