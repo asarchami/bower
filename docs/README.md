@@ -16,6 +16,14 @@ Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
 The defect table in that file holds D-1 and D-2 as open.
 
+## Benchmarks
+
+Performance baselines live in `docs/benchmarks/`.
+
+| Date | Commit | File |
+| --- | --- | --- |
+| 2026-12-16 | `8b7ee36` | [baseline-2026-12-16.md](benchmarks/baseline-2026-12-16.md) |
+
 ## Plan summary
 
 | Wave | Work | Tasks | File |
