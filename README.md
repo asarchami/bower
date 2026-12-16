@@ -252,7 +252,7 @@ The `<leader>` value is `\` by default.
 | `sidebar:cursor-down` | `j` |
 | `sidebar:cursor-up` | `k` |
 | `sidebar:goto` | `l`, `Enter` |
-| `find:current` | `<leader>f` |
+| `find:current` | `/`, `<leader>f` |
 | `find:recursive` | `<leader>/` |
 
 ### View

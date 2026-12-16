@@ -293,6 +293,10 @@ pub struct Search {
     pub recursive_engine: SearchEngine,
     /// The largest depth of a recursive search.
     pub max_depth: u32,
+    /// True when the idle timer starts one warm scan (R-217, D-211).
+    pub prewarm: bool,
+    /// True when the idle timer starts a warm scan at `/` (R-217, A-95).
+    pub prewarm_root: bool,
 }
 
 impl Default for Search {
@@ -300,6 +304,8 @@ impl Default for Search {
         Self {
             recursive_engine: SearchEngine::Auto,
             max_depth: 8,
+            prewarm: true,
+            prewarm_root: false,
         }
     }
 }
@@ -544,6 +550,23 @@ mod tests {
         assert_eq!(config.operations.undo_limit, 100);
         assert_eq!(config.operations.undo_max_age_days, 30);
         assert_eq!(config.ratio(), &[0.18f32, 0.82][..]);
+    }
+
+    #[test]
+    fn the_default_search_keys_are_set() {
+        let config = Config::default();
+        assert_eq!(config.search.recursive_engine, SearchEngine::Auto);
+        assert_eq!(config.search.max_depth, 8);
+        assert!(config.search.prewarm);
+        assert!(!config.search.prewarm_root);
+    }
+
+    #[test]
+    fn search_prewarm_keys_load_from_text() {
+        let text = "[search]\nprewarm = false\nprewarm_root = true\n";
+        let parsed = Config::from_text(&tmp("config.toml"), text).unwrap();
+        assert!(!parsed.search.prewarm);
+        assert!(parsed.search.prewarm_root);
     }
 
     #[test]

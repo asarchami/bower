@@ -22,7 +22,7 @@ Shared interfaces: `Data and interfaces` in [design.md](../design.md).
   - Done when: The three test commands pass. The palette shows both rows locally and hides recursive in an archive.
   - Watch: Do not change the historical `Group::Navigate` value. Update exact menu target expectations.
 
-- [ ] W2-T4 Add search and prewarm config plumbing
+- [x] W2-T4 Add search and prewarm config plumbing
   - Files: crates/bower-config/src/{config.rs,defaults.rs}, crates/bower/src/main.rs, crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/tests/mod.rs, README.md
   - Test: `cargo test -p bower-config && cargo test -p bower-ui root::tests && cargo check -p bower`
   - Commit: `feat(search): add prewarm config plumbing`

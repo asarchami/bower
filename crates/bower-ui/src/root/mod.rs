@@ -97,6 +97,14 @@ pub struct WindowHandles {
     pub persist: Arc<dyn Persist>,
     /// True when the session loads and saves (D-151).
     pub session_restore: bool,
+    /// The engine of `find:recursive` (R-210).
+    pub search_engine: bower_fs::Engine,
+    /// The largest depth of `find:recursive` (R-210).
+    pub search_max_depth: u32,
+    /// True when the idle timer starts one warm scan (R-217).
+    pub search_prewarm: bool,
+    /// True when the idle timer starts a warm scan at `/` (R-217).
+    pub search_prewarm_root: bool,
 }
 
 /// The view tree of one window (design section 1).
@@ -218,6 +226,14 @@ pub struct Root {
     session_saved: bool,
     /// True when the session loads and saves (D-151).
     session_restore: bool,
+    /// The engine of `find:recursive` (R-210).
+    pub search_engine: bower_fs::Engine,
+    /// The largest depth of `find:recursive` (R-210).
+    pub search_max_depth: u32,
+    /// True when the idle timer starts one warm scan (R-217).
+    pub search_prewarm: bool,
+    /// True when the idle timer starts a warm scan at `/` (R-217).
+    pub search_prewarm_root: bool,
     /// The range anchor of the pane row marks (R-198, D-193).
     pub mark_anchor: Option<Location>,
     /// The surface that owns the open context menu (R-181, R-182).
@@ -326,6 +342,10 @@ impl Root {
             persist: handles.persist,
             session_saved: false,
             session_restore: handles.session_restore,
+            search_engine: handles.search_engine,
+            search_max_depth: handles.search_max_depth,
+            search_prewarm: handles.search_prewarm,
+            search_prewarm_root: handles.search_prewarm_root,
             mark_anchor: None,
             menu_target: MenuTarget::PaneEmpty,
             menu_anchor: None,

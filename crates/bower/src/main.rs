@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "portal")]
 use bower::portal;
 use bower::{cli, favorites, file_manager, instance, persist, session};
-use bower_config::{Config, Keymap, Theme, defaults};
+use bower_config::{Config, Keymap, SearchEngine, Theme, defaults};
 use bower_core::{
     AppState, Bindings, FocusId, Notifier, Pane, Registry, Tab, TaskEngine, build_keymap,
     full_registry,
@@ -25,7 +25,7 @@ use bower_core::{
 use bower_fs::elevated::{ElevatedOp, ElevatedStorage, Reply, Request, WireEntry};
 use bower_fs::trash::{empty_at, restore_at};
 use bower_fs::{
-    Local, Progress, ProgressMsg, Router, Storage, decode, encode, error_kind_to_u8, frame,
+    Engine, Local, Progress, ProgressMsg, Router, Storage, decode, encode, error_kind_to_u8, frame,
     read_frame, wire_to_time,
 };
 use bower_shared::{
@@ -461,6 +461,16 @@ impl Persist for AppPersist {
     }
 }
 
+/// Map the config engine onto the file system runner engine (R-210).
+fn search_engine(engine: SearchEngine) -> Engine {
+    match engine {
+        SearchEngine::Auto => Engine::Auto,
+        SearchEngine::Fd => Engine::Fd,
+        SearchEngine::Rg => Engine::Rg,
+        SearchEngine::Walk => Engine::Walk,
+    }
+}
+
 /// Build the window handles and the initial app state.
 fn build_state(
     storage: &Arc<dyn Storage>,
@@ -495,6 +505,10 @@ fn build_state(
         hint_delay: settings.config.general.hint_delay,
         persist: Arc::new(AppPersist(disk)),
         session_restore: restore,
+        search_engine: search_engine(settings.config.search.recursive_engine),
+        search_max_depth: settings.config.search.max_depth,
+        search_prewarm: settings.config.search.prewarm,
+        search_prewarm_root: settings.config.search.prewarm_root,
     };
     // The sidebar holds the fixed places, the mounts, and the favorites at boot
     // (R-6, R-154, R-157).

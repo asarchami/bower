@@ -51,6 +51,8 @@ command = "$SHELL -l"          # run by app:shell in the pane directory (R-37)
 [search]
 recursive_engine = "auto"      # auto | fd | rg | walk  (R-34, D-30)
 max_depth        = 8
+prewarm          = true        # one warm scan after idle (R-217, D-211)
+prewarm_root     = false       # warm scan at / when true (R-217, A-95)
 
 [archive]
 extract_beside = true          # false extracts into the pane directory (R-38)
@@ -83,6 +85,7 @@ pub const KEYMAP_TEXT: &str = r##"# ~/.config/bower/keymap.toml  (R-50)
 "gg"       = "cursor:top"
 "t"        = "tab:new"
 "?"        = "task:list"
+"/"        = "find:current"
 "<leader>f" = "find:current"
 "<leader>/" = "find:recursive"
 "<leader>e" = "app:keymap-editor"
@@ -245,6 +248,25 @@ mod tests {
         );
     }
 
+    /// The default config text holds both search prewarm keys (R-217).
+    #[test]
+    fn the_default_config_search_table_holds_the_prewarm_keys() {
+        let value: toml::Value =
+            toml::from_str(CONFIG_TEXT).expect("the default config text parses");
+        let search = value
+            .get("search")
+            .and_then(toml::Value::as_table)
+            .expect("the default config holds the search table");
+        assert_eq!(
+            search.get("prewarm").and_then(toml::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            search.get("prewarm_root").and_then(toml::Value::as_bool),
+            Some(false)
+        );
+    }
+
     /// One chord text in a form that ignores the modifier aliases (D-19).
     fn chord_key(text: &str) -> String {
         text.split_whitespace()
@@ -341,6 +363,7 @@ mod tests {
             ("Ctrl+Shift+Z", "file:redo"),
             (",H", "undo:history"),
             (",b", "archive:browse"),
+            ("/", "find:current"),
             ("d", "file:trash"),
             ("D", "file:trash"),
             (",M", "device:mount"),

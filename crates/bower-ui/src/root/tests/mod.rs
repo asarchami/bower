@@ -92,11 +92,29 @@ fn handles() -> WindowHandles {
         hint_delay: 300,
         persist: Arc::new(NoopPersist),
         session_restore: true,
+        search_engine: bower_fs::Engine::Auto,
+        search_max_depth: 8,
+        search_prewarm: true,
+        search_prewarm_root: false,
     }
 }
 
 fn root() -> Root {
     Root::new(state(), Theme::default(), handles())
+}
+
+#[test]
+fn the_root_holds_the_search_config() {
+    let mut window_handles = handles();
+    window_handles.search_engine = bower_fs::Engine::Rg;
+    window_handles.search_max_depth = 12;
+    window_handles.search_prewarm = false;
+    window_handles.search_prewarm_root = true;
+    let root = Root::new(state(), Theme::default(), window_handles);
+    assert_eq!(root.search_engine, bower_fs::Engine::Rg);
+    assert_eq!(root.search_max_depth, 12);
+    assert!(!root.search_prewarm);
+    assert!(root.search_prewarm_root);
 }
 
 /// One tab over `dir` with one subdirectory, and a sidebar of two places.
