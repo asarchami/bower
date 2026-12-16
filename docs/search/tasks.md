@@ -1,6 +1,6 @@
 # search: tasks
 
-**Progress:** 5/9 tasks across 7 waves
+**Progress:** 6/9 tasks across 7 waves
 
 The seven waves run in order. Each wave leaves a buildable state. The
 foundation wave adds the core matcher and file runner. The remaining waves add
@@ -9,7 +9,7 @@ commands, current search, recursive workers, and both surfaces.
 - [x] W1 2/2 [wave-1.md](waves/wave-1.md) Wildcard matcher and raw file scan seam
 - [x] W2 2/2 [wave-2.md](waves/wave-2.md) Ready search commands, menu rows, and prewarm config plumbing
 - [x] W3 1/1 [wave-3.md](waves/wave-3.md) Current search state, worker, and actions
-- [ ] W4 0/1 [wave-4.md](waves/wave-4.md) Current dialog view and pointer path
+- [x] W4 1/1 [wave-4.md](waves/wave-4.md) Current dialog view and pointer path
 - [ ] W5 0/1 [wave-5.md](waves/wave-5.md) Current keys and traversal lifetime
 - [ ] W6 0/1 [wave-6.md](waves/wave-6.md) Recursive workers, prewarm, async open, and actions
 - [ ] W7 0/1 [wave-7.md](waves/wave-7.md) Recursive modal view, keys, and pointer path

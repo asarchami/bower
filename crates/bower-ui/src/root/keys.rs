@@ -148,7 +148,14 @@ impl Root {
     }
 
     /// Close the top overlay from a backdrop press (R-179, D-170).
+    ///
+    /// The current search dialog closes through `close_search`, so the pane
+    /// path, cursor, and marks stay (R-202, R-214).
     pub(super) fn close_top_overlay(&mut self) {
+        if self.overlay == Overlay::CurrentSearch {
+            self.close_search();
+            return;
+        }
         let _ = self.overlay_panel_key("Esc");
     }
 
@@ -165,6 +172,8 @@ impl Root {
             Overlay::Menu => self.menu_key(key),
             Overlay::Hints => self.hint_key(key),
             Overlay::Input => self.input_key(key),
+            // W5 routes the current search keys before this fallback.
+            Overlay::CurrentSearch => None,
         }
     }
 }

@@ -23,6 +23,13 @@ pub const ROW_CURRENT: &str = "current";
 /// The action text of a running task (R-30).
 pub const CANCEL_ACTION: &str = "cancel";
 
+/// The screen reader name of the current-search query field (N-42).
+pub const SEARCH_FIELD: &str = "Search";
+/// The screen reader name of the current-search confirm button (N-42).
+pub const SEARCH_OK: &str = "OK";
+/// The screen reader name of the current-search select-all button (N-42).
+pub const SEARCH_SELECT_ALL: &str = "Select all";
+
 /// Append one state word to a screen reader name.
 fn add_state(text: &mut String, state: &str) {
     text.push_str(", ");

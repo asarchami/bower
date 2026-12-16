@@ -6,8 +6,8 @@ use crate::accessibility;
 use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
 use crate::gpui_prelude::{
     ClickEvent, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, StatefulInteractiveElement, Styled, TestSupportExt, Window, anchored, deferred,
-    div, point, px, relative,
+    ParentElement, Rgba, Role, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+    anchored, deferred, div, point, px, relative,
 };
 
 use crate::menu::{MENU_WINDOW_ROWS, MenuEntry};
@@ -15,7 +15,7 @@ use crate::properties::{ChecksumPanel, PropertiesPanel};
 use crate::tasks::TaskPanel;
 use crate::undo::HistoryPanel;
 
-use super::Root;
+use super::{Root, SearchHover};
 
 /// The label of the yes button of a confirm row (R-70).
 const YES_LABEL: &str = "Yes";
@@ -60,6 +60,8 @@ pub enum Overlay {
     Hints,
     /// The input row (R-70).
     Input,
+    /// The current-directory search dialog (R-201).
+    CurrentSearch,
 }
 
 impl Overlay {
@@ -101,6 +103,9 @@ impl Root {
 
     /// The open overlay, read from the state flags (D-59).
     pub(super) fn derive_overlay(&self) -> Overlay {
+        if self.search_dialog_open() {
+            return Overlay::CurrentSearch;
+        }
         if self.input.is_some() {
             return Overlay::Input;
         }
@@ -215,6 +220,7 @@ impl Root {
             Overlay::Checksum => Some(self.checksum_element(cx)),
             Overlay::Menu => Some(self.menu_element(cx)),
             Overlay::Input => Some(self.input_overlay_element(cx)),
+            Overlay::CurrentSearch => Some(self.current_search_element(cx)),
         }
     }
 
@@ -800,6 +806,153 @@ impl Root {
     }
 }
 
+impl Root {
+    /// Draw the current-directory search dialog as one top-center line
+    /// (R-201, R-214, D-194).
+    fn current_search_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let accent = self.colour("palette", "accent");
+        let text = self.colour("row", "name");
+        let background = self.colour("region", "sidebar_bg");
+        let query = self
+            .search
+            .as_ref()
+            .map(|ui| ui.query.clone())
+            .unwrap_or_default();
+        let field = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_1()
+            .min_h(px(22.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .bg(background)
+            .border_1()
+            .border_color(accent)
+            .text_color(text)
+            .child(div().child(query))
+            .child(div().w(px(2.0)).h(px(16.0)).bg(accent))
+            .id("search-field")
+            .role(Role::TextInput)
+            .aria_label(accessibility::SEARCH_FIELD)
+            .test_support();
+        let ok = self.search_button(
+            accessibility::SEARCH_OK,
+            "search-ok",
+            SearchHover::Ok,
+            cx.as_deref_mut(),
+        );
+        let select_all = self.search_button(
+            accessibility::SEARCH_SELECT_ALL,
+            "search-select-all",
+            SearchHover::SelectAll,
+            cx.as_deref_mut(),
+        );
+        let line = self
+            .panel()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .w(relative(0.55))
+            .bg(self.colour("palette", "bg").opacity(0.92))
+            .child(field)
+            .child(ok)
+            .child(select_all);
+        let panel = stop_pointer(line).id("search-panel").test_support();
+        let layer = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(8.0))
+            .child(panel);
+        overlay_backdrop(layer, cx)
+    }
+
+    /// Build one current-search button with its hover tint and action
+    /// (R-205, R-207, R-214).
+    fn search_button(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        control: SearchHover,
+        cx: Option<&mut Context<Self>>,
+    ) -> impl IntoElement + use<> {
+        let colour = if control == SearchHover::Ok {
+            self.colour("palette", "accent")
+        } else {
+            self.colour("row", "name")
+        };
+        let mut button = div()
+            .px(px(12.0))
+            .py(px(4.0))
+            .text_color(colour)
+            .child(label)
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label);
+        if let Some(background) = self.search_button_background(control) {
+            button = button.bg(background);
+        }
+        if let Some(context) = cx {
+            let context: &mut Context<Self> = context;
+            button = button
+                .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    root.click_search_button(control);
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    cx.notify();
+                }))
+                .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                    root.hover_search_control(control, *hovered);
+                    cx.notify();
+                }));
+        }
+        button.test_support()
+    }
+
+    /// The background of one current-search button: its hover tint, or none
+    /// (R-214).
+    pub(super) fn search_button_background(&self, control: SearchHover) -> Option<Rgba> {
+        let hovered = self
+            .search
+            .as_ref()
+            .is_some_and(|ui| ui.hover == Some(control));
+        hovered.then(|| self.colour("row", "hover_bg"))
+    }
+
+    /// Set the search control under the pointer (R-214).
+    pub(super) fn hover_search_control(&mut self, control: SearchHover, hovered: bool) {
+        let Some(ui) = self.search.as_mut() else {
+            return;
+        };
+        if hovered {
+            ui.hover = Some(control);
+        } else if ui.hover == Some(control) {
+            ui.hover = None;
+        }
+    }
+
+    /// Run one search dialog button through its action (R-205, R-207).
+    fn click_search_button(&mut self, control: SearchHover) {
+        match control {
+            SearchHover::Ok => {
+                self.confirm_current();
+            }
+            SearchHover::SelectAll => {
+                self.select_all_current();
+            }
+            SearchHover::Row(_) => {}
+        }
+    }
+}
+
 /// Center one panel in an absolute full-window layer (R-82, D-62).
 ///
 /// With a window context, a backdrop left press closes the top overlay
@@ -827,11 +980,15 @@ fn stop_pointer(panel: Div) -> Div {
 }
 
 /// Close the top overlay on a backdrop left press (R-179, D-170).
+///
+/// The press stops at the layer, so a click outside a dialog never reaches a
+/// row behind it.
 fn overlay_backdrop(layer: Div, cx: Option<&mut Context<Root>>) -> Div {
     match cx {
         Some(cx) => layer.on_mouse_down(
             MouseButton::Left,
             cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
                 root.close_top_overlay();
                 if root.needs_rebuild() {
                     root.rebuild_views(window, cx);

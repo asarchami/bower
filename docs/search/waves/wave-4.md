@@ -4,7 +4,7 @@ Depends on: W3
 Delivers: Current search dialog drawing, hover, buttons, and backdrop close.
 Shared interfaces: `SearchUi`, `SearchHover`, and `Overlay::CurrentSearch` in design.
 
-- [ ] W4-T6 Draw the current search dialog and its pointer path
+- [x] W4-T6 Draw the current search dialog and its pointer path
   - Files: crates/bower-ui/src/root/{overlay.rs,keys.rs}, crates/bower-ui/src/accessibility.rs, crates/bower-ui/src/root/tests/search.rs
   - Test: `cargo test -p bower-ui search`
   - Commit: `feat(ui): draw the current search dialog`
@@ -21,3 +21,9 @@ Shared interfaces: `SearchUi`, `SearchHover`, and `Overlay::CurrentSearch` in de
   - Done when: `cargo test -p bower-ui search` passes and the dialog pointer path matches its key path.
   - Watch: Panel clicks must not close. Backdrop clicks must not reach the pane behind it.
 
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T6 | The resting search buttons have no fill and use `row.hover_bg` on hover. | This matches the existing menu-row and tab-chip hover style. |
+| W4-T6 | `overlay_backdrop` stops pointer propagation for every overlay before it closes. | A backdrop click must never reach a row behind the overlay. |

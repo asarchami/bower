@@ -1,6 +1,11 @@
+use super::overlays::{click_at, live_window};
 use super::*;
 
 use bower_core::CommandId;
+
+use crate::accessibility;
+use crate::gpui_prelude::test::{TestQueryExt, TestWindowExt};
+use crate::gpui_prelude::{AppContext, Role, TestAppContext, point, px};
 
 /// Wait until the dialog accepts the reply of the current generation.
 fn settle(root: &mut Root) {
@@ -407,4 +412,255 @@ fn closing_the_dialog_keeps_the_cursor_and_marks() {
     assert!(root.search.is_none());
     assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 2);
     assert_eq!(root.state.marks.sorted(), vec![marked]);
+}
+
+#[test]
+fn the_dialog_derives_the_current_search_overlay_and_clears_on_close() {
+    let mut root = root();
+    assert_eq!(root.overlay, Overlay::None);
+    open_current(&mut root);
+    assert_eq!(root.overlay, Overlay::CurrentSearch);
+    assert_eq!(root.derive_overlay(), Overlay::CurrentSearch);
+    assert!(root.overlay_element().is_some());
+    settle(&mut root);
+    assert_eq!(root.overlay, Overlay::CurrentSearch);
+    root.close_search();
+    assert_eq!(root.overlay, Overlay::None);
+    assert_eq!(root.derive_overlay(), Overlay::None);
+    assert!(root.overlay_element().is_none());
+}
+
+#[test]
+fn a_recursive_search_does_not_derive_the_current_dialog_overlay() {
+    let mut root = root();
+    assert!(root.run_command(CommandId("find:recursive"), None));
+    assert_ne!(root.overlay, Overlay::CurrentSearch);
+}
+
+#[test]
+fn the_search_labels_name_the_field_and_both_buttons() {
+    assert_eq!(accessibility::SEARCH_FIELD, "Search");
+    assert_eq!(accessibility::SEARCH_OK, "OK");
+    assert_eq!(accessibility::SEARCH_SELECT_ALL, "Select all");
+}
+
+#[gpui_kit::test]
+fn the_current_search_dialog_exposes_screen_reader_labels(cx: &mut TestAppContext) {
+    let mut root = root();
+    open_current(&mut root);
+    settle(&mut root);
+    let (window, _view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let field = window.find_by_label(accessibility::SEARCH_FIELD);
+        assert_eq!(field.role(), Some(Role::TextInput));
+        let ok = window.find_by_label(accessibility::SEARCH_OK);
+        assert_eq!(ok.role(), Some(Role::Button));
+        let select_all = window.find_by_label(accessibility::SEARCH_SELECT_ALL);
+        assert_eq!(select_all.role(), Some(Role::Button));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_button_hover_sets_the_state_and_the_hover_tint(cx: &mut TestAppContext) {
+    let mut root = root();
+    open_current(&mut root);
+    settle(&mut root);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.hover("search-ok", cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                root.search.as_ref().and_then(|ui| ui.hover),
+                Some(SearchHover::Ok)
+            );
+            assert_eq!(
+                root.search_button_background(SearchHover::Ok),
+                Some(crate::colour::token(&root.theme, "row", "hover_bg"))
+            );
+            assert_eq!(root.search_button_background(SearchHover::SelectAll), None);
+        });
+        window.hover("search-select-all", cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                root.search.as_ref().and_then(|ui| ui.hover),
+                Some(SearchHover::SelectAll)
+            );
+            assert_eq!(root.search_button_background(SearchHover::Ok), None);
+            assert_eq!(
+                root.search_button_background(SearchHover::SelectAll),
+                Some(crate::colour::token(&root.theme, "row", "hover_bg"))
+            );
+        });
+        window.hover("search-field", cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.search.as_ref().and_then(|ui| ui.hover), None);
+            assert_eq!(root.search_button_background(SearchHover::Ok), None);
+            assert_eq!(root.search_button_background(SearchHover::SelectAll), None);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_ok_button_click_confirms_like_the_action(cx: &mut TestAppContext) {
+    let mut keyboard = root();
+    open_current(&mut keyboard);
+    settle(&mut keyboard);
+    let kept = Location::new_local("/tmp/one/gamma.txt");
+    keyboard.state.marks.insert(kept.clone());
+    assert!(keyboard.confirm_current());
+
+    let mut root = root();
+    root.state.marks.insert(kept);
+    open_current(&mut root);
+    settle(&mut root);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click("search-ok", cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.search_session_active());
+            assert!(!root.search_dialog_open());
+            assert_eq!(root.overlay, Overlay::None);
+            assert_eq!(root.state.marks.sorted(), keyboard.state.marks.sorted());
+            assert_eq!(
+                focus_pane(&root.state).map(|pane| pane.cursor),
+                focus_pane(&keyboard.state).map(|pane| pane.cursor)
+            );
+            assert_eq!(
+                root.search
+                    .as_ref()
+                    .and_then(|ui| ui.session.as_ref())
+                    .map(|session| (session.pane, session.position, session.matches.clone())),
+                keyboard
+                    .search
+                    .as_ref()
+                    .and_then(|ui| ui.session.as_ref())
+                    .map(|session| (session.pane, session.position, session.matches.clone()))
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_select_all_button_click_marks_all_matches_and_closes(cx: &mut TestAppContext) {
+    let mut root = root();
+    root.state
+        .marks
+        .insert(Location::new_local("/tmp/other/old.txt"));
+    open_current(&mut root);
+    settle(&mut root);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click("search-select-all", cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.search.is_none());
+            assert!(!root.search_dialog_open());
+            assert!(!root.search_session_active());
+            assert_eq!(root.overlay, Overlay::None);
+            assert_eq!(
+                root.state.marks.sorted(),
+                vec![
+                    Location::new_local("/tmp/one/alpha.txt"),
+                    Location::new_local("/tmp/one/beta.txt"),
+                    Location::new_local("/tmp/one/gamma.txt"),
+                ]
+            );
+            assert_eq!(
+                root.mark_anchor,
+                Some(Location::new_local("/tmp/one/alpha.txt"))
+            );
+            assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 0);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_panel_click_keeps_the_dialog_open(cx: &mut TestAppContext) {
+    let mut root = root();
+    let at = focus_pane(&root.state).expect("the pane").at.clone();
+    let before = focus_pane(&root.state).expect("the pane").cursor;
+    open_current(&mut root);
+    settle(&mut root);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click_at("search-panel", point(px(2.0), px(2.0)), cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.search_dialog_open());
+            assert_eq!(root.overlay, Overlay::CurrentSearch);
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.at, at);
+            assert_eq!(pane.cursor, before);
+            assert!(root.state.marks.is_empty());
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_backdrop_click_closes_search_and_keeps_pane_state(cx: &mut TestAppContext) {
+    let mut root = root();
+    let marked = Location::new_local("/tmp/one/beta.txt");
+    root.state.marks.insert(marked.clone());
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = 2;
+    let at = focus_pane(&root.state).expect("the pane").at.clone();
+    open_current(&mut root);
+    settle(&mut root);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        click_at(window, point(px(4.0), px(4.0)), cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.search.is_none());
+            assert!(!root.search_dialog_open());
+            assert_eq!(root.overlay, Overlay::None);
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.at, at);
+            assert_eq!(pane.cursor, 2);
+            assert_eq!(root.state.marks.sorted(), vec![marked]);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_backdrop_click_does_not_reach_the_pane_row_behind(cx: &mut TestAppContext) {
+    let mut root = root();
+    open_current(&mut root);
+    settle(&mut root);
+    assert_eq!(focus_pane(&root.state).expect("the pane").cursor, 0);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let panel = window.find("search-panel").bounds();
+        let row = window.find(("row", 1usize)).bounds().center();
+        assert!(
+            row.y >= panel.origin.y + panel.size.height,
+            "the row sits below the dialog"
+        );
+        click_at(window, row, cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.search.is_none());
+            assert_eq!(root.overlay, Overlay::None);
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.cursor, 0, "the click does not reach the row behind");
+            assert!(root.state.marks.is_empty());
+            assert_eq!(root.mark_anchor, None);
+        });
+    })
+    .unwrap();
 }
