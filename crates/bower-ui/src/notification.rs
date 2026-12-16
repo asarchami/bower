@@ -10,8 +10,10 @@ use bower_core::{Notice, NoticeKind};
 use crate::colour::hex;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
+    ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement, Render, Rgba,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
 };
+use crate::root::Root;
 
 /// The short name of one notice kind, for a row.
 fn kind_label(kind: NoticeKind) -> &'static str {
@@ -56,15 +58,40 @@ impl NotificationArea {
 
     /// The column of the notification area.
     pub fn element(&self) -> Div {
+        self.rows_element(None)
+    }
+
+    /// The column of the notification area with one click hook for each row
+    /// (R-180, D-171).
+    pub fn element_with(&self, cx: &mut Context<Root>) -> Div {
+        self.rows_element(Some(cx))
+    }
+
+    /// Draw the rows with or without a root click hook (R-180).
+    fn rows_element(&self, mut cx: Option<&mut Context<Root>>) -> Div {
         let error = self.palette("rejected", "#b34141");
         let other = self.palette("muted", "#8a8a8a");
         let mut column = div().flex().flex_col().gap(px(4.0)).px(px(8.0)).py(px(6.0));
-        for (notice, row) in self.notices.iter().zip(rows(&self.notices)) {
+        for (index, (notice, row)) in self.notices.iter().zip(rows(&self.notices)).enumerate() {
             let colour = match notice.kind {
                 NoticeKind::Error => error,
                 _ => other,
             };
-            column = column.child(div().text_size(px(12.0)).text_color(colour).child(row));
+            let row = div().text_size(px(12.0)).text_color(colour).child(row);
+            if let Some(context) = cx.as_mut() {
+                let context: &mut Context<Root> = context;
+                column = column.child(
+                    row.id(("notice-row", index))
+                        .on_click(context.listener(move |root, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            root.notifier.dismiss(index);
+                            cx.notify();
+                        }))
+                        .test_support(),
+                );
+            } else {
+                column = column.child(row);
+            }
         }
         column
     }

@@ -1,7 +1,7 @@
 use super::*;
 
 /// One root with file favorites under the `sub` folder of `dir`.
-fn favorite_root(dir: &tempfile::TempDir, names: &[&str]) -> Root {
+pub(super) fn favorite_root(dir: &tempfile::TempDir, names: &[&str]) -> Root {
     let mut state = two_places_state(dir);
     let storage = bower_fs::Local::new();
     let sub = dir.path().join("sub");

@@ -2,10 +2,11 @@
 
 use bower_core::{PlanKind, TaskState, TaskView};
 
+use crate::accessibility;
 use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
 use crate::gpui_prelude::{
-    ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px, relative,
+    ClickEvent, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px, relative,
 };
 use crate::properties::{ChecksumPanel, PropertiesPanel};
 use crate::tasks::TaskPanel;
@@ -161,14 +162,14 @@ impl Root {
     fn overlay_element_of(&self, cx: Option<&mut Context<Self>>) -> Option<Div> {
         match self.overlay {
             Overlay::None => None,
-            Overlay::Hints => Some(self.hint_element()),
-            Overlay::Palette => Some(self.palette_element()),
+            Overlay::Hints => Some(self.hint_element(cx)),
+            Overlay::Palette => Some(self.palette_element(cx)),
             Overlay::FavoriteFiles => Some(self.favorite_files_overlay_element(cx)),
-            Overlay::Tasks => Some(self.task_element()),
-            Overlay::History => Some(self.history_element()),
-            Overlay::Properties => Some(self.properties_element()),
-            Overlay::Checksum => Some(self.checksum_element()),
-            Overlay::Menu => Some(self.menu_element()),
+            Overlay::Tasks => Some(self.task_element(cx)),
+            Overlay::History => Some(self.history_element(cx)),
+            Overlay::Properties => Some(self.properties_element(cx)),
+            Overlay::Checksum => Some(self.checksum_element(cx)),
+            Overlay::Menu => Some(self.menu_element(cx)),
             Overlay::Input => Some(self.input_overlay_element(cx)),
         }
     }
@@ -201,7 +202,7 @@ impl Root {
     }
 
     /// The hint panel near the bottom of the pane column (R-67).
-    fn hint_element(&self) -> Div {
+    fn hint_element(&self, cx: Option<&mut Context<Self>>) -> Div {
         let accent = self.colour("palette", "accent");
         let text = self.colour("row", "name");
         let mut column = self.panel();
@@ -228,11 +229,11 @@ impl Root {
         // The layer draws in the middle of the window, over the two regions
         // and the status row. Design section 18 records the middle position
         // that the user asked for.
-        overlay_layer(column, 0.5)
+        overlay_layer(column, 0.5, cx)
     }
 
     /// The palette at the top of the pane column (R-42).
-    fn palette_element(&self) -> Div {
+    fn palette_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
         let accent = self.colour("palette", "accent");
         let cursor = self.colour("row", "cursor_bg");
         let mut column = self.panel();
@@ -259,6 +260,7 @@ impl Root {
         for (index, row) in self.palette.window().iter().enumerate() {
             // The group name tells the reader what the app can do (R-131).
             let meta = self.colour("row", "meta");
+            let absolute = self.palette.first + index;
             let mut line = div()
                 .flex()
                 .flex_row()
@@ -266,15 +268,30 @@ impl Root {
                 .px(px(6.0))
                 .child(div().child(row.title.clone()))
                 .child(div().text_color(meta).child(row.group.label()));
-            if self.palette.first + index == self.palette.cursor {
+            if absolute == self.palette.cursor {
                 line = line.bg(cursor);
             }
-            column = column.child(line);
+            if let Some(context) = cx.as_mut() {
+                let context: &mut Context<Self> = context;
+                column = column.child(
+                    line.id(("palette-row", absolute))
+                        .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                            root.click_palette_row(absolute);
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .test_support(),
+                );
+            } else {
+                column = column.child(line);
+            }
         }
         // A full-window container centers the panel, and the panel keeps the
         // 55% width (R-89, D-70). The container stays absolute, so the overlay
         // holds no layout space (R-82).
-        overlay_layer(column, 0.55)
+        overlay_layer(column, 0.55, cx)
     }
 
     /// The full favorite-file list in the middle of the window (R-164, R-165).
@@ -328,25 +345,27 @@ impl Root {
                 }
                 if let Some(context) = cx.as_mut() {
                     let context: &mut Context<Self> = context;
-                    column = column.child(line.id(("favorite-file-row", index)).on_click(
-                        context.listener(move |root, _: &ClickEvent, window, cx| {
-                            root.open_favorite_file(index);
-                            if root.needs_rebuild() {
-                                root.rebuild_views(window, cx);
-                            }
-                            cx.notify();
-                        }),
-                    ));
+                    column = column.child(
+                        line.id(("favorite-file-row", index))
+                            .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                                root.open_favorite_file(index);
+                                if root.needs_rebuild() {
+                                    root.rebuild_views(window, cx);
+                                }
+                                cx.notify();
+                            }))
+                            .test_support(),
+                    );
                 } else {
                     column = column.child(line);
                 }
             }
         }
-        overlay_layer(column, 0.55)
+        overlay_layer(column, 0.55, cx)
     }
 
     /// The context menu in the middle of the window (R-40, R-143).
-    fn menu_element(&self) -> Div {
+    fn menu_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
         let cursor = self.colour("row", "cursor_bg");
         let mut column = self.panel();
         for (index, row) in self.menu_rows().iter().enumerate() {
@@ -354,9 +373,24 @@ impl Root {
             if index == self.state.menu_cursor {
                 line = line.bg(cursor);
             }
-            column = column.child(line);
+            if let Some(context) = cx.as_mut() {
+                let context: &mut Context<Self> = context;
+                column = column.child(
+                    line.id(("menu-row", index))
+                        .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                            root.click_menu_row(index);
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .test_support(),
+                );
+            } else {
+                column = column.child(line);
+            }
         }
-        overlay_layer(column, 0.55)
+        overlay_layer(column, 0.55, cx)
     }
 }
 
@@ -390,7 +424,7 @@ impl Root {
             .panel()
             .child(div().text_color(text).child(spec.prompt.clone()))
             .child(div().flex().flex_row().gap(px(12.0)).child(yes).child(no));
-        overlay_layer(panel, 0.45)
+        overlay_layer(panel, 0.45, Some(cx))
     }
 
     /// The centered text input row with OK and Cancel buttons (R-70).
@@ -429,7 +463,7 @@ impl Root {
                     .child(ok)
                     .child(cancel),
             );
-        overlay_layer(panel, 0.45)
+        overlay_layer(panel, 0.45, Some(cx))
     }
 
     /// Build one clickable input button (R-70).
@@ -504,19 +538,103 @@ impl Root {
             panel = panel.child(self.input_field());
         }
         // Every input row draws in the center of the window (R-70).
-        overlay_layer(panel, 0.45)
+        overlay_layer(panel, 0.45, None)
     }
 }
 
 impl Root {
     /// The task list on the right (R-30).
-    fn task_element(&self) -> Div {
-        div()
+    fn task_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let body = self
+            .panel()
+            .child(self.task_panel_element(cx.as_deref_mut()));
+        let panel = stop_pointer(
+            div()
+                .absolute()
+                .right(px(8.0))
+                .top(px(24.0))
+                .w(relative(0.30))
+                .child(body),
+        );
+        let layer = div()
             .absolute()
-            .right(px(8.0))
-            .top(px(24.0))
-            .w(relative(0.30))
-            .child(self.panel().child(self.task_panel.element()))
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .child(panel);
+        overlay_backdrop(layer, cx)
+    }
+
+    /// The task rows with pointer handlers for row select and cancel
+    /// (R-30, R-179).
+    fn task_panel_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let text_colour = self.colour("row", "name");
+        let cursor_colour = self.colour("row", "cursor_bg");
+        let cancel_colour = self.colour("row", "meta");
+        let error_colour = self.colour("palette", "rejected");
+        let mut column = div().flex().flex_col().gap(px(4.0)).px(px(8.0)).py(px(6.0));
+        for (index, row) in self.task_panel.rows().into_iter().enumerate() {
+            let mut line = div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .text_size(px(12.0))
+                .text_color(if row.failed {
+                    error_colour
+                } else {
+                    text_colour
+                })
+                .child(row.text);
+            if index == self.task_panel.cursor {
+                line = line.bg(cursor_colour);
+            }
+            if row.cancel {
+                if let Some(context) = cx.as_mut() {
+                    let context: &mut Context<Self> = context;
+                    line = line.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(cancel_colour)
+                            .child(accessibility::CANCEL_ACTION)
+                            .id(("task-cancel", index))
+                            .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                root.click_task_cancel(index);
+                                if root.needs_rebuild() {
+                                    root.rebuild_views(window, cx);
+                                }
+                                cx.notify();
+                            }))
+                            .test_support(),
+                    );
+                } else {
+                    line = line.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(cancel_colour)
+                            .child(accessibility::CANCEL_ACTION),
+                    );
+                }
+            }
+            if let Some(context) = cx.as_mut() {
+                let context: &mut Context<Self> = context;
+                column = column.child(
+                    line.id(("task-row", index))
+                        .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                            root.select_task_row(index);
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .test_support(),
+                );
+            } else {
+                column = column.child(line);
+            }
+        }
+        column
     }
 
     /// The undo history in the middle of the window (R-129, A-24).
@@ -524,7 +642,7 @@ impl Root {
     /// The container stays absolute, so the panel holds no layout space
     /// (R-82). An empty journal draws its one empty row. The row text comes
     /// from the journal, so the view holds no drawn literal (N-8, D-28).
-    fn history_element(&self) -> Div {
+    fn history_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
         let cursor = self.colour("row", "cursor_bg");
         let mut column = self.panel();
         for (index, line) in self.history.lines().iter().enumerate() {
@@ -532,16 +650,31 @@ impl Root {
             if index == self.history.cursor {
                 row = row.bg(cursor);
             }
-            column = column.child(row);
+            if let Some(context) = cx.as_mut() {
+                let context: &mut Context<Self> = context;
+                column = column.child(
+                    row.id(("history-row", index))
+                        .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                            root.click_history_row(index);
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .test_support(),
+                );
+            } else {
+                column = column.child(row);
+            }
         }
-        overlay_layer(column, 0.55)
+        overlay_layer(column, 0.55, cx)
     }
 
     /// The properties panel in the middle of the window (R-114).
     ///
     /// The container stays absolute, so the panel holds no layout space
     /// (R-82). The row text comes from the model.
-    fn properties_element(&self) -> Div {
+    fn properties_element(&self, cx: Option<&mut Context<Self>>) -> Div {
         let mut column = self.panel();
         for row in &self.properties.rows {
             column = column.child(div().px(px(6.0)).child(row.line()));
@@ -549,25 +682,29 @@ impl Root {
         if let Some(rest) = self.properties.rest_line() {
             column = column.child(div().px(px(6.0)).child(rest));
         }
-        overlay_layer(column, 0.55)
+        overlay_layer(column, 0.55, cx)
     }
 
     /// The checksum panel in the middle of the window (R-117).
     ///
     /// The container stays absolute, so the panel holds no layout space
     /// (R-82). The row text comes from the model.
-    fn checksum_element(&self) -> Div {
+    fn checksum_element(&self, cx: Option<&mut Context<Self>>) -> Div {
         let mut column = self.panel();
         for line in self.checksum.lines() {
             column = column.child(div().px(px(6.0)).child(line));
         }
-        overlay_layer(column, 0.55)
+        overlay_layer(column, 0.55, cx)
     }
 }
 
 /// Center one panel in an absolute full-window layer (R-82, D-62).
-pub(super) fn overlay_layer(panel: Div, share: f32) -> Div {
-    div()
+///
+/// With a window context, a backdrop left press closes the top overlay
+/// (R-179, D-170). A panel press stops so the panel stays open.
+pub(super) fn overlay_layer(panel: Div, share: f32, cx: Option<&mut Context<Root>>) -> Div {
+    let panel = stop_pointer(panel.w(relative(share)));
+    let layer = div()
         .absolute()
         .top(px(0.0))
         .left(px(0.0))
@@ -576,7 +713,32 @@ pub(super) fn overlay_layer(panel: Div, share: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(panel.w(relative(share)))
+        .child(panel);
+    overlay_backdrop(layer, cx)
+}
+
+/// Stop a left press from reaching the overlay backdrop (R-179).
+fn stop_pointer(panel: Div) -> Div {
+    panel.on_mouse_down(MouseButton::Left, |_, _, cx| {
+        cx.stop_propagation();
+    })
+}
+
+/// Close the top overlay on a backdrop left press (R-179, D-170).
+fn overlay_backdrop(layer: Div, cx: Option<&mut Context<Root>>) -> Div {
+    match cx {
+        Some(cx) => layer.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                root.close_top_overlay();
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }),
+        ),
+        None => layer,
+    }
 }
 
 /// The failure message of the last checksum task (R-117).

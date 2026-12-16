@@ -147,6 +147,11 @@ impl Root {
         self.overlay_panel_key(key)
     }
 
+    /// Close the top overlay from a backdrop press (R-179, D-170).
+    pub(super) fn close_top_overlay(&mut self) {
+        let _ = self.overlay_panel_key("Esc");
+    }
+
     /// Give one unmodified key to the open overlay (R-83).
     fn overlay_panel_key(&mut self, key: &str) -> Option<bool> {
         match self.overlay {
@@ -261,6 +266,13 @@ impl Root {
         }
     }
 
+    /// Run one menu row from a pointer click, like `Enter` (R-179).
+    pub(super) fn click_menu_row(&mut self, index: usize) {
+        let last = self.menu_rows().len().saturating_sub(1);
+        self.state.menu_cursor = index.min(last);
+        self.run_menu_row();
+    }
+
     /// Run the command of the context menu cursor row (R-40, R-143).
     fn run_menu_row(&mut self) {
         let id = self
@@ -304,6 +316,21 @@ impl Root {
             }
             _ => None,
         }
+    }
+
+    /// Select one task row from a pointer click (R-179).
+    pub(super) fn select_task_row(&mut self, index: usize) {
+        let last = self.task_panel.rows().len().saturating_sub(1);
+        self.state.task_cursor = index.min(last);
+        self.refresh_overlays();
+    }
+
+    /// Cancel the task of one row from its cancel label (R-179).
+    pub(super) fn click_task_cancel(&mut self, index: usize) {
+        self.select_task_row(index);
+        let id = bower_core::CommandId("task:cancel");
+        self.run_command(id, None);
+        self.refresh_overlays();
     }
 }
 
@@ -421,6 +448,13 @@ impl Root {
         }
     }
 
+    /// Run one history row from a pointer click, like `Enter` (R-179).
+    pub(super) fn click_history_row(&mut self, index: usize) {
+        let last = self.history.rows.len().saturating_sub(1);
+        self.history.cursor = index.min(last);
+        self.run_history_row();
+    }
+
     /// Send the action of the cursor row and stop at the first failed step
     /// (R-129, A-24).
     ///
@@ -445,6 +479,15 @@ impl Root {
             self.state.pending_undo_task = None;
         }
         self.refresh_overlays();
+    }
+
+    /// Run one palette row from a pointer click, like `Enter` (R-179).
+    pub(super) fn click_palette_row(&mut self, index: usize) {
+        let last = self.palette.rows.len().saturating_sub(1);
+        self.palette.cursor = index.min(last);
+        self.palette.follow();
+        self.state.palette_cursor = self.palette.cursor;
+        self.run_palette_row();
     }
 
     /// Run the palette row or the `:` line (R-84).

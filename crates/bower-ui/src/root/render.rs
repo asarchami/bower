@@ -281,7 +281,7 @@ impl Root {
     /// The notification area above the status bar (R-41).
     ///
     /// The layer stays absolute, so it covers no row of the layout.
-    fn notification_element(&self) -> Option<Div> {
+    fn notification_element(&self, cx: &mut Context<Self>) -> Option<Div> {
         let notices = self.notifier.snapshot();
         if notices.is_empty() {
             return None;
@@ -295,7 +295,7 @@ impl Root {
                 .absolute()
                 .right(px(8.0))
                 .bottom(px(STATUS_HEIGHT + 8.0))
-                .child(self.panel().child(area.element())),
+                .child(self.panel().child(area.element_with(cx))),
         )
     }
 
@@ -593,7 +593,7 @@ impl Root {
         root = root.child(content);
         // The notification area sits above the status bar and covers no row
         // (R-41).
-        if let Some(notices) = self.notification_element() {
+        if let Some(notices) = self.notification_element(cx) {
             root = root.child(notices);
         }
         // The overlay sits above the regions and holds no layout space (R-82).

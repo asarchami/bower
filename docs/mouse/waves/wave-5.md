@@ -4,7 +4,7 @@ Depends on: W4
 Delivers: Clickable overlay rows, task cancel click, backdrop close, and notice dismissal.
 Shared interfaces: `design.md` Approach steps 5 and 6.
 
-- [ ] W5-T1 Add overlay and notice pointer clicks | files: crates/bower-ui/src/root/overlay.rs, crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/keys.rs, crates/bower-ui/src/notification.rs, crates/bower-ui/src/root/tests | test: `cargo test -p bower-ui overlays` and `cargo test -p bower-ui notification` | commit: `feat(ui): add overlay and notice pointer clicks`
+- [x] W5-T1 Add overlay and notice pointer clicks | files: crates/bower-ui/src/root/overlay.rs, crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/keys.rs, crates/bower-ui/src/notification.rs, crates/bower-ui/src/root/tests | test: `cargo test -p bower-ui overlays` and `cargo test -p bower-ui notification` | commit: `feat(ui): add overlay and notice pointer clicks`
   - Why: R-179, R-180, R-184, AG-26, D-170, D-171
   - Context: Read `design.md` Approach steps 5 and 6. Read `root/overlay.rs::overlay_layer` and each overlay element, plus `notification.rs::NotificationArea::element`.
   - Steps:

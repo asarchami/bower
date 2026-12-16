@@ -95,7 +95,7 @@ fn history_root_with(
 
 /// One root over `state()`, with a journal of two mode records for two
 /// new files, and the history overlay open (R-129).
-fn history_root(dir: &tempfile::TempDir) -> Root {
+pub(super) fn history_root(dir: &tempfile::TempDir) -> Root {
     history_root_with(dir, JournalKind::SetMode, journal_item)
 }
 
