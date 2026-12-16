@@ -12,6 +12,7 @@ pub mod keymap;
 pub mod layout;
 pub mod notifier;
 pub mod opener;
+pub mod picker;
 pub mod plan;
 pub mod preview;
 pub mod process;
@@ -46,6 +47,11 @@ pub use keymap::{Bindings, KeymapError, Section, build as build_keymap};
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
 pub use notifier::{Notice, NoticeKind, Notifier};
 pub use opener::{OpenAction, resolve};
+pub use picker::{
+    Choice, ChoiceKind, Filter, FilterKind, FilterPattern, MAX_LIST_ITEMS, MAX_PATH_BYTES,
+    MAX_TEXT_BYTES, PickerMode, PickerOutcome, PickerRequest, filter_matches, initial_choice_value,
+    mime_matches, unique_file_name, valid_file_name,
+};
 pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
 pub use preview::{PreviewOpen, PreviewRules, preview_spec};
 pub use process::{ProcessSpec, SpawnMode, run_feed, run_read, spawn, spec_of};

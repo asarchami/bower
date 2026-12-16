@@ -13,7 +13,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | mouse | done | [requirements.md](mouse/requirements.md) | [design.md](mouse/design.md) | [tasks.md](mouse/tasks.md) |
 | search | done | [requirements.md](search/requirements.md) | [design.md](search/design.md) | [tasks.md](search/tasks.md) |
 | favorites | done | [requirements.md](favorites/requirements.md) | [design.md](favorites/design.md) | [tasks.md](favorites/tasks.md) |
-| file-picker | draft | [requirements.md](file-picker/requirements.md) | [design.md](file-picker/design.md) | - |
+| file-picker | planned | [requirements.md](file-picker/requirements.md) | [design.md](file-picker/design.md) | [tasks.md](file-picker/tasks.md) |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
@@ -47,7 +47,12 @@ Performance baselines live in `docs/benchmarks/`.
 | W14 | Centered palette, ready rows, useful rows | 3 | [wave-14.md](overlays/waves/wave-14.md) |
 | W15 | Two-pane draw, swap, the `p` layer | 3 | [wave-15.md](overlays/waves/wave-15.md) |
 | W16 | The tabs group, close other tabs | 2 | [wave-16.md](overlays/waves/wave-16.md) |
+| W17 | File-picker: core types, URI helper, script core | 3 | [wave-1.md](file-picker/waves/wave-1.md) |
+| W18 | File-picker: portal mapping and UI model | 2 | [wave-2.md](file-picker/waves/wave-2.md) |
+| W19 | File-picker: service and picker view | 2 | [wave-3.md](file-picker/waves/wave-3.md) |
+| W20 | File-picker: binary modes, helpers, README | 2 | [wave-4.md](file-picker/waves/wave-4.md) |
 
 86 tasks in `initial` and 25 in `overlays`. Every task carries `[x]`. The
 manual checks in `docs/overlays/design.md` and the manual checklist in
 `docs/initial/tasks.md` section 12 hold the items that need a live window.
+`file-picker` has 9 tasks across 4 waves and 5 manual checks.

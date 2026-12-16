@@ -63,8 +63,12 @@ toolkit dialog.
   Bower can use `org.freedesktop.impl.portal.desktop.bower`.
 - The backend object path is `/org/freedesktop/portal/desktop`.
 - The backend interface is `org.freedesktop.impl.portal.FileChooser`.
-- The FileChooser interface documentation names version 4.
+- The frontend `org.freedesktop.portal.FileChooser` reports version 4.
   Version 4 includes `OpenFile`, `SaveFile`, and `SaveFiles`.
+  The backend `org.freedesktop.impl.portal.FileChooser` has no `version`
+  property. Its XML and docs list no property.
+  An old frontend reports version 3. Issue 1445 records that Electron needs
+  version 4.
 
 The frontend reads `.portal` files. The usual system directory is
 `/usr/share/xdg-desktop-portal/portals/`. A per-user directory can be
@@ -79,20 +83,28 @@ Interfaces=org.freedesktop.impl.portal.FileChooser
 UseIn=Hyprland
 ```
 
-The frontend selects a backend through `portals.conf`. The user file is
-`$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf`. A desktop-specific file can
-be `$XDG_CONFIG_HOME/xdg-desktop-portal/hyprland-portals.conf`. The keys in the
-`[preferred]` group hold semicolon-separated backend names.
+The frontend selects a backend through `portals.conf`.
+The user file is `$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf`.
+A desktop-specific file can be
+`$XDG_CONFIG_HOME/xdg-desktop-portal/hyprland-portals.conf`.
+In one directory, the desktop-specific file takes precedence over
+`portals.conf`.
+
+The keys in the `[preferred]` group hold semicolon-separated backend names.
 
 ```ini
 [preferred]
-default=gtk
 org.freedesktop.impl.portal.FileChooser=bower;gtk
 ```
 
-The `default=gtk` line keeps the other portal interfaces on the current
-backend. The FileChooser line tries `bower` first. The `gtk` entry is a
-fallback when the frontend cannot use `bower`.
+Write only the FileChooser key. Do not add `default=gtk`.
+The user directory has higher precedence than system files.
+A `default=gtk` line would override the Hyprland default for every interface.
+Lower-precedence system files keep their other interfaces when the user file
+holds only the FileChooser key.
+
+A user desktop-specific file takes precedence over user `portals.conf`.
+The install helper detects and edits that file when it exists.
 
 The frontend activates the backend through D-Bus. A service file in
 `$XDG_DATA_HOME/dbus-1/services/` can name the Bower portal executable. A
@@ -115,16 +127,35 @@ method timeout while a person chooses a file.
    object.
 
 The response codes are `0` for success, `1` for user cancel, and `2` for
-another failure or close path. The backend must handle `Close()` from the
-frontend at any time. The frontend has a known race when the application
-closes a request before the backend creates its Request object. A fast backend
-that exports the Request object before it waits helps this race.
+another failure. The backend must handle `Close()` from the frontend at any
+time. A `Close` call cancels the pending backend method call with response
+`1`. The frontend emits no `Response` signal to the application for that close.
+The frontend has a known race when the application closes a request before the
+backend creates its Request object. A fast backend that exports the Request
+object before it waits helps this race.
+
+The backend docs name a `Created` signal on the Request object.
+The installed 1.22.1 Request XML contains only `Close`.
+The frontend tolerates a backend without `Created` through a polling fallback.
+
+The backend exports the Request at the exact `handle` path from the method
+call.
+The path has the form
+`/org/freedesktop/portal/desktop/request/SENDER/TOKEN`.
+Remove `:` from SENDER and replace `.` with `_`.
+A collision element can follow the token.
 
 ### FileChooser options and results
 
 `OpenFile` options include `accept_label`, `modal`, `multiple`, `directory`,
-`filters`, `current_filter`, `current_folder`, `choices`, and `handle_token`.
-It returns `uris`, `choices`, and `current_filter`.
+`filters`, `current_filter`, `current_folder`, and `choices`.
+`handle_token` is a frontend-only option.
+The frontend strips it and passes the resolved `handle` path to the backend.
+
+Defaults are `modal=true`, `multiple=false`, and `directory=false`.
+It returns `uris`, `choices`, `current_filter`, and `writable`.
+Return `writable=false` for a read-only open dialog.
+The current frontend treats an absent `writable` key as writable.
 
 `SaveFile` options include `accept_label`, `modal`, `filters`,
 `current_filter`, `choices`, `current_name`, `current_folder`, and
@@ -132,17 +163,28 @@ It returns `uris`, `choices`, and `current_filter`.
 `current_filter`.
 
 `SaveFiles` options include `accept_label`, `modal`, `choices`,
-`current_folder`, and `files`. The `files` option lists names to place in the
-chosen folder. It returns one `file://` URI for each name in the same order,
-plus `choices`.
+`current_folder`, and `files`.
+The current frontend source also passes `current_name` when present.
+`SaveFiles` returns one `file://` URI for each name in the same order, plus
+`choices`. It has no `current_filter` result. It creates no file.
 
 A filter is a list of `(name, patterns)` pairs. A pattern holds either a glob
-or a MIME type. Glob patterns are case-sensitive. The portal may allow a user
-to select a file outside the listed filters. The application must accept that
-result.
+or a MIME type. Glob patterns are case-sensitive. MIME subtype wildcards are
+allowed. `current_filter` is one full `(name, patterns)` filter. It must match
+a filter in the list when the list is non-empty.
 
-A choice is a labeled combo box or a boolean check box. The result returns an
-id and selected value pair for each choice.
+The portal may allow a user to select a file outside the listed filters.
+The application must accept that result.
+
+A choice is a labeled combo box or a boolean check box. The shape is
+`a(ssa(ss)s)`. An empty options array means a boolean choice with `true` and
+`false`. An empty initial value lets the portal choose. The result returns one
+`id` and value pair for each input choice.
+
+`current_folder`, `current_file`, and each `files` entry are byte arrays in
+file system encoding with one trailing NUL byte. `current_name` is a UTF-8
+string. Filter arrays use `(us)` pattern entries with `0` for glob and `1` for
+MIME.
 
 The backend returns host `file://` URIs. The frontend opens the document
 portal for a sandboxed caller. The backend must percent-encode a path into a
@@ -156,10 +198,10 @@ portal alone cannot change an application that ignores the portal.
 | Application family | Route to the portal | Notes |
 | --- | --- | --- |
 | GTK 4.10 and later | `GtkFileDialog` uses the portal | New code uses this route. |
-| GTK 3 and some GTK 4 apps | `GTK_USE_PORTAL=1` or `GDK_DEBUG=portals` | Some apps keep a custom GTK dialog. |
-| Firefox | `widget.use-xdg-desktop-portal.file-picker=1` | Value `0` means never, `1` means always, `2` means auto. Recent Firefox defaults to the portal on Linux. |
-| Chromium and Electron | Portal if the portal reports FileChooser version 4 or later | Recent Chromium and Electron check the portal version. Older builds fall back to `kdialog` or GTK. |
-| Qt 6.5 and later | `QT_QPA_PLATFORMTHEME=xdgdesktopportal` | The `xdgdesktopportal` platform theme plugin must be installed. |
+| GTK 3 and some GTK 4 apps | `GTK_USE_PORTAL=1` or `GDK_DEBUG=portals` | Unverified. The GTK 3 running and class pages do not document these variables. |
+| Firefox | `widget.use-xdg-desktop-portal.file-picker=1` | Unverified value map. Recent Firefox defaults to the portal on Linux. Verify on the live session. |
+| Chromium and Electron | Portal if the portal reports FileChooser version 4 or later | Electron needs version 4 (issue 1445). Chromium behavior is unverified. Older builds fall back to `kdialog` or GTK. |
+| Qt 6 and 5.15 | `QT_QPA_PLATFORMTHEME=xdgdesktopportal` | The `xdgdesktopportal` platform theme plugin exists in qtbase 5.15 and 6.0 through 6.8. The plugin must be installed. |
 | KDE applications | KDE apps often use `KFileWidget` directly | The KDE theme picks Dolphin-style widgets. Some apps honor the Qt portal theme. |
 | Flatpak and Snap | Portal route by design | The frontend also handles sandbox file access. |
 | GTK 2 and custom dialogs | No general route | The application must change its code or use a wrapper. |
@@ -205,6 +247,12 @@ with a custom GTK dialog.
   the request object late. Export it before the wait starts.
 - A user `portals.conf` override can hide a distribution default. The install
   helper must change only the FileChooser key and must keep a fallback entry.
+  It must also edit a desktop-specific user file when one exists.
+- The frontend picks one backend from the portal files at startup. A selected
+  Bower backend that fails to activate does not retry `gtk`. The `gtk`
+  fallback covers only a missing `.portal` file or interface at selection.
+- A backend that omits `writable` in the OpenFile result can give a sandboxed
+  app write access in current frontend code. Return `writable=false`.
 - A Wayland parent window cannot always attach to a separate process. Test
   focus and modality on Hyprland before relying on `parent_window`.
 - A malicious or buggy application can send large strings, bad filters, bad
@@ -235,3 +283,9 @@ with a custom GTK dialog.
   https://github.com/flatpak/xdg-desktop-portal/issues/1445
 - Electron portal support write-up:
   https://tristan.partin.io/blog/2021/04/01/electron-linux-and-your-file-chooser/
+- XDG Desktop Portal source file chooser and request handling:
+  https://github.com/flatpak/xdg-desktop-portal/blob/main/desktop-portal/file-chooser.c
+- XDG Desktop Portal frontend Request interface:
+  https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Request.html
+- XDG Desktop Portal portal config source:
+  https://github.com/flatpak/xdg-desktop-portal/blob/main/desktop-portal/xdp-portal-config.c
