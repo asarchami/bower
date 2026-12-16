@@ -1,6 +1,6 @@
 # mouse: requirements
 
-**Status:** planned
+**Status:** done
 **Feature:** mouse
 **Builds on:** [initial](../initial/requirements.md), [file-manager](../file-manager/requirements.md), [overlays](../overlays/requirements.md), [persistence](../persistence/requirements.md)
 

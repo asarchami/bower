@@ -1,6 +1,6 @@
 # mouse: tasks
 
-**Progress:** 10/11 tasks across 7 waves
+**Progress:** 11/11 tasks across 7 waves
 
 - [x] W1 5/5 [wave-1.md](waves/wave-1.md) Core seams, menu model, drag model, and drop duplicate flag
 - [x] W2 1/1 [wave-2.md](waves/wave-2.md) Sidebar and tab pointer actions plus root menu state
@@ -8,4 +8,4 @@
 - [x] W4 1/1 [wave-4.md](waves/wave-4.md) Drag start, spring-load navigation, modifiers, and duplicate drop
 - [x] W5 1/1 [wave-5.md](waves/wave-5.md) Overlay row clicks, backdrop close, and notice dismiss
 - [x] W6 1/1 [wave-6.md](waves/wave-6.md) Anchored windowed context menu with shortcuts and target rows
-- [ ] W7 0/1 [wave-7.md](waves/wave-7.md) Full gate, manual pointer checks, and docs close
+- [x] W7 1/1 [wave-7.md](waves/wave-7.md) Full gate, manual pointer checks, and docs close
