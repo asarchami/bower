@@ -1,6 +1,7 @@
 //! Selection sync, list rebuild, pane list, and view rebuild.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use bower_config::{LineMode, Theme};
 use bower_core::{AppState, CommandId, FocusId, Pane, PlaceKind};
@@ -26,6 +27,8 @@ impl Root {
     /// The same press opens the place in the focused pane, and the row stays
     /// selected.
     pub fn click_sidebar(&mut self, index: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         self.end_search_session();
         if index >= self.state.sidebar.places.len() {
             return;
@@ -35,6 +38,7 @@ impl Root {
         self.sidebar.focused = true;
         self.stale = true;
         self.open_place(index);
+        self.sync_prewarm_change(now);
     }
 
     /// The right press on one sidebar row (R-174).
@@ -42,6 +46,7 @@ impl Root {
     /// The press selects and focuses the row without opening it, then opens
     /// the row menu at the pointer.
     pub fn right_click_sidebar(&mut self, index: usize, at: (f32, f32)) {
+        self.note_search_activity(Instant::now());
         self.end_search_session();
         if index >= self.state.sidebar.places.len() {
             return;
@@ -65,6 +70,7 @@ impl Root {
         self.menu_anchor = Some(at);
         self.stale = true;
         self.overlay = self.derive_overlay();
+        self.note_search_change(Instant::now());
     }
 
     /// Open the context menu from the focused region (R-181, D-174).
@@ -78,20 +84,26 @@ impl Root {
     ///
     /// The press selects the tab through `tab:select`.
     pub fn click_tab(&mut self, index: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         self.end_search_session();
         self.select_tab(index);
+        self.sync_prewarm_change(now);
     }
 
     /// The middle press on one tab chip (R-178).
     ///
     /// `tab:close` acts on the active tab, so the press selects the chip first.
     pub fn middle_click_tab(&mut self, index: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         self.end_search_session();
         if index >= self.state.tabs.len() {
             return;
         }
         self.select_tab(index);
         self.run_command(CommandId("tab:close"), None);
+        self.sync_prewarm_change(now);
     }
 
     /// The right press on one tab chip (R-178).
@@ -99,6 +111,7 @@ impl Root {
     /// The press selects the chip, then opens the tab-chip menu at the
     /// pointer.
     pub fn right_click_tab(&mut self, index: usize, at: (f32, f32)) {
+        self.note_search_activity(Instant::now());
         self.end_search_session();
         if index >= self.state.tabs.len() {
             return;
@@ -109,12 +122,15 @@ impl Root {
 
     /// The right press on the empty tab bar (R-178).
     pub fn right_click_tab_bar(&mut self, at: (f32, f32)) {
+        self.note_search_activity(Instant::now());
         self.end_search_session();
         self.open_menu(MenuTarget::TabBar, at);
     }
 
     /// Put one tab index in the state and run `tab:select` (R-178, N-34).
     pub(super) fn select_tab(&mut self, index: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         self.end_search_session();
         if index >= self.state.tabs.len() {
             return;
@@ -122,6 +138,7 @@ impl Root {
         self.state.tab_select = index;
         self.stale = true;
         self.run_command(CommandId("tab:select"), None);
+        self.sync_prewarm_change(now);
     }
 
     /// The press on one row of the pane list (R-72, D-47).
@@ -129,6 +146,7 @@ impl Root {
     /// The press names the pane as the region and the row as the app cursor.
     /// True means the state changed.
     pub fn click_row(&mut self, index: usize) -> bool {
+        self.note_search_activity(Instant::now());
         self.end_search_session();
         let Some(id) = focus_pane(&self.state).map(|pane| pane.id) else {
             return false;
@@ -141,6 +159,8 @@ impl Root {
     /// The click names the pane as the region, gives the pane the tab focus,
     /// and puts the app cursor on the row. True means the state changed.
     pub fn click_row_in(&mut self, pane_id: PaneId, index: usize) -> bool {
+        let now = Instant::now();
+        self.note_search_activity(now);
         self.end_search_session();
         let (row_moved, pane_focus_moved) = {
             let Some(tab) = self.state.active_tab_mut() else {
@@ -163,6 +183,7 @@ impl Root {
         self.state.focus = FocusId::Pane(pane_id);
         self.sidebar.focused = false;
         self.stale = true;
+        self.sync_prewarm_change(now);
         row_moved || focus_moved || pane_focus_moved
     }
 
@@ -198,13 +219,19 @@ impl Root {
     /// `pane:enter` one time. A `Shift` click marks the range from the anchor,
     /// and a `Ctrl` click toggles the mark of the row.
     pub fn pane_row_click(&mut self, pane_id: PaneId, index: usize, action: PaneRowClick) -> bool {
+        let now = Instant::now();
+        self.note_search_activity(now);
         self.end_search_session();
-        match action {
+        let changed = match action {
             PaneRowClick::Selection => self.set_mark_anchor(pane_id, index),
             PaneRowClick::RangeMark => self.range_mark_pane(pane_id, index),
             PaneRowClick::ToggleMark => self.toggle_pane_mark(pane_id, index),
             PaneRowClick::Enter => self.enter_pane_row(pane_id, index),
+        };
+        if action == PaneRowClick::Enter {
+            self.sync_prewarm_change(now);
         }
+        changed
     }
 
     /// Apply one pane row left click and rebuild the views (R-175, R-185,
@@ -344,6 +371,7 @@ impl Root {
     /// keeps its marks and its cursor, and still opens the row menu. True
     /// means the row exists and the menu opens.
     pub fn right_click_pane_row(&mut self, pane_id: PaneId, index: usize, at: (f32, f32)) -> bool {
+        self.note_search_activity(Instant::now());
         self.end_search_session();
         let Some((target, marked)) = self.pane_row_target(pane_id, index) else {
             return false;
@@ -388,6 +416,7 @@ impl Root {
     /// The pane takes the focus without a cursor move, and the background
     /// menu opens at the pointer.
     pub fn right_click_pane_empty(&mut self, pane_id: PaneId, at: (f32, f32)) -> bool {
+        self.note_search_activity(Instant::now());
         self.end_search_session();
         let exists = self
             .state
@@ -520,6 +549,8 @@ impl Root {
     /// then reveals the file in its parent folder. A missing index changes
     /// nothing, so Enter on an empty list does nothing.
     pub fn open_favorite_file(&mut self, index: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         let Some(place) = self.state.sidebar.favorite_files.get(index).cloned() else {
             return;
         };
@@ -527,6 +558,7 @@ impl Root {
         self.stale = true;
         self.open_file_favorite(&place.at);
         self.overlay = self.derive_overlay();
+        self.sync_prewarm_change(now);
     }
 
     /// Open the parent folder of one file favorite and put the cursor on the

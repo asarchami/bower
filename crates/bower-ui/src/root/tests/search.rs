@@ -5,7 +5,7 @@ use bower_core::CommandId;
 
 use crate::accessibility;
 use crate::gpui_prelude::test::{TestQueryExt, TestWindowExt};
-use crate::gpui_prelude::{AppContext, Role, TestAppContext, point, px};
+use crate::gpui_prelude::{AppContext, Role, ScrollDelta, TestAppContext, point, px};
 use crate::pane::PaneRowClick;
 
 /// Wait until the dialog accepts the reply of the current generation.
@@ -936,4 +936,795 @@ fn search_consumes_esc_before_the_preview_child() {
         root.preview_child.is_none(),
         "the next Esc closes the preview"
     );
+}
+
+/// Build one app state over the loaded listing of `dir`.
+fn state_at(dir: &tempfile::TempDir) -> AppState {
+    let storage = Local::new();
+    let at = Location::new_local(dir.path());
+    let listing = storage.read_dir(&at).expect("the temp root reads");
+    AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)))
+}
+
+/// Build one root over `dir` with the `Walk` engine and adjusted handles.
+fn root_at(dir: &tempfile::TempDir, tune: impl FnOnce(&mut WindowHandles)) -> Root {
+    let state = state_at(dir);
+    let mut window_handles = handles();
+    window_handles.search_engine = bower_fs::Engine::Walk;
+    window_handles.search_prewarm = false;
+    tune(&mut window_handles);
+    Root::new(state, Theme::default(), window_handles)
+}
+
+/// Open the recursive modal through the command hook.
+fn open_recursive(root: &mut Root) {
+    assert!(root.run_command(CommandId("find:recursive"), None));
+}
+
+/// The open recursive state.
+fn recursive(root: &Root) -> &RecursiveSearch {
+    root.search
+        .as_ref()
+        .and_then(|ui| ui.recursive.as_ref())
+        .expect("the recursive search is open")
+}
+
+/// The sorted result names of the open recursive modal.
+fn recursive_names(root: &Root) -> Vec<String> {
+    let mut names: Vec<String> = recursive(root)
+        .list
+        .rows
+        .iter()
+        .map(|row| row.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Wait until the recursive rows match `expected` for the current generation.
+fn wait_recursive_rows(root: &mut Root, expected: &[&str]) {
+    let expected: Vec<String> = expected.iter().map(|name| name.to_string()).collect();
+    assert!(
+        wait_until(|| {
+            root.tick_search();
+            let Some(ui) = root.search.as_ref() else {
+                return false;
+            };
+            let Some(recursive) = ui.recursive.as_ref() else {
+                return false;
+            };
+            recursive.applied_generation == ui.generation && recursive_names(root) == expected
+        }),
+        "the recursive rows match {expected:?}"
+    );
+}
+
+/// Wait until the recursive scan ends and the rows match `expected`.
+fn wait_recursive_rows_done(root: &mut Root, expected: &[&str]) {
+    let expected: Vec<String> = expected.iter().map(|name| name.to_string()).collect();
+    assert!(
+        wait_until(|| {
+            root.tick_search();
+            let Some(ui) = root.search.as_ref() else {
+                return false;
+            };
+            let Some(recursive) = ui.recursive.as_ref() else {
+                return false;
+            };
+            recursive.scan_done
+                && recursive.list.done
+                && recursive.applied_generation == ui.generation
+                && recursive_names(root) == expected
+        }),
+        "the recursive scan ends with {expected:?}"
+    );
+}
+
+/// Wait until the warm scan in the slot ends.
+fn wait_warm_done(root: &mut Root) {
+    assert!(
+        wait_until(|| {
+            root.tick_search();
+            root.prewarm.as_ref().is_some_and(|warm| warm.done)
+        }),
+        "the warm scan ends"
+    );
+}
+
+/// Write one file in a test directory.
+fn write_file(dir: &tempfile::TempDir, path: &str) {
+    let storage = Local::new();
+    let base = Location::new_local(dir.path());
+    if let Some(parent) = Path::new(path).parent() {
+        let mut current = base.clone();
+        for component in parent.components() {
+            current = current.join(component);
+            let _ = storage.create_dir(&current);
+        }
+    }
+    storage
+        .write(&base.join(path), b"x")
+        .expect("the test file writes");
+}
+
+#[test]
+fn recursive_open_empty_query_shows_no_rows_and_starts_no_scan() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.recursive_search_open());
+    assert_ne!(root.overlay, Overlay::CurrentSearch);
+    let record = recursive(&root);
+    assert!(record.list.rows.is_empty());
+    assert!(record.workers.is_none());
+    assert!(!record.scan_done);
+    assert_eq!(record.list.cursor, 0);
+    assert_eq!(record.list.first, 0);
+    assert!(!root.search_walking());
+    assert!(root.prewarm.is_none());
+    assert!(root.prewarm_due.is_none());
+    assert!(root.notifier.is_empty());
+}
+
+#[test]
+fn recursive_query_scan_includes_hidden_skips_links_and_respects_depth() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, ".hidden.txt");
+    write_file(&dir, "sub/beta.txt");
+    write_file(&dir, "deep/deeper/gamma.txt");
+    let storage = Local::new();
+    let base = Location::new_local(dir.path());
+    storage
+        .symlink(&base.join("alpha.txt"), &base.join("link.txt"))
+        .expect("the file link starts");
+    storage
+        .symlink(&base.join("sub"), &base.join("link_dir"))
+        .expect("the dir link starts");
+    let mut root = root_at(&dir, |window| {
+        window.search_max_depth = 2;
+    });
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows_done(&mut root, &[".hidden.txt", "alpha.txt", "beta.txt"]);
+    assert_eq!(
+        recursive_names(&root),
+        vec![".hidden.txt", "alpha.txt", "beta.txt"]
+    );
+
+    assert!(root.clear_recursive_query());
+    assert!(
+        recursive(&root).list.rows.is_empty(),
+        "a query edit clears rows"
+    );
+    wait_recursive_rows(&mut root, &[]);
+    assert!(root.push_recursive_query("bta"));
+    wait_recursive_rows(&mut root, &["beta.txt"]);
+    assert!(root.clear_recursive_query());
+    wait_recursive_rows(&mut root, &[]);
+
+    assert!(root.push_recursive_query("*.txt"));
+    wait_recursive_rows(&mut root, &[".hidden.txt", "alpha.txt", "beta.txt"]);
+    assert!(root.clear_recursive_query());
+    wait_recursive_rows(&mut root, &[]);
+    assert!(root.push_recursive_query("alpha"));
+    wait_recursive_rows(&mut root, &["alpha.txt"]);
+    assert!(root.pop_recursive_query());
+    wait_recursive_rows(&mut root, &["alpha.txt"]);
+    assert!(root.clear_recursive_query());
+    wait_recursive_rows(&mut root, &[]);
+    assert!(!root.pop_recursive_query());
+}
+
+#[test]
+fn recursive_selection_wraps_and_query_edit_resets_the_cursor() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    write_file(&dir, "gamma.txt");
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows_done(&mut root, &["alpha.txt", "beta.txt", "gamma.txt"]);
+    assert_eq!(recursive(&root).list.cursor, 0);
+    assert_eq!(recursive(&root).list.first, 0);
+    assert!(root.recursive_previous());
+    assert_eq!(recursive(&root).list.cursor, 2);
+    assert!(root.recursive_next());
+    assert_eq!(recursive(&root).list.cursor, 0);
+    assert!(root.recursive_next());
+    assert_eq!(recursive(&root).list.cursor, 1);
+    assert!(root.recursive_next());
+    assert_eq!(recursive(&root).list.cursor, 2);
+    assert!(root.clear_recursive_query());
+    assert_eq!(
+        recursive(&root).list.cursor,
+        0,
+        "a query edit resets the cursor"
+    );
+    wait_recursive_rows(&mut root, &[]);
+    assert!(root.push_recursive_query("beta"));
+    wait_recursive_rows(&mut root, &["beta.txt"]);
+    assert_eq!(recursive(&root).list.cursor, 0);
+}
+
+#[test]
+fn recursive_accept_rows_drops_stale_generations_and_keeps_the_cursor_on_append() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    write_file(&dir, "gamma.txt");
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows_done(&mut root, &["alpha.txt", "beta.txt", "gamma.txt"]);
+    let generation = root.search.as_ref().expect("the UI").generation;
+    let before = recursive_names(&root);
+    {
+        let record = root
+            .search
+            .as_mut()
+            .and_then(|ui| ui.recursive.as_mut())
+            .expect("the recursive state");
+        assert!(!record.accept_rows(
+            generation,
+            generation.wrapping_sub(1),
+            vec![Location::new_local("/tmp/nope/stale.txt")],
+            false
+        ));
+        assert_eq!(record.applied_generation, generation);
+        record.list.cursor = 1;
+        record.list.first = 0;
+        assert!(record.accept_rows(
+            generation,
+            generation,
+            vec![Location::new_local("/tmp/nope/appended.txt")],
+            false
+        ));
+        assert_eq!(record.list.cursor, 1, "an append keeps the cursor");
+        assert_eq!(record.list.rows.len(), before.len() + 1);
+        assert!(record.accept_rows(
+            generation,
+            generation,
+            vec![Location::new_local("/tmp/nope/only.txt")],
+            true
+        ));
+        assert_eq!(record.list.cursor, 0, "a replace selects row 0");
+        assert_eq!(record.list.first, 0);
+    }
+    assert_eq!(recursive_names(&root), vec!["only.txt"]);
+}
+
+#[test]
+fn recursive_open_moves_the_captured_pane_with_history_and_selects_the_file() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "nested/target.txt");
+    let root_at_dir = Location::new_local(dir.path());
+    let nested = root_at_dir.join("nested");
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("target"));
+    wait_recursive_rows(&mut root, &["target.txt"]);
+    assert!(root.open_recursive_selected());
+    assert!(
+        recursive(&root).opening.is_some(),
+        "the parent read runs on a worker"
+    );
+    assert!(
+        wait_until(|| {
+            root.tick_search();
+            root.search.is_none()
+        }),
+        "the parent read ends and closes the modal"
+    );
+    assert!(root.prewarm.is_none());
+    assert!(root.notifier.is_empty());
+    let pane = focus_pane(&root.state).expect("the pane");
+    assert_eq!(pane.at, nested);
+    assert_eq!(
+        pane.current().map(|entry| entry.name_lossy().into_owned()),
+        Some("target.txt".to_string())
+    );
+    assert_eq!(pane.history.back.last(), Some(&root_at_dir));
+    let mut copy = pane.clone();
+    assert_eq!(copy.step_back(), Some(root_at_dir));
+}
+
+#[test]
+fn recursive_open_missing_file_shows_a_notice_and_keeps_the_modal() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "nested/target.txt");
+    let root_at_dir = Location::new_local(dir.path());
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("target"));
+    wait_recursive_rows(&mut root, &["target.txt"]);
+    Local::new()
+        .remove(&Location::new_local(dir.path().join("nested/target.txt")))
+        .expect("the file removes");
+    assert!(root.open_recursive_selected());
+    assert!(
+        wait_until(|| {
+            root.tick_search();
+            root.search
+                .as_ref()
+                .and_then(|ui| ui.recursive.as_ref())
+                .is_some_and(|recursive| recursive.opening.is_none())
+                && !root.notifier.is_empty()
+        }),
+        "the missing file shows one notice"
+    );
+    assert!(root.recursive_search_open());
+    assert_eq!(recursive(&root).list.rows.len(), 1);
+    assert_eq!(focus_pane(&root.state).expect("the pane").at, root_at_dir);
+    let notices = root.notifier.snapshot();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].kind, NoticeKind::Error);
+    assert!(notices[0].text.contains("file"));
+}
+
+#[test]
+fn recursive_open_parent_error_shows_a_notice_and_keeps_the_modal() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "nested/target.txt");
+    let root_at_dir = Location::new_local(dir.path());
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("target"));
+    wait_recursive_rows(&mut root, &["target.txt"]);
+    Local::new()
+        .remove(&Location::new_local(dir.path().join("nested")))
+        .expect("the folder removes");
+    assert!(root.open_recursive_selected());
+    assert!(
+        wait_until(|| {
+            root.tick_search();
+            root.search
+                .as_ref()
+                .and_then(|ui| ui.recursive.as_ref())
+                .is_some_and(|recursive| recursive.opening.is_none())
+                && !root.notifier.is_empty()
+        }),
+        "the failed parent read shows one notice"
+    );
+    assert!(root.recursive_search_open());
+    assert_eq!(focus_pane(&root.state).expect("the pane").at, root_at_dir);
+    let notices = root.notifier.snapshot();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].kind, NoticeKind::Error);
+    assert!(notices[0].text.contains("folder"));
+}
+
+/// Build one root with a gated storage for the parent listing read.
+fn gated_root(
+    dir: &tempfile::TempDir,
+    listing: Listing,
+) -> (Root, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (storage, entered, release) = TestStorage::gated(listing);
+    let storage: Arc<dyn Storage> = Arc::new(storage);
+    let mut window_handles = handles();
+    window_handles.search_engine = bower_fs::Engine::Walk;
+    window_handles.search_prewarm = false;
+    window_handles.storage = Arc::clone(&storage);
+    window_handles.tasks = TaskEngine::new(1, storage);
+    let root = Root::new(state_at(dir), Theme::default(), window_handles);
+    (root, entered, release)
+}
+
+#[test]
+fn recursive_open_ignores_a_second_request_and_applies_the_worker_reply() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "nested/target.txt");
+    let root_at_dir = Location::new_local(dir.path());
+    let parent = root_at_dir.join("nested");
+    let listing = Listing {
+        at: parent.clone(),
+        entries: Arc::from(vec![Entry::file("target.txt")]),
+        generation: 1,
+        readable: true,
+        truncated: false,
+    };
+    let (mut root, entered, release) = gated_root(&dir, listing);
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("target"));
+    wait_recursive_rows(&mut root, &["target.txt"]);
+    let started = Instant::now();
+    assert!(root.open_recursive_selected());
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "the open action starts a worker without waiting for storage"
+    );
+    let generation = recursive(&root).opening.expect("the open generation");
+    assert!(
+        entered.recv_timeout(Duration::from_secs(2)).is_ok(),
+        "the parent read starts on the worker"
+    );
+    assert_eq!(focus_pane(&root.state).expect("the pane").at, root_at_dir);
+    assert!(root.recursive_search_open());
+    assert!(
+        !root.open_recursive_selected(),
+        "a second open request is ignored"
+    );
+    assert_eq!(recursive(&root).opening, Some(generation));
+    assert_eq!(root.open_generation, generation);
+    release.send(()).expect("the read releases");
+    assert!(
+        wait_until(|| {
+            root.tick_search();
+            root.search.is_none()
+        }),
+        "the reply moves the pane and closes the modal"
+    );
+    let pane = focus_pane(&root.state).expect("the pane");
+    assert_eq!(pane.at, parent);
+    assert_eq!(
+        pane.current().map(|entry| entry.name_lossy().into_owned()),
+        Some("target.txt".to_string())
+    );
+    assert_eq!(pane.history.back.last(), Some(&root_at_dir));
+}
+
+#[test]
+fn recursive_close_while_open_read_runs_drops_the_stale_reply() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "nested/target.txt");
+    write_file(&dir, "top.txt");
+    let root_at_dir = Location::new_local(dir.path());
+    let parent = root_at_dir.join("nested");
+    let listing = Listing {
+        at: parent,
+        entries: Arc::from(vec![Entry::file("target.txt")]),
+        generation: 1,
+        readable: true,
+        truncated: false,
+    };
+    let (mut root, entered, release) = gated_root(&dir, listing);
+    let before = focus_pane(&root.state).expect("the pane").cursor;
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("target"));
+    wait_recursive_rows(&mut root, &["target.txt"]);
+    assert!(root.open_recursive_selected());
+    assert!(entered.recv_timeout(Duration::from_secs(2)).is_ok());
+    let generation = root.open_generation;
+    root.close_search();
+    assert!(root.search.is_none(), "the close happens before the reply");
+    release.send(()).expect("the read releases");
+    assert!(
+        wait_until(|| {
+            root.tick_search();
+            root.open_pending.is_none()
+        }),
+        "the stale reply drains"
+    );
+    assert!(root.open_generation != generation);
+    assert!(root.search.is_none());
+    let pane = focus_pane(&root.state).expect("the pane");
+    assert_eq!(pane.at, root_at_dir);
+    assert_eq!(pane.cursor, before);
+}
+
+#[test]
+fn prewarm_reuses_a_finished_scan_and_filters_raw_rows() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    write_file(&dir, "beta.txt");
+    let mut root = root_at(&dir, |window| {
+        window.search_prewarm = true;
+    });
+    let due = root.prewarm_due.expect("the idle timer arms");
+    assert!(root.prewarm.is_none());
+    root.tick_search_at(due - Duration::from_millis(1));
+    assert!(root.prewarm.is_none(), "the timer waits for its deadline");
+    root.tick_search_at(due);
+    assert!(root.prewarm.is_some(), "the deadline starts one warm scan");
+    wait_warm_done(&mut root);
+    write_file(&dir, "late.txt");
+    open_recursive(&mut root);
+    assert!(root.prewarm.is_none(), "the modal takes the warm worker");
+    assert!(recursive(&root).list.rows.is_empty());
+    assert!(recursive(&root).list.done);
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows(&mut root, &["alpha.txt", "beta.txt"]);
+    assert!(root.clear_recursive_query());
+    wait_recursive_rows(&mut root, &[]);
+    assert!(root.push_recursive_query("eta"));
+    wait_recursive_rows(&mut root, &["beta.txt"]);
+    assert!(root.clear_recursive_query());
+    wait_recursive_rows(&mut root, &[]);
+    assert!(root.push_recursive_query("*.txt"));
+    wait_recursive_rows(&mut root, &["alpha.txt", "beta.txt"]);
+    assert!(root.clear_recursive_query());
+    wait_recursive_rows(&mut root, &[]);
+    assert!(root.push_recursive_query("alpha"));
+    wait_recursive_rows(&mut root, &["alpha.txt"]);
+    root.close_search();
+    assert!(
+        root.prewarm.as_ref().is_some_and(|warm| warm.done),
+        "the modal close keeps the finished scan"
+    );
+    write_file(&dir, "second.txt");
+    open_recursive(&mut root);
+    assert!(root.prewarm.is_none());
+    assert!(recursive(&root).list.rows.is_empty());
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows(&mut root, &["alpha.txt", "beta.txt"]);
+}
+
+#[test]
+fn prewarm_activity_resets_the_deadline_and_keeps_an_active_scan() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    let mut root = root_at(&dir, |window| {
+        window.search_prewarm = true;
+    });
+    let due = root.prewarm_due.expect("the idle timer arms");
+    assert!(root.on_key("j", false, false, false));
+    let after_key = root.prewarm_due.expect("the key keeps the timer");
+    assert!(after_key > due, "the key resets the deadline");
+    root.tick_search_at(due);
+    assert!(root.prewarm.is_none(), "the old deadline starts no scan");
+    assert_eq!(root.prewarm_due, Some(after_key));
+    root.tick_search_at(after_key);
+    assert!(root.prewarm.is_some(), "the new deadline starts the scan");
+    assert!(root.on_key("j", false, false, false));
+    let _ = root.click_row(0);
+    root.tick_search();
+    assert!(
+        root.prewarm.is_some(),
+        "a key or click keeps the active warm scan"
+    );
+    wait_warm_done(&mut root);
+    assert!(root.prewarm.is_some());
+}
+
+/// Fire the idle deadline of one prewarm root and assert one active scan.
+fn start_active_warm(root: &mut Root) {
+    let due = root.prewarm_due.expect("the idle timer arms");
+    root.tick_search_at(due);
+    assert!(root.prewarm.is_some(), "the deadline starts the warm scan");
+}
+
+#[test]
+fn prewarm_change_cancels_the_active_scan_and_drops_the_slot() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+
+    let mut listing_root = root_at(&dir, |window| {
+        window.search_prewarm = true;
+    });
+    start_active_warm(&mut listing_root);
+    focus_pane_mut(&mut listing_root.state)
+        .expect("the pane")
+        .listing
+        .entries = Arc::from(vec![Entry::file("changed.txt")]);
+    listing_root.tick_search();
+    assert!(
+        listing_root.prewarm.is_none(),
+        "a listing change cancels the warm scan"
+    );
+    assert!(
+        listing_root.prewarm_due.is_some(),
+        "the change rearms the timer"
+    );
+
+    let mut pane_root = root_at(&dir, |window| {
+        window.search_prewarm = true;
+    });
+    start_active_warm(&mut pane_root);
+    focus_pane_mut(&mut pane_root.state).expect("the pane").at =
+        Location::new_local("/tmp/another");
+    pane_root.tick_search();
+    assert!(
+        pane_root.prewarm.is_none(),
+        "a pane change cancels the warm scan"
+    );
+
+    let mut tab_root = root_at(&dir, |window| {
+        window.search_prewarm = true;
+    });
+    start_active_warm(&mut tab_root);
+    let at = Location::new_local(dir.path());
+    tab_root.state.tabs.push(Tab::new(
+        TabId(2),
+        Pane::new(PaneId(2), Listing::empty(at, 0)),
+    ));
+    tab_root.state.active = 1;
+    tab_root.tick_search();
+    assert!(
+        tab_root.prewarm.is_none(),
+        "a tab change cancels the warm scan"
+    );
+
+    let mut overlay_root = root_at(&dir, |window| {
+        window.search_prewarm = true;
+    });
+    start_active_warm(&mut overlay_root);
+    let target = overlay_root.keyboard_menu_target();
+    overlay_root.open_menu(target, (4.0, 4.0));
+    assert!(
+        overlay_root.prewarm.is_none(),
+        "an overlay open cancels the warm scan"
+    );
+}
+
+#[test]
+fn prewarm_listing_change_before_the_deadline_resets_the_timer() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    let mut root = root_at(&dir, |window| {
+        window.search_prewarm = true;
+    });
+    let due = root.prewarm_due.expect("the idle timer arms");
+    focus_pane_mut(&mut root.state)
+        .expect("the pane")
+        .listing
+        .entries = Arc::from(vec![Entry::file("changed.txt")]);
+    root.tick_search_at(due);
+    assert!(root.prewarm.is_none(), "the change resets the deadline");
+    assert_eq!(root.prewarm_due, Some(due + Duration::from_millis(500)));
+}
+
+#[test]
+fn prewarm_modal_close_cancels_an_active_scan_and_drops_partial_rows() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    let mut root = root_at(&dir, |window| {
+        window.search_prewarm = true;
+    });
+    start_active_warm(&mut root);
+    open_recursive(&mut root);
+    assert!(root.prewarm.is_none());
+    assert!(root.push_recursive_query("*"));
+    root.close_search();
+    assert!(root.search.is_none());
+    assert!(
+        root.prewarm.is_none(),
+        "an active warm scan is cancelled and dropped on close"
+    );
+    write_file(&dir, "late.txt");
+    open_recursive(&mut root);
+    assert!(recursive(&root).workers.is_none());
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows(&mut root, &["alpha.txt", "late.txt"]);
+}
+
+#[test]
+fn prewarm_disabled_skips_the_timer_and_the_cache() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "alpha.txt");
+    let mut root = root_at(&dir, |window| {
+        window.search_prewarm = false;
+    });
+    assert!(root.prewarm_due.is_none());
+    assert!(root.prewarm.is_none());
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows_done(&mut root, &["alpha.txt"]);
+    root.close_search();
+    assert!(
+        root.prewarm.is_none(),
+        "no warm cache stays when prewarm is off"
+    );
+    write_file(&dir, "late.txt");
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    wait_recursive_rows_done(&mut root, &["alpha.txt", "late.txt"]);
+}
+
+#[test]
+fn prewarm_skips_ineligible_panes_and_skips_root_unless_enabled() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+
+    let mut archive_state = state_at(&dir);
+    focus_pane_mut(&mut archive_state).expect("the pane").at = Location::from_parts(
+        Scheme::Archive {
+            container: PathBuf::from("/tmp/a.zip"),
+        },
+        PathBuf::from("/inner"),
+    );
+    let mut window_handles = handles();
+    window_handles.search_prewarm = true;
+    window_handles.search_engine = bower_fs::Engine::Walk;
+    let archive_root = Root::new(archive_state, Theme::default(), window_handles);
+    assert!(archive_root.prewarm_due.is_none());
+    assert!(archive_root.prewarm.is_none());
+
+    let mut root_state = state_at(&dir);
+    focus_pane_mut(&mut root_state).expect("the pane").root = true;
+    let mut window_handles = handles();
+    window_handles.search_prewarm = true;
+    window_handles.search_engine = bower_fs::Engine::Walk;
+    let root_mode_root = Root::new(root_state, Theme::default(), window_handles);
+    assert!(root_mode_root.prewarm_due.is_none());
+    assert!(root_mode_root.prewarm.is_none());
+
+    let root_location = Location::new_local("/");
+    let root_state = AppState::new(Tab::new(
+        TabId(1),
+        Pane::new(PaneId(1), Listing::empty(root_location.clone(), 0)),
+    ));
+    let mut window_handles = handles();
+    window_handles.search_prewarm = true;
+    window_handles.search_prewarm_root = false;
+    window_handles.search_engine = bower_fs::Engine::Walk;
+    let skip_root = Root::new(root_state, Theme::default(), window_handles);
+    assert!(skip_root.prewarm_due.is_none());
+    assert!(skip_root.prewarm.is_none());
+
+    let root_state = AppState::new(Tab::new(
+        TabId(1),
+        Pane::new(PaneId(1), Listing::empty(root_location, 0)),
+    ));
+    let mut window_handles = handles();
+    window_handles.search_prewarm = true;
+    window_handles.search_prewarm_root = true;
+    window_handles.search_engine = bower_fs::Engine::Walk;
+    let allow_root = Root::new(root_state, Theme::default(), window_handles);
+    assert!(allow_root.prewarm_due.is_some());
+    assert!(allow_root.prewarm.is_none());
+}
+
+#[test]
+fn recursive_scroll_and_pointer_state_keep_the_selection_and_window() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    let mut names = Vec::new();
+    for index in 0..14 {
+        let name = format!("file{index:02}.txt");
+        write_file(&dir, &name);
+        names.push(name);
+    }
+    names.sort();
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("*"));
+    let expected: Vec<&str> = names.iter().map(String::as_str).collect();
+    wait_recursive_rows_done(&mut root, &expected);
+    assert_eq!(recursive(&root).list.rows.len(), 14);
+    assert_eq!(recursive(&root).list.visible(12).len(), 12);
+    assert_eq!(recursive(&root).list.cursor, 0);
+    assert_eq!(recursive(&root).list.first, 0);
+
+    assert!(root.scroll_recursive(1));
+    assert_eq!(recursive(&root).list.first, 1);
+    assert_eq!(
+        recursive(&root).list.cursor,
+        0,
+        "the wheel keeps the selection"
+    );
+    assert!(root.scroll_recursive_wheel(ScrollDelta::Lines(point(0.0, -1.0))));
+    assert_eq!(recursive(&root).list.first, 2);
+    assert!(root.scroll_recursive_wheel(ScrollDelta::Lines(point(0.0, 1.0))));
+    assert_eq!(recursive(&root).list.first, 1);
+    assert!(root.scroll_recursive(-10));
+    assert_eq!(recursive(&root).list.first, 0);
+    assert!(!root.scroll_recursive(-1));
+    assert_eq!(recursive(&root).list.first, 0);
+
+    let selected_name = recursive(&root).list.rows[13].name.clone();
+    assert!(root.select_recursive_row(13));
+    assert_eq!(recursive(&root).list.cursor, 13);
+    assert_eq!(
+        recursive(&root).list.first,
+        2,
+        "selecting the last row follows it into the window"
+    );
+    assert!(
+        recursive(&root)
+            .list
+            .visible(crate::search::RECURSIVE_WINDOW)
+            .iter()
+            .any(|row| row.name == selected_name)
+    );
+    root.hover_recursive_row(13, true);
+    assert_eq!(
+        root.search.as_ref().and_then(|ui| ui.hover),
+        Some(SearchHover::Row(13))
+    );
+    root.hover_recursive_row(13, false);
+    assert_eq!(root.search.as_ref().and_then(|ui| ui.hover), None);
+    assert!(root.select_recursive_row(0));
+    assert_eq!(recursive(&root).list.cursor, 0);
+    assert_eq!(recursive(&root).list.first, 0);
 }

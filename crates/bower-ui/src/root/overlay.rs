@@ -1,5 +1,7 @@
 //! The overlay state, overlay elements, and the centered overlay layer.
 
+use std::time::Instant;
+
 use bower_core::{PlanKind, TaskState, TaskView};
 
 use crate::accessibility;
@@ -192,6 +194,7 @@ impl Root {
         }
         self.prompt_retry_row();
         self.overlay = self.derive_overlay();
+        self.sync_prewarm_change(Instant::now());
     }
 
     /// The open overlay as one absolute element (R-82, D-62).
@@ -598,7 +601,10 @@ impl Root {
 
     /// Run one input button key and apply the rebuild (R-70).
     fn input_button_key(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         self.input_key(key);
+        self.sync_prewarm_change(now);
         if self.needs_rebuild() {
             self.rebuild_views(window, cx);
         }
@@ -941,6 +947,8 @@ impl Root {
 
     /// Run one search dialog button through its action (R-205, R-207).
     fn click_search_button(&mut self, control: SearchHover) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         match control {
             SearchHover::Ok => {
                 self.confirm_current();
@@ -950,6 +958,7 @@ impl Root {
             }
             SearchHover::Row(_) => {}
         }
+        self.sync_prewarm_change(now);
     }
 }
 

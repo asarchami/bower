@@ -3,13 +3,23 @@
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use bower_core::search_entries;
-use bower_shared::{Entry, Location, PaneId, Scheme};
+use bower_core::{FocusId, search_entries};
+use bower_shared::{Entry, Listing, Location, PaneId, Scheme};
 
-use crate::gpui_prelude::{App, Entity, Window};
+use crate::gpui_prelude::{App, Entity, ScrollDelta, Window};
+use crate::search::{RECURSIVE_WINDOW, ResultList};
 
+use super::Overlay;
 use super::Root;
+use super::list::wheel_row_steps;
+use super::model::pane_mut_by_id;
+use super::preview::lock_value;
+use super::search_worker::{OpenReply, SearchWorkers, WorkerReply};
+
+/// The idle time before one warm scan starts (R-217, D-211).
+const PREWARM_IDLE: Duration = Duration::from_millis(500);
 
 /// The search surface that the next open command starts (R-201, R-208).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,10 +57,75 @@ pub struct SearchUi {
     pub session: Option<SearchSession>,
     /// The loaded snapshot and the rows of the last accepted reply.
     pub current: Option<CurrentSearch>,
+    /// The recursive modal state (R-208, W6).
+    pub recursive: Option<RecursiveSearch>,
     /// The one filter worker of the current dialog (N-40).
     worker: Option<FilterWorker>,
     /// The listing snapshot that the active session reads (R-206).
     session_entries: Option<Arc<[Entry]>>,
+}
+
+/// The recursive modal state and its one scan (R-208 to R-213).
+pub struct RecursiveSearch {
+    /// The pane that the open command captured (A-93).
+    pub pane: PaneId,
+    /// The directory that the scan starts at (R-210).
+    pub root: Location,
+    /// The visible result rows (R-214).
+    pub list: ResultList,
+    /// The open generation of the parent read that runs (R-212).
+    pub opening: Option<u64>,
+    /// The scan and filter workers, or `None` before the first query.
+    pub(super) workers: Option<SearchWorkers>,
+    /// The query generation of the rows that the list holds (N-40).
+    pub(super) applied_generation: u64,
+    /// True when the scan reached its end.
+    pub(super) scan_done: bool,
+    /// True when the scan reached the row cap.
+    pub(super) scan_truncated: bool,
+}
+
+/// One active or finished warm scan in the one root slot (R-217).
+pub struct WarmScan {
+    /// The pane that the scan belongs to.
+    pub pane: PaneId,
+    /// The directory that the scan started at.
+    pub root: Location,
+    /// True when the scan reached its end.
+    pub done: bool,
+    /// The scan and filter workers with their raw rows.
+    pub(super) workers: SearchWorkers,
+    /// True when the scan reached the row cap.
+    pub(super) truncated: bool,
+}
+
+/// The pane state that one prewarm timer or warm slot belongs to.
+#[derive(Clone)]
+pub(super) struct PrewarmWatch {
+    /// The active tab index at the capture.
+    pub(super) tab: usize,
+    /// The focused pane at the capture.
+    pub(super) pane: PaneId,
+    /// The directory of the focused pane at the capture.
+    pub(super) at: Location,
+    /// True when the focused pane is in root mode at the capture.
+    pub(super) root: bool,
+    /// The loaded listing of the focused pane at the capture.
+    pub(super) listing: Arc<[Entry]>,
+    /// The overlay at the capture.
+    pub(super) overlay: Overlay,
+}
+
+impl PrewarmWatch {
+    /// True when both captures name the same pane state.
+    pub(super) fn same(&self, other: &Self) -> bool {
+        self.tab == other.tab
+            && self.pane == other.pane
+            && self.at == other.at
+            && self.root == other.root
+            && self.overlay == other.overlay
+            && Arc::ptr_eq(&self.listing, &other.listing)
+    }
 }
 
 /// The current-search snapshot, the match rows, and the applied generation.
@@ -155,13 +230,26 @@ impl SearchUi {
                 rows: Vec::new(),
                 applied_generation: 0,
             }),
+            recursive: None,
             worker: Some(worker),
             session_entries: None,
         }
     }
 
-    /// Build the recursive modal state with no scan yet (R-208, W6).
-    fn recursive(pane: PaneId) -> Self {
+    /// Build the recursive modal state over an optional warm scan (R-208,
+    /// R-210).
+    fn recursive(pane: PaneId, root: Location, warm: Option<WarmScan>) -> Self {
+        let mut list = ResultList::new();
+        let mut workers = None;
+        let mut scan_done = false;
+        let mut scan_truncated = false;
+        if let Some(warm) = warm {
+            list.done = warm.done;
+            list.truncated = warm.truncated;
+            scan_done = warm.done;
+            scan_truncated = warm.truncated;
+            workers = Some(warm.workers);
+        }
         Self {
             mode: SearchMode::Recursive,
             pane,
@@ -170,6 +258,16 @@ impl SearchUi {
             hover: None,
             session: None,
             current: None,
+            recursive: Some(RecursiveSearch {
+                pane,
+                root,
+                list,
+                opening: None,
+                workers,
+                applied_generation: 0,
+                scan_done,
+                scan_truncated,
+            }),
             worker: None,
             session_entries: None,
         }
@@ -185,6 +283,37 @@ impl SearchUi {
         };
         current.rows = rows;
         current.applied_generation = generation;
+        true
+    }
+}
+
+impl RecursiveSearch {
+    /// Apply one scored reply when its generation is the current one (N-40).
+    ///
+    /// The first reply after a query edit replaces the visible rows and
+    /// selects row 0. A later scan chunk appends its rows and keeps the
+    /// cursor (R-210, R-211).
+    pub(super) fn accept_rows(
+        &mut self,
+        current_generation: u64,
+        reply_generation: u64,
+        rows: Vec<Location>,
+        replace: bool,
+    ) -> bool {
+        if reply_generation != current_generation {
+            return false;
+        }
+        let replace = replace || self.applied_generation != reply_generation;
+        if replace {
+            self.list.replace(rows.into_iter().map(|at| (at, false)));
+            self.applied_generation = reply_generation;
+            if self.scan_truncated {
+                self.list.truncated = true;
+            }
+        } else {
+            self.list.push_batch(rows.into_iter().map(|at| (at, false)));
+        }
+        self.list.follow_cursor(RECURSIVE_WINDOW);
         true
     }
 }
@@ -209,6 +338,7 @@ impl Root {
         };
         let pane_id = pane.id;
         let entries = Arc::clone(&pane.listing.entries);
+        let pane_root = pane.at.clone();
         let is_archive = matches!(pane.at.scheme, Scheme::Archive { .. });
         let is_root = pane.root;
         if mode == SearchMode::Recursive {
@@ -224,12 +354,7 @@ impl Root {
         self.clear_overlays();
         match mode {
             SearchMode::Current => self.open_current_search(pane_id, entries),
-            SearchMode::Recursive => {
-                self.search = Some(SearchUi::recursive(pane_id));
-                self.stale = true;
-                self.overlay = self.derive_overlay();
-                true
-            }
+            SearchMode::Recursive => self.open_recursive_search(pane_id, pane_root),
         }
     }
 
@@ -244,6 +369,26 @@ impl Root {
         };
         self.search = Some(SearchUi::current(pane_id, entries, worker));
         self.send_current_filter_job();
+        self.stale = true;
+        self.overlay = self.derive_overlay();
+        self.note_search_change(Instant::now());
+        true
+    }
+
+    /// Attach the warm scan or start the recursive modal state (R-209,
+    /// R-210, R-217).
+    fn open_recursive_search(&mut self, pane_id: PaneId, root: Location) -> bool {
+        let warm = match self.prewarm.take() {
+            Some(warm) if warm.pane == pane_id && warm.root == root => Some(warm),
+            Some(warm) => {
+                warm.workers.cancel();
+                None
+            }
+            None => None,
+        };
+        self.prewarm_due = None;
+        self.prewarm_watch = None;
+        self.search = Some(SearchUi::recursive(pane_id, root, warm));
         self.stale = true;
         self.overlay = self.derive_overlay();
         true
@@ -288,12 +433,75 @@ impl Root {
         self.search.as_ref().is_some_and(|ui| ui.session.is_some())
     }
 
+    /// True while the recursive modal is open (R-208, W6).
+    pub fn recursive_search_open(&self) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|ui| ui.mode == SearchMode::Recursive && ui.recursive.is_some())
+    }
+
     /// Close the open search surface and end its session (R-202, R-206).
     pub fn close_search(&mut self) {
-        if self.search.take().is_some() {
-            self.stale = true;
-            self.overlay = self.derive_overlay();
+        self.close_search_at(Instant::now());
+    }
+
+    /// Close the open search surface at one time (R-213, D-210).
+    fn close_search_at(&mut self, now: Instant) {
+        self.close_search_with(now, true);
+    }
+
+    /// Close the open search surface and cache or cancel recursive work
+    /// (R-212, R-213, D-210).
+    fn close_search_with(&mut self, now: Instant, keep_cache: bool) {
+        let Some(ui) = self.search.take() else {
+            return;
+        };
+        match ui.mode {
+            SearchMode::Current => {
+                self.stale = true;
+                self.overlay = self.derive_overlay();
+                self.note_search_change(now);
+            }
+            SearchMode::Recursive => {
+                self.open_generation = self.open_generation.wrapping_add(1);
+                if let Some(recursive) = ui.recursive
+                    && let Some(workers) = recursive.workers
+                {
+                    let cache = keep_cache
+                        && recursive.scan_done
+                        && self.search_prewarm
+                        && self.pane_in_search_root(recursive.pane, &recursive.root);
+                    if cache {
+                        self.prewarm = Some(WarmScan {
+                            pane: recursive.pane,
+                            root: recursive.root,
+                            done: true,
+                            workers,
+                            truncated: recursive.scan_truncated,
+                        });
+                    } else {
+                        workers.cancel();
+                    }
+                }
+                self.stale = true;
+                self.overlay = self.derive_overlay();
+                self.arm_prewarm(now);
+            }
         }
+    }
+
+    /// True when the focused pane stays in the scan root (D-210).
+    fn pane_in_search_root(&self, pane_id: PaneId, root: &Location) -> bool {
+        let Some(tab) = self.state.active_tab() else {
+            return false;
+        };
+        let Some(pane) = tab.panes.get(&pane_id) else {
+            return false;
+        };
+        tab.focused().map(|focused| focused.id) == Some(pane_id)
+            && pane.at == *root
+            && matches!(pane.at.scheme, Scheme::Local)
+            && !pane.root
     }
 
     /// End the active traversal session, and answer true when it was active
@@ -308,9 +516,27 @@ impl Root {
 
     /// True while search work waits on a worker or a stale snapshot (N-40).
     pub(super) fn search_walking(&self) -> bool {
+        if self.open_pending.is_some() || self.prewarm_due.is_some() {
+            return true;
+        }
+        if self.prewarm.as_ref().is_some_and(|warm| !warm.done) {
+            return true;
+        }
         let Some(ui) = self.search.as_ref() else {
             return false;
         };
+        if ui.mode == SearchMode::Recursive {
+            let Some(recursive) = ui.recursive.as_ref() else {
+                return false;
+            };
+            if recursive.opening.is_some() {
+                return true;
+            }
+            if recursive.workers.is_none() {
+                return false;
+            }
+            return !recursive.scan_done || recursive.applied_generation != ui.generation;
+        }
         let Some(pane) = self
             .state
             .active_tab()
@@ -335,12 +561,28 @@ impl Root {
 }
 
 impl Root {
-    /// Poll filter replies and refresh a stale snapshot without a block
-    /// (R-203, R-206, N-40).
+    /// Poll replies, timers, and open reads without a block (R-203, R-206,
+    /// R-212, R-217, N-40, N-44).
     pub fn tick_search(&mut self) {
+        self.tick_search_at(Instant::now());
+    }
+
+    /// Poll the search work at one time, for deterministic tests (R-217).
+    pub fn tick_search_at(&mut self, now: Instant) {
+        self.tick_current_search(now);
+        self.tick_recursive_search();
+        self.tick_open_reply(now);
+        self.tick_prewarm(now);
+    }
+
+    /// Poll the current dialog and its traversal session (R-203, R-206).
+    fn tick_current_search(&mut self, now: Instant) {
         let Some(ui) = self.search.as_ref() else {
             return;
         };
+        if ui.mode != SearchMode::Current {
+            return;
+        }
         let pane_id = ui.pane;
         let pane_state = self
             .state
@@ -348,7 +590,7 @@ impl Root {
             .and_then(|tab| tab.panes.get(&pane_id))
             .map(|pane| (Arc::clone(&pane.listing.entries), pane.at.clone()));
         let Some((entries, at)) = pane_state else {
-            self.close_search();
+            self.close_search_at(now);
             return;
         };
         let focused = self
@@ -357,7 +599,7 @@ impl Root {
             .and_then(|tab| tab.focused())
             .map(|pane| pane.id);
         if self.search_session_active() && focused != Some(pane_id) {
-            self.end_search_session();
+            self.close_search_at(now);
             return;
         }
         if let Some(ui) = self.search.as_ref()
@@ -369,7 +611,7 @@ impl Root {
                 .as_ref()
                 .is_some_and(|snapshot| Arc::ptr_eq(snapshot, &entries));
             if !same_dir || !same_entries {
-                self.end_search_session();
+                self.close_search_at(now);
                 return;
             }
         }
@@ -439,6 +681,332 @@ impl Root {
         if changed {
             self.stale = true;
             self.overlay = self.derive_overlay();
+        }
+    }
+
+    /// Poll the recursive worker replies and drop stale generations (N-40,
+    /// N-41).
+    fn tick_recursive_search(&mut self) {
+        let replies = match self.search.as_ref() {
+            Some(ui) if ui.mode == SearchMode::Recursive => ui
+                .recursive
+                .as_ref()
+                .and_then(|recursive| recursive.workers.as_ref())
+                .map(SearchWorkers::take_replies),
+            _ => None,
+        };
+        let Some(replies) = replies else {
+            return;
+        };
+        if replies.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        let mut failures = Vec::new();
+        for reply in replies {
+            let Some(ui) = self.search.as_mut() else {
+                break;
+            };
+            if ui.mode != SearchMode::Recursive {
+                break;
+            }
+            let generation = ui.generation;
+            let Some(recursive) = ui.recursive.as_mut() else {
+                continue;
+            };
+            match reply {
+                WorkerReply::Rows {
+                    generation: reply_generation,
+                    rows,
+                    replace,
+                } => {
+                    if recursive.accept_rows(generation, reply_generation, rows, replace) {
+                        changed = true;
+                    }
+                }
+                WorkerReply::Done { truncated } => {
+                    recursive.scan_done = true;
+                    recursive.list.done = true;
+                    if truncated {
+                        recursive.scan_truncated = true;
+                        recursive.list.truncated = true;
+                    }
+                    changed = true;
+                }
+                WorkerReply::Failed { message } => {
+                    recursive.scan_done = true;
+                    recursive.list.done = true;
+                    failures.push(message);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.stale = true;
+            self.overlay = self.derive_overlay();
+        }
+        for message in failures {
+            self.notify_error(format!("the recursive scan stops: {message}"));
+        }
+    }
+
+    /// Apply or drop the one parent listing reply (R-212, R-213, D-212).
+    fn tick_open_reply(&mut self, now: Instant) {
+        let Some(reply) = lock_value(&self.open_slot).take() else {
+            return;
+        };
+        let OpenReply {
+            generation,
+            pane,
+            file,
+            parent,
+            listing,
+        } = reply;
+        if self.open_pending == Some(generation) {
+            self.open_pending = None;
+        }
+        let active = self.open_generation == generation
+            && self.search.as_ref().is_some_and(|ui| {
+                ui.mode == SearchMode::Recursive
+                    && ui
+                        .recursive
+                        .as_ref()
+                        .is_some_and(|recursive| recursive.opening == Some(generation))
+            });
+        if !active {
+            return;
+        }
+        if let Some(recursive) = self.search.as_mut().and_then(|ui| ui.recursive.as_mut()) {
+            recursive.opening = None;
+        }
+        match listing {
+            Ok(listing) => self.apply_open_reply(pane, file, parent, listing, now),
+            Err(message) => {
+                self.notify_error(format!("the result folder reads no listing: {message}"));
+                self.stale = true;
+            }
+        }
+    }
+
+    /// Move the captured pane to the parent and select the file (R-212).
+    fn apply_open_reply(
+        &mut self,
+        pane_id: PaneId,
+        file: Location,
+        parent: Location,
+        listing: Listing,
+        now: Instant,
+    ) {
+        let name = file.file_name().map(|name| name.to_os_string());
+        let Some(index) = name
+            .as_ref()
+            .and_then(|name| listing.entries.iter().position(|entry| &entry.name == name))
+        else {
+            self.notify_error("the selected file is not in the folder");
+            self.stale = true;
+            return;
+        };
+        let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
+            self.notify_error("the search pane is gone");
+            self.stale = true;
+            return;
+        };
+        pane.move_to(parent, listing);
+        let cursor = name
+            .as_ref()
+            .and_then(|name| {
+                pane.listing
+                    .entries
+                    .iter()
+                    .position(|entry| &entry.name == name)
+            })
+            .unwrap_or_else(|| index.min(pane.listing.entries.len().saturating_sub(1)));
+        pane.cursor = cursor;
+        self.state.focus = FocusId::Pane(pane_id);
+        self.sidebar.focused = false;
+        self.stale = true;
+        self.close_search_with(now, false);
+    }
+
+    /// Arm the idle prewarm timer for the focused pane (R-217).
+    pub(super) fn arm_prewarm(&mut self, now: Instant) {
+        self.prewarm_watch = self.prewarm_watch_now();
+        self.prewarm_due = None;
+        if !self.search_prewarm || self.recursive_search_open() || self.prewarm.is_some() {
+            return;
+        }
+        if self
+            .prewarm_watch
+            .as_ref()
+            .is_some_and(|watch| self.watch_eligible(watch))
+        {
+            self.prewarm_due = Some(now + PREWARM_IDLE);
+        }
+    }
+
+    /// Reset an unfired prewarm deadline after a key or click (R-217).
+    pub(super) fn note_search_activity(&mut self, now: Instant) {
+        if self.prewarm_due.is_some() {
+            self.prewarm_due = Some(now + PREWARM_IDLE);
+        }
+    }
+
+    /// Cancel the active warm work, drop the slot, and rearm after a change
+    /// (R-217, A-90, D-210).
+    pub(super) fn note_search_change(&mut self, now: Instant) {
+        self.drop_warm_scan();
+        self.prewarm_due = None;
+        self.arm_prewarm(now);
+    }
+
+    /// Cancel and drop the warm slot when the pane state changed (R-217).
+    pub(super) fn sync_prewarm_change(&mut self, now: Instant) {
+        if self.recursive_search_open() {
+            self.drop_warm_scan();
+            self.prewarm_due = None;
+            self.prewarm_watch = None;
+            return;
+        }
+        let current = self.prewarm_watch_now();
+        let changed = match (self.prewarm_watch.as_ref(), current.as_ref()) {
+            (Some(previous), Some(current)) => !previous.same(current),
+            (None, None) => false,
+            _ => true,
+        };
+        if !changed {
+            return;
+        }
+        self.drop_warm_scan();
+        self.prewarm_due = None;
+        self.prewarm_watch = current;
+        if !self.search_prewarm || self.prewarm.is_some() {
+            return;
+        }
+        if self
+            .prewarm_watch
+            .as_ref()
+            .is_some_and(|watch| self.watch_eligible(watch))
+        {
+            self.prewarm_due = Some(now + PREWARM_IDLE);
+        }
+    }
+
+    /// Cancel and drop the warm slot (R-217).
+    fn drop_warm_scan(&mut self) {
+        if let Some(warm) = self.prewarm.take() {
+            warm.workers.cancel();
+        }
+    }
+
+    /// The pane state that the prewarm timer and slot follow (R-217).
+    fn prewarm_watch_now(&self) -> Option<PrewarmWatch> {
+        let pane = self.state.active_tab()?.focused()?;
+        Some(PrewarmWatch {
+            tab: self.state.active,
+            pane: pane.id,
+            at: pane.at.clone(),
+            root: pane.root,
+            listing: Arc::clone(&pane.listing.entries),
+            overlay: self.derive_overlay(),
+        })
+    }
+
+    /// True when one pane state can start a warm scan (R-217, A-95).
+    fn watch_eligible(&self, watch: &PrewarmWatch) -> bool {
+        matches!(watch.at.scheme, Scheme::Local)
+            && !watch.root
+            && !(watch.at.is_root() && !self.search_prewarm_root)
+    }
+
+    /// Fire the idle deadline and poll the warm replies (R-217, N-44).
+    fn tick_prewarm(&mut self, now: Instant) {
+        if !self.search_prewarm {
+            self.drop_warm_scan();
+            self.prewarm_due = None;
+            return;
+        }
+        if self.recursive_search_open() {
+            self.drop_warm_scan();
+            self.prewarm_due = None;
+            self.prewarm_watch = None;
+            return;
+        }
+        let current = self.prewarm_watch_now();
+        let changed = match (self.prewarm_watch.as_ref(), current.as_ref()) {
+            (Some(previous), Some(current)) => !previous.same(current),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            self.drop_warm_scan();
+            self.prewarm_due = None;
+            self.prewarm_watch = current;
+            if self
+                .prewarm_watch
+                .as_ref()
+                .is_some_and(|watch| self.watch_eligible(watch))
+            {
+                self.prewarm_due = Some(now + PREWARM_IDLE);
+            }
+            return;
+        }
+        let mut warm_failed = false;
+        let mut warm_changed = false;
+        if let Some(warm) = self.prewarm.as_mut() {
+            for reply in warm.workers.take_replies() {
+                match reply {
+                    WorkerReply::Rows { .. } => {}
+                    WorkerReply::Done { truncated } => {
+                        warm.done = true;
+                        warm.truncated = truncated;
+                        warm_changed = true;
+                    }
+                    WorkerReply::Failed { .. } => {
+                        warm_failed = true;
+                    }
+                }
+            }
+        }
+        if warm_failed {
+            self.drop_warm_scan();
+            return;
+        }
+        if warm_changed {
+            self.stale = true;
+        }
+        if let Some(due) = self.prewarm_due
+            && now >= due
+        {
+            self.prewarm_due = None;
+            let eligible = self
+                .prewarm_watch
+                .as_ref()
+                .is_some_and(|watch| self.watch_eligible(watch));
+            if eligible && self.prewarm.is_none() {
+                self.start_warm_scan();
+            }
+        }
+    }
+
+    /// Start one warm scan for the captured pane state (R-217).
+    fn start_warm_scan(&mut self) {
+        let Some(watch) = self.prewarm_watch.clone() else {
+            return;
+        };
+        let root = watch.at.clone();
+        match SearchWorkers::start(&root, self.search_engine, self.search_max_depth) {
+            Ok(workers) => {
+                self.prewarm = Some(WarmScan {
+                    pane: watch.pane,
+                    root,
+                    done: false,
+                    workers,
+                    truncated: false,
+                });
+            }
+            Err(_error) => {
+                self.prewarm = None;
+            }
         }
     }
 }
@@ -706,6 +1274,277 @@ impl Root {
         }
         self.stale = true;
         true
+    }
+}
+
+impl Root {
+    /// Append text to the recursive query and filter again (R-211).
+    pub fn push_recursive_query(&mut self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        self.edit_recursive_query(|query| query.push_str(text))
+    }
+
+    /// Remove the last character of the recursive query and filter again
+    /// (R-211).
+    pub fn pop_recursive_query(&mut self) -> bool {
+        self.edit_recursive_query(|query| {
+            query.pop();
+        })
+    }
+
+    /// Clear the recursive query and show no rows (R-209, R-211).
+    pub fn clear_recursive_query(&mut self) -> bool {
+        self.edit_recursive_query(String::clear)
+    }
+
+    /// Edit the recursive query, bump the generation, clear the rows, and
+    /// start the one scan on a non-empty query (R-210, R-211, N-40).
+    fn edit_recursive_query(&mut self, edit: impl FnOnce(&mut String)) -> bool {
+        let mut query = {
+            let Some(ui) = self.search.as_ref() else {
+                return false;
+            };
+            if ui.mode != SearchMode::Recursive || ui.recursive.is_none() {
+                return false;
+            }
+            ui.query.clone()
+        };
+        let before = query.clone();
+        edit(&mut query);
+        if query == before {
+            return false;
+        }
+        let mut start_error = None;
+        let mut send_failed = false;
+        {
+            let Some(ui) = self.search.as_mut() else {
+                return false;
+            };
+            if ui.mode != SearchMode::Recursive {
+                return false;
+            }
+            ui.query = query.clone();
+            ui.generation = ui.generation.wrapping_add(1);
+            let generation = ui.generation;
+            let Some(recursive) = ui.recursive.as_mut() else {
+                return false;
+            };
+            recursive.list.replace(std::iter::empty());
+            if recursive.workers.is_none() && !query.is_empty() {
+                match SearchWorkers::start(
+                    &recursive.root,
+                    self.search_engine,
+                    self.search_max_depth,
+                ) {
+                    Ok(workers) => recursive.workers = Some(workers),
+                    Err(error) => {
+                        recursive.scan_done = true;
+                        recursive.list.done = true;
+                        start_error = Some(error);
+                    }
+                }
+            }
+            if start_error.is_none()
+                && let Some(workers) = recursive.workers.as_ref()
+                && !workers.send_query(&query, generation)
+            {
+                recursive.scan_done = true;
+                recursive.list.done = true;
+                recursive.workers = None;
+                send_failed = true;
+            }
+        }
+        if let Some(error) = start_error {
+            self.notify_error(format!("the recursive search starts no scan: {error}"));
+        } else if send_failed {
+            self.notify_error("the recursive search worker stops");
+        }
+        self.stale = true;
+        self.overlay = self.derive_overlay();
+        true
+    }
+
+    /// Move the recursive selection down one row with wrap (R-211, D-207).
+    pub fn recursive_next(&mut self) -> bool {
+        self.step_recursive_selection(1)
+    }
+
+    /// Move the recursive selection up one row with wrap (R-211, D-207).
+    pub fn recursive_previous(&mut self) -> bool {
+        self.step_recursive_selection(-1)
+    }
+
+    /// Step the recursive selection and keep it inside the visible window
+    /// (R-211, D-207).
+    fn step_recursive_selection(&mut self, delta: isize) -> bool {
+        let changed = {
+            let Some(recursive) = self
+                .search
+                .as_mut()
+                .filter(|ui| ui.mode == SearchMode::Recursive)
+                .and_then(|ui| ui.recursive.as_mut())
+            else {
+                return false;
+            };
+            if recursive.list.rows.is_empty() {
+                return false;
+            }
+            if delta >= 0 {
+                recursive.list.down();
+            } else {
+                recursive.list.up();
+            }
+            recursive.list.follow_cursor(RECURSIVE_WINDOW);
+            true
+        };
+        if changed {
+            self.stale = true;
+        }
+        changed
+    }
+
+    /// Select one recursive result row under the pointer (R-215).
+    pub fn select_recursive_row(&mut self, index: usize) -> bool {
+        let changed = {
+            let Some(recursive) = self
+                .search
+                .as_mut()
+                .filter(|ui| ui.mode == SearchMode::Recursive)
+                .and_then(|ui| ui.recursive.as_mut())
+            else {
+                return false;
+            };
+            let Some(last) = recursive.list.rows.len().checked_sub(1) else {
+                return false;
+            };
+            recursive.list.cursor = index.min(last);
+            recursive.list.follow_cursor(RECURSIVE_WINDOW);
+            true
+        };
+        if changed {
+            self.stale = true;
+        }
+        changed
+    }
+
+    /// Open one recursive result row under a double click (R-215).
+    pub fn open_recursive_row(&mut self, index: usize) -> bool {
+        if !self.select_recursive_row(index) {
+            return false;
+        }
+        self.open_recursive_selected()
+    }
+
+    /// Open the selected recursive file on a worker (R-212, D-212, N-44).
+    ///
+    /// A pending open ignores a second request. The parent read runs on its
+    /// own thread, so the UI keeps drawing and taking keys.
+    pub fn open_recursive_selected(&mut self) -> bool {
+        let Some((pane_id, file, opening)) = self.search.as_ref().and_then(|ui| {
+            if ui.mode != SearchMode::Recursive {
+                return None;
+            }
+            let recursive = ui.recursive.as_ref()?;
+            let row = recursive.list.selected()?;
+            Some((recursive.pane, row.at.clone(), recursive.opening))
+        }) else {
+            return false;
+        };
+        if opening.is_some() {
+            return false;
+        }
+        let Some(parent) = file.parent() else {
+            self.notify_error("the selected result holds no folder");
+            return false;
+        };
+        self.open_generation = self.open_generation.wrapping_add(1);
+        let generation = self.open_generation;
+        *lock_value(&self.open_slot) = None;
+        self.open_pending = Some(generation);
+        if let Some(recursive) = self.search.as_mut().and_then(|ui| ui.recursive.as_mut()) {
+            recursive.opening = Some(generation);
+        }
+        let storage = Arc::clone(&self.storage);
+        let slot = Arc::clone(&self.open_slot);
+        let reply_parent = parent.clone();
+        let built = std::thread::Builder::new()
+            .name("bower-search-open".to_string())
+            .spawn(move || {
+                let listing = storage
+                    .read_dir(&reply_parent)
+                    .map_err(|error| error.to_string());
+                let reply = OpenReply {
+                    generation,
+                    pane: pane_id,
+                    file,
+                    parent: reply_parent,
+                    listing,
+                };
+                let mut guard = lock_value(&slot);
+                if guard
+                    .as_ref()
+                    .is_none_or(|current| current.generation <= generation)
+                {
+                    *guard = Some(reply);
+                }
+            });
+        if let Err(error) = built {
+            self.open_pending = None;
+            if let Some(recursive) = self.search.as_mut().and_then(|ui| ui.recursive.as_mut()) {
+                recursive.opening = None;
+            }
+            self.notify_error(format!("the result open starts no worker: {error}"));
+            return false;
+        }
+        self.stale = true;
+        true
+    }
+
+    /// Move the recursive visible window by `delta` rows (R-215, D-207).
+    ///
+    /// The selection stays unchanged. A positive delta shows later rows.
+    pub fn scroll_recursive(&mut self, delta: i32) -> bool {
+        let changed = {
+            let Some(recursive) = self
+                .search
+                .as_mut()
+                .filter(|ui| ui.mode == SearchMode::Recursive)
+                .and_then(|ui| ui.recursive.as_mut())
+            else {
+                return false;
+            };
+            let before = recursive.list.first;
+            recursive.list.scroll(delta, RECURSIVE_WINDOW);
+            recursive.list.first != before
+        };
+        if changed {
+            self.stale = true;
+        }
+        changed
+    }
+
+    /// Move the recursive visible window by one wheel event (R-215, D-207).
+    pub fn scroll_recursive_wheel(&mut self, delta: ScrollDelta) -> bool {
+        let steps = wheel_row_steps(delta, crate::pane::row_height(&self.theme));
+        self.scroll_recursive(steps)
+    }
+
+    /// Set the recursive result row under the pointer (R-214).
+    pub fn hover_recursive_row(&mut self, row: usize, hovered: bool) {
+        let Some(ui) = self.search.as_mut() else {
+            return;
+        };
+        if ui.mode != SearchMode::Recursive {
+            return;
+        }
+        let control = SearchHover::Row(row);
+        if hovered {
+            ui.hover = Some(control);
+        } else if ui.hover == Some(control) {
+            ui.hover = None;
+        }
     }
 }
 

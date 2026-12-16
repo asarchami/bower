@@ -17,6 +17,7 @@ mod preview;
 mod render;
 mod root_mode;
 mod search;
+mod search_worker;
 #[cfg(test)]
 mod tests;
 mod tick;
@@ -50,12 +51,17 @@ use crate::undo::HistoryPanel;
 use model::{palette_context_of, row_count};
 use preview::PreviewChild;
 use root_mode::{RootProbe, RootRead};
+use search::PrewarmWatch;
+use search_worker::OpenReply;
 
 pub use keys::key_name;
 pub use model::{ROOT_MARKER, boot_rows, pane_header, pane_header_text, revision_of};
 pub use overlay::Overlay;
 pub use preview::clear_preview_runtime;
-pub use search::{CurrentSearch, SearchHover, SearchMode, SearchSession, SearchUi};
+pub use search::{
+    CurrentSearch, RecursiveSearch, SearchHover, SearchMode, SearchSession, SearchUi, WarmScan,
+};
+pub use search_worker::SearchWorkers;
 
 /// The persistence hook of the root (R-152, R-155, N-31, D-150).
 ///
@@ -238,6 +244,18 @@ pub struct Root {
     pub search_prewarm_root: bool,
     /// The open search surface and its session (R-201, R-206).
     pub search: Option<SearchUi>,
+    /// The one warm scan slot of the focused pane (R-217).
+    pub prewarm: Option<WarmScan>,
+    /// The time of the next idle warm scan (R-217).
+    pub prewarm_due: Option<Instant>,
+    /// The pane state that the timer and the warm slot belong to (R-217).
+    prewarm_watch: Option<PrewarmWatch>,
+    /// The result slot of the one running parent listing read (D-212).
+    open_slot: Arc<Mutex<Option<OpenReply>>>,
+    /// The generation of the last open request, so a stale reply drops.
+    open_generation: u64,
+    /// The generation of the open read that still writes its reply.
+    open_pending: Option<u64>,
     /// The range anchor of the pane row marks (R-198, D-193).
     pub mark_anchor: Option<Location>,
     /// The surface that owns the open context menu (R-181, R-182).
@@ -289,7 +307,7 @@ impl Root {
         let rows = row_count(&state);
         let probe_storage = Arc::new(ElevatedStorage::new());
         let elevated: Arc<dyn Storage> = probe_storage.clone();
-        Self {
+        let mut root = Self {
             state,
             theme,
             list: None,
@@ -351,6 +369,12 @@ impl Root {
             search_prewarm: handles.search_prewarm,
             search_prewarm_root: handles.search_prewarm_root,
             search: None,
+            prewarm: None,
+            prewarm_due: None,
+            prewarm_watch: None,
+            open_slot: Arc::new(Mutex::new(None)),
+            open_generation: 0,
+            open_pending: None,
             mark_anchor: None,
             menu_target: MenuTarget::PaneEmpty,
             menu_anchor: None,
@@ -364,7 +388,9 @@ impl Root {
             drag_suppress_click: false,
             drag_frame_scheduled: false,
             pending_drop: None,
-        }
+        };
+        root.arm_prewarm(Instant::now());
+        root
     }
 
     /// True when a drag is active or waits for the start threshold (R-186).

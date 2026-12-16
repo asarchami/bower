@@ -74,6 +74,15 @@ impl Root {
     /// Walk one parsed key press through the preview, the overlays, and the
     /// keymap (design section 9, R-42).
     pub(super) fn on_key_press(&mut self, press: KeyPress<'_>) -> bool {
+        let now = Instant::now();
+        self.note_search_activity(now);
+        let handled = self.on_key_press_inner(press);
+        self.sync_prewarm_change(now);
+        handled
+    }
+
+    /// Run one parsed key press after the idle activity hook (R-217).
+    fn on_key_press_inner(&mut self, press: KeyPress<'_>) -> bool {
         if search_key(self, &press) {
             return true;
         }
@@ -155,11 +164,14 @@ impl Root {
     /// The current search dialog closes through `close_search`, so the pane
     /// path, cursor, and marks stay (R-202, R-214).
     pub(super) fn close_top_overlay(&mut self) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         if self.overlay == Overlay::CurrentSearch {
             self.close_search();
-            return;
+        } else {
+            let _ = self.overlay_panel_key("Esc");
         }
-        let _ = self.overlay_panel_key("Esc");
+        self.sync_prewarm_change(now);
     }
 
     /// Give one unmodified key to the open overlay (R-83).
@@ -246,9 +258,12 @@ impl Root {
 
     /// Run one menu entry from a pointer click, like `Enter` (R-179, R-181).
     pub(super) fn click_menu_row(&mut self, entry: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         let last = self.menu_entries().len().saturating_sub(1);
         self.state.menu_cursor = entry.min(last);
         self.run_menu_row();
+        self.sync_prewarm_change(now);
     }
 
     /// Run the command of the context menu cursor row (R-40, R-143, R-181).
@@ -452,6 +467,7 @@ impl Root {
 
     /// Select one task row from a pointer click (R-179).
     pub(super) fn select_task_row(&mut self, index: usize) {
+        self.note_search_activity(Instant::now());
         let last = self.task_panel.rows().len().saturating_sub(1);
         self.state.task_cursor = index.min(last);
         self.refresh_overlays();
@@ -459,6 +475,7 @@ impl Root {
 
     /// Cancel the task of one row from its cancel label (R-179).
     pub(super) fn click_task_cancel(&mut self, index: usize) {
+        self.note_search_activity(Instant::now());
         self.select_task_row(index);
         let id = bower_core::CommandId("task:cancel");
         self.run_command(id, None);
@@ -582,9 +599,12 @@ impl Root {
 
     /// Run one history row from a pointer click, like `Enter` (R-179).
     pub(super) fn click_history_row(&mut self, index: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         let last = self.history.rows.len().saturating_sub(1);
         self.history.cursor = index.min(last);
         self.run_history_row();
+        self.sync_prewarm_change(now);
     }
 
     /// Send the action of the cursor row and stop at the first failed step
@@ -615,11 +635,14 @@ impl Root {
 
     /// Run one palette row from a pointer click, like `Enter` (R-179).
     pub(super) fn click_palette_row(&mut self, index: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
         let last = self.palette.rows.len().saturating_sub(1);
         self.palette.cursor = index.min(last);
         self.palette.follow();
         self.state.palette_cursor = self.palette.cursor;
         self.run_palette_row();
+        self.sync_prewarm_change(now);
     }
 
     /// Run the palette row or the `:` line (R-84).
