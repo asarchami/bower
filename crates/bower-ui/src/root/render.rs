@@ -25,6 +25,7 @@ use super::drag::walk_drag;
 use super::keys::{KeyPress, key_of_event, walk_hint};
 use super::model::{focus_pane, pane_header_text, split_plan};
 use super::root_mode::walk_root_mode;
+use super::search::walk_search;
 
 /// The width share of the sidebar (R-1).
 const SIDEBAR_SHARE: f32 = 0.18;
@@ -625,6 +626,12 @@ impl Root {
         if self.background_pending() {
             let entity = cx.entity();
             window.on_next_frame(move |window, cx| walk_root_mode(entity, window, cx));
+        }
+        // A search filter waits on a worker, and a stale snapshot needs a
+        // refresh, so the frame loop polls it without a block (N-40).
+        if self.search_walking() {
+            let entity = cx.entity();
+            window.on_next_frame(move |window, cx| walk_search(entity, window, cx));
         }
         // A running task polls its result every 100 ms, and a notice polls
         // until its time ends (R-102, R-126, R-41).

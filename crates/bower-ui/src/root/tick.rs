@@ -38,6 +38,7 @@ impl Root {
     pub fn tick_tasks(&mut self) {
         self.step_undo_walk();
         self.reload_done_panes();
+        self.tick_search();
         self.refresh_overlays();
         self.notifier.expire(NOTICE_TTL);
         self.task_walk = true;

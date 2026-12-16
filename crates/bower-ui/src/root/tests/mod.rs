@@ -39,6 +39,7 @@ mod overlays;
 mod persistence;
 mod preview;
 mod root_mode;
+mod search;
 mod tasks;
 
 /// One persistence hook that writes nothing.

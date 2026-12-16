@@ -4,7 +4,7 @@ Depends on: W2
 Delivers: Current search state, worker filtering, confirm, select-all, and session actions.
 Shared interfaces: `SearchUi`, `CurrentSearch`, `SearchSession`, and `Overlay` in design.
 
-- [ ] W3-T5 Add current-search state, worker, and actions
+- [x] W3-T5 Add current-search state, worker, and actions
   - Files: crates/bower-ui/src/root/{search.rs,mod.rs,tick.rs,render.rs}, crates/bower-ui/src/root/tests/{mod.rs,search.rs}
   - Test: `cargo test -p bower-ui search`
   - Commit: `feat(ui): add current search state and worker`
@@ -23,3 +23,10 @@ Shared interfaces: `SearchUi`, `CurrentSearch`, `SearchSession`, and `Overlay` i
     10. Add tests for filtering, stale drop, marks, no-match state, and session wrap.
   - Done when: `cargo test -p bower-ui search` passes for state actions and worker tests.
   - Watch: Do not add `std::fs` to `bower-ui`. Do not use row indexes from a stale generation.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W3-T5 | Kept `Root::search` as `Some(SearchUi)` after confirm, with `current = None` and `session = Some(SearchSession)`. | The dialog must close while the `n`/`p` traversal session stays active. |
+| W3-T5 | Edited `crates/bower-ui/src/root/commands.rs` to add the narrow `run_command` interception hook. | W3-T5 step 3 and D-202 require the hook before dispatch. The supervisor approved the boundary change. |

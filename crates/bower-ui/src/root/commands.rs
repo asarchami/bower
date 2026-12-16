@@ -41,6 +41,9 @@ impl Root {
 impl Root {
     /// Run one command and answer true when it took the key (design section 9).
     pub fn run_command(&mut self, id: bower_core::CommandId, answer: Option<&Answer>) -> bool {
+        if self.run_search_command(id) {
+            return true;
+        }
         let outcome = self.run_outcome(id, answer);
         if std::env::var_os("BOWER_KEY_LOG").is_some() {
             eprintln!("bower outcome: {outcome:?}");

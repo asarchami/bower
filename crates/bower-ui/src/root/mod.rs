@@ -16,6 +16,7 @@ mod overlay;
 mod preview;
 mod render;
 mod root_mode;
+mod search;
 #[cfg(test)]
 mod tests;
 mod tick;
@@ -54,6 +55,7 @@ pub use keys::key_name;
 pub use model::{ROOT_MARKER, boot_rows, pane_header, pane_header_text, revision_of};
 pub use overlay::Overlay;
 pub use preview::clear_preview_runtime;
+pub use search::{CurrentSearch, SearchHover, SearchMode, SearchSession, SearchUi};
 
 /// The persistence hook of the root (R-152, R-155, N-31, D-150).
 ///
@@ -234,6 +236,8 @@ pub struct Root {
     pub search_prewarm: bool,
     /// True when the idle timer starts a warm scan at `/` (R-217).
     pub search_prewarm_root: bool,
+    /// The open search surface and its session (R-201, R-206).
+    pub search: Option<SearchUi>,
     /// The range anchor of the pane row marks (R-198, D-193).
     pub mark_anchor: Option<Location>,
     /// The surface that owns the open context menu (R-181, R-182).
@@ -346,6 +350,7 @@ impl Root {
             search_max_depth: handles.search_max_depth,
             search_prewarm: handles.search_prewarm,
             search_prewarm_root: handles.search_prewarm_root,
+            search: None,
             mark_anchor: None,
             menu_target: MenuTarget::PaneEmpty,
             menu_anchor: None,
