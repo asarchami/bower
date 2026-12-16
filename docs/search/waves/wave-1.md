@@ -21,7 +21,7 @@ Shared interfaces: `Data and interfaces` in [design.md](../design.md).
   - Done when: `cargo test -p bower-core search` passes and the release perf test prints under 16 ms.
   - Watch: Do not change `Glob` or `filter_rows`. Keep wildcard matching linear.
 
-- [ ] W1-T2 Add the raw file listing job to the find runner
+- [x] W1-T2 Add the raw file listing job to the find runner
   - Files: crates/bower-fs/src/{find.rs,lib.rs}
   - Test: `cargo test -p bower-fs find`
   - Commit: `feat(fs): stream raw file listings`
