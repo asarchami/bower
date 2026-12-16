@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use bower_core::{
-    ConflictPolicy, InputSpec, PlaceKind, PlanKind, PlanRequest, Priority, build_plan,
+    ConflictPolicy, DragAction, InputSpec, PlaceKind, PlanKind, PlanRequest, Priority, build_plan,
 };
 use bower_shared::{Kind, Location, PaneId, Scheme};
 
@@ -45,18 +45,32 @@ pub(super) enum DragTarget {
         at: Location,
         kind: PlaceKind,
     },
+    /// One sidebar favorites heading anchor row (R-223, R-224).
+    SidebarFavorites { anchor: usize },
     /// One tab chip (R-191).
     TabChip { index: usize, at: Location },
 }
 
 impl DragTarget {
+    /// True when the target accepts a favorite addition (R-223).
+    fn adds_favorite(&self) -> bool {
+        match self {
+            DragTarget::SidebarFavorites { .. } => true,
+            DragTarget::SidebarRow { kind, .. } => {
+                matches!(kind, PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore)
+            }
+            _ => false,
+        }
+    }
+
     /// True when the row rejects a drop (R-191).
     fn rejects(&self) -> bool {
         match self {
             DragTarget::SidebarRow { at, kind, .. } => {
-                matches!(kind, PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore)
-                    || at.scheme != Scheme::Local
+                !matches!(kind, PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore)
+                    && at.scheme != Scheme::Local
             }
+            DragTarget::SidebarFavorites { .. } => false,
             _ => false,
         }
     }
@@ -75,6 +89,7 @@ impl DragTarget {
                 }
             }
             DragTarget::SidebarRow { at, .. } => at.clone(),
+            DragTarget::SidebarFavorites { .. } => Location::new_local(""),
             DragTarget::TabChip { at, .. } => at.clone(),
         }
     }
@@ -97,6 +112,14 @@ impl DragTarget {
     fn sidebar_index(&self) -> Option<usize> {
         match self {
             DragTarget::SidebarRow { index, .. } => Some(*index),
+            _ => None,
+        }
+    }
+
+    /// The sidebar heading anchor that the drag highlights.
+    fn heading_index(&self) -> Option<usize> {
+        match self {
+            DragTarget::SidebarFavorites { anchor } => Some(*anchor),
             _ => None,
         }
     }
@@ -125,16 +148,36 @@ fn in_archive(at: &Location) -> bool {
     matches!(at.scheme, Scheme::Archive { .. })
 }
 
+/// The accepting answer of one favorite drop target (R-223).
+fn favorites_answer(shift: bool) -> ZoneAnswer {
+    ZoneAnswer {
+        kind: dropzone::ZoneKind::Place,
+        target: Location::new_local(""),
+        accepts: true,
+        duplicate: false,
+        action: if shift {
+            DragAction::Move
+        } else {
+            DragAction::Copy
+        },
+        message: None,
+    }
+}
+
 /// The zone answer of one target with the modifier and source rules applied
 /// (R-188, R-189, D-179, D-185).
 fn answer_for(drag: &DragUi, target: &DragTarget) -> ZoneAnswer {
     let session = &drag.session;
     let shift = drag.mods.shift;
     let ctrl = drag.mods.ctrl;
+    if target.adds_favorite() {
+        return favorites_answer(shift);
+    }
     let base = match target {
         DragTarget::PaneBody { at, .. } => dropzone::pane_zone(session, at, shift),
         DragTarget::PaneRow { .. } => dropzone::pane_zone(session, &target.directory(), shift),
         DragTarget::SidebarRow { at, .. } => dropzone::place_zone(session, at, shift),
+        DragTarget::SidebarFavorites { .. } => favorites_answer(shift),
         DragTarget::TabChip { at, .. } => dropzone::tab_zone(session, at, shift),
     };
     let mut answer = dropzone::with_ctrl(base, session, ctrl);
@@ -281,11 +324,15 @@ impl Root {
             .map(DragHover::directory);
         drag.set_hover(hover, now);
         let sidebar_index = target.as_ref().and_then(DragTarget::sidebar_index);
+        let heading_index = target.as_ref().and_then(DragTarget::heading_index);
         self.drag_target = target;
         self.drag_answer = answer;
         self.sidebar.drag_leave();
         if let Some(index) = sidebar_index {
             self.sidebar.drag_over(index);
+        }
+        if let Some(index) = heading_index {
+            self.sidebar.drag_over_heading(index);
         }
         true
     }
@@ -355,6 +402,22 @@ impl Root {
         self.apply_drag_move(target, at, mods, now)
     }
 
+    /// Handle a pointer move over one favorites heading (R-223, R-224).
+    pub fn drag_sidebar_heading(
+        &mut self,
+        anchor: usize,
+        at: (f32, f32),
+        mods: DragMods,
+        now: Instant,
+    ) -> bool {
+        if self.drag.is_none() {
+            return false;
+        }
+        self.drag_target_at = Some(at);
+        let target = Some(DragTarget::SidebarFavorites { anchor });
+        self.apply_drag_move(target, at, mods, now)
+    }
+
     /// Handle a pointer move over one tab chip (R-191).
     pub fn drag_tab_chip(
         &mut self,
@@ -392,7 +455,11 @@ impl Root {
                     if let Some(DragTarget::TabChip { index, .. }) = target {
                         self.select_tab(index);
                     }
-                    dropped = self.submit_drop_plan(&drag, &answer);
+                    dropped = if target.as_ref().is_some_and(DragTarget::adds_favorite) {
+                        self.drop_favorites(&drag.session.entries)
+                    } else {
+                        self.submit_drop_plan(&drag, &answer)
+                    };
                 } else if let Some(message) = answer.message.clone() {
                     self.notify_error(message);
                 }
@@ -408,6 +475,50 @@ impl Root {
             self.stale = true;
         }
         dropped
+    }
+
+    /// Add each dropped entry to its matching favorite list and save once
+    /// (R-223, N-45).
+    fn drop_favorites(&mut self, entries: &[Location]) -> bool {
+        let mut added = false;
+        let mut duplicate = false;
+        let mut errors = Vec::new();
+        for at in entries {
+            let kind = match self.storage.stat(at) {
+                Ok(entry) => entry.kind,
+                Err(error) => {
+                    errors.push(error.to_string());
+                    continue;
+                }
+            };
+            let name = at
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| at.to_string());
+            let inserted = if kind == Kind::Dir {
+                bower_core::sidebar::add_favorite(&mut self.state.sidebar, &name, at)
+            } else {
+                bower_core::sidebar::add_favorite_file(&mut self.state.sidebar, &name, at)
+            };
+            if inserted {
+                added = true;
+            } else {
+                duplicate = true;
+            }
+        }
+        if added {
+            (self.persist).favorites(
+                &bower_core::sidebar::favorite_rows(&self.state.sidebar),
+                &bower_core::sidebar::favorite_file_rows(&self.state.sidebar),
+            );
+            self.stale = true;
+        } else if duplicate {
+            self.notify_error("the entry is already a favorite");
+        }
+        for message in errors {
+            self.notify_error(message);
+        }
+        added
     }
 
     /// Submit the plan of one accepted drop (R-188 to R-190, D-179).
@@ -636,6 +747,15 @@ impl Root {
         let look = self.drag_look()?;
         match self.drag_target.as_ref()? {
             DragTarget::SidebarRow { index, .. } => Some((*index, self.drag_colour(look))),
+            _ => None,
+        }
+    }
+
+    /// The highlighted sidebar heading anchor and colour (R-224).
+    pub(crate) fn sidebar_heading_drop_mark(&self) -> Option<(usize, Rgba)> {
+        let look = self.drag_look()?;
+        match self.drag_target.as_ref()? {
+            DragTarget::SidebarFavorites { anchor } => Some((*anchor, self.drag_colour(look))),
             _ => None,
         }
     }

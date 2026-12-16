@@ -1,6 +1,6 @@
 # favorites: requirements
 
-**Status:** planned
+**Status:** done
 **Feature:** favorites
 **Builds on:** [initial](../initial/requirements.md), [persistence](../persistence/requirements.md), [mouse](../mouse/requirements.md), [overlays](../overlays/requirements.md)
 

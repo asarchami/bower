@@ -305,60 +305,89 @@ impl Root {
     fn sidebar_element(&self, cx: &mut Context<Self>) -> Div {
         let context: &Context<Self> = cx;
         let drop_mark = self.sidebar_drop_mark();
-        self.sidebar.element_with(|index, row| {
-            let row = if let Some((mark, colour)) = drop_mark
-                && mark == index
-            {
-                row.bg(colour)
-            } else {
-                row
-            };
-            row.id(("sidebar-row", index))
-                .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
-                    root.click_sidebar(index);
-                    if root.needs_rebuild() {
-                        root.rebuild_views(window, cx);
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    context.listener(move |root, event: &MouseDownEvent, window, cx| {
-                        root.right_click_sidebar(index, anchor_of(event.position));
+        let heading_drop = self.sidebar_heading_drop_mark();
+        self.sidebar.element_with(
+            |index, row| {
+                let row = if let Some((mark, colour)) = drop_mark
+                    && mark == index
+                {
+                    row.bg(colour)
+                } else {
+                    row
+                };
+                row.id(("sidebar-row", index))
+                    .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                        root.click_sidebar(index);
                         if root.needs_rebuild() {
                             root.rebuild_views(window, cx);
                         }
                         cx.notify();
-                    }),
-                )
-                .on_mouse_move(context.listener(
-                    move |root, event: &MouseMoveEvent, _window, cx| {
-                        if root.drag.is_none() {
-                            return;
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        context.listener(move |root, event: &MouseDownEvent, window, cx| {
+                            root.right_click_sidebar(index, anchor_of(event.position));
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(context.listener(
+                        move |root, event: &MouseMoveEvent, _window, cx| {
+                            if root.drag.is_none() {
+                                return;
+                            }
+                            let at = anchor_of(event.position);
+                            let mods = DragMods {
+                                shift: event.modifiers.shift,
+                                ctrl: event.modifiers.control,
+                            };
+                            root.drag_sidebar_row(index, at, mods, Instant::now());
+                            root.sync_drag_lists(cx);
+                            cx.notify();
+                        },
+                    ))
+                    // A row under the pointer takes the light hover tint (D-57).
+                    .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                        if std::env::var_os("BOWER_KEY_LOG").is_some() {
+                            eprintln!("bower hover: row {index} hovered={hovered}");
                         }
-                        let at = anchor_of(event.position);
-                        let mods = DragMods {
-                            shift: event.modifiers.shift,
-                            ctrl: event.modifiers.control,
-                        };
-                        root.drag_sidebar_row(index, at, mods, Instant::now());
-                        root.sync_drag_lists(cx);
-                        cx.notify();
-                    },
-                ))
-                // A row under the pointer takes the light hover tint (D-57).
-                .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
-                    if std::env::var_os("BOWER_KEY_LOG").is_some() {
-                        eprintln!("bower hover: row {index} hovered={hovered}");
-                    }
-                    let next = hovered.then_some(index);
-                    if root.sidebar.hover != next {
-                        root.sidebar.hover = next;
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
-        })
+                        let next = hovered.then_some(index);
+                        if root.sidebar.hover != next {
+                            root.sidebar.hover = next;
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            },
+            |anchor, heading| {
+                let heading = if let Some((mark, colour)) = heading_drop
+                    && mark == anchor
+                {
+                    heading.bg(colour)
+                } else {
+                    heading
+                };
+                heading
+                    .id(("sidebar-heading", anchor))
+                    .on_mouse_move(context.listener(
+                        move |root, event: &MouseMoveEvent, _window, cx| {
+                            if root.drag.is_none() {
+                                return;
+                            }
+                            let at = anchor_of(event.position);
+                            let mods = DragMods {
+                                shift: event.modifiers.shift,
+                                ctrl: event.modifiers.control,
+                            };
+                            root.drag_sidebar_heading(anchor, at, mods, Instant::now());
+                            cx.notify();
+                        },
+                    ))
+                    .into_any_element()
+            },
+        )
     }
 
     /// Build the tab bar with the chip and bar pointer handlers (R-178,

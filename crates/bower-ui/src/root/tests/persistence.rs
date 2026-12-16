@@ -308,3 +308,38 @@ fn restore_false_skips_the_session_save() {
     drop(root);
     assert!(persist.sessions().is_empty());
 }
+#[test]
+fn a_favorite_drop_saves_the_new_lists_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, mut root) = recording_root(entered_state(&dir), true);
+    root.state.sidebar.places = vec![bower_core::Place {
+        name: "Work".to_string(),
+        icon: bower_shared::IconId::new("dir"),
+        at: Location::new_local("/work"),
+        kind: bower_core::PlaceKind::Favorite,
+    }];
+    let top = focus_pane(&root.state)
+        .expect("the tab holds a pane")
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "top.txt")
+        .expect("the folder holds top.txt");
+    assert!(root.begin_pane_drag(
+        PaneId(1),
+        top,
+        (10.0, 10.0),
+        crate::drag_ui::DragMods::default()
+    ));
+    let start = Instant::now();
+    assert!(root.drag_sidebar_heading(0, (30.0, 30.0), crate::drag_ui::DragMods::default(), start));
+    assert!(root.drag_release((30.0, 30.0), crate::drag_ui::DragMods::default()));
+    let saves = persist.favorite_saves();
+    assert_eq!(saves.len(), 1, "the drop saves the favorites one time");
+    let (folders, files) = saves[0].clone();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].0, "Work");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, "top.txt");
+    assert!(persist.sessions().is_empty());
+}

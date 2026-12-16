@@ -433,7 +433,7 @@ fn a_sidebar_folder_hover_spring_loads_and_a_release_stays_there() {
 }
 
 #[test]
-fn a_file_favorite_and_the_more_row_reject_the_drop() {
+fn a_favorites_heading_takes_a_file_drop_and_adds_a_file_favorite() {
     let src = tempfile::tempdir().unwrap();
     let dst = tempfile::tempdir().unwrap();
     let storage = Local::new();
@@ -442,31 +442,168 @@ fn a_file_favorite_and_the_more_row_reject_the_drop() {
     storage.write(&src_at.join("a.txt"), b"a").unwrap();
     let listing = storage.read_dir(&src_at).unwrap();
     let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
-    state.sidebar.places = vec![
-        bower_core::Place {
-            name: "a.txt".to_string(),
-            icon: IconId::new("file"),
-            at: src_at.join("a.txt"),
-            kind: bower_core::PlaceKind::FavoriteFile,
-        },
-        bower_core::Place {
-            name: "… 1 more".to_string(),
-            icon: IconId::new("more"),
-            at: dst_at,
-            kind: bower_core::PlaceKind::FavoriteFilesMore,
-        },
-    ];
+    state.sidebar.places = vec![bower_core::Place {
+        name: "Target".to_string(),
+        icon: IconId::new("dir"),
+        at: dst_at,
+        kind: bower_core::PlaceKind::Favorite,
+    }];
     let mut root = Root::new(state, Theme::default(), handles());
     let a = row_index(&root, PaneId(1), "a.txt");
-    for index in [0usize, 1] {
-        assert!(root.begin_pane_drag(PaneId(1), a, (10.0, 10.0), no_mods()));
-        let start = Instant::now();
-        assert!(root.drag_sidebar_row(index, (30.0, 30.0), no_mods(), start));
-        assert_eq!(root.drag_look(), Some(DropLook::Reject));
-        assert_eq!(root.sidebar.highlight, Some(index));
-        assert!(!root.drag_release((30.0, 30.0), no_mods()));
-        assert!(root.tasks.snapshot().is_empty());
-    }
+    assert!(root.begin_pane_drag(PaneId(1), a, (10.0, 10.0), no_mods()));
+    let start = Instant::now();
+    assert!(root.drag_sidebar_heading(0, (30.0, 30.0), no_mods(), start));
+    assert_eq!(root.drag_look(), Some(DropLook::Accept));
+    assert_eq!(root.sidebar.heading_highlight, Some(0));
+    assert_eq!(root.sidebar_drop_mark(), None);
+    assert_eq!(
+        root.sidebar_heading_drop_mark(),
+        Some((0, root.drag_colour(DropLook::Accept)))
+    );
+    assert!(root.drag_release((30.0, 30.0), no_mods()));
+    assert_eq!(
+        bower_core::sidebar::favorite_file_rows(&root.state.sidebar),
+        vec![("a.txt".to_string(), src_at.join("a.txt").to_string())]
+    );
+    assert_eq!(
+        bower_core::sidebar::favorite_rows(&root.state.sidebar),
+        vec![(
+            "Target".to_string(),
+            Location::new_local(dst.path()).to_string()
+        )]
+    );
+    assert!(root.tasks.snapshot().is_empty());
+}
+
+#[test]
+fn a_favorites_heading_adds_a_directory_before_file_favorites() {
+    let src = tempfile::tempdir().unwrap();
+    let storage = Local::new();
+    let src_at = Location::new_local(src.path());
+    storage.create_dir(&src_at.join("sub")).unwrap();
+    let listing = storage.read_dir(&src_at).unwrap();
+    let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    state.sidebar.places = vec![bower_core::Place {
+        name: "Work".to_string(),
+        icon: IconId::new("dir"),
+        at: Location::new_local("/work"),
+        kind: bower_core::PlaceKind::Favorite,
+    }];
+    bower_core::sidebar::set_favorite_files(
+        &mut state.sidebar,
+        &[("notes.txt".to_string(), "/notes.txt".to_string())],
+        std::path::Path::new("/home/ada"),
+    );
+    let mut root = Root::new(state, Theme::default(), handles());
+    let sub = row_index(&root, PaneId(1), "sub");
+    assert!(root.begin_pane_drag(PaneId(1), sub, (10.0, 10.0), no_mods()));
+    let start = Instant::now();
+    assert!(root.drag_sidebar_heading(0, (30.0, 30.0), no_mods(), start));
+    assert!(root.drag_release((30.0, 30.0), no_mods()));
+    assert_eq!(
+        bower_core::sidebar::favorite_rows(&root.state.sidebar),
+        vec![
+            ("Work".to_string(), "/work".to_string()),
+            ("sub".to_string(), src_at.join("sub").to_string()),
+        ]
+    );
+    let kinds: Vec<bower_core::PlaceKind> = root
+        .state
+        .sidebar
+        .places
+        .iter()
+        .map(|place| place.kind)
+        .collect();
+    let favorite = kinds
+        .iter()
+        .rposition(|kind| *kind == bower_core::PlaceKind::Favorite)
+        .expect("the folder favorites exist");
+    let file = kinds
+        .iter()
+        .position(|kind| *kind == bower_core::PlaceKind::FavoriteFile)
+        .expect("the file favorite exists");
+    assert!(
+        favorite < file,
+        "the dropped folder sits before file favorites"
+    );
+}
+
+#[test]
+fn a_file_favorite_row_and_more_row_take_favorite_drops() {
+    let src = tempfile::tempdir().unwrap();
+    let storage = Local::new();
+    let src_at = Location::new_local(src.path());
+    storage.write(&src_at.join("a.txt"), b"a").unwrap();
+    storage.write(&src_at.join("b.txt"), b"b").unwrap();
+    let listing = storage.read_dir(&src_at).unwrap();
+    let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let files: Vec<(String, String)> = (0..6)
+        .map(|index| (format!("f{index}.txt"), format!("/home/ada/f{index}.txt")))
+        .collect();
+    bower_core::sidebar::set_favorite_files(
+        &mut state.sidebar,
+        &files,
+        std::path::Path::new("/home/ada"),
+    );
+    let more = state
+        .sidebar
+        .places
+        .iter()
+        .position(|place| place.kind == bower_core::PlaceKind::FavoriteFilesMore)
+        .expect("the more row exists");
+    let mut root = Root::new(state, Theme::default(), handles());
+    let a = row_index(&root, PaneId(1), "a.txt");
+    assert!(root.begin_pane_drag(PaneId(1), a, (10.0, 10.0), no_mods()));
+    let start = Instant::now();
+    assert!(root.drag_sidebar_row(0, (30.0, 30.0), no_mods(), start));
+    assert_eq!(root.drag_look(), Some(DropLook::Accept));
+    assert!(root.drag_release((30.0, 30.0), no_mods()));
+    let b = row_index(&root, PaneId(1), "b.txt");
+    assert!(root.begin_pane_drag(PaneId(1), b, (10.0, 10.0), no_mods()));
+    let start = Instant::now();
+    assert!(root.drag_sidebar_row(more, (30.0, 30.0), no_mods(), start));
+    assert_eq!(root.drag_look(), Some(DropLook::Accept));
+    assert!(root.drag_release((30.0, 30.0), no_mods()));
+    assert!(
+        root.tasks.snapshot().is_empty(),
+        "a favorite drop submits no file task"
+    );
+    let rows = bower_core::sidebar::favorite_file_rows(&root.state.sidebar);
+    let names: Vec<&str> = rows.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(names.contains(&"a.txt"));
+    assert!(names.contains(&"b.txt"));
+    assert_eq!(names.len(), 8);
+    let folders = bower_core::sidebar::favorite_rows(&root.state.sidebar);
+    assert!(folders.is_empty());
+}
+
+#[test]
+fn a_duplicate_favorite_drop_adds_nothing() {
+    let src = tempfile::tempdir().unwrap();
+    let storage = Local::new();
+    let src_at = Location::new_local(src.path());
+    storage.write(&src_at.join("a.txt"), b"a").unwrap();
+    let listing = storage.read_dir(&src_at).unwrap();
+    let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let path = src_at.join("a.txt").to_string();
+    bower_core::sidebar::set_favorite_files(
+        &mut state.sidebar,
+        &[("a.txt".to_string(), path)],
+        std::path::Path::new("/home/ada"),
+    );
+    let mut root = Root::new(state, Theme::default(), handles());
+    let a = row_index(&root, PaneId(1), "a.txt");
+    assert!(root.begin_pane_drag(PaneId(1), a, (10.0, 10.0), no_mods()));
+    let start = Instant::now();
+    assert!(root.drag_sidebar_row(0, (30.0, 30.0), no_mods(), start));
+    assert!(!root.drag_release((30.0, 30.0), no_mods()));
+    assert_eq!(
+        bower_core::sidebar::favorite_file_rows(&root.state.sidebar).len(),
+        1
+    );
+    let notices = root.notifier.snapshot();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].text.contains("already a favorite"));
 }
 
 #[test]
