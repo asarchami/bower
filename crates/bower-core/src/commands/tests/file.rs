@@ -851,11 +851,11 @@ fn compress_asks_for_the_archive_name_and_builds_one_plan() {
     let prompt = "Archive name";
     assert_eq!(
         run.run(&FileCompress),
-        Outcome::NeedsInput(InputSpec::with_initial(prompt, "selection.zip"))
+        Outcome::NeedsInput(InputSpec::with_initial(prompt, "a.txt.tar.gz"))
     );
     assert!(run.tasks.snapshot().is_empty());
     assert_eq!(
-        run.with_answer(&FileCompress, prompt, "selection.zip"),
+        run.with_answer(&FileCompress, prompt, "a.txt.tar.gz"),
         Outcome::Handled
     );
     let views = run.tasks.snapshot();
@@ -866,11 +866,57 @@ fn compress_asks_for_the_archive_name_and_builds_one_plan() {
         .wait(views[0].id, TIMEOUT)
         .expect("the compress task ends");
     assert_eq!(view.state, TaskState::Done);
-    let archive = Location::new_local(dir.path().join("selection.zip"));
+    let archive = Location::new_local(dir.path().join("a.txt.tar.gz"));
     assert_eq!(
         bower_fs::archive::list(&archive).expect("the archive lists"),
         vec!["a.txt".to_string()]
     );
+}
+
+#[test]
+fn compress_defaults_to_the_single_directory_name() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    sub_dir(&*storage, dir.path(), "folder");
+    let mut run = cursor_run(dir.path(), storage, "folder");
+    assert_eq!(
+        run.run(&FileCompress),
+        Outcome::NeedsInput(InputSpec::with_initial("Archive name", "folder.tar.gz"))
+    );
+    assert!(run.tasks.snapshot().is_empty());
+}
+
+#[test]
+fn compress_defaults_to_the_focused_folder_name_for_several_marks() {
+    let root = tempfile::tempdir().expect("the test root");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let folder = sub_dir(&*storage, root.path(), "project");
+    write_file(&*storage, &folder, "a.txt", 3);
+    write_file(&*storage, &folder, "b.txt", 5);
+    let mut run = local_run(&folder, storage);
+    run.state
+        .marks
+        .insert(Location::new_local(folder.join("a.txt")));
+    run.state
+        .marks
+        .insert(Location::new_local(folder.join("b.txt")));
+    assert_eq!(
+        run.run(&FileCompress),
+        Outcome::NeedsInput(InputSpec::with_initial("Archive name", "project.tar.gz"))
+    );
+    assert!(run.tasks.snapshot().is_empty());
+}
+
+#[test]
+fn compress_falls_back_to_archive_tar_gz_at_the_root_folder() {
+    let mut run = TestRun::new(pane_state(Path::new("/"), &[]));
+    run.state.marks.insert(Location::new_local("/a.txt"));
+    run.state.marks.insert(Location::new_local("/b.txt"));
+    assert_eq!(
+        run.run(&FileCompress),
+        Outcome::NeedsInput(InputSpec::with_initial("Archive name", "archive.tar.gz"))
+    );
+    assert!(run.tasks.snapshot().is_empty());
 }
 
 #[test]

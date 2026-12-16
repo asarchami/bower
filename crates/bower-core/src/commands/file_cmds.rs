@@ -453,11 +453,15 @@ impl Command for FileCompress {
 
 /// Ask for one archive name and submit one `Compress` plan (R-38, R-195).
 fn compress_items(cx: &mut CmdCtx) -> Outcome {
+    let Some(folder) = target_dir(cx.state, false) else {
+        return Outcome::rejected("the tab holds no focused pane");
+    };
     let sources = item_list(cx.state);
     if sources.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
-    let value = match cx.ask("Archive name", "selection.zip") {
+    let default = compress_default_name(&sources, &folder);
+    let value = match cx.ask("Archive name", &default) {
         Ok(value) => value,
         Err(outcome) => return outcome,
     };
@@ -465,9 +469,6 @@ fn compress_items(cx: &mut CmdCtx) -> Outcome {
     if !valid_rename_name(name) {
         return Outcome::rejected("the archive name must be one path part");
     }
-    let Some(folder) = target_dir(cx.state, false) else {
-        return Outcome::rejected("the tab holds no focused pane");
-    };
     let archive = folder.join(name);
     if !preview::is_archive(&archive) {
         return Outcome::rejected("the archive name must use an archive suffix");
@@ -487,6 +488,23 @@ fn compress_items(cx: &mut CmdCtx) -> Outcome {
     };
     cx.tasks.submit(plan, Priority::User);
     Outcome::Handled
+}
+
+/// The default archive name of one compress prompt (R-197, D-192).
+///
+/// One entry keeps its full name including the extension. Several entries use
+/// the focused folder name. A missing or empty base name falls back to
+/// `archive.tar.gz`.
+fn compress_default_name(sources: &[Location], folder: &Location) -> String {
+    let base = if sources.len() == 1 {
+        sources[0].file_name()
+    } else {
+        folder.file_name()
+    };
+    match base {
+        Some(name) if !name.is_empty() => format!("{}.tar.gz", name.to_string_lossy()),
+        _ => "archive.tar.gz".to_string(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
