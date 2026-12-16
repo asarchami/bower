@@ -1500,3 +1500,40 @@ fn a_register_item_sets_its_row_clip_flag() {
     let flags = clip_rows(&state, pane);
     assert_eq!(flags[1], Some(ClipFlag::Cut));
 }
+
+#[gpui_kit::test]
+fn a_long_favorite_file_name_stays_inside_the_sidebar(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let long = format!("{}.txt", "long-file-favorite-name-".repeat(8));
+    let mut state = two_places_state(&dir);
+    let path = dir.path().join("sub").join(&long);
+    Local::new()
+        .write(&Location::new_local(&path), b"")
+        .expect("the favorite file writes");
+    bower_core::sidebar::set_favorite_files(
+        &mut state.sidebar,
+        &[(long.clone(), path.to_string_lossy().into_owned())],
+        dir.path(),
+    );
+    let index = state
+        .sidebar
+        .places
+        .iter()
+        .position(|place| place.name == long)
+        .expect("the sidebar holds the file favorite");
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, _view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let name = window.find(("sidebar-name", index)).bounds();
+        let sidebar_right = window.viewport_size().width.as_f32() * 0.18;
+        assert!(
+            name.origin.x + name.size.width <= px(sidebar_right),
+            "the favorite file name right {} stays inside the sidebar right {}",
+            name.origin.x + name.size.width,
+            sidebar_right
+        );
+    })
+    .unwrap();
+}

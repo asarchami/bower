@@ -11,8 +11,8 @@ use bower_shared::{IconId, Location, Scheme};
 use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    AnyElement, Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px,
-    transparent_black,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    TestSupportExt, Window, div, px, transparent_black,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -197,7 +197,15 @@ impl SidebarView {
         let meta_colour = token(&self.theme, "row", "meta");
         let headings = self.headings();
         let accent = token(&self.theme, "palette", "accent");
-        let mut column = div().flex().flex_col().gap(px(2.0)).px(px(8.0)).py(px(6.0));
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .w_full()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .px(px(8.0))
+            .py(px(6.0));
         for row in self.rows() {
             if let Some((_, label)) = headings.iter().find(|(at, _)| *at == row.index) {
                 column = column.child(
@@ -208,6 +216,7 @@ impl SidebarView {
                         .border_color(border_colour)
                         .text_size(px(11.0))
                         .text_color(meta_colour)
+                        .truncate()
                         .child(*label),
                 );
             }
@@ -219,6 +228,8 @@ impl SidebarView {
                 .flex()
                 .flex_row()
                 .w_full()
+                .min_w(px(0.0))
+                .overflow_hidden()
                 .gap(px(6.0))
                 .text_size(px(12.0))
                 .text_color(text_colour)
@@ -230,11 +241,20 @@ impl SidebarView {
                 })
                 .child(
                     div()
+                        .flex_shrink_0()
                         .w(px(16.0))
                         .text_color(icon_colour)
                         .child(self.row_icon(&row)),
                 )
-                .child(row.name);
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .id(("sidebar-name", row.index))
+                        .test_support()
+                        .child(row.name),
+                );
             if current {
                 line = line.bg(cursor_colour);
             } else if self.hover == Some(row.index) {
