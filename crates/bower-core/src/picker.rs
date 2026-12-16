@@ -113,6 +113,8 @@ pub struct PickerRequest {
     pub modal: bool,
     /// The caller parent window handle. V1 parses the handle only (D-232).
     pub parent_window: Option<String>,
+    /// The `current_folder` option for every mode (R-238, D-237).
+    pub current_folder: Option<Location>,
     /// The filters of the request.
     pub filters: Vec<Filter>,
     /// The selected filter of the request.

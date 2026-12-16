@@ -178,6 +178,7 @@ pub struct PickerRequest {
     pub accept_label: Option<String>,
     pub modal: bool,
     pub parent_window: Option<String>,
+    pub current_folder: Option<Location>,
     pub filters: Vec<Filter>,
     pub current_filter: Option<Filter>,
     pub choices: Vec<Choice>,
@@ -396,6 +397,7 @@ picker adds no global keymap rows because it is a separate modal service
 | D-234 | Edit `mimeapps.list` around the existing default and leave `FileManager1` untouched. | The reversal must restore the old handler and file-manager calls must keep working. | Replace the whole MIME file or rename the service. | R-233, C-48 |
 | D-235 | Read places through the binary adapter and pass them to the picker. | `bower-ui` keeps no file call, and `boot_places` already builds the fixed and mount rows. | Read `xdg-user-dir` and favorites in the view. | R-234, A-112, C-44 |
 | D-236 | Show path and validation errors on one error line and keep the dialog open. | A bad path or failed read must allow a retry without a new portal request. | Close the dialog on an error. | R-234, R-237, AG-33 |
+| D-237 | Put `current_folder` on `PickerRequest` for every mode. | `Open` and `SaveFiles` need the R-238 start folder, and their `PickerMode` variants hold no folder field. | Drop the option or widen every mode variant. | R-238 |
 
 ## Testing
 

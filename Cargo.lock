@@ -853,6 +853,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bower-portal"
+version = "0.1.0"
+dependencies = [
+ "bower-config",
+ "bower-core",
+ "bower-fs",
+ "bower-shared",
+ "bower-ui",
+ "zbus",
+]
+
+[[package]]
 name = "bower-shared"
 version = "0.1.0"
 

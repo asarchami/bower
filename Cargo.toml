@@ -5,6 +5,7 @@ members = [
     "crates/bower-config",
     "crates/bower-core",
     "crates/bower-fs",
+    "crates/bower-portal",
     "crates/bower-shared",
     "crates/bower-ui",
 ]
@@ -21,6 +22,7 @@ authors = ["bower contributors"]
 bower-config = { path = "crates/bower-config" }
 bower-core = { path = "crates/bower-core" }
 bower-fs = { path = "crates/bower-fs" }
+bower-portal = { path = "crates/bower-portal" }
 bower-shared = { path = "crates/bower-shared" }
 bower-ui = { path = "crates/bower-ui" }
 

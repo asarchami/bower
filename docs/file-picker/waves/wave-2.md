@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: D-Bus request and result mapping and the pure picker model and actions.
 Shared interfaces: design.md sections "Data and interfaces" and "Mouse support".
 
-- [ ] W2-T1 Add portal request and result mapping | files: Cargo.toml, crates/bower-portal/Cargo.toml, crates/bower-portal/src/{lib.rs,request.rs,result.rs} | test: `cargo test -p bower-portal` | commit: `feat(portal): map file chooser requests and results`
+- [x] W2-T1 Add portal request and result mapping | files: Cargo.toml, crates/bower-portal/Cargo.toml, crates/bower-portal/src/{lib.rs,request.rs,result.rs} | test: `cargo test -p bower-portal` | commit: `feat(portal): map file chooser requests and results`
   - Why: R-225, R-226, R-227, R-237, R-238, AG-33, AG-34, AG-38, C-43, C-49, D-221, D-227, D-231
   - Context: Read `design.md` sections "Data and interfaces" and "Edge cases and errors". Read the backend FileChooser XML in `/usr/share/dbus-1/interfaces/`.
   - Steps:
