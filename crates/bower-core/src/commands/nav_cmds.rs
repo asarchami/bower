@@ -591,6 +591,9 @@ impl Command for FocusUp {
     command_meta!("focus:up", "Focus up", Group::View, &["Ctrl+w k", "Ctrl+k"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if cx.state.focus == FocusId::Sidebar {
+            return step_sidebar_section(cx, -1);
+        }
         step_focus(cx, Crossing::UpDown, false)
     }
 }
@@ -608,8 +611,21 @@ impl Command for FocusDown {
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if cx.state.focus == FocusId::Sidebar {
+            return step_sidebar_section(cx, 1);
+        }
         step_focus(cx, Crossing::UpDown, true)
     }
+}
+
+/// Move the sidebar cursor to the next or previous section.
+fn step_sidebar_section(cx: &mut CmdCtx, step: i32) -> Outcome {
+    let places = &cx.state.sidebar.places;
+    let cursor = cx.state.sidebar.cursor;
+    if let Some(next) = crate::sidebar::section_step(places, cursor, step) {
+        cx.state.sidebar.cursor = next;
+    }
+    Outcome::Handled
 }
 
 /// Read the directory of one pane of the active tab into its listing.

@@ -217,7 +217,9 @@ to a tab, so a mark survives a tab change (R-25).
 `focus` names one of the three regions. `focus:next` walks sidebar, pane one,
 pane two, preview, and back (D-32). `focus:left` and `focus:right` cross the
 split first and then step one region in the same order (D-46). A press in a
-region sets the focus to that region (R-72, R-8).
+region sets the focus to that region (R-72, R-8). With sidebar focus,
+`focus:down` and `focus:up` move between locations, Favorites, and Favorite
+files.
 
 ### 3.5 Task engine
 

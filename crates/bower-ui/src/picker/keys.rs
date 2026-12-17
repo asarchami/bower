@@ -115,7 +115,13 @@ fn ctrl_action(model: &PickerModel, key: &str, shift: bool) -> Option<PickerActi
         return Some(PickerAction::SelectAll);
     }
     if key.eq_ignore_ascii_case("h") {
-        return Some(PickerAction::ToggleHidden);
+        return Some(PickerAction::Focus(PickerFocus::Places));
+    }
+    if key.eq_ignore_ascii_case("j") && model.focus == PickerFocus::Places {
+        return Some(PickerAction::MoveSection(1));
+    }
+    if key.eq_ignore_ascii_case("k") && model.focus == PickerFocus::Places {
+        return Some(PickerAction::MoveSection(-1));
     }
     if key.eq_ignore_ascii_case("l") {
         return Some(PickerAction::OpenPathEdit);
@@ -137,6 +143,7 @@ fn plain_action(key: &str) -> Option<PickerAction> {
         "PageDown" => Some(PickerAction::Page(PAGE_ROWS as i32)),
         "Enter" => Some(PickerAction::Enter),
         "Space" | " " => Some(PickerAction::ToggleMark),
+        "." => Some(PickerAction::ToggleHidden),
         _ => None,
     }
 }
@@ -470,8 +477,15 @@ mod tests {
             ("Tab", false, true, false, PickerAction::FocusPrev),
             ("Esc", false, false, false, PickerAction::Cancel),
             ("a", true, false, false, PickerAction::SelectAll),
-            ("h", true, false, false, PickerAction::ToggleHidden),
+            (
+                "h",
+                true,
+                false,
+                false,
+                PickerAction::Focus(PickerFocus::Places),
+            ),
             ("l", true, false, false, PickerAction::OpenPathEdit),
+            (".", false, false, false, PickerAction::ToggleHidden),
             ("N", true, false, false, PickerAction::OpenNewFolder),
             ("Left", false, false, true, PickerAction::Back),
             ("Right", false, false, true, PickerAction::Forward),
@@ -542,6 +556,42 @@ mod tests {
             vec![PickerEffect::Outcome(PickerOutcome::Cancelled)]
         );
         assert!(model.is_closed());
+    }
+
+    #[test]
+    fn ctrl_h_focuses_places_and_ctrl_j_k_move_between_sections() {
+        let mut model = open_model();
+        model.places = vec![
+            bower_core::Place {
+                name: "Home".to_string(),
+                icon: bower_shared::IconId::new("home"),
+                at: bower_shared::Location::new_local("/home/ada"),
+                kind: bower_core::PlaceKind::Fixed,
+            },
+            bower_core::Place {
+                name: "Work".to_string(),
+                icon: bower_shared::IconId::new("dir"),
+                at: bower_shared::Location::new_local("/work"),
+                kind: bower_core::PlaceKind::Favorite,
+            },
+            bower_core::Place {
+                name: "Notes".to_string(),
+                icon: bower_shared::IconId::new("file"),
+                at: bower_shared::Location::new_local("/home/ada/notes.txt"),
+                kind: bower_core::PlaceKind::FavoriteFile,
+            },
+        ];
+        model.place_cursor = 0;
+        model.focus = PickerFocus::List;
+        apply_key(&mut model, KeyChord::new("h").ctrl());
+        assert_eq!(model.focus, PickerFocus::Places);
+        apply_key(&mut model, KeyChord::new("j").ctrl());
+        assert_eq!(model.place_cursor, 1);
+        apply_key(&mut model, KeyChord::new("j").ctrl());
+        assert_eq!(model.place_cursor, 2);
+        apply_key(&mut model, KeyChord::new("k").ctrl());
+        assert_eq!(model.place_cursor, 1);
+        assert_eq!(key_action(&open_model(), KeyChord::new("j").ctrl()), None);
     }
 
     #[test]

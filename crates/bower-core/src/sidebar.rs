@@ -92,6 +92,37 @@ fn fixed_row(name: &str, icon: &str, at: Location) -> Place {
     }
 }
 
+/// The section rank of one place row. Fixed places are 0, folder favorites
+/// are 1, and file favorites are 2.
+fn section_rank(kind: PlaceKind) -> u8 {
+    match kind {
+        PlaceKind::Fixed => 0,
+        PlaceKind::Favorite => 1,
+        PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore => 2,
+    }
+}
+
+/// The cursor target of one section step in a place list.
+///
+/// A positive step moves to the first row of the next section that holds a
+/// row. A negative step moves to the first row of the previous section. A
+/// missing section or a boundary gives `None`.
+pub fn section_step(places: &[Place], cursor: usize, step: i32) -> Option<usize> {
+    let current = section_rank(places.get(cursor)?.kind);
+    let ranks: Vec<u8> = places
+        .iter()
+        .map(|place| section_rank(place.kind))
+        .collect();
+    let target = if step > 0 {
+        ranks.iter().copied().filter(|rank| *rank > current).min()?
+    } else if step < 0 {
+        ranks.iter().copied().filter(|rank| *rank < current).max()?
+    } else {
+        return None;
+    };
+    ranks.iter().position(|rank| *rank == target)
+}
+
 /// The fixed rows in the R-6 order, then one row per mount.
 ///
 /// A folder that is `None` drops. A folder for which `exists` is false drops
@@ -935,5 +966,35 @@ mod tests {
             ]
         );
         assert!(!move_favorite_file(&mut state, 0, 6));
+    }
+    #[test]
+    fn section_step_jumps_between_fixed_favorites_and_file_favorites() {
+        let places = vec![
+            Place {
+                name: "Home".to_string(),
+                icon: IconId::new("home"),
+                at: at("/home/ada"),
+                kind: PlaceKind::Fixed,
+            },
+            Place {
+                name: "Work".to_string(),
+                icon: IconId::new("dir"),
+                at: at("/work"),
+                kind: PlaceKind::Favorite,
+            },
+            Place {
+                name: "Notes".to_string(),
+                icon: IconId::new("file"),
+                at: at("/home/ada/notes.txt"),
+                kind: PlaceKind::FavoriteFile,
+            },
+        ];
+        assert_eq!(section_step(&places, 0, 1), Some(1));
+        assert_eq!(section_step(&places, 1, 1), Some(2));
+        assert_eq!(section_step(&places, 2, 1), None);
+        assert_eq!(section_step(&places, 2, -1), Some(1));
+        assert_eq!(section_step(&places, 1, -1), Some(0));
+        assert_eq!(section_step(&places, 0, -1), None);
+        assert_eq!(section_step(&places, 0, 0), None);
     }
 }

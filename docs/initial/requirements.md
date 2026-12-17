@@ -67,7 +67,7 @@ one preview panel (R-71).
 | --- | --- | --- |
 | R-11 | The `view:split-v` command splits the main pane into two panes side by side. The `view:split-h` command stacks them. | MUST |
 | R-12 | Each pane keeps its own directory, cursor, selection, sort, filter, and history. A new pane starts from the `[general]` defaults in `config.toml`. A config change never resets a live pane. | MUST |
-| R-13 | The `focus:left`, `focus:down`, `focus:up`, and `focus:right` commands move the focus between panes. | MUST |
+| R-13 | The `focus:left`, `focus:down`, `focus:up`, and `focus:right` commands move the focus between panes. With sidebar focus, `focus:down` and `focus:up` move between locations, Favorites, and Favorite files. | MUST |
 | R-14 | The `paste:copy` and `paste:move` commands move or copy a selection from one pane to the other. | MUST |
 | R-15 | The first release supports at most two panes. | MUST |
 | R-16 | The `pane:close` command closes the focused pane and gives its space to the other pane. | MUST |
