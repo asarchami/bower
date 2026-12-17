@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: The default theme text shows every new key. `colour` parses alpha and reads radius and shadow values.
 Shared interfaces: `docs/theme/design.md` sections Data and interfaces, Contrast pairs, and Decisions D-245 and D-247.
 
-- [ ] W2-T1 Add the new keys to the default theme text | files: crates/bower-config/src/defaults.rs | test: `cargo test -p bower-config defaults` | commit: `feat(config): add theme shape defaults`
+- [x] W2-T1 Add the new keys to the default theme text | files: crates/bower-config/src/defaults.rs | test: `cargo test -p bower-config defaults` | commit: `feat(config): add theme shape defaults`
   - Why: R-246, R-250, A-117 to A-121, D-247
   - Context: Read `crates/bower-config/src/defaults.rs` and `docs/theme/design.md` section Data and interfaces.
   - Steps:
