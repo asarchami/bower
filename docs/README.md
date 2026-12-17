@@ -13,7 +13,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | mouse | done | [requirements.md](mouse/requirements.md) | [design.md](mouse/design.md) | [tasks.md](mouse/tasks.md) |
 | search | done | [requirements.md](search/requirements.md) | [design.md](search/design.md) | [tasks.md](search/tasks.md) |
 | favorites | done | [requirements.md](favorites/requirements.md) | [design.md](favorites/design.md) | [tasks.md](favorites/tasks.md) |
-| file-picker | planned | [requirements.md](file-picker/requirements.md) | [design.md](file-picker/design.md) | [tasks.md](file-picker/tasks.md) |
+| file-picker | done | [requirements.md](file-picker/requirements.md) | [design.md](file-picker/design.md) | [tasks.md](file-picker/tasks.md) |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.

@@ -1,6 +1,6 @@
 # file-picker: requirements
 
-**Status:** planned
+**Status:** done
 **Feature:** file-picker
 **Builds on:** [initial](../initial/requirements.md), [file-manager](../file-manager/requirements.md), [favorites](../favorites/requirements.md), [mouse](../mouse/requirements.md)
 
