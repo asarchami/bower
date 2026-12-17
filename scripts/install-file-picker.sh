@@ -503,10 +503,28 @@ check_content() {
 
 restart_portal() {
     local action=$1
-    if systemctl --user restart xdg-desktop-portal.service; then
+    local failed=''
+    if [[ "$action" == install ]]; then
+        if ! systemctl --user daemon-reload; then
+            failed='the systemd user manager reload'
+        elif ! systemctl --user enable bower-portal.service; then
+            failed='the unit bower-portal.service enable'
+        elif ! systemctl --user restart bower-portal.service; then
+            failed='the unit bower-portal.service restart'
+        fi
+    else
+        if ! systemctl --user daemon-reload; then
+            failed='the systemd user manager reload'
+        fi
+    fi
+    if [[ -z "$failed" ]] \
+        && ! systemctl --user restart xdg-desktop-portal.service; then
+        failed='the unit xdg-desktop-portal.service restart'
+    fi
+    if [[ -z "$failed" ]]; then
         return 0
     fi
-    printf 'Error: the unit xdg-desktop-portal.service failed to restart.\n' >&2
+    printf 'Error: %s failed.\n' "$failed" >&2
     printf 'The files stay in place.\n' >&2
     if [[ "$action" == install ]]; then
         printf 'Rollback: %q --uninstall --no-restart\n' "$SCRIPT_PATH" >&2
@@ -677,6 +695,9 @@ run_uninstall() {
     local -a configs=("$PORTALS_CONF")
     if [[ -n "$DESKTOP_LOWER" ]]; then
         configs+=("$CONFIG_DIR/${DESKTOP_LOWER}-portals.conf")
+    fi
+    if [[ $no_restart -eq 0 && -e "$UNIT_FILE" ]]; then
+        systemctl --user disable --now bower-portal.service >/dev/null 2>&1 || true
     fi
     remove_or_restore "$PORTAL_FILE"
     if [[ $DID_CHANGE -eq 1 ]]; then

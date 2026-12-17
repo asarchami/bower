@@ -536,7 +536,12 @@ fn portal_install_restart_calls_systemctl_and_prints_rollback() {
     assert_success(&output);
     assert_eq!(
         fixture.systemctl_calls(),
-        vec!["--user restart xdg-desktop-portal.service"]
+        vec![
+            "--user daemon-reload",
+            "--user enable bower-portal.service",
+            "--user restart bower-portal.service",
+            "--user restart xdg-desktop-portal.service",
+        ]
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(
@@ -564,11 +569,11 @@ fn portal_install_idempotent_rerun_does_not_restart() {
 
     let output = fixture.run_with_bin(&["--install"], &binary);
     assert_success(&output);
-    assert_eq!(fixture.systemctl_calls().len(), 1);
+    assert_eq!(fixture.systemctl_calls().len(), 4);
 
     let output = fixture.run_with_bin(&["--install"], &binary);
     assert_success(&output);
-    assert_eq!(fixture.systemctl_calls().len(), 1);
+    assert_eq!(fixture.systemctl_calls().len(), 4);
     assert!(String::from_utf8_lossy(&output.stdout).contains("already installed"));
 }
 
@@ -582,7 +587,7 @@ fn portal_install_restart_failure_prints_unit_and_rollback() {
     assert!(!output.status.success());
     let text = output_text(&output);
     assert!(
-        text.contains("xdg-desktop-portal.service"),
+        text.contains("systemd user manager reload"),
         "text is {text}"
     );
     assert!(text.contains("Rollback:"), "text is {text}");
@@ -672,7 +677,11 @@ fn portal_install_uninstall_restarts_portal() {
     assert_success(&output);
     assert_eq!(
         fixture.systemctl_calls(),
-        vec!["--user restart xdg-desktop-portal.service"]
+        vec![
+            "--user disable --now bower-portal.service",
+            "--user daemon-reload",
+            "--user restart xdg-desktop-portal.service",
+        ]
     );
 }
 

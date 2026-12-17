@@ -110,7 +110,8 @@ Example commands:
 The opt-in flags work with `--install` or alone. The helper changes no file on
 a second run and keeps one backup. It reads
 `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME`. It uses `~/.local/share` and
-`~/.config` when a variable is unset.
+`~/.config` when a variable is unset. A normal install reloads systemd, enables
+and restarts `bower-portal.service`, and restarts `xdg-desktop-portal.service`.
 
 The helper writes these user files:
 
