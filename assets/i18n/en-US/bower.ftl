@@ -26,14 +26,14 @@ tab-name-prompt = New tab name
 favorite-name-prompt = New favorite name
 shell-command-prompt = Command
 
-## The file picker window (R-236).
+## The file picker window (R-236, R-239, R-240).
 picker-title = File picker
 
-picker-close = Close
-
-picker-places = Places
-
 picker-files = Files
+
+picker-favorites = ★ Favorites
+
+picker-favorite-files = ★ Favorite files
 
 picker-path = Path
 

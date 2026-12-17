@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use bower_config::Theme;
-use bower_core::{Bundle, ChoiceKind, PickerMode, PickerOutcome, PickerRequest, Place};
+use bower_core::{Bundle, ChoiceKind, PickerMode, PickerOutcome, PickerRequest, Place, PlaceKind};
 use bower_fs::Storage;
 use bower_shared::Location;
 
@@ -52,8 +52,8 @@ use crate::picker::keys::{PickerTarget, PointerGesture, key_action, pointer_acti
 use crate::picker::model::{
     BreadcrumbSegment, PickerAction, PickerEffect, PickerFocus, PickerModel, PickerReply,
     REGION_CHOICES, REGION_ERROR, REGION_LIST, REGION_OVERWRITE, breadcrumb_label,
-    cancel_button_label, choice_control_label, close_action_label, entry_row_label,
-    new_folder_button_label, place_row_label, places_region_label,
+    cancel_button_label, choice_control_label, entry_row_label, new_folder_button_label,
+    place_row_label, places_region_label,
 };
 use crate::picker::run::PickerOutcomeMessage;
 
@@ -99,8 +99,6 @@ pub enum PickerHover {
     Cancel,
     /// The Accept button.
     Accept,
-    /// The close action.
-    Close,
     /// The overwrite confirmation row.
     Overwrite,
     /// The error line retry action.
@@ -123,7 +121,7 @@ impl PickerHover {
             PickerHover::Cancel => Some(PickerFocus::Cancel),
             PickerHover::Accept => Some(PickerFocus::Accept),
             PickerHover::Overwrite => Some(PickerFocus::Overwrite),
-            PickerHover::Close | PickerHover::ErrorLine => None,
+            PickerHover::ErrorLine => None,
         }
     }
 }
@@ -720,58 +718,6 @@ impl PickerView {
         }))
     }
 
-    /// Draw the title row and the close action.
-    fn title_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let title = self.window_title();
-        let mut close = div()
-            .px(px(8.0))
-            .py(px(2.0))
-            .border_1()
-            .border_color(token(&self.theme, "region", "border"))
-            .child(self.bundle.message("picker-close"))
-            .id("picker-close")
-            .role(Role::Button)
-            .aria_label(close_action_label());
-        if let Some(fill) = self.hover_fill(&PickerHover::Close) {
-            close = close.bg(fill);
-        }
-        let close = self
-            .attach_hover(close, PickerHover::Close, cx)
-            .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                view.perform(PickerAction::Close, window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|view, _: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    view.pointer(PickerTarget::CloseAction, PointerGesture::Right, window, cx);
-                }),
-            )
-            .test_support();
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(6.0))
-            .bg(token(&self.theme, "region", "sidebar_bg"))
-            .border_b_1()
-            .border_color(token(&self.theme, "region", "border"))
-            .child(
-                div()
-                    .id("picker-title")
-                    .role(Role::Label)
-                    .aria_label(title.clone())
-                    .child(title)
-                    .test_support(),
-            )
-            .child(close)
-            .into_any_element()
-    }
-
     /// Draw the breadcrumb path bar and the editable location entry.
     fn path_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let segments = self.model.breadcrumb();
@@ -917,25 +863,62 @@ impl PickerView {
             .into_any_element()
     }
 
-    /// Draw the places column (R-234).
+    /// The section headings for folder favorites and file favorites.
+    fn place_headings(&self) -> Vec<(usize, String)> {
+        let mut headings = Vec::new();
+        if let Some(index) = self
+            .model
+            .places
+            .iter()
+            .position(|place| place.kind == PlaceKind::Favorite)
+        {
+            headings.push((index, self.bundle.message("picker-favorites")));
+        }
+        if let Some(index) = self
+            .model
+            .places
+            .iter()
+            .position(|place| place.kind == PlaceKind::FavoriteFile)
+        {
+            headings.push((index, self.bundle.message("picker-favorite-files")));
+        }
+        headings
+    }
+
+    /// Draw the places column (R-234, R-239).
     fn places_column(&self, first: usize, cx: &mut Context<Self>) -> AnyElement {
         let mut column = div()
             .flex()
             .flex_col()
             .gap(px(2.0))
             .w(px(180.0))
+            .px(px(4.0))
+            .py(px(4.0))
             .border_1()
             .border_color(self.focus_border(PickerFocus::Places))
-            .child(
-                div()
-                    .px(px(6.0))
-                    .child(self.bundle.message("picker-places")),
-            )
             .id("picker-places")
             .role(Role::List)
             .aria_label(places_region_label());
+        let headings = self.place_headings();
         let end = (first + PLACE_ROWS).min(self.model.places.len());
         for index in first..end {
+            if let Some((_, label)) = headings.iter().find(|(at, _)| *at == index) {
+                column = column.child(
+                    div()
+                        .mt(px(4.0))
+                        .pt(px(6.0))
+                        .border_t_1()
+                        .border_color(token(&self.theme, "region", "border"))
+                        .text_size(px(11.0))
+                        .text_color(token(&self.theme, "row", "meta"))
+                        .truncate()
+                        .child(label.clone())
+                        .id(("picker-place-heading", index))
+                        .role(Role::Label)
+                        .aria_label(label.clone())
+                        .test_support(),
+                );
+            }
             column = column.child(self.place_row(index, cx));
         }
         let context: &Context<Self> = cx;
@@ -951,7 +934,7 @@ impl PickerView {
         column.test_support().into_any_element()
     }
 
-    /// Draw one place row.
+    /// Draw one place row (R-234, R-239).
     fn place_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(place) = self.model.places.get(index) else {
             return div().into_any_element();
@@ -959,14 +942,37 @@ impl PickerView {
         let current = self.model.place_cursor == index;
         let target = PickerTarget::Place { index };
         let surface = PickerHover::Place(index);
+        let icon = if place.kind == PlaceKind::FavoriteFile {
+            let name = place
+                .at
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| place.name.clone());
+            crate::icons::file_name_icon(&name)
+        } else {
+            crate::icons::place_icon(&place.icon)
+        };
         let mut row = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(6.0))
-            .px(px(6.0))
+            .px(px(8.0))
             .py(px(2.0))
-            .child(place.name.clone())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(16.0))
+                    .text_color(token(&self.theme, "icon", &place.icon.to_string()))
+                    .child(icon),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .child(place.name.clone()),
+            )
             .id(("picker-place", index))
             .role(Role::ListItem)
             .aria_label(place_row_label(place, current))
@@ -1493,7 +1499,6 @@ impl Render for PickerView {
             .bg(token(&self.theme, "region", "pane_bg"))
             .text_color(token(&self.theme, "row", "name"))
             .text_size(px(12.0))
-            .child(self.title_row(cx))
             .child(self.path_row(cx))
             .child(self.error_row(cx))
             .child(self.body(first_place, cx))

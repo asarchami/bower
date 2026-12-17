@@ -11,6 +11,15 @@ parallel. The last wave wires the binary, script helpers, and README.
 - [x] W3 2/2 [wave-3.md](waves/wave-3.md) D-Bus service and picker window view
 - [x] W4 2/2 [wave-4.md](waves/wave-4.md) Binary modes, diagnostic, script routing, and README
 
+## Follow-up tasks
+
+- [x] W5-T1 Match the picker sidebar sections | files: crates/bower/src/lib.rs, crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/picker/tests.rs, assets/i18n/en-US/bower.ftl | test: `cargo test -p bower-ui picker && cargo test -p bower portal` | commit: `feat(ui): match picker sidebar and remove title row`
+  - Done: glyph rows and the Favorites and Favorite files headings.
+- [x] W5-T2 Remove the picker title row | files: crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/picker/tests.rs, assets/i18n/en-US/bower.ftl | test: `cargo test -p bower-ui picker` | commit: `feat(ui): match picker sidebar and remove title row`
+  - Done: the path bar starts the content and no Close button remains.
+- [x] W5-T3 Keep the portal service alive and active | files: crates/bower-ui/src/picker/run.rs, scripts/install-file-picker.sh, crates/bower/tests/portal_install.rs, README.md | test: `cargo test -p bower-ui picker && cargo test -p bower portal_install` | commit: `fix(ui): keep portal picker process alive between requests`
+  - Done: explicit quit mode and installer unit enable and start.
+
 ## Manual checks
 
 These rows need a live session. A unit test does not close them.

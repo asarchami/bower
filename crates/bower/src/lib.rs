@@ -105,7 +105,7 @@ impl PortalAdapter {
         ))));
         let favorites_path = favorites::favorites_path(Some(data_home.clone()));
         let rows = favorites::load_or_migrate(&favorites_path, &config.favorites.items);
-        let places = picker_places(&storage, &home, &data_home, &rows.folders);
+        let places = picker_places(&storage, &home, &data_home, &rows.folders, &rows.files);
         Self {
             storage,
             places,
@@ -132,6 +132,7 @@ fn picker_places(
     home: &Location,
     data_home: &Path,
     favorite_folders: &[(String, String)],
+    favorite_files: &[(String, String)],
 ) -> Vec<Place> {
     let mounts = storage.mounts().unwrap_or_default();
     let dirs = user_dirs();
@@ -143,13 +144,15 @@ fn picker_places(
         mounts: &mounts,
         exists: &exists,
     });
-    assemble_picker_places(places, favorite_folders, &home.path)
+    assemble_picker_places(places, favorite_folders, favorite_files, &home.path)
 }
 
-/// Keep the A-112 picker places: no Trash, one root row before mounts.
+/// Keep the picker places: no Trash, one root row before mounts, then
+/// folder favorites and file favorites.
 fn assemble_picker_places(
     mut places: Vec<Place>,
     favorite_folders: &[(String, String)],
+    favorite_files: &[(String, String)],
     home: &Path,
 ) -> Vec<Place> {
     places.retain(|place| !(place.kind == PlaceKind::Fixed && place.name == "Trash"));
@@ -170,6 +173,10 @@ fn assemble_picker_places(
         );
     }
     places.extend(bower_core::sidebar::favorite_places(favorite_folders, home));
+    places.extend(bower_core::sidebar::favorite_file_places(
+        favorite_files,
+        home,
+    ));
     places
 }
 
@@ -194,10 +201,13 @@ mod tests {
             place("USB", "mount", "/media/usb"),
         ];
         let favorites = vec![("Work".to_string(), "/work".to_string())];
-        let rows = assemble_picker_places(places, &favorites, Path::new("/home/ada"));
+        let files = vec![("notes.txt".to_string(), "/home/ada/notes.txt".to_string())];
+        let rows = assemble_picker_places(places, &favorites, &files, Path::new("/home/ada"));
         let names: Vec<&str> = rows.iter().map(|place| place.name.as_str()).collect();
-        assert_eq!(names, ["Home", "Root", "USB", "Work"]);
+        assert_eq!(names, ["Home", "Root", "USB", "Work", "notes.txt"]);
         assert_eq!(rows[1].at, Location::new_local("/"));
+        assert_eq!(rows[3].kind, PlaceKind::Favorite);
+        assert_eq!(rows[4].kind, PlaceKind::FavoriteFile);
         assert!(rows.iter().all(|place| place.name != "Trash"));
     }
 }

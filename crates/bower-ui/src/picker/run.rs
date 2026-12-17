@@ -20,8 +20,8 @@ use bower_fs::Storage;
 use bower_shared::Location;
 
 use crate::gpui_prelude::{
-    AnyWindowHandle, App, AppContext, Bounds, QuitMode, Subscription, TitlebarOptions, WindowBounds,
-    WindowId, WindowOptions, application, init, open_window, point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, QuitMode, Subscription, TitlebarOptions,
+    WindowBounds, WindowId, WindowOptions, application, init, open_window, point, px, size,
 };
 
 use crate::picker::view::PickerView;

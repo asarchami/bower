@@ -184,9 +184,9 @@ fn picker_fluent_ids_resolve_and_keep_existing_ids() {
     }
     for id in [
         "picker-title",
-        "picker-close",
-        "picker-places",
         "picker-files",
+        "picker-favorites",
+        "picker-favorite-files",
         "picker-path",
         "picker-filter",
         "picker-all-files",
@@ -230,9 +230,6 @@ fn picker_view_draws_every_region_with_roles_and_labels(cx: &mut TestAppContext)
     });
     render(window, cx);
     cx.update_window(window, |_, window, cx| {
-        let title = window.find("picker-title");
-        assert_eq!(title.role(), Some(Role::Label));
-        assert_eq!(title.label(), Some("Save report"));
         let places = window.find("picker-places");
         assert_eq!(places.role(), Some(Role::List));
         assert_eq!(places.label(), Some("Places"));
@@ -280,9 +277,6 @@ fn picker_view_draws_every_region_with_roles_and_labels(cx: &mut TestAppContext)
         let accept = window.find("picker-accept");
         assert_eq!(accept.role(), Some(Role::Button));
         assert_eq!(accept.label(), Some("Save now"));
-        let close = window.find("picker-close");
-        assert_eq!(close.role(), Some(Role::Button));
-        assert_eq!(close.label(), Some("Close"));
         let overwrite = window.find("picker-overwrite");
         assert_eq!(overwrite.role(), Some(Role::Button));
         assert_eq!(
@@ -348,7 +342,6 @@ fn picker_view_hover_sets_each_surface_and_hover_tint(cx: &mut TestAppContext) {
             ("picker-new-folder", PickerHover::NewFolderField),
             ("picker-cancel", PickerHover::Cancel),
             ("picker-accept", PickerHover::Accept),
-            ("picker-close", PickerHover::Close),
             ("picker-overwrite", PickerHover::Overwrite),
             ("picker-error", PickerHover::ErrorLine),
             ("picker-list-empty", PickerHover::ListEmpty),
@@ -369,8 +362,42 @@ fn picker_view_hover_sets_each_surface_and_hover_tint(cx: &mut TestAppContext) {
                 assert_eq!(view.hover_fill(&expected), Some(hover_bg));
             });
         }
-        window.hover("picker-title", cx);
-        entity.read_with(cx, |view, _| assert_eq!(view.hover, None));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn picker_places_show_favorites_headings_and_file_favorites(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let mut work = place("Work", "/tmp");
+    work.kind = PlaceKind::Favorite;
+    let mut notes = place("notes.txt", "/home/ada/notes.txt");
+    notes.kind = PlaceKind::FavoriteFile;
+    notes.icon = IconId::new("file");
+    let (view, _outcomes, _delivered) = new_view(
+        "favorites",
+        save_request(&at),
+        storage,
+        vec![place("Home", &at.to_string()), work, notes],
+    );
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find(("picker-place-heading", 1usize)).label(),
+            Some("★ Favorites")
+        );
+        assert_eq!(
+            window.find(("picker-place-heading", 2usize)).label(),
+            Some("★ Favorite files")
+        );
+        assert_eq!(
+            window.find(("picker-place", 2usize)).label(),
+            Some("notes.txt")
+        );
     })
     .unwrap();
 }
@@ -661,7 +688,7 @@ fn picker_controls_filter_choices_fields_and_new_folder_pointer_paths(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn picker_error_line_retry_and_cancel_and_close_send_one_outcome(cx: &mut TestAppContext) {
+fn picker_error_line_retry_and_cancel_send_one_outcome(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let storage = fixture(&dir);
     let at = Location::new_local(dir.path());
@@ -694,26 +721,6 @@ fn picker_error_line_retry_and_cancel_and_close_send_one_outcome(cx: &mut TestAp
     assert_eq!(outcome.id, "error");
     assert_eq!(outcome.outcome, PickerOutcome::Cancelled);
     assert!(outcomes.try_recv().is_err(), "a second outcome is dropped");
-
-    let dir = tempfile::tempdir().unwrap();
-    let storage = fixture(&dir);
-    let at = Location::new_local(dir.path());
-    let (view, outcomes, _delivered) = new_view(
-        "close",
-        open_request(&at, false, false),
-        storage,
-        vec![place("Home", &at.to_string())],
-    );
-    let (window, entity) = open_live(view, cx);
-    settle(&entity, cx);
-    render(window, cx);
-    cx.update_window(window, |_, window, cx| {
-        window.click("picker-close", cx);
-    })
-    .unwrap();
-    let outcome = outcomes.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert_eq!(outcome.id, "close");
-    assert_eq!(outcome.outcome, PickerOutcome::Cancelled);
 }
 
 #[gpui_kit::test]

@@ -88,20 +88,24 @@ protocol and toolkit findings.
 
 8. **Picker window per request.** `crates/bower-ui/src/picker/run.rs` opens
    one GPUI window per active request. It keeps a map from request id to
-   window (R-229, N-46, D-230).
+   window. The app uses explicit quit mode and stays alive after the last
+   window closes. It quits when the request channel closes (R-229, N-46,
+   D-230, D-238).
 
-9. **Picker view.** `view.rs` draws the title, path bar, places, list, filter,
+9. **Picker view.** `view.rs` draws the path bar, places, list, filter,
    choices, save name, New Folder, Cancel, Accept, overwrite row, and error
-   line. It uses theme tokens and Fluent ids. Each row and control has a
-   stable id, hover state, accessible label, and focus stop. The window close
-   event sends Cancel (R-229, R-234 to R-236, N-46, C-46, D-230).
+   line. It uses theme tokens, Fluent ids, stable ids, hover, accessible
+   labels, and focus stops. The places column matches Bower sidebar glyphs
+   and adds `★ Favorites` and `★ Favorite files` headings. There is no
+   internal title row and no Close button. The window close event sends Cancel
+   (R-229, R-234 to R-236, R-239, R-240, N-46, C-46, D-230, D-239, D-240).
 
-10. **Storage flow.** The UI receives an `Arc<dyn Storage>` and a places list
+10. **Storage flow.** The UI receives `Arc<dyn Storage>` and a places list
     from `bower-portal`. `bower-portal` reads places with `xdg-user-dir`,
-    `storage.mounts`, `boot_places`, and `favorite_places`.
-    Each listing, stat, and New Folder call runs on the io worker.
-    The UI sends one `PickerOutcome` per request. It drops late actions
-    after close (R-229, R-234, N-48, C-44, D-230, D-235).
+    `storage.mounts`, `boot_places`, `favorite_places`, and
+    `favorite_file_places`. Each listing, stat, and New Folder call runs on
+    the io worker. The UI sends one `PickerOutcome` per request. It drops late
+    actions after close (R-229, R-234, N-48, C-44, D-230, D-235).
 
 11. **Install script flags.** Add `scripts/install-file-picker.sh`.
     Its flags are `--check`, `--install`, `--uninstall`, and `--no-restart`.
@@ -115,9 +119,10 @@ protocol and toolkit findings.
     (R-230, A-104, A-105, C-48, D-224).
 
 13. **Portal configuration edit.** The script changes only the FileChooser key
-    in the active user portal configuration. It keeps a backup and restarts
-    `xdg-desktop-portal.service` after a change when `--no-restart` is absent.
-    It stays idempotent and offers rollback (R-230, C-48, D-224, D-225).
+    in the active user portal configuration. It keeps a backup. It reloads
+    systemd and enables and restarts `bower-portal.service`. It restarts
+    `xdg-desktop-portal.service` when `--no-restart` is absent. It stays
+    idempotent and offers rollback (R-230, C-48, D-224, D-225).
 
 14. **Toolkit environment route.** `--route-toolkits` writes an optional
     `$XDG_CONFIG_HOME/environment.d/bower-portals.conf` with GTK and Qt lines.
@@ -308,7 +313,6 @@ command.
 | New Folder field or button | Focus field or open it | None | No menu | None | None |
 | Cancel button | Cancel request | None | No menu | None | None |
 | Accept button | Accept request | None | No menu | None | None |
-| Close action | Cancel request | None | No menu | None | None |
 | Overwrite confirmation row | Confirm overwrite | None | No menu | None | None |
 | Error line retry action | Retry read or action | None | No menu | None | None |
 
@@ -317,10 +321,10 @@ the same `PickerAction` as its key path. The picker has no right-click menu in
 V1 because its rows hold only select, open, and accept actions (NG-52). It
 starts no drag and accepts no drop (NG-51).
 
-A separate picker window has no backdrop. Its close action and window close
-event cancel the request. Pointer tests cover each row and control in the
-GPUI test seam (C-46, R-236, AG-37). A manual check on Hyprland covers the
-hover look and the window close event.
+A separate picker window has no backdrop and no internal title row. Its
+Cancel button, `Esc`, and window close event cancel the request. Pointer
+checks cover each row and control in the GPUI test seam (C-46, R-236, R-240,
+AG-37). A manual check on Hyprland covers the hover look and window close.
 
 ## Keyboard and accessibility
 
@@ -398,6 +402,9 @@ picker adds no global keymap rows because it is a separate modal service
 | D-235 | Read places through the binary adapter and pass them to the picker. | `bower-ui` keeps no file call, and `boot_places` already builds the fixed and mount rows. | Read `xdg-user-dir` and favorites in the view. | R-234, A-112, C-44 |
 | D-236 | Show path and validation errors on one error line and keep the dialog open. | A bad path or failed read must allow a retry without a new portal request. | Close the dialog on an error. | R-234, R-237, AG-33 |
 | D-237 | Put `current_folder` on `PickerRequest` for every mode. | `Open` and `SaveFiles` need the R-238 start folder, and their `PickerMode` variants hold no folder field. | Drop the option or widen every mode variant. | R-238 |
+| D-238 | Use explicit GPUI quit mode and quit when the request channel closes. | The portal process must serve later requests after the last picker window closes. | Rely on D-Bus activation for every request. | R-228, N-46 |
+| D-239 | Render picker places with Bower sidebar glyphs, headings, and `favorite_file_places`. | The picker left column should match the familiar Bower sidebar and include file favorites. | Show a flat text list with folder favorites only. | R-239, A-112 |
+| D-240 | Remove the picker internal title row and Close button. Keep the request title as the compositor window title. | The title row repeats the window title and the Close button conflicts with Cancel and window close. | Keep the request title and a duplicate Close control. | R-240, R-229 |
 
 ## Testing
 
