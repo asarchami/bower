@@ -1,6 +1,6 @@
 # theme: requirements
 
-**Status:** planned
+**Status:** done
 **Builds on:** [initial](../initial/requirements.md), [file-manager](../file-manager/requirements.md), [file-picker](../file-picker/requirements.md)
 
 Bower reads its theme from one `~/.config/bower/theme.toml` file. The file controls colours and text style today. Some views keep local colour fallbacks. Borders, corner radius, and shadows have no theme keys. This feature expands the theme file so it controls the whole app, including the picker.
