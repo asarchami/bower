@@ -14,7 +14,7 @@ Shared interfaces: `docs/theme/design.md` sections Data and interfaces, Contrast
   - Done when: `theme.toml` holds every new key, all defaults keep the current look, and the default text parses.
   - Watch: Do not set a visible radius or shadow. The default must match the current look.
 
-- [ ] W2-T2 Add alpha parsing, radius, and shadow helpers | files: crates/bower-ui/src/colour.rs | test: `cargo test -p bower-ui colour` | commit: `feat(ui): add theme shape helpers`
+- [x] W2-T2 Add alpha parsing, radius, and shadow helpers | files: crates/bower-ui/src/colour.rs | test: `cargo test -p bower-ui colour` | commit: `feat(ui): add theme shape helpers`
   - Why: R-242, R-244, R-245, R-249, N-49, N-51, D-245, D-250
   - Context: Read `crates/bower-ui/src/colour.rs`, `docs/theme/design.md` section Data and interfaces, and the Contrast pairs list.
   - Steps:
