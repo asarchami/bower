@@ -14,7 +14,7 @@ Shared interfaces: `docs/theme-surfaces/design.md` sections Data and interfaces 
   - Done when: The default text parses to an empty surface map, names every surface, and keeps the current look on old files.
   - Watch: An active surface key would pin a value and block shared-token fallback.
 
-- [ ] W2-T2 Add built-in surface styles and resolver tests | files: crates/bower-ui/src/surface.rs, crates/bower-ui/src/lib.rs | test: `cargo test -p bower-ui surface` | commit: `feat(ui): add built-in surface styles`
+- [x] W2-T2 Add built-in surface styles and resolver tests | files: crates/bower-ui/src/surface.rs, crates/bower-ui/src/lib.rs | test: `cargo test -p bower-ui surface` | commit: `feat(ui): add built-in surface styles`
   - Why: R-251 to R-261, R-263, N-52, N-53, D-254, D-255, D-261, A-128, A-129
   - Context: Read the design Surface map, Data and interfaces, and the current view files named in the map.
   - Steps:
