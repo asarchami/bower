@@ -14,7 +14,7 @@ use bower_core::{Bundle, ChoiceKind, PickerMode, PickerOutcome, PickerRequest, P
 use bower_fs::Storage;
 use bower_shared::Kind;
 
-use crate::colour::{radius, token};
+use crate::colour::token;
 use crate::gpui_prelude::assets::IconName;
 use crate::gpui_prelude::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Global, InteractiveElement,
@@ -57,12 +57,16 @@ use crate::picker::model::{
     place_row_label, places_region_label,
 };
 use crate::picker::run::{PickerOutcomeMessage, PickerRunConfig};
+use crate::surface::{self, ResolvedSurface};
 
 /// The number of list rows that the view draws at one time (N-48).
 const LIST_ROWS: usize = 20;
 
 /// The number of place rows that the view draws at one time.
 const PLACE_ROWS: usize = 10;
+
+/// The zero minimum size that lets a flex row shrink below its content.
+const ZERO_MIN: Pixels = px(0.0);
 
 /// One surface under the pointer (R-236, C-46).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +178,56 @@ impl PickerIo {
     }
 }
 
+/// The ten picker surfaces resolved one time per frame (D-254, D-255, A-131).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PickerSurfaces {
+    pub(crate) window: ResolvedSurface,
+    pub(crate) path: ResolvedSurface,
+    pub(crate) places: ResolvedSurface,
+    pub(crate) entries: ResolvedSurface,
+    pub(crate) filter: ResolvedSurface,
+    pub(crate) choices: ResolvedSurface,
+    pub(crate) save: ResolvedSurface,
+    pub(crate) new_folder: ResolvedSurface,
+    pub(crate) dialog: ResolvedSurface,
+    pub(crate) messages: ResolvedSurface,
+    pub(crate) transparent: Rgba,
+}
+
+impl PickerSurfaces {
+    /// Resolve each picker surface from the theme one time.
+    fn resolve(theme: &Theme) -> Self {
+        Self {
+            window: surface::resolve(theme, "picker_window"),
+            path: surface::resolve(theme, "picker_path"),
+            places: surface::resolve(theme, "picker_places"),
+            entries: surface::resolve(theme, "picker_entries"),
+            filter: surface::resolve(theme, "picker_filter"),
+            choices: surface::resolve(theme, "picker_choices"),
+            save: surface::resolve(theme, "picker_save"),
+            new_folder: surface::resolve(theme, "picker_new_folder"),
+            dialog: surface::resolve(theme, "picker_dialog"),
+            messages: surface::resolve(theme, "picker_messages"),
+            transparent: token(theme, "palette", "transparent"),
+        }
+    }
+
+    /// The surface style that owns one hovered element.
+    fn for_hover(&self, surface: &PickerHover) -> &ResolvedSurface {
+        match surface {
+            PickerHover::Place(_) => &self.places,
+            PickerHover::Breadcrumb(_) | PickerHover::Path => &self.path,
+            PickerHover::Row(_) | PickerHover::ListEmpty => &self.entries,
+            PickerHover::Filter | PickerHover::FilterOption(_) => &self.filter,
+            PickerHover::Choice(_) | PickerHover::ChoiceOption { .. } => &self.choices,
+            PickerHover::SaveName => &self.save,
+            PickerHover::NewFolderField | PickerHover::NewFolderButton => &self.new_folder,
+            PickerHover::Cancel | PickerHover::Accept => &self.dialog,
+            PickerHover::Overwrite | PickerHover::ErrorLine => &self.messages,
+        }
+    }
+}
+
 /// One interactive control with its click target and hover state.
 struct PickerControl {
     target: PickerTarget,
@@ -203,6 +257,8 @@ pub struct PickerView {
     pub model: PickerModel,
     /// The theme of the window.
     pub theme: Theme,
+    /// The resolved picker surfaces of the last frame.
+    surfaces: PickerSurfaces,
     /// The surface under the pointer.
     pub hover: Option<PickerHover>,
     /// True while the filter list is open.
@@ -233,10 +289,12 @@ impl PickerView {
             delivered,
         } = init;
         let model = PickerModel::new(request, config.places, config.home);
+        let surfaces = PickerSurfaces::resolve(&config.theme);
         let mut view = Self {
             id,
             model,
             theme: config.theme,
+            surfaces,
             hover: None,
             filter_open: false,
             choice_open: None,
@@ -302,19 +360,31 @@ impl PickerView {
         true
     }
 
+    /// Resolve all ten picker surfaces again after a theme change.
+    pub(crate) fn refresh_surfaces(&mut self) {
+        self.surfaces = PickerSurfaces::resolve(&self.theme);
+    }
+
+    /// The resolved picker surfaces of the last frame.
+    #[cfg(test)]
+    pub(crate) fn surfaces(&self) -> &PickerSurfaces {
+        &self.surfaces
+    }
+
     /// The hover tint of one surface, or `None`.
     pub fn hover_fill(&self, surface: &PickerHover) -> Option<Rgba> {
-        (self.hover.as_ref() == Some(surface)).then(|| token(&self.theme, "row", "hover_bg"))
+        (self.hover.as_ref() == Some(surface)).then(|| self.surfaces.for_hover(surface).hover_bg)
     }
 
     /// The background of one list row: cursor, hover, marked, or none.
     pub fn row_fill(&self, index: usize, marked: bool) -> Option<Rgba> {
+        let style = &self.surfaces.entries;
         if self.model.cursor == index {
-            Some(token(&self.theme, "row", "cursor_bg"))
+            Some(style.active_bg)
         } else if self.hover == Some(PickerHover::Row(index)) {
-            Some(token(&self.theme, "row", "hover_bg"))
+            Some(style.hover_bg)
         } else if marked {
-            Some(token(&self.theme, "row", "marked_bg"))
+            Some(style.marked_bg)
         } else {
             None
         }
@@ -322,21 +392,27 @@ impl PickerView {
 
     /// The background of one place row: cursor, hover, or none.
     pub fn place_fill(&self, index: usize) -> Option<Rgba> {
+        let style = &self.surfaces.places;
         if self.model.place_cursor == index {
-            Some(token(&self.theme, "row", "cursor_bg"))
+            Some(style.active_bg)
         } else if self.hover == Some(PickerHover::Place(index)) {
-            Some(token(&self.theme, "row", "hover_bg"))
+            Some(style.hover_bg)
         } else {
             None
         }
     }
 
-    /// The left bar colour of one place or entry row.
+    /// The left bar colour of one entry row.
     pub fn marker_fill(&self, active: bool) -> Rgba {
+        self.marker_fill_for(&self.surfaces.entries, active)
+    }
+
+    /// The left bar colour of one row for its own surface.
+    fn marker_fill_for(&self, style: &ResolvedSurface, active: bool) -> Rgba {
         if active {
-            token(&self.theme, "palette", "accent")
+            style.border.focus_color
         } else {
-            token(&self.theme, "palette", "transparent")
+            self.surfaces.transparent
         }
     }
 
@@ -655,33 +731,22 @@ impl PickerView {
         start..(start + LIST_ROWS).min(total)
     }
 
-    /// The border colour of one focus stop.
-    fn focus_border(&self, focus: PickerFocus) -> Rgba {
+    /// The border colour of one focus stop for its surface.
+    fn focus_border(&self, style: &ResolvedSurface, focus: PickerFocus) -> Rgba {
         if self.model.focus == focus {
-            token(&self.theme, "palette", "accent")
+            style.border.focus_color
         } else {
-            token(&self.theme, "row", "hover_bg")
+            style.border.color
         }
     }
 
-    /// The normal border width of the theme.
-    fn border_width(&self) -> Pixels {
-        px(self.theme.border.width)
-    }
-
-    /// The active row marker width of the theme.
-    fn focus_width(&self) -> Pixels {
-        px(self.theme.border.focus_width)
-    }
-
-    /// The corner radius of one picker row.
-    fn row_radius(&self) -> Pixels {
-        radius(&self.theme, "row")
-    }
-
-    /// The corner radius of one picker control.
-    fn control_radius(&self) -> Pixels {
-        radius(&self.theme, "control")
+    /// The icon colour of one icon class for its surface.
+    fn icon_colour(&self, style: &ResolvedSurface, class: &str) -> Rgba {
+        style
+            .icon
+            .get(class)
+            .copied()
+            .unwrap_or_else(|| token(&self.theme, "icon", class))
     }
 
     /// The visible accept button label.
@@ -724,15 +789,24 @@ impl PickerView {
     /// Draw the breadcrumb path bar and the editable location entry.
     fn path_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let segments = self.model.breadcrumb();
-        let mut bar = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.0))
-            .px(px(10.0))
-            .py(px(4.0))
-            .border_b(self.border_width())
-            .border_color(token(&self.theme, "region", "border"));
+        let style = &self.surfaces.path;
+        let mut bar = with_shadow(
+            with_font(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(style.shape.gap)
+                    .px(style.shape.padding_x)
+                    .py(style.shape.padding_y)
+                    .border_b(style.border.width)
+                    .border_color(style.border.color)
+                    .text_color(style.fg)
+                    .opacity(style.opacity),
+                style,
+            ),
+            style,
+        );
         for (index, segment) in segments.iter().enumerate() {
             bar = bar.child(self.breadcrumb_control((index, segment), cx));
         }
@@ -750,9 +824,10 @@ impl PickerView {
             at: segment.at.clone(),
         };
         let surface = PickerHover::Breadcrumb(index);
+        let style = &self.surfaces.path;
         let control = div()
-            .px(px(4.0))
-            .py(px(2.0))
+            .px(style.shape.control_padding_x)
+            .py(style.shape.control_padding_y)
             .child(segment.name.clone())
             .id(("picker-breadcrumb", index))
             .role(Role::Link)
@@ -767,18 +842,29 @@ impl PickerView {
             Some(text) => text.clone(),
             None => self.model.folder.to_string(),
         };
-        let field = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_1()
-            .min_h(px(22.0))
-            .px(px(6.0))
-            .bg(token(&self.theme, "region", "sidebar_bg"))
-            .border(self.border_width())
-            .rounded(self.control_radius())
-            .border_color(self.focus_border(PickerFocus::Path))
-            .child(text.clone())
+        let style = &self.surfaces.path;
+        let mut field = with_font(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_1()
+                .min_h(style.shape.min_height)
+                .px(style.shape.control_padding_x)
+                .py(style.shape.control_padding_y)
+                .bg(style.bg)
+                .border(style.border.width)
+                .rounded(style.radius)
+                .border_color(self.focus_border(style, PickerFocus::Path))
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child(text.clone()),
+            style,
+        );
+        if self.text_focus() == Some(PickerFocus::Path) {
+            field = field.child(caret_mark(style));
+        }
+        let field = field
             .id("picker-path")
             .role(Role::TextInput)
             .aria_label(self.model.path_field_label())
@@ -801,22 +887,30 @@ impl PickerView {
             .error_line_label()
             .unwrap_or_else(|| REGION_ERROR.to_string());
         let text = format!("{}: {}", self.bundle.message("picker-error"), reason);
-        let row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(4.0))
-            .border_b(self.border_width())
-            .border_color(token(&self.theme, "region", "border"))
-            .rounded(self.control_radius())
-            .child(text)
-            .child(self.bundle.message("picker-retry"))
-            .id("picker-error")
-            .role(Role::Button)
-            .aria_label(label);
+        let style = &self.surfaces.messages;
+        let row = with_shadow(
+            with_font(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(style.shape.gap)
+                    .px(style.shape.padding_x)
+                    .py(style.shape.padding_y)
+                    .bg(style.bg)
+                    .border_b(style.border.width)
+                    .border_color(style.border.color)
+                    .rounded(style.radius)
+                    .text_color(style.fg)
+                    .opacity(style.opacity)
+                    .child(text)
+                    .child(self.bundle.message("picker-retry")),
+                style,
+            ),
+            style,
+        );
+        let row = row.id("picker-error").role(Role::Button).aria_label(label);
         let row = wire_control(
             row,
             self.control(PickerTarget::ErrorLine, PickerHover::ErrorLine),
@@ -835,17 +929,28 @@ impl PickerView {
             .overwrite_row_label()
             .unwrap_or_else(|| REGION_OVERWRITE.to_string());
         let text = format!("{} {}", self.bundle.message("picker-overwrite"), at);
-        let row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(6.0))
-            .py(px(4.0))
-            .border(self.border_width())
-            .rounded(self.control_radius())
-            .border_color(self.focus_border(PickerFocus::Overwrite))
-            .child(text)
+        let style = &self.surfaces.messages;
+        let row = with_shadow(
+            with_font(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(style.shape.gap)
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
+                    .bg(style.bg)
+                    .border(style.border.width)
+                    .rounded(style.radius)
+                    .border_color(self.focus_border(style, PickerFocus::Overwrite))
+                    .text_color(style.fg)
+                    .opacity(style.opacity)
+                    .child(text),
+                style,
+            ),
+            style,
+        );
+        let row = row
             .id("picker-overwrite")
             .role(Role::Button)
             .aria_label(label);
@@ -881,37 +986,46 @@ impl PickerView {
 
     /// Draw the places column (R-234, R-239).
     fn places_column(&self, first: usize, cx: &mut Context<Self>) -> AnyElement {
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .w(relative(0.18))
-            .h_full()
-            .min_w(px(120.0))
-            .px(px(8.0))
-            .py(px(6.0))
-            .bg(token(&self.theme, "region", "sidebar_bg"))
-            .id("picker-places")
-            .role(Role::List)
-            .aria_label(places_region_label());
+        let style = &self.surfaces.places;
+        let mut column = with_shadow(
+            with_font(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(style.shape.gap)
+                    .w(relative(style.shape.width_share))
+                    .h_full()
+                    .min_w(style.shape.min_width)
+                    .px(style.shape.padding_x)
+                    .py(style.shape.padding_y)
+                    .bg(style.bg)
+                    .text_color(style.fg)
+                    .opacity(style.opacity),
+                style,
+            ),
+            style,
+        );
         let headings = self.place_headings();
         let end = (first + PLACE_ROWS).min(self.model.places.len());
         for index in first..end {
             if let Some((_, label)) = headings.iter().find(|(at, _)| *at == index) {
                 column = column.child(
-                    div()
-                        .mt(px(4.0))
-                        .pt(px(6.0))
-                        .border_t(self.border_width())
-                        .border_color(token(&self.theme, "region", "border"))
-                        .text_size(px(11.0))
-                        .text_color(token(&self.theme, "row", "meta"))
-                        .truncate()
-                        .child(label.clone())
-                        .id(("picker-place-heading", index))
-                        .role(Role::Label)
-                        .aria_label(label.clone())
-                        .test_support(),
+                    with_font(
+                        div()
+                            .mt(style.heading.margin_top)
+                            .pt(style.heading.padding_top)
+                            .border_t(style.heading.border_width)
+                            .border_color(style.heading.border_color)
+                            .text_color(style.heading.color)
+                            .truncate()
+                            .child(label.clone()),
+                        style,
+                    )
+                    .text_size(px(style.heading.size))
+                    .id(("picker-place-heading", index))
+                    .role(Role::Label)
+                    .aria_label(label.clone())
+                    .test_support(),
                 );
             }
             column = column.child(self.place_row(index, cx));
@@ -926,6 +1040,10 @@ impl PickerView {
                     cx.notify();
                 }
             }));
+        let column = column
+            .id("picker-places")
+            .role(Role::List)
+            .aria_label(places_region_label());
         column.test_support().into_any_element()
     }
 
@@ -948,42 +1066,46 @@ impl PickerView {
         } else {
             crate::icons::place_icon(&place.icon)
         };
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .w_full()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .px(px(8.0))
-            .py(px(2.0))
-            .text_size(px(12.0))
-            .text_color(token(&self.theme, "row", "name"))
-            .border_l(self.focus_width())
-            .rounded(self.row_radius())
-            .border_color(self.marker_fill(active))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(px(16.0))
-                    .text_color(token(&self.theme, "icon", &place.icon.to_string()))
-                    .child(icon),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .child(place.name.clone()),
-            )
+        let style = &self.surfaces.places;
+        let mut row = with_font(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.item_gap)
+                .w_full()
+                .min_w(ZERO_MIN)
+                .overflow_hidden()
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .text_color(style.fg)
+                .border_l(style.border.focus_width)
+                .rounded(style.radius)
+                .border_color(self.marker_fill_for(style, active))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(style.shape.icon_width)
+                        .text_color(self.icon_colour(style, &place.icon.to_string()))
+                        .child(icon),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ZERO_MIN)
+                        .truncate()
+                        .child(place.name.clone()),
+                ),
+            style,
+        );
+        if let Some(fill) = self.place_fill(index) {
+            row = row.bg(fill);
+        }
+        let row = row
             .id(("picker-place", index))
             .role(Role::ListItem)
             .aria_label(place_row_label(place, current))
             .aria_selected(current);
-        if let Some(fill) = self.place_fill(index) {
-            row = row.bg(fill);
-        }
         let row = wire_control(row, self.control(target, surface), cx);
         row.test_support().into_any_element()
     }
@@ -997,19 +1119,30 @@ impl PickerView {
             Some(filter) => filter.name.clone(),
             None => self.bundle.message("picker-all-files"),
         };
-        let combo = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .px(px(6.0))
-            .py(px(2.0))
-            .border(self.border_width())
-            .rounded(self.control_radius())
-            .border_color(self.focus_border(PickerFocus::Filter))
-            .child(div().child(self.bundle.message("picker-filter")))
-            .child(name)
+        let style = &self.surfaces.filter;
+        let combo = with_shadow(
+            with_font(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(style.shape.gap)
+                    .px(style.shape.padding_x)
+                    .py(style.shape.padding_y)
+                    .bg(style.bg)
+                    .border(style.border.width)
+                    .rounded(style.radius)
+                    .border_color(self.focus_border(style, PickerFocus::Filter))
+                    .text_color(style.fg)
+                    .opacity(style.opacity)
+                    .child(div().child(self.bundle.message("picker-filter")))
+                    .child(name),
+                style,
+            ),
+            style,
+        );
+        let combo = combo
             .id("picker-filter")
             .role(Role::ComboBox)
             .aria_label(self.model.filter_control_label())
@@ -1019,7 +1152,7 @@ impl PickerView {
             self.control(PickerTarget::Filter, PickerHover::Filter),
             cx,
         );
-        let mut section = div().flex().flex_col().gap(px(2.0));
+        let mut section = with_font(div().flex().flex_col().gap(style.shape.item_gap), style);
         section = section.child(combo.test_support());
         if self.filter_open {
             section = section.child(self.filter_options(cx));
@@ -1029,25 +1162,40 @@ impl PickerView {
 
     /// Draw the open filter option list.
     fn filter_options(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut column = div().flex().flex_col().gap(px(1.0));
+        let style = &self.surfaces.filter;
+        let mut column = with_font(
+            div()
+                .flex()
+                .flex_col()
+                .gap(style.shape.option_gap)
+                .bg(style.bg)
+                .text_color(style.fg)
+                .opacity(style.opacity),
+            style,
+        );
         for (index, filter) in self.model.request.filters.iter().enumerate() {
             let selected = self.model.filter_index() == Some(index);
             let surface = PickerHover::FilterOption(index);
-            let mut option = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(12.0))
-                .py(px(2.0))
-                .child(filter.name.clone())
+            let mut option = with_font(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(style.shape.item_gap)
+                    .px(style.shape.option_padding_x)
+                    .py(style.shape.option_padding_y)
+                    .rounded(style.radius)
+                    .child(filter.name.clone()),
+                style,
+            );
+            if let Some(fill) = self.hover_fill(&surface) {
+                option = option.bg(fill);
+            }
+            let option = option
                 .id(("picker-filter-option", index))
                 .role(Role::ListBoxOption)
                 .aria_label(filter.name.clone())
                 .aria_selected(selected);
-            if let Some(fill) = self.hover_fill(&surface) {
-                option = option.bg(fill);
-            }
             let option = attach_hover(option, surface, cx);
             let context: &Context<Self> = cx;
             let option = option
@@ -1071,21 +1219,31 @@ impl PickerView {
 
     /// Draw the file and folder list (R-234, R-235).
     fn list_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.0))
-            .gap(px(0.0))
-            .id("picker-list")
-            .role(Role::List)
-            .aria_label(REGION_LIST);
+        let style = &self.surfaces.entries;
+        let mut list = with_shadow(
+            with_font(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(ZERO_MIN)
+                    .bg(style.bg)
+                    .text_color(style.fg)
+                    .opacity(style.opacity),
+                style,
+            ),
+            style,
+        );
         let range = self.entry_window();
         for index in range {
             list = list.child(self.entry_row(index, cx));
         }
         let empty = self.list_empty(cx);
         list = list.child(empty);
+        let list = list
+            .id("picker-list")
+            .role(Role::List)
+            .aria_label(REGION_LIST);
         self.attach_list_wheel(list, cx)
             .test_support()
             .into_any_element()
@@ -1099,50 +1257,55 @@ impl PickerView {
         let marked = self.model.marks.contains(&entry.at);
         let current = self.model.cursor == index;
         let active = current && self.model.focus == PickerFocus::List;
+        let style = &self.surfaces.entries;
         let name_colour = if entry.hidden {
-            token(&self.theme, "row", "hidden")
+            style.hidden_fg
         } else {
-            token(&self.theme, "row", "name")
+            style.fg
         };
-        let icon_colour = token(&self.theme, "icon", entry_icon_token(entry));
+        let icon_colour = self.icon_colour(style, entry_icon_token(entry));
         let target = PickerTarget::Row { index };
         let surface = PickerHover::Row(index);
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .w_full()
-            .h(px(self.theme.text.size + 9.0))
-            .px(px(8.0))
-            .text_size(px(self.theme.text.size))
-            .text_color(name_colour)
-            .border_l(self.focus_width())
-            .rounded(self.row_radius())
-            .border_color(self.marker_fill(active))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(px(14.0))
-                    .text_color(icon_colour)
-                    .child(entry_icon(entry)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .child(entry.display_name()),
-            )
+        let mut row = with_font(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.item_gap)
+                .w_full()
+                .h(style.shape.row_height)
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .text_color(name_colour)
+                .border_l(style.border.focus_width)
+                .rounded(style.radius)
+                .border_color(self.marker_fill_for(style, active))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(style.shape.icon_width)
+                        .text_color(icon_colour)
+                        .child(entry_icon(entry)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ZERO_MIN)
+                        .overflow_hidden()
+                        .child(entry.display_name()),
+                ),
+            style,
+        );
+        if let Some(fill) = self.row_fill(index, marked) {
+            row = row.bg(fill);
+        }
+        let row = row
             .id(("picker-row", index))
             .role(Role::ListItem)
             .aria_label(entry_row_label(entry, marked, current))
             .aria_selected(marked)
             .aria_position_in_set(index + 1)
             .aria_size_of_set(self.model.entries.len());
-        if let Some(fill) = self.row_fill(index, marked) {
-            row = row.bg(fill);
-        }
         let row = wire_control(row, self.control(target, surface), cx);
         let row = self.attach_list_wheel(row, cx);
         row.test_support().into_any_element()
@@ -1155,18 +1318,25 @@ impl PickerView {
         } else {
             String::new()
         };
-        let mut empty = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(40.0))
-            .px(px(6.0))
-            .py(px(4.0))
-            .child(message)
-            .id("picker-list-empty");
+        let style = &self.surfaces.entries;
+        let mut empty = with_font(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(style.shape.min_height)
+                .px(style.shape.padding_x)
+                .py(style.shape.padding_y)
+                .bg(style.bg)
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child(message),
+            style,
+        );
         if let Some(fill) = self.hover_fill(&PickerHover::ListEmpty) {
             empty = empty.bg(fill);
         }
+        let empty = empty.id("picker-list-empty");
         let empty = wire_control(
             empty,
             self.control(PickerTarget::ListEmpty, PickerHover::ListEmpty),
@@ -1181,26 +1351,38 @@ impl PickerView {
         if self.model.choices.is_empty() {
             return div().into_any_element();
         }
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .border(self.border_width())
-            .border_color(self.focus_border(PickerFocus::Choices))
-            .child(
+        let style = &self.surfaces.choices;
+        let mut section = with_shadow(
+            with_font(
                 div()
-                    .px(px(6.0))
-                    .child(self.bundle.message("picker-choices")),
-            )
-            .id("picker-choices")
-            .role(Role::Group)
-            .aria_label(REGION_CHOICES);
+                    .flex()
+                    .flex_col()
+                    .gap(style.shape.item_gap)
+                    .bg(style.bg)
+                    .border(style.border.width)
+                    .rounded(style.radius)
+                    .border_color(self.focus_border(style, PickerFocus::Choices))
+                    .text_color(style.fg)
+                    .opacity(style.opacity)
+                    .child(
+                        div()
+                            .px(style.shape.padding_x)
+                            .child(self.bundle.message("picker-choices")),
+                    ),
+                style,
+            ),
+            style,
+        );
         for index in 0..self.model.choices.len() {
             section = section.child(self.choice_control(index, cx));
             if self.choice_open == Some(index) {
                 section = section.child(self.choice_options(index, cx));
             }
         }
+        let section = section
+            .id("picker-choices")
+            .role(Role::Group)
+            .aria_label(REGION_CHOICES);
         section.test_support().into_any_element()
     }
 
@@ -1211,19 +1393,25 @@ impl PickerView {
         };
         let target = PickerTarget::Choice { index };
         let surface = PickerHover::Choice(index);
-        let mut control = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .px(px(6.0))
-            .py(px(2.0))
-            .border(self.border_width())
-            .rounded(self.control_radius())
-            .border_color(token(&self.theme, "region", "border"))
-            .id(("picker-choice", index))
-            .aria_label(choice_control_label(choice));
+        let style = &self.surfaces.choices;
+        let mut control = with_font(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(style.shape.gap)
+                .px(style.shape.padding_x)
+                .py(style.shape.padding_y)
+                .border(style.border.width)
+                .rounded(style.radius)
+                .border_color(style.border.color)
+                .text_color(style.fg)
+                .opacity(style.opacity),
+            style,
+        )
+        .id(("picker-choice", index))
+        .aria_label(choice_control_label(choice));
         let visible = match &choice.kind {
             ChoiceKind::Bool => {
                 let state = if choice.checked() {
@@ -1258,19 +1446,37 @@ impl PickerView {
             return div().into_any_element();
         };
         let options = choice.options().to_vec();
-        let mut column = div().flex().flex_col().gap(px(1.0));
+        let style = &self.surfaces.choices;
+        let mut column = with_font(
+            div()
+                .flex()
+                .flex_col()
+                .gap(style.shape.option_gap)
+                .bg(style.bg)
+                .text_color(style.fg)
+                .opacity(style.opacity),
+            style,
+        );
         for (option_index, (value, label)) in options.iter().enumerate() {
             let surface = PickerHover::ChoiceOption {
                 choice: choice_index,
                 value: value.clone(),
             };
-            let mut option = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .px(px(14.0))
-                .py(px(2.0))
-                .child(label.clone())
+            let mut option = with_font(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px(style.shape.option_padding_x)
+                    .py(style.shape.option_padding_y)
+                    .rounded(style.radius)
+                    .child(label.clone()),
+                style,
+            );
+            if let Some(fill) = self.hover_fill(&surface) {
+                option = option.bg(fill);
+            }
+            let option = option
                 .id((
                     "picker-choice-option",
                     choice_index * bower_core::MAX_LIST_ITEMS + option_index,
@@ -1278,9 +1484,6 @@ impl PickerView {
                 .role(Role::ListBoxOption)
                 .aria_label(label.clone())
                 .aria_selected(choice.value == *value);
-            if let Some(fill) = self.hover_fill(&surface) {
-                option = option.bg(fill);
-            }
             let target = PickerTarget::ChoiceOption {
                 choice: choice_index,
                 value: value.clone(),
@@ -1299,23 +1502,31 @@ impl PickerView {
         column.into_any_element()
     }
 
-    /// Draw the save name field in Save mode (R-229, R-235).
+    /// Draw the save name row and field in Save mode (R-229, R-235).
     fn save_name_section(&self, cx: &mut Context<Self>) -> AnyElement {
         if !matches!(self.model.request.mode, PickerMode::Save { .. }) {
             return div().into_any_element();
         }
-        let field = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(6.0))
-            .py(px(2.0))
-            .border(self.border_width())
-            .rounded(self.control_radius())
-            .border_color(self.focus_border(PickerFocus::SaveName))
-            .child(self.bundle.message("picker-save-name"))
-            .child(self.model.save_name.clone())
+        let style = &self.surfaces.save;
+        let mut field = with_font(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .px(style.shape.control_padding_x)
+                .py(style.shape.control_padding_y)
+                .border(style.border.width)
+                .rounded(style.radius)
+                .border_color(self.focus_border(style, PickerFocus::SaveName))
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child(self.model.save_name.clone()),
+            style,
+        );
+        if self.text_focus() == Some(PickerFocus::SaveName) {
+            field = field.child(caret_mark(style));
+        }
+        let field = field
             .id("picker-save-name")
             .role(Role::TextInput)
             .aria_label(self.model.save_name_field_label())
@@ -1325,7 +1536,29 @@ impl PickerView {
             self.control(PickerTarget::SaveName, PickerHover::SaveName),
             cx,
         );
-        field.test_support().into_any_element()
+        let row = with_shadow(
+            with_font(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(style.shape.gap)
+                    .px(style.shape.padding_x)
+                    .py(style.shape.padding_y)
+                    .bg(style.bg)
+                    .text_color(style.fg)
+                    .opacity(style.opacity)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .child(self.bundle.message("picker-save-name")),
+                    )
+                    .child(field.test_support()),
+                style,
+            ),
+            style,
+        );
+        row.into_any_element()
     }
 
     /// Draw the New Folder field and button in save modes (R-234).
@@ -1333,23 +1566,39 @@ impl PickerView {
         if !self.model.is_save_mode() {
             return div().into_any_element();
         }
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(6.0))
-            .py(px(2.0));
+        let style = &self.surfaces.new_folder;
+        let mut row = with_shadow(
+            with_font(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(style.shape.gap)
+                    .px(style.shape.padding_x)
+                    .py(style.shape.padding_y)
+                    .bg(style.bg)
+                    .text_color(style.fg)
+                    .opacity(style.opacity),
+                style,
+            ),
+            style,
+        );
         if let Some(text) = self.model.new_folder.clone() {
             row = row.child(self.new_folder_field(text, cx));
         }
-        let button = div()
-            .px(px(8.0))
-            .py(px(2.0))
-            .border(self.border_width())
-            .rounded(self.control_radius())
-            .border_color(self.focus_border(PickerFocus::NewFolder))
-            .child(self.bundle.message("picker-new-folder"))
+        let button = with_font(
+            div()
+                .px(style.shape.button_padding_x)
+                .py(style.shape.button_padding_y)
+                .border(style.border.width)
+                .rounded(style.radius)
+                .border_color(self.focus_border(style, PickerFocus::NewFolder))
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child(self.bundle.message("picker-new-folder")),
+            style,
+        );
+        let button = button
             .id("picker-new-folder-button")
             .role(Role::Button)
             .aria_label(new_folder_button_label());
@@ -1363,16 +1612,27 @@ impl PickerView {
 
     /// Draw the New Folder text field.
     fn new_folder_field(&self, text: String, cx: &mut Context<Self>) -> AnyElement {
-        let field = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_1()
-            .px(px(6.0))
-            .border(self.border_width())
-            .rounded(self.control_radius())
-            .border_color(self.focus_border(PickerFocus::NewFolder))
-            .child(text.clone())
+        let style = &self.surfaces.new_folder;
+        let mut field = with_font(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_1()
+                .px(style.shape.control_padding_x)
+                .py(style.shape.control_padding_y)
+                .border(style.border.width)
+                .rounded(style.radius)
+                .border_color(self.focus_border(style, PickerFocus::NewFolder))
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child(text.clone()),
+            style,
+        );
+        if self.text_focus() == Some(PickerFocus::NewFolder) {
+            field = field.child(caret_mark(style));
+        }
+        let field = field
             .id("picker-new-folder")
             .role(Role::TextInput)
             .aria_label(self.model.new_folder_control_label())
@@ -1387,11 +1647,12 @@ impl PickerView {
 
     /// Draw the main column beside the places.
     fn main_column(&self, cx: &mut Context<Self>) -> AnyElement {
+        let style = &self.surfaces.window;
         div()
             .flex()
             .flex_col()
             .flex_1()
-            .min_w(px(0.0))
+            .min_w(ZERO_MIN)
             .child(self.path_row(cx))
             .child(self.error_row(cx))
             .child(
@@ -1399,10 +1660,10 @@ impl PickerView {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h(px(0.0))
-                    .gap(px(4.0))
-                    .px(px(8.0))
-                    .py(px(6.0))
+                    .min_h(ZERO_MIN)
+                    .gap(style.shape.gap)
+                    .px(style.shape.padding_x)
+                    .py(style.shape.padding_y)
                     .child(self.filter_section(cx))
                     .child(self.list_section(cx))
                     .child(self.choices_section(cx))
@@ -1419,7 +1680,7 @@ impl PickerView {
             .flex()
             .flex_row()
             .flex_1()
-            .min_h(px(0.0))
+            .min_h(ZERO_MIN)
             .child(self.places_column(first_place, cx))
             .child(self.main_column(cx))
             .into_any_element()
@@ -1427,13 +1688,20 @@ impl PickerView {
 
     /// Draw the Cancel and Accept buttons (R-229, R-235).
     fn dialog_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let cancel = div()
-            .px(px(12.0))
-            .py(px(4.0))
-            .border(self.border_width())
-            .rounded(self.control_radius())
-            .border_color(self.focus_border(PickerFocus::Cancel))
-            .child(self.bundle.message("picker-cancel"))
+        let style = &self.surfaces.dialog;
+        let cancel = with_font(
+            div()
+                .px(style.shape.button_padding_x)
+                .py(style.shape.button_padding_y)
+                .border(style.border.width)
+                .rounded(style.radius)
+                .border_color(self.focus_border(style, PickerFocus::Cancel))
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child(self.bundle.message("picker-cancel")),
+            style,
+        );
+        let cancel = cancel
             .id("picker-cancel")
             .role(Role::Button)
             .aria_label(cancel_button_label());
@@ -1444,13 +1712,19 @@ impl PickerView {
         );
         let cancel = cancel.test_support();
 
-        let accept = div()
-            .px(px(12.0))
-            .py(px(4.0))
-            .border(self.border_width())
-            .rounded(self.control_radius())
-            .border_color(self.focus_border(PickerFocus::Accept))
-            .child(self.accept_text())
+        let accept = with_font(
+            div()
+                .px(style.shape.button_padding_x)
+                .py(style.shape.button_padding_y)
+                .border(style.border.width)
+                .rounded(style.radius)
+                .border_color(self.focus_border(style, PickerFocus::Accept))
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child(self.accept_text()),
+            style,
+        );
+        let accept = accept
             .id("picker-accept")
             .role(Role::Button)
             .aria_label(self.model.accept_button_label());
@@ -1461,21 +1735,57 @@ impl PickerView {
         );
         let accept = accept.test_support();
 
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_end()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(6.0))
-            .bg(token(&self.theme, "region", "sidebar_bg"))
-            .border_t(self.border_width())
-            .border_color(token(&self.theme, "row", "hover_bg"))
-            .child(cancel)
-            .child(accept)
-            .into_any_element()
+        with_shadow(
+            with_font(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .gap(style.shape.gap)
+                    .px(style.shape.padding_x)
+                    .py(style.shape.padding_y)
+                    .bg(style.bg)
+                    .border_t(style.border.width)
+                    .border_color(style.border.color)
+                    .text_color(style.fg)
+                    .opacity(style.opacity)
+                    .child(cancel)
+                    .child(accept),
+                style,
+            ),
+            style,
+        )
+        .into_any_element()
     }
+}
+
+/// Apply the body font size, family, and weight of one surface.
+fn with_font(mut element: Div, style: &ResolvedSurface) -> Div {
+    element = element.text_size(px(style.font.size));
+    if let Some(family) = &style.font.family {
+        element = element.font_family(family.clone());
+    }
+    if let Some(weight) = style.font.weight {
+        element = element.font_weight(weight.into());
+    }
+    element
+}
+
+/// Apply the shadow of one surface when the resolved shadow draws a box.
+fn with_shadow(mut element: Div, style: &ResolvedSurface) -> Div {
+    if !style.shadow.boxes.is_empty() {
+        element = element.shadow(style.shadow.boxes.clone());
+    }
+    element
+}
+
+/// The visible caret box of one focused text field.
+fn caret_mark(style: &ResolvedSurface) -> Div {
+    div()
+        .w(style.caret.width)
+        .h(style.caret.height)
+        .bg(style.caret.color)
 }
 
 /// Attach the left click path and its hover event to one element.
@@ -1557,17 +1867,26 @@ impl Render for PickerView {
             let entity = cx.entity();
             window.on_next_frame(move |window, cx| walk_io(entity, window, cx));
         }
+        self.refresh_surfaces();
         let first_place = self.place_first();
         let keys = cx.listener(|view, event: &KeyDownEvent, window, cx| {
             view.handle_key_down(event, window, cx);
         });
-        let mut root = div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(token(&self.theme, "region", "pane_bg"))
-            .text_color(token(&self.theme, "row", "name"))
-            .text_size(px(12.0))
+        let style = &self.surfaces.window;
+        let mut root = with_shadow(
+            with_font(
+                div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .bg(style.bg)
+                    .text_color(style.fg)
+                    .opacity(style.opacity),
+                style,
+            ),
+            style,
+        );
+        root = root
             .child(self.body(first_place, cx))
             .child(self.dialog_row(cx));
         if let Some(handle) = &self.root_focus {

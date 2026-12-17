@@ -3,17 +3,20 @@
 //! A row reads `<kind>: <text>`. A notice with an action adds ` [<action>]`.
 //! The area draws an error row in the rejected colour and every other row in
 //! the muted colour.
+//!
+//! The panel in `root/render.rs` applies the notices chrome and the 16/12
+//! padding. This view applies the resolved row colours, font, and gap.
 
 use bower_config::Theme;
 use bower_core::{Notice, NoticeKind};
 
-use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement, Render, Rgba,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
+    ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    Rgba, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
 };
 use crate::root::Root;
+use crate::surface::{self, ResolvedSurface};
 
 /// The short name of one notice kind, for a row.
 fn kind_label(kind: NoticeKind) -> &'static str {
@@ -41,10 +44,10 @@ pub fn rows(notices: &[Notice]) -> Vec<String> {
 }
 
 /// The colour of one notification row (R-242, AG-39).
-fn row_colour(theme: &Theme, kind: NoticeKind) -> Rgba {
+fn row_colour(style: &ResolvedSurface, kind: NoticeKind) -> Rgba {
     match kind {
-        NoticeKind::Error => token(theme, "palette", "rejected"),
-        _ => token(theme, "palette", "muted"),
+        NoticeKind::Error => style.rejected,
+        _ => style.muted_fg,
     }
 }
 
@@ -68,12 +71,39 @@ impl NotificationArea {
         self.rows_element(Some(cx))
     }
 
+    /// The column of the notification area from the panel's resolved style
+    /// (N-53).
+    pub fn element_with_style(&self, cx: &mut Context<Root>, style: &ResolvedSurface) -> Div {
+        self.rows_element_with(Some(cx), style)
+    }
+
     /// Draw the rows with or without a root click hook (R-180).
-    fn rows_element(&self, mut cx: Option<&mut Context<Root>>) -> Div {
-        let mut column = div().flex().flex_col().gap(px(4.0)).px(px(8.0)).py(px(6.0));
+    fn rows_element(&self, cx: Option<&mut Context<Root>>) -> Div {
+        let style = surface::resolve(&self.theme, "notices");
+        self.rows_element_with(cx, &style)
+    }
+
+    /// Draw the rows from one resolved style (N-53).
+    fn rows_element_with(
+        &self,
+        mut cx: Option<&mut Context<Root>>,
+        style: &ResolvedSurface,
+    ) -> Div {
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap(style.shape.gap)
+            .text_size(px(style.font.size))
+            .text_color(style.fg);
+        if let Some(family) = &style.font.family {
+            column = column.font_family(family.clone());
+        }
+        if let Some(weight) = style.font.weight {
+            column = column.font_weight(FontWeight(weight));
+        }
         for (index, (notice, row)) in self.notices.iter().zip(rows(&self.notices)).enumerate() {
-            let colour = row_colour(&self.theme, notice.kind);
-            let row = div().text_size(px(12.0)).text_color(colour).child(row);
+            let colour = row_colour(style, notice.kind);
+            let row = div().text_color(colour).child(row);
             if let Some(context) = cx.as_mut() {
                 let context: &mut Context<Root> = context;
                 column = column.child(
@@ -101,8 +131,11 @@ impl Render for NotificationArea {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::colour::hex;
+    use crate::gpui_prelude::{Styled, px};
 
     fn notice(kind: NoticeKind, text: &str, action: Option<&str>) -> Notice {
         Notice {
@@ -142,21 +175,100 @@ mod tests {
     #[test]
     fn a_missing_theme_gives_the_shared_fallback_pair() {
         let theme = Theme::default();
+        let style = surface::resolve(&theme, "notices");
         let fallback = hex("#e8e6e3");
         assert_eq!(
-            row_colour(&theme, NoticeKind::Error),
+            row_colour(&style, NoticeKind::Error),
             fallback,
             "an error row takes the shared fallback text"
         );
         assert_eq!(
-            row_colour(&theme, NoticeKind::Info),
+            row_colour(&style, NoticeKind::Info),
             fallback,
             "an info row takes the shared fallback text"
         );
         assert_eq!(
-            row_colour(&theme, NoticeKind::Task),
+            row_colour(&style, NoticeKind::Task),
             fallback,
             "a task row takes the shared fallback text"
         );
+    }
+
+    #[test]
+    fn the_notice_area_draws_the_default_notices_style() {
+        let theme = Theme::default();
+        let area = NotificationArea {
+            notices: vec![notice(NoticeKind::Info, "the copy starts", None)],
+            theme,
+        };
+        let style = surface::resolve(&area.theme, "notices");
+        let mut element = area.element();
+        let drawn = element.style();
+        assert_eq!(drawn.gap.width, Some(px(4.0).into()));
+        assert_eq!(drawn.text.font_size, Some(px(12.0).into()));
+        assert_eq!(drawn.text.color, Some(style.fg.into()));
+        assert_eq!(drawn.text.font_family, None);
+        assert_eq!(drawn.text.font_weight, None);
+        assert_eq!(
+            drawn.padding.left, None,
+            "the panel supplies the 16/12 padding once"
+        );
+        assert_eq!(
+            drawn.padding.top, None,
+            "the panel supplies the 16/12 padding once"
+        );
+        assert_eq!(row_colour(&style, NoticeKind::Error), style.rejected);
+        assert_eq!(row_colour(&style, NoticeKind::Info), style.muted_fg);
+        assert_eq!(row_colour(&style, NoticeKind::Task), style.muted_fg);
+    }
+
+    #[test]
+    fn a_notices_surface_override_reaches_the_rows_and_column() {
+        let theme = Theme::from_text(
+            Path::new("/tmp/theme-notices.toml"),
+            "[surface.notices]\n\
+             rejected = \"#ff0000\"\n\
+             muted_fg = \"#00ff00\"\n\
+             fg = \"#0000ff\"\n\
+             font.family = \"monospace\"\n\
+             font.size = 15.0\n\
+             font.weight = 600.0\n\
+             shape.gap = 9.0\n",
+        )
+        .unwrap_or_else(|error| panic!("the notices theme parses: {error}"));
+        let area = NotificationArea {
+            notices: vec![notice(NoticeKind::Error, "the copy stops", Some("Retry"))],
+            theme,
+        };
+        let style = surface::resolve(&area.theme, "notices");
+        let mut element = area.element();
+        let drawn = element.style();
+        assert_eq!(row_colour(&style, NoticeKind::Error), hex("#ff0000"));
+        assert_eq!(row_colour(&style, NoticeKind::Info), hex("#00ff00"));
+        assert_eq!(drawn.gap.width, Some(px(9.0).into()));
+        assert_eq!(drawn.text.font_size, Some(px(15.0).into()));
+        assert_eq!(drawn.text.font_family, Some("monospace".into()));
+        assert_eq!(drawn.text.font_weight, Some(FontWeight(600.0)));
+        assert_eq!(drawn.text.color, Some(hex("#0000ff").into()));
+    }
+
+    #[test]
+    fn the_rows_can_draw_from_one_passed_style() {
+        let area = NotificationArea {
+            notices: vec![notice(NoticeKind::Info, "the copy starts", None)],
+            theme: Theme::default(),
+        };
+        let theme = Theme::from_text(
+            Path::new("/tmp/theme-notices-passed.toml"),
+            "[surface.notices]\n\
+             fg = \"#123456\"\n\
+             font.size = 17.0\n",
+        )
+        .unwrap_or_else(|error| panic!("the passed notices theme parses: {error}"));
+        let style = surface::resolve(&theme, "notices");
+        let mut element = area.rows_element_with(None, &style);
+        let drawn = element.style();
+        assert_eq!(drawn.text.color, Some(hex("#123456").into()));
+        assert_eq!(drawn.text.font_size, Some(px(17.0).into()));
     }
 }

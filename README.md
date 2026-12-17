@@ -235,6 +235,69 @@ palette reference. A zero alpha or zero size gives no shadow. The default
 radius is 0 and the default shadow is clear, so the look does not change
 (R-244, R-245, R-246).
 
+Each named surface takes one optional `[surface.<name>]` table. An example
+with the main keys, commented out:
+
+```toml
+# [surface.palette]
+# bg = "palette.bg"
+# fg = "palette.fg"
+# muted_fg = "palette.muted"
+# accent = "palette.accent"
+# rejected = "palette.rejected"
+# hidden_fg = "palette.muted"
+# hover_bg = "palette.hover"
+# active_bg = "palette.cursor"
+# marked_bg = "palette.marked"
+# opacity = 1.0
+# icon.dir = "palette.accent"
+# font.family = "monospace"
+# font.size = 12.0
+# font.weight = 400.0
+# heading.size = 11.0
+# heading.color = "palette.muted"
+# heading.margin_top = 4.0
+# heading.padding_top = 6.0
+# heading.border_color = "palette.muted"
+# heading.border_width = 1.0
+# border.color = "palette.muted"
+# border.width = 1.0
+# border.focus_color = "palette.accent"
+# border.focus_width = 2.0
+# radius = 0.0
+# shape.padding_x = 8.0
+# shape.padding_y = 6.0
+# shape.item_padding_x = 6.0
+# shape.item_padding_y = 2.0
+# shape.gap = 2.0
+# shape.item_gap = 8.0
+# shape.button_padding_x = 12.0
+# shape.button_padding_y = 4.0
+# shape.margin_x = 0.0
+# shape.margin_y = 0.0
+# shape.row_height = 21.0
+# shape.icon_width = 16.0
+# shape.key_width = 60.0
+# shape.width_share = 0.55
+# caret.color = "palette.accent"
+# caret.width = 2.0
+# caret.height = 16.0
+# separator.color = "palette.muted"
+# separator.height = 1.0
+# separator.margin_x = 4.0
+# separator.margin_y = 2.0
+# shadow.color = "#00000000"
+# shadow.offset_x = 0.0
+# shadow.offset_y = 0.0
+# shadow.blur = 0.0
+# shadow.spread = 0.0
+```
+
+A missing surface or key falls back to the current built-in value, so an old
+`theme.toml` keeps its current look (R-259). An unknown surface name gives a
+config error (R-251). The default `theme.toml` lists the 33 known surface
+names and the full commented key set (R-262, D-265).
+
 The status bar uses `region.status_bg`. Bower accepts and ignores the old
 `region.preview_bg` key (R-144).
 

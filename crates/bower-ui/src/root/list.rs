@@ -13,6 +13,7 @@ use crate::gpui_prelude::{App, Context, Entity, ScrollDelta, ScrollStrategy, Win
 use crate::menu::{self, MenuTarget};
 use crate::pane::{PaneDelegate, PanePointerSink, PaneRowClick, PaneView};
 use crate::sidebar::SidebarView;
+use crate::surface;
 use crate::tabbar::{TabBar, chips};
 
 use super::Root;
@@ -436,7 +437,8 @@ impl Root {
     /// theme row height and rounds. The cursor clamps to the row range. True
     /// means the cursor moved.
     pub fn scroll_pane(&mut self, pane_id: PaneId, delta: ScrollDelta) -> bool {
-        let steps = wheel_row_steps(delta, crate::pane::row_height(&self.theme));
+        let pane_style = surface::resolve(&self.theme, "pane");
+        let steps = wheel_row_steps(delta, crate::pane::row_height(&pane_style));
         let Some(tab) = self.state.active_tab_mut() else {
             return false;
         };
@@ -765,10 +767,14 @@ impl Root {
         let cursor = pane.cursor;
         let pane_id = pane.id;
         let source = row_source(state, pane, linemode).with_highlight(highlight);
+        let pane_style = surface::resolve(theme, "pane");
+        let drag_style = surface::resolve(theme, "drag");
         let root = cx.weak_entity();
         if let Some(list) = existing {
             list.update(cx, |state, cx| {
                 state.delegate_mut().source = source;
+                state.delegate_mut().surface = pane_style;
+                state.delegate_mut().drag = drag_style;
                 // The focus tint belongs to the delegate, so a region move
                 // must swap it too (D-55).
                 state.delegate_mut().focused = focused;
@@ -786,7 +792,8 @@ impl Root {
         }
         let list = PaneView {
             rows: source,
-            theme: theme.clone(),
+            surface: pane_style,
+            drag: drag_style,
             focused,
         }
         .state(window, cx);
@@ -806,7 +813,8 @@ impl Root {
     pub fn rebuild_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A page step moves half a viewport, as vim does (R-3).
         let height = window.viewport_size().height.as_f32();
-        let half = (height / crate::pane::ROW_HEIGHT / 2.0) as usize;
+        let pane_style = surface::resolve(&self.theme, "pane");
+        let half = (height / crate::pane::row_height(&pane_style) / 2.0) as usize;
         self.state.page_rows = half.max(1);
         // The palette reads the place of the focused pane on this frame (N-23).
         self.palette_context = palette_context_of(&self.state);

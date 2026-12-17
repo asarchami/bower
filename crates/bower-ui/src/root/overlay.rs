@@ -2,16 +2,17 @@
 
 use std::time::Instant;
 
+use bower_config::Theme;
 use bower_core::{PlanKind, TaskState, TaskView, compile_query};
 
 use crate::accessibility;
-use crate::colour;
 use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
 use crate::gpui_prelude::{
-    ClickEvent, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Rgba, Role, ScrollEvent, StatefulInteractiveElement, Styled, TestSupportExt,
-    Window, anchored, deferred, div, point, px, relative,
+    ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Rgba, Role, ScrollEvent, StatefulInteractiveElement,
+    Styled, TestSupportExt, Window, anchored, deferred, div, point, px, relative,
 };
+use crate::surface::{self, ResolvedSurface};
 
 use crate::menu::{MENU_WINDOW_ROWS, MenuEntry};
 use crate::properties::{ChecksumPanel, PropertiesPanel};
@@ -28,6 +29,9 @@ const NO_LABEL: &str = "Cancel";
 
 /// The label of the accept button of a text input row (R-70).
 const OK_LABEL: &str = "OK";
+
+/// The fixed top offset of the search bar layer.
+const SEARCH_BAR_TOP: Pixels = px(8.0);
 
 /// One clickable button of an input row (R-70).
 struct InputButton {
@@ -245,31 +249,100 @@ impl Root {
     }
 }
 
+/// Apply the resolved body font size, family, and weight to one element
+/// (D-258).
+pub(super) fn apply_font(element: Div, style: &ResolvedSurface) -> Div {
+    let mut element = element.text_size(px(style.font.size));
+    if let Some(family) = &style.font.family {
+        element = element.font_family(family.clone());
+    }
+    if let Some(weight) = style.font.weight {
+        element = element.font_weight(FontWeight(weight));
+    }
+    element
+}
+
+/// True when a surface override sets a border key (D-255, R-256).
+///
+/// A surface that draws no border with the shipped theme keeps the old look
+/// until a theme sets a border value on it.
+pub(super) fn border_override_set(theme: &Theme, surface: &str) -> bool {
+    theme
+        .surface
+        .get(surface)
+        .is_some_and(|over| over.border.width.is_some() || over.border.color.is_some())
+}
+
+/// Build one panel from its resolved surface (D-62, D-255).
+fn panel_element(style: &ResolvedSurface) -> Div {
+    let panel = div()
+        .flex()
+        .flex_col()
+        .gap(style.shape.gap)
+        .px(style.shape.padding_x)
+        .py(style.shape.padding_y)
+        .bg(style.bg)
+        .border(style.border.width)
+        .border_color(style.border.color)
+        .rounded(style.radius)
+        .opacity(style.opacity)
+        .shadow(style.shadow.boxes.clone())
+        .text_color(style.fg);
+    apply_font(panel, style)
+}
+
+/// Style one text field from its resolved surface (R-257, R-258).
+fn field_element(field: Div, style: &ResolvedSurface) -> Div {
+    let field = field
+        .min_h(style.shape.min_height)
+        .px(style.shape.padding_x)
+        .py(style.shape.padding_y)
+        .bg(style.bg)
+        .border(style.border.width)
+        .border_color(style.border.color)
+        .rounded(style.radius)
+        .opacity(style.opacity)
+        .shadow(style.shadow.boxes.clone())
+        .text_color(style.fg);
+    apply_font(field, style)
+}
+
+/// The caret box of one text field (R-258).
+fn caret_element(style: &ResolvedSurface) -> Div {
+    div()
+        .w(style.caret.width)
+        .h(style.caret.height)
+        .bg(style.caret.color)
+}
+
+/// Build one panel for a named surface (D-62, D-255).
+#[allow(dead_code)]
+fn named_panel(theme: &Theme, surface: &str) -> Div {
+    panel_element(&surface::resolve(theme, surface))
+}
+
 impl Root {
     /// The panel surface: the pane colour, the border, the radius, and the
-    /// shadow (D-62).
-    pub(super) fn panel(&self) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .px(px(8.0))
-            .py(px(6.0))
-            .bg(self.colour("region", "pane_bg"))
-            .border(px(self.theme.border.width))
-            .border_color(self.colour("region", "border"))
-            .rounded(colour::radius(&self.theme, "panel"))
-            .shadow(colour::shadow(&self.theme))
-            .text_size(px(12.0))
-            .text_color(self.colour("row", "name"))
+    /// shadow (D-62). The surface name selects the built-in or override
+    /// style.
+    #[allow(dead_code)]
+    pub(super) fn panel(&self, surface: &str) -> Div {
+        named_panel(&self.theme, surface)
+    }
+
+    /// Build one panel from a surface that the caller resolved one time
+    /// (D-255).
+    pub(super) fn panel_with(&self, style: &ResolvedSurface) -> Div {
+        panel_element(style)
     }
 
     /// The hint panel near the bottom of the pane column (R-67).
     fn hint_element(&self, cx: Option<&mut Context<Self>>) -> Div {
-        let accent = self.colour("palette", "accent");
-        let text = self.colour("row", "name");
-        let mut column = self.panel();
-        let quiet = self.colour("row", "meta");
+        let style = surface::resolve(&self.theme, "hint");
+        let accent = style.accent;
+        let text = style.fg;
+        let quiet = style.muted_fg;
+        let mut column = self.panel_with(&style);
         for row in &self.hint.rows {
             // A command that cannot run now draws dim (R-95).
             let key_colour = if row.disabled { quiet } else { accent };
@@ -278,10 +351,10 @@ impl Root {
                 div()
                     .flex()
                     .flex_row()
-                    .gap(px(10.0))
+                    .gap(style.shape.item_gap)
                     .child(
                         div()
-                            .w(px(60.0))
+                            .w(style.shape.key_width)
                             .text_color(key_colour)
                             .child(row.key.clone()),
                     )
@@ -292,14 +365,16 @@ impl Root {
         // The layer draws in the middle of the window, over the two regions
         // and the status row. Design section 18 records the middle position
         // that the user asked for.
-        overlay_layer(column, 0.5, cx)
+        overlay_layer(column, style.shape.width_share, cx)
     }
 
     /// The palette at the top of the pane column (R-42).
     fn palette_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let accent = self.colour("palette", "accent");
-        let cursor = self.colour("row", "cursor_bg");
-        let mut column = self.panel();
+        let style = surface::resolve(&self.theme, "palette");
+        let accent = style.accent;
+        let cursor = style.active_bg;
+        let meta = style.muted_fg;
+        let mut column = self.panel_with(&style);
         column = column.child(
             div()
                 .text_color(accent)
@@ -310,8 +385,8 @@ impl Root {
             div()
                 .flex()
                 .flex_row()
-                .gap(px(8.0))
-                .text_color(self.colour("row", "meta"))
+                .gap(style.shape.item_gap)
+                .text_color(meta)
                 .child(format!("{} commands", self.palette.rows.len()))
                 .child(format!(
                     "rows {}-{} of {}",
@@ -322,13 +397,13 @@ impl Root {
         );
         for (index, row) in self.palette.window().iter().enumerate() {
             // The group name tells the reader what the app can do (R-131).
-            let meta = self.colour("row", "meta");
             let absolute = self.palette.first + index;
             let mut line = div()
                 .flex()
                 .flex_row()
-                .gap(px(8.0))
-                .px(px(6.0))
+                .gap(style.shape.item_gap)
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
                 .child(div().child(row.title.clone()))
                 .child(div().text_color(meta).child(row.group.label()));
             if absolute == self.palette.cursor {
@@ -354,7 +429,7 @@ impl Root {
         // A full-window container centers the panel, and the panel keeps the
         // 55% width (R-89, D-70). The container stays absolute, so the overlay
         // holds no layout space (R-82).
-        overlay_layer(column, 0.55, cx)
+        overlay_layer(column, style.shape.width_share, cx)
     }
 
     /// The full favorite-file list in the middle of the window (R-164, R-165).
@@ -373,14 +448,15 @@ impl Root {
     /// Draw the favorite-file rows with or without the window context
     /// (R-165).
     fn favorite_files_view(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let meta = self.colour("row", "meta");
-        let cursor = self.colour("row", "cursor_bg");
+        let style = surface::resolve(&self.theme, "favorite_files");
+        let meta = style.muted_fg;
+        let cursor = style.active_bg;
         let total = self.favorite_files.rows.len();
-        let mut column = self.panel();
+        let mut column = self.panel_with(&style);
         let mut header = div()
             .flex()
             .flex_row()
-            .gap(px(8.0))
+            .gap(style.shape.item_gap)
             .text_color(meta)
             .child(self.favorite_files.count_line());
         if total > 0 {
@@ -392,15 +468,22 @@ impl Root {
         }
         column = column.child(header);
         if total == 0 {
-            column = column.child(div().px(px(6.0)).text_color(meta).child(EMPTY_ROW));
+            column = column.child(
+                div()
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
+                    .text_color(meta)
+                    .child(EMPTY_ROW),
+            );
         } else {
             for (offset, row) in self.favorite_files.window().iter().enumerate() {
                 let index = self.favorite_files.first + offset;
                 let mut line = div()
                     .flex()
                     .flex_row()
-                    .gap(px(8.0))
-                    .px(px(6.0))
+                    .gap(style.shape.item_gap)
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
                     .child(div().child(row.name.clone()))
                     .child(div().text_color(meta).child(row.parent.clone()));
                 if index == self.favorite_files.cursor {
@@ -424,17 +507,17 @@ impl Root {
                 }
             }
         }
-        overlay_layer(column, 0.55, cx)
+        overlay_layer(column, style.shape.width_share, cx)
     }
 
     /// The anchored context menu in its ten-row window (R-181, R-192).
     fn menu_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let cursor = self.colour("row", "cursor_bg");
-        let hover = self.colour("row", "hover_bg");
-        let meta = self.colour("row", "meta");
-        let border = self.colour("region", "border");
+        let style = surface::resolve(&self.theme, "menu");
+        let cursor = style.active_bg;
+        let hover = style.hover_bg;
+        let meta = style.muted_fg;
         let panel_state = self.menu_panel();
-        let mut column = self.panel().min_w(px(220.0));
+        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
         debug_assert!(panel_state.window().len() <= MENU_WINDOW_ROWS);
         for (offset, entry) in panel_state.window().iter().enumerate() {
             let absolute = panel_state.first + offset;
@@ -442,10 +525,10 @@ impl Root {
                 MenuEntry::Separator => {
                     column = column.child(
                         div()
-                            .h(px(self.theme.border.width))
-                            .mx(px(4.0))
-                            .my(px(2.0))
-                            .bg(border)
+                            .h(style.separator.height)
+                            .mx(style.separator.margin_x)
+                            .my(style.separator.margin_y)
+                            .bg(style.separator.color)
                             .id(("menu-separator", absolute))
                             .test_support(),
                     );
@@ -456,9 +539,9 @@ impl Root {
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .gap(px(16.0))
-                        .px(px(6.0))
-                        .py(px(2.0))
+                        .gap(style.shape.item_gap)
+                        .px(style.shape.item_padding_x)
+                        .py(style.shape.item_padding_y)
                         .child(div().child(row.title.clone()));
                     if let Some(shortcut) = &row.shortcut {
                         line = line.child(div().text_color(meta).child(shortcut.clone()));
@@ -522,7 +605,8 @@ impl Root {
         let Some(spec) = &self.input else {
             return div();
         };
-        let text = self.colour("row", "name");
+        let style = surface::resolve(&self.theme, "input");
+        let text = style.fg;
         let yes = self.input_button(
             InputButton {
                 label: YES_LABEL,
@@ -530,6 +614,7 @@ impl Root {
                 key: "y",
                 accent: true,
             },
+            &style,
             cx,
         );
         let no = self.input_button(
@@ -539,13 +624,21 @@ impl Root {
                 key: "n",
                 accent: false,
             },
+            &style,
             cx,
         );
         let panel = self
-            .panel()
+            .panel_with(&style)
             .child(div().text_color(text).child(spec.prompt.clone()))
-            .child(div().flex().flex_row().gap(px(12.0)).child(yes).child(no));
-        overlay_layer(panel, 0.45, Some(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(style.shape.control_gap)
+                    .child(yes)
+                    .child(no),
+            );
+        overlay_layer(panel, style.shape.width_share, Some(cx))
     }
 
     /// The centered text input row with OK and Cancel buttons (R-70).
@@ -553,7 +646,8 @@ impl Root {
         let Some(spec) = &self.input else {
             return div();
         };
-        let accent = self.colour("palette", "accent");
+        let style = surface::resolve(&self.theme, "input");
+        let accent = style.accent;
         let ok = self.input_button(
             InputButton {
                 label: OK_LABEL,
@@ -561,6 +655,7 @@ impl Root {
                 key: "Enter",
                 accent: true,
             },
+            &style,
             cx,
         );
         let cancel = self.input_button(
@@ -570,37 +665,40 @@ impl Root {
                 key: "Esc",
                 accent: false,
             },
+            &style,
             cx,
         );
         let panel = self
-            .panel()
+            .panel_with(&style)
             .child(div().text_color(accent).child(spec.prompt.clone()))
             .child(self.input_field())
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .gap(px(12.0))
+                    .gap(style.shape.control_gap)
                     .child(ok)
                     .child(cancel),
             );
-        overlay_layer(panel, 0.45, Some(cx))
+        overlay_layer(panel, style.shape.width_share, Some(cx))
     }
 
     /// Build one clickable input button (R-70).
     fn input_button(
         &self,
         button: InputButton,
+        style: &ResolvedSurface,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let accent = self.colour("palette", "accent");
-        let cursor = self.colour("row", "cursor_bg");
-        let text = self.colour("row", "name");
-        let colour = if button.accent { accent } else { text };
+        let colour = if button.accent {
+            style.accent
+        } else {
+            style.fg
+        };
         div()
-            .px(px(12.0))
-            .py(px(4.0))
-            .bg(cursor)
+            .px(style.shape.button_padding_x)
+            .py(style.shape.button_padding_y)
+            .bg(style.active_bg)
             .text_color(colour)
             .child(button.label)
             .id(button.id)
@@ -625,27 +723,15 @@ impl Root {
     ///
     /// The text splits at the caret, so the user sees where a key lands.
     fn input_field(&self) -> Div {
-        let text = self.colour("row", "name");
-        let accent = self.colour("palette", "accent");
-        let background = self.colour("region", "sidebar_bg");
+        let style = surface::resolve(&self.theme, "input_field");
         let chars: Vec<char> = self.input_text.chars().collect();
         let cursor = self.input_cursor.min(chars.len());
         let before: String = chars[..cursor].iter().collect();
         let after: String = chars[cursor..].iter().collect();
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .w_full()
-            .min_h(px(22.0))
-            .px(px(8.0))
-            .py(px(4.0))
-            .bg(background)
-            .border(px(self.theme.border.width))
-            .border_color(accent)
-            .text_color(text)
+        let field = field_element(div().flex().flex_row().items_center().w_full(), &style);
+        field
             .child(div().child(before))
-            .child(div().w(px(2.0)).h(px(16.0)).bg(accent))
+            .child(caret_element(&style))
             .child(div().child(after))
     }
 
@@ -654,30 +740,31 @@ impl Root {
         let Some(spec) = &self.input else {
             return div();
         };
-        let accent = self.colour("palette", "accent");
+        let style = surface::resolve(&self.theme, "input");
         let mut panel = self
-            .panel()
-            .child(div().text_color(accent).child(spec.prompt.clone()));
+            .panel_with(&style)
+            .child(div().text_color(style.accent).child(spec.prompt.clone()));
         if !spec.confirm {
             panel = panel.child(self.input_field());
         }
         // Every input row draws in the center of the window (R-70).
-        overlay_layer(panel, 0.45, None)
+        overlay_layer(panel, style.shape.width_share, None)
     }
 }
 
 impl Root {
     /// The task list on the right (R-30).
     fn task_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let style = surface::resolve(&self.theme, "tasks");
         let body = self
-            .panel()
-            .child(self.task_panel_element(cx.as_deref_mut()));
+            .panel_with(&style)
+            .child(self.task_panel_element(&style, cx.as_deref_mut()));
         let panel = stop_pointer(
             div()
                 .absolute()
                 .right(px(8.0))
                 .top(px(24.0))
-                .w(relative(0.30))
+                .w(relative(style.shape.width_share))
                 .child(body),
         );
         let layer = div()
@@ -692,18 +779,22 @@ impl Root {
 
     /// The task rows with pointer handlers for row select and cancel
     /// (R-30, R-179).
-    fn task_panel_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let text_colour = self.colour("row", "name");
-        let cursor_colour = self.colour("row", "cursor_bg");
-        let cancel_colour = self.colour("row", "meta");
-        let error_colour = self.colour("palette", "rejected");
-        let mut column = div().flex().flex_col().gap(px(4.0)).px(px(8.0)).py(px(6.0));
+    fn task_panel_element(
+        &self,
+        style: &ResolvedSurface,
+        mut cx: Option<&mut Context<Self>>,
+    ) -> Div {
+        let text_colour = style.fg;
+        let cursor_colour = style.active_bg;
+        let cancel_colour = style.muted_fg;
+        let error_colour = style.rejected;
+        let mut column = div().flex().flex_col();
         for (index, row) in self.task_panel.rows().into_iter().enumerate() {
             let mut line = div()
                 .flex()
                 .flex_row()
-                .gap(px(8.0))
-                .text_size(px(12.0))
+                .gap(style.shape.control_gap)
+                .text_size(px(style.font.size))
                 .text_color(if row.failed {
                     error_colour
                 } else {
@@ -718,7 +809,7 @@ impl Root {
                     let context: &mut Context<Self> = context;
                     line = line.child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(style.heading.size))
                             .text_color(cancel_colour)
                             .child(accessibility::CANCEL_ACTION)
                             .id(("task-cancel", index))
@@ -735,7 +826,7 @@ impl Root {
                 } else {
                     line = line.child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(style.heading.size))
                             .text_color(cancel_colour)
                             .child(accessibility::CANCEL_ACTION),
                     );
@@ -767,10 +858,14 @@ impl Root {
     /// (R-82). An empty journal draws its one empty row. The row text comes
     /// from the journal, so the view holds no drawn literal (N-8, D-28).
     fn history_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let cursor = self.colour("row", "cursor_bg");
-        let mut column = self.panel();
+        let style = surface::resolve(&self.theme, "history");
+        let cursor = style.active_bg;
+        let mut column = self.panel_with(&style);
         for (index, line) in self.history.lines().iter().enumerate() {
-            let mut row = div().px(px(6.0)).child(line.text.clone());
+            let mut row = div()
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(line.text.clone());
             if index == self.history.cursor {
                 row = row.bg(cursor);
             }
@@ -791,7 +886,7 @@ impl Root {
                 column = column.child(row);
             }
         }
-        overlay_layer(column, 0.55, cx)
+        overlay_layer(column, style.shape.width_share, cx)
     }
 
     /// The properties panel in the middle of the window (R-114).
@@ -799,14 +894,25 @@ impl Root {
     /// The container stays absolute, so the panel holds no layout space
     /// (R-82). The row text comes from the model.
     fn properties_element(&self, cx: Option<&mut Context<Self>>) -> Div {
-        let mut column = self.panel();
+        let style = surface::resolve(&self.theme, "properties");
+        let mut column = self.panel_with(&style);
         for row in &self.properties.rows {
-            column = column.child(div().px(px(6.0)).child(row.line()));
+            column = column.child(
+                div()
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
+                    .child(row.line()),
+            );
         }
         if let Some(rest) = self.properties.rest_line() {
-            column = column.child(div().px(px(6.0)).child(rest));
+            column = column.child(
+                div()
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
+                    .child(rest),
+            );
         }
-        overlay_layer(column, 0.55, cx)
+        overlay_layer(column, style.shape.width_share, cx)
     }
 
     /// The checksum panel in the middle of the window (R-117).
@@ -814,11 +920,17 @@ impl Root {
     /// The container stays absolute, so the panel holds no layout space
     /// (R-82). The row text comes from the model.
     fn checksum_element(&self, cx: Option<&mut Context<Self>>) -> Div {
-        let mut column = self.panel();
+        let style = surface::resolve(&self.theme, "checksum");
+        let mut column = self.panel_with(&style);
         for line in self.checksum.lines() {
-            column = column.child(div().px(px(6.0)).child(line));
+            column = column.child(
+                div()
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
+                    .child(line),
+            );
         }
-        overlay_layer(column, 0.55, cx)
+        overlay_layer(column, style.shape.width_share, cx)
     }
 }
 
@@ -826,51 +938,43 @@ impl Root {
     /// Draw the current-directory search dialog as one top-center line
     /// (R-201, R-214, D-194).
     fn current_search_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let accent = self.colour("palette", "accent");
-        let text = self.colour("row", "name");
-        let background = self.colour("region", "sidebar_bg");
+        let bar = surface::resolve(&self.theme, "search_bar");
+        let field_style = surface::resolve(&self.theme, "search_field");
         let query = self
             .search
             .as_ref()
             .map(|ui| ui.query.clone())
             .unwrap_or_default();
-        let field = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_1()
-            .min_h(px(22.0))
-            .px(px(8.0))
-            .py(px(4.0))
-            .bg(background)
-            .border(px(self.theme.border.width))
-            .border_color(accent)
-            .text_color(text)
-            .child(div().child(query))
-            .child(div().w(px(2.0)).h(px(16.0)).bg(accent))
-            .id("search-field")
-            .role(Role::TextInput)
-            .aria_label(accessibility::SEARCH_FIELD)
-            .test_support();
+        let field = field_element(
+            div().flex().flex_row().items_center().flex_1(),
+            &field_style,
+        )
+        .child(div().child(query))
+        .child(caret_element(&field_style))
+        .id("search-field")
+        .role(Role::TextInput)
+        .aria_label(accessibility::SEARCH_FIELD)
+        .test_support();
         let ok = self.search_button(
             accessibility::SEARCH_OK,
             "search-ok",
             SearchHover::Ok,
+            &bar,
             cx.as_deref_mut(),
         );
         let select_all = self.search_button(
             accessibility::SEARCH_SELECT_ALL,
             "search-select-all",
             SearchHover::SelectAll,
+            &bar,
             cx.as_deref_mut(),
         );
         let line = self
-            .panel()
+            .panel_with(&bar)
             .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .w(relative(0.55))
-            .bg(self.colour("palette", "bg").opacity(0.92))
+            .gap(bar.shape.control_gap)
+            .w(relative(bar.shape.width_share))
             .child(field)
             .child(ok)
             .child(select_all);
@@ -884,7 +988,7 @@ impl Root {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(8.0))
+            .pt(SEARCH_BAR_TOP)
             .child(panel);
         overlay_backdrop(layer, cx)
     }
@@ -895,10 +999,10 @@ impl Root {
     /// The field sits above the twelve-row result window. Each row takes a
     /// left click to select and a double click to open.
     fn recursive_search_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let accent = self.colour("palette", "accent");
-        let text = self.colour("row", "name");
-        let meta = self.colour("row", "meta");
-        let background = self.colour("region", "sidebar_bg");
+        let modal = surface::resolve(&self.theme, "search_modal");
+        let field_style = surface::resolve(&self.theme, "search_field");
+        let accent = modal.accent;
+        let meta = modal.muted_fg;
         let query = self
             .search
             .as_ref()
@@ -909,25 +1013,17 @@ impl Root {
             .as_ref()
             .filter(|ui| ui.mode == SearchMode::Recursive && !ui.query.is_empty())
             .map(|ui| compile_query(&ui.query));
-        let field = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .w_full()
-            .min_h(px(22.0))
-            .px(px(8.0))
-            .py(px(4.0))
-            .bg(background)
-            .border(px(self.theme.border.width))
-            .border_color(accent)
-            .text_color(text)
-            .child(div().child(query))
-            .child(div().w(px(2.0)).h(px(16.0)).bg(accent))
-            .id("recursive-field")
-            .role(Role::TextInput)
-            .aria_label(accessibility::RECURSIVE_SEARCH_FIELD)
-            .test_support();
-        let mut column = self.panel().child(field);
+        let field = field_element(
+            div().flex().flex_row().items_center().w_full(),
+            &field_style,
+        )
+        .child(div().child(query))
+        .child(caret_element(&field_style))
+        .id("recursive-field")
+        .role(Role::TextInput)
+        .aria_label(accessibility::RECURSIVE_SEARCH_FIELD)
+        .test_support();
+        let mut column = self.panel_with(&modal).child(field);
         if let Some(recursive) = self.search.as_ref().and_then(|ui| ui.recursive.as_ref()) {
             let cursor = recursive.list.cursor;
             let first = recursive.list.first;
@@ -962,9 +1058,9 @@ impl Root {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .px(px(6.0))
-                    .py(px(2.0))
+                    .gap(modal.shape.item_gap)
+                    .px(modal.shape.item_padding_x)
+                    .py(modal.shape.item_padding_y)
                     .child(name)
                     .child(div().text_color(meta).child(row.dir.clone()))
                     .id(("recursive-row", absolute))
@@ -975,7 +1071,7 @@ impl Root {
                         absolute == cursor,
                     ))
                     .test_support();
-                if let Some(fill) = self.search_row_background(absolute) {
+                if let Some(fill) = self.search_row_background_with(absolute, &modal) {
                     line = line.bg(fill);
                 }
                 if let Some(context) = cx.as_mut() {
@@ -1012,7 +1108,7 @@ impl Root {
                 },
             ));
         }
-        let panel = stop_pointer(column.w(relative(0.72)))
+        let panel = stop_pointer(column.w(relative(modal.shape.width_share)))
             .id("recursive-panel")
             .test_support();
         let layer = div()
@@ -1035,22 +1131,23 @@ impl Root {
         label: &'static str,
         id: &'static str,
         control: SearchHover,
+        style: &ResolvedSurface,
         cx: Option<&mut Context<Self>>,
     ) -> impl IntoElement + use<> {
         let colour = if control == SearchHover::Ok {
-            self.colour("palette", "accent")
+            style.accent
         } else {
-            self.colour("row", "name")
+            style.fg
         };
         let mut button = div()
-            .px(px(12.0))
-            .py(px(4.0))
+            .px(style.shape.button_padding_x)
+            .py(style.shape.button_padding_y)
             .text_color(colour)
             .child(label)
             .id(id)
             .role(Role::Button)
             .aria_label(label);
-        if let Some(background) = self.search_button_background(control) {
+        if let Some(background) = self.search_button_background_with(control, style) {
             button = button.bg(background);
         }
         if let Some(context) = cx {
@@ -1072,28 +1169,48 @@ impl Root {
         button.test_support()
     }
 
-    /// The background of one current-search button: its hover tint, or none
+    /// The hover tint of one current-search button from its resolved surface
     /// (R-214).
-    pub(super) fn search_button_background(&self, control: SearchHover) -> Option<Rgba> {
+    fn search_button_background_with(
+        &self,
+        control: SearchHover,
+        style: &ResolvedSurface,
+    ) -> Option<Rgba> {
         let hovered = self
             .search
             .as_ref()
             .is_some_and(|ui| ui.hover == Some(control));
-        hovered.then(|| self.colour("row", "hover_bg"))
+        hovered.then_some(style.hover_bg)
+    }
+
+    /// The background of one current-search button: its hover tint, or none
+    /// (R-214).
+    #[cfg(test)]
+    pub(super) fn search_button_background(&self, control: SearchHover) -> Option<Rgba> {
+        let style = surface::resolve(&self.theme, "search_bar");
+        self.search_button_background_with(control, &style)
+    }
+
+    /// The fill of one recursive result row from its resolved surface
+    /// (R-214, R-215).
+    fn search_row_background_with(&self, index: usize, style: &ResolvedSurface) -> Option<Rgba> {
+        let ui = self.search.as_ref()?;
+        let recursive = ui.recursive.as_ref()?;
+        if recursive.list.cursor == index {
+            Some(style.active_bg)
+        } else if ui.hover == Some(SearchHover::Row(index)) {
+            Some(style.hover_bg)
+        } else {
+            None
+        }
     }
 
     /// The background of one recursive result row: its cursor tint, its
     /// hover tint, or none (R-214, R-215).
+    #[cfg(test)]
     pub(super) fn search_row_background(&self, index: usize) -> Option<Rgba> {
-        let ui = self.search.as_ref()?;
-        let recursive = ui.recursive.as_ref()?;
-        if recursive.list.cursor == index {
-            Some(self.colour("row", "cursor_bg"))
-        } else if ui.hover == Some(SearchHover::Row(index)) {
-            Some(self.colour("row", "hover_bg"))
-        } else {
-            None
-        }
+        let style = surface::resolve(&self.theme, "search_modal");
+        self.search_row_background_with(index, &style)
     }
 
     /// Set the search control under the pointer (R-214).
@@ -1185,4 +1302,189 @@ fn checksum_failure(views: &[TaskView]) -> Option<String> {
             TaskState::Failed(message) => Some(message.clone()),
             _ => None,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::colour::{hex, token};
+    use crate::gpui_prelude::Styled;
+
+    const OVERLAY_SURFACES: &[&str] = &[
+        "hint",
+        "palette",
+        "favorite_files",
+        "tasks",
+        "history",
+        "properties",
+        "checksum",
+        "menu",
+        "input",
+        "search_bar",
+        "search_modal",
+        "notices",
+    ];
+
+    fn theme_with(text: &str) -> Theme {
+        Theme::from_text(Path::new("/tmp/theme-overlay.toml"), text).expect("the theme text parses")
+    }
+
+    #[test]
+    fn the_default_panel_keeps_the_current_look_for_every_overlay_surface() {
+        let theme = Theme::default();
+        for &name in OVERLAY_SURFACES {
+            let expected = surface::resolve(&theme, name);
+            let mut panel = named_panel(&theme, name);
+            let drawn = panel.style();
+            assert_eq!(drawn.background, Some(expected.bg.into()), "{name} bg");
+            assert_eq!(drawn.text.color, Some(expected.fg.into()), "{name} fg");
+            assert_eq!(
+                drawn.text.font_size,
+                Some(px(expected.font.size).into()),
+                "{name} font size"
+            );
+            assert_eq!(
+                drawn.padding.left,
+                Some(expected.shape.padding_x.into()),
+                "{name} padding x"
+            );
+            assert_eq!(
+                drawn.padding.top,
+                Some(expected.shape.padding_y.into()),
+                "{name} padding y"
+            );
+            assert_eq!(
+                drawn.gap.width,
+                Some(expected.shape.gap.into()),
+                "{name} gap"
+            );
+            assert_eq!(
+                drawn.border_widths.left,
+                Some(expected.border.width.into()),
+                "{name} border width"
+            );
+            assert_eq!(
+                drawn.border_color,
+                Some(expected.border.color.into()),
+                "{name} border color"
+            );
+            assert_eq!(
+                drawn.corner_radii.top_left,
+                Some(expected.radius.into()),
+                "{name} radius"
+            );
+            assert_eq!(drawn.opacity, Some(expected.opacity), "{name} opacity");
+            let boxes = drawn.box_shadow.clone().unwrap_or_default();
+            assert_eq!(boxes, expected.shadow.boxes, "{name} shadow");
+        }
+        let default = surface::resolve(&theme, "palette");
+        assert_eq!(default.bg, token(&theme, "region", "pane_bg"));
+        assert_eq!(default.fg, token(&theme, "row", "name"));
+        assert_eq!(default.shape.gap, px(2.0));
+        assert_eq!(default.shape.padding_x, px(8.0));
+        assert_eq!(default.shape.padding_y, px(6.0));
+        assert_eq!(default.font.size, 12.0);
+        assert_eq!(default.radius, crate::colour::radius(&theme, "panel"));
+        let notices = surface::resolve(&theme, "notices");
+        assert_eq!(notices.shape.padding_x, px(16.0));
+        assert_eq!(notices.shape.padding_y, px(12.0));
+        let tasks = surface::resolve(&theme, "tasks");
+        assert_eq!(tasks.shape.padding_x, px(16.0));
+        assert_eq!(tasks.shape.padding_y, px(12.0));
+    }
+
+    #[test]
+    fn a_surface_override_changes_only_its_own_panel() {
+        let theme = theme_with(
+            "[surface.palette]\n\
+             bg = \"#101112\"\n\
+             fg = \"#202122\"\n\
+             accent = \"#303132\"\n\
+             font.family = \"Iosevka\"\n\
+             font.size = 14.0\n\
+             font.weight = 500.0\n\
+             radius = 5.0\n\
+             shape.padding_x = 11.0\n\
+             shape.padding_y = 12.0\n\
+             shape.gap = 3.0\n",
+        );
+        let mut palette_panel = named_panel(&theme, "palette");
+        let drawn = palette_panel.style();
+        assert_eq!(drawn.background, Some(hex("#101112").into()));
+        assert_eq!(drawn.text.color, Some(hex("#202122").into()));
+        assert_eq!(drawn.text.font_family, Some("Iosevka".into()));
+        assert_eq!(drawn.text.font_weight, Some(FontWeight(500.0)));
+        assert_eq!(drawn.text.font_size, Some(px(14.0).into()));
+        assert_eq!(drawn.corner_radii.top_left, Some(px(5.0).into()));
+        assert_eq!(drawn.padding.left, Some(px(11.0).into()));
+        assert_eq!(drawn.padding.top, Some(px(12.0).into()));
+        assert_eq!(drawn.gap.width, Some(px(3.0).into()));
+
+        let hint = surface::resolve(&theme, "hint");
+        assert_eq!(hint.bg, token(&theme, "region", "pane_bg"));
+        assert_eq!(hint.fg, token(&theme, "row", "name"));
+        assert_eq!(hint.shape.gap, px(2.0));
+        assert_eq!(hint.radius, crate::colour::radius(&theme, "panel"));
+        let mut hint_panel = named_panel(&theme, "hint");
+        assert_eq!(hint_panel.style().background, Some(hint.bg.into()));
+        let tasks = surface::resolve(&theme, "tasks");
+        assert_eq!(tasks.bg, token(&theme, "region", "pane_bg"));
+        assert_eq!(tasks.font.size, 12.0);
+    }
+
+    #[test]
+    fn the_global_shadow_reaches_only_floating_panels_and_explicit_shadow_any() {
+        let global = theme_with(
+            "[shadow]\ncolor = \"#11223380\"\noffset_x = 2.0\noffset_y = 4.0\nblur = 8.0\nspread = 1.0\n",
+        );
+        for &name in OVERLAY_SURFACES {
+            let mut panel = named_panel(&global, name);
+            assert_eq!(
+                panel.style().box_shadow.as_ref().map_or(0, Vec::len),
+                1,
+                "{name} draws shadow"
+            );
+        }
+        for name in [
+            "window",
+            "pane_empty",
+            "pane_header",
+            "prompt",
+            "status",
+            "drag",
+        ] {
+            let style = surface::resolve(&global, name);
+            assert!(style.shadow.boxes.is_empty(), "{name} stays clear");
+        }
+        let explicit = theme_with(
+            "[surface.window]\n\
+             shadow.color = \"#11223380\"\n\
+             shadow.offset_y = 2.0\n\
+             shadow.blur = 4.0\n\
+             \n[surface.pane_empty]\n\
+             shadow.color = \"#11223380\"\n\
+             shadow.offset_y = 2.0\n\
+             shadow.blur = 4.0\n",
+        );
+        let mut window = panel_element(&surface::resolve(&explicit, "window"));
+        assert_eq!(window.style().box_shadow.as_ref().map_or(0, Vec::len), 1);
+        let mut empty = panel_element(&surface::resolve(&explicit, "pane_empty"));
+        assert_eq!(empty.style().box_shadow.as_ref().map_or(0, Vec::len), 1);
+        let hint = surface::resolve(&explicit, "hint");
+        assert!(hint.shadow.boxes.is_empty());
+    }
+
+    #[test]
+    fn a_border_override_is_detected_only_when_a_border_key_is_set() {
+        assert!(!border_override_set(&Theme::default(), "pane_header"));
+        let padding_only = theme_with("[surface.pane_header]\nshape.padding_x = 4.0\n");
+        assert!(!border_override_set(&padding_only, "pane_header"));
+        let width = theme_with("[surface.pane_header]\nborder.width = 2.0\n");
+        assert!(border_override_set(&width, "pane_header"));
+        let colour = theme_with("[surface.pane_header]\nborder.color = \"#303132\"\n");
+        assert!(border_override_set(&colour, "pane_header"));
+        assert!(!border_override_set(&colour, "pane_empty"));
+    }
 }

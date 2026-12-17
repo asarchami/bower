@@ -14,8 +14,9 @@ use bower_shared::{Kind, Location, PaneId, Scheme};
 use crate::drag_ui::{DragHover, DragMods, DragUi};
 use crate::dropzone::{self, ZoneAnswer, plan_for};
 use crate::gpui_prelude::component::list::ListState;
-use crate::gpui_prelude::{App, Context, Entity, Rgba, Window};
+use crate::gpui_prelude::{App, Context, Entity, Pixels, Rgba, Window};
 use crate::pane::{DropLook, PaneDelegate};
+use crate::surface::{self, ResolvedSurface};
 
 use super::Root;
 use super::model::{focus_pane, pane_mut_by_id};
@@ -724,13 +725,11 @@ impl Root {
         self.drag_answer.as_ref().map(look_of)
     }
 
-    /// The theme colour of one drag highlight (R-190).
+    /// The theme colour of one drag highlight from the `drag` surface
+    /// (R-190).
     pub(crate) fn drag_colour(&self, look: DropLook) -> Rgba {
-        match look {
-            DropLook::Accept => self.colour("row", "marked_bg"),
-            DropLook::Reject => self.colour("palette", "rejected"),
-            DropLook::Duplicate => self.colour("palette", "accent"),
-        }
+        let style = surface::resolve(&self.theme, "drag");
+        drag_colour_from(&style, look)
     }
 
     /// The highlighted pane row with its look (R-190).
@@ -769,15 +768,22 @@ impl Root {
         }
     }
 
-    /// The highlight colour of one pane body (R-190).
-    pub(crate) fn pane_body_colour(&self, pane: PaneId) -> Option<Rgba> {
+    /// The highlight colour and border width of one pane body (R-190).
+    pub(crate) fn pane_body_mark(&self, pane: PaneId) -> Option<(Rgba, Pixels)> {
+        let style = surface::resolve(&self.theme, "drag");
         let look = self.drag_look()?;
         match self.drag_target.as_ref()? {
             DragTarget::PaneBody { pane: target, .. } if *target == pane => {
-                Some(self.drag_colour(look))
+                Some((drag_colour_from(&style, look), style.border.width))
             }
             _ => None,
         }
+    }
+
+    /// The highlight colour of one pane body (R-190).
+    #[cfg(test)]
+    pub(crate) fn pane_body_colour(&self, pane: PaneId) -> Option<Rgba> {
+        self.pane_body_mark(pane).map(|(colour, _)| colour)
     }
 
     /// Sync the pane list delegates with the drag highlight (R-190).
@@ -794,6 +800,15 @@ impl Root {
                 highlight.and_then(|(pane, index, look)| (pane == id).then_some((index, look)));
             update_delegate_highlight(&list, row, cx);
         }
+    }
+}
+
+/// The colour of one drag look from the resolved `drag` surface (R-190).
+fn drag_colour_from(style: &ResolvedSurface, look: DropLook) -> Rgba {
+    match look {
+        DropLook::Accept => style.marked_bg,
+        DropLook::Reject => style.rejected,
+        DropLook::Duplicate => style.accent,
     }
 }
 
@@ -838,5 +853,69 @@ pub(super) fn walk_drag(entity: Entity<Root>, window: &mut Window, cx: &mut App)
             root.drag_frame_scheduled = true;
         });
         window.on_next_frame(move |window, cx| walk_drag(entity, window, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use bower_config::Theme;
+
+    use super::*;
+    use crate::colour::{hex, token};
+    use crate::gpui_prelude::px;
+
+    fn theme_with(text: &str) -> Theme {
+        Theme::from_text(Path::new("/tmp/theme-drag.toml"), text).expect("the theme text parses")
+    }
+
+    #[test]
+    fn the_default_drag_marks_keep_the_row_and_palette_colours() {
+        let theme = Theme::default();
+        let style = surface::resolve(&theme, "drag");
+        assert_eq!(
+            drag_colour_from(&style, DropLook::Accept),
+            token(&theme, "row", "marked_bg")
+        );
+        assert_eq!(
+            drag_colour_from(&style, DropLook::Reject),
+            token(&theme, "palette", "rejected")
+        );
+        assert_eq!(
+            drag_colour_from(&style, DropLook::Duplicate),
+            token(&theme, "palette", "accent")
+        );
+        assert_eq!(style.border.width, px(theme.border.width));
+        assert!(style.shadow.boxes.is_empty());
+    }
+
+    #[test]
+    fn a_drag_surface_override_changes_only_the_drag_marks() {
+        let theme = theme_with(
+            "[surface.drag]\n\
+             marked_bg = \"#101112\"\n\
+             accent = \"#202122\"\n\
+             rejected = \"#303132\"\n\
+             border.width = 3.0\n",
+        );
+        let style = surface::resolve(&theme, "drag");
+        assert_eq!(drag_colour_from(&style, DropLook::Accept), hex("#101112"));
+        assert_eq!(drag_colour_from(&style, DropLook::Reject), hex("#303132"));
+        assert_eq!(
+            drag_colour_from(&style, DropLook::Duplicate),
+            hex("#202122")
+        );
+        assert_eq!(style.border.width, px(3.0));
+        let pane = surface::resolve(&theme, "pane");
+        assert_eq!(pane.marked_bg, token(&theme, "row", "marked_bg"));
+        assert_eq!(pane.accent, token(&theme, "palette", "accent"));
+    }
+
+    #[test]
+    fn the_global_shadow_does_not_reach_the_drag_surface() {
+        let theme = theme_with("[shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
+        let style = surface::resolve(&theme, "drag");
+        assert!(style.shadow.boxes.is_empty());
     }
 }

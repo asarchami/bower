@@ -8,8 +8,8 @@ use bower_config::Theme;
 use bower_core::state::StatusInfo;
 use bower_shared::format::{size_label, stamp_label};
 
-use crate::colour::token;
-use crate::gpui_prelude::{Div, ParentElement, Styled, div, px};
+use crate::gpui_prelude::{Div, FontWeight, ParentElement, Styled, div, px};
+use crate::surface;
 
 /// The text of a field that the entry does not hold (R-135).
 pub const UNKNOWN: &str = "-";
@@ -131,24 +131,35 @@ impl StatusView {
 
     /// The bar element.
     ///
-    /// `height` comes from the shell layout, because the row is fixed.
-    pub fn element(&self, theme: &Theme, height: f32) -> Div {
-        div()
+    /// The height argument stays in the shell call shape. The resolved status
+    /// surface sets the row height and the visual style.
+    pub fn element(&self, theme: &Theme, _height: f32) -> Div {
+        let style = surface::resolve(theme, "status");
+        let mut bar = div()
             .flex()
             .flex_row()
             .flex_shrink_0()
-            .h(px(height))
+            .h(style.shape.height)
             .w_full()
             .items_center()
-            .px(px(8.0))
-            .bg(token(theme, "region", "status_bg"))
-            .border_t(px(theme.border.width))
-            .border_color(token(theme, "region", "border"))
-            .text_size(px(theme.text.size))
-            .text_color(token(theme, "row", "meta"))
+            .px(style.shape.padding_x)
+            .rounded(style.radius)
+            .bg(style.bg)
+            .border_t(style.border.width)
+            .border_color(style.border.color)
+            .opacity(style.opacity)
+            .shadow(style.shadow.boxes.clone())
+            .text_size(px(style.font.size))
+            .text_color(style.fg)
             .whitespace_nowrap()
-            .text_ellipsis()
-            .child(self.text())
+            .text_ellipsis();
+        if let Some(family) = &style.font.family {
+            bar = bar.font_family(family.clone());
+        }
+        if let Some(weight) = style.font.weight {
+            bar = bar.font_weight(FontWeight::from(weight));
+        }
+        bar.child(self.text())
     }
 }
 
@@ -183,7 +194,16 @@ mod tests {
     use bower_shared::{Entry, Listing, Location, PaneId, Perms, Scheme, TabId};
 
     use super::*;
+    use crate::colour::{self, token};
     use crate::gpui_prelude::Styled;
+
+    fn theme_with(text: &str) -> Theme {
+        Theme::from_text(Path::new("/tmp/theme-status.toml"), text).expect("the theme text parses")
+    }
+
+    fn shipped() -> Theme {
+        theme_with(defaults::THEME_TEXT)
+    }
 
     /// One tab with two entries. The cursor sits on the first one.
     fn state() -> AppState {
@@ -338,5 +358,70 @@ mod tests {
         theme.border.width = 3.0;
         let mut element = StatusView::empty().element(&theme, 22.0);
         assert_eq!(element.style().border_widths.top, Some(px(3.0).into()));
+    }
+    #[test]
+    fn the_default_status_bar_keeps_the_current_look_and_no_corner_radius() {
+        let theme = shipped();
+        let mut bar = StatusView::empty().element(&theme, 22.0);
+        let style = bar.style();
+
+        assert_eq!(style.size.height, Some(px(22.0).into()));
+        assert_eq!(style.padding.left, Some(px(8.0).into()));
+        assert_eq!(style.padding.right, Some(px(8.0).into()));
+        assert_eq!(style.corner_radii.top_left, Some(px(0.0).into()));
+        assert_eq!(style.corner_radii.top_right, Some(px(0.0).into()));
+        assert_eq!(style.corner_radii.bottom_left, Some(px(0.0).into()));
+        assert_eq!(style.corner_radii.bottom_right, Some(px(0.0).into()));
+        assert_eq!(
+            style.background,
+            Some(token(&theme, "region", "status_bg").into())
+        );
+        assert_eq!(style.border_widths.top, Some(px(theme.border.width).into()));
+        assert_eq!(
+            style.border_color,
+            Some(token(&theme, "region", "border").into())
+        );
+        assert_eq!(style.text.font_size, Some(px(theme.text.size).into()));
+        assert_eq!(style.text.color, Some(token(&theme, "row", "meta").into()));
+        assert_eq!(style.text.font_family, None);
+        assert_eq!(style.text.font_weight, None);
+    }
+
+    #[test]
+    fn a_status_surface_override_reaches_the_bar() {
+        let mut text = defaults::THEME_TEXT.to_string();
+        text.push_str(
+            "\n[surface.status]\n\
+             bg = \"#101112\"\n\
+             fg = \"#202122\"\n\
+             font.family = \"Iosevka\"\n\
+             font.size = 15.0\n\
+             font.weight = 500.0\n\
+             border.color = \"#303132\"\n\
+             border.width = 3.0\n\
+             radius = 4.0\n\
+             opacity = 0.8\n\
+             shape.height = 31.0\n\
+             shape.padding_x = 12.0\n",
+        );
+        let theme = theme_with(&text);
+        let mut bar = StatusView::empty().element(&theme, 22.0);
+        let style = bar.style();
+
+        assert_eq!(style.size.height, Some(px(31.0).into()));
+        assert_eq!(style.padding.left, Some(px(12.0).into()));
+        assert_eq!(style.padding.right, Some(px(12.0).into()));
+        assert_eq!(style.corner_radii.top_left, Some(px(4.0).into()));
+        assert_eq!(style.corner_radii.top_right, Some(px(4.0).into()));
+        assert_eq!(style.corner_radii.bottom_left, Some(px(4.0).into()));
+        assert_eq!(style.corner_radii.bottom_right, Some(px(4.0).into()));
+        assert_eq!(style.background, Some(colour::hex("#101112").into()));
+        assert_eq!(style.opacity, Some(0.8));
+        assert_eq!(style.border_widths.top, Some(px(3.0).into()));
+        assert_eq!(style.border_color, Some(colour::hex("#303132").into()));
+        assert_eq!(style.text.font_size, Some(px(15.0).into()));
+        assert_eq!(style.text.color, Some(colour::hex("#202122").into()));
+        assert_eq!(style.text.font_family.as_deref(), Some("Iosevka"));
+        assert_eq!(style.text.font_weight, Some(FontWeight::from(500.0)));
     }
 }

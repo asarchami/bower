@@ -188,6 +188,78 @@ offset_x    = 0.0
 offset_y    = 0.0
 blur        = 0.0
 spread      = 0.0
+
+# Commented example for one surface (R-262, D-265). Uncomment to override.
+# Every key is optional. A missing key uses its shared token or built-in value.
+# [surface.palette]
+# bg = "palette.bg"
+# fg = "palette.fg"
+# muted_fg = "palette.muted"
+# accent = "palette.accent"
+# rejected = "palette.rejected"
+# hidden_fg = "palette.muted"
+# hover_bg = "palette.hover"
+# active_bg = "palette.cursor"
+# marked_bg = "palette.marked"
+# opacity = 1.0
+# icon.dir = "palette.accent"
+# font.family = "monospace"
+# font.size = 12.0
+# font.weight = 400.0
+# heading.size = 11.0
+# heading.color = "palette.muted"
+# heading.margin_top = 4.0
+# heading.padding_top = 6.0
+# heading.border_color = "palette.muted"
+# heading.border_width = 1.0
+# border.color = "palette.muted"
+# border.width = 1.0
+# border.focus_color = "palette.accent"
+# border.focus_width = 2.0
+# radius = 0.0
+# shape.padding_x = 8.0
+# shape.padding_y = 6.0
+# shape.item_padding_x = 6.0
+# shape.item_padding_y = 2.0
+# shape.gap = 2.0
+# shape.item_gap = 8.0
+# shape.control_padding_x = 6.0
+# shape.control_padding_y = 2.0
+# shape.option_padding_x = 12.0
+# shape.option_padding_y = 2.0
+# shape.button_padding_x = 12.0
+# shape.button_padding_y = 4.0
+# shape.control_gap = 8.0
+# shape.option_gap = 1.0
+# shape.margin_x = 0.0
+# shape.margin_y = 0.0
+# shape.margin_top = 0.0
+# shape.height = 0.0
+# shape.min_width = 0.0
+# shape.min_height = 0.0
+# shape.row_height = 21.0
+# shape.icon_width = 16.0
+# shape.key_width = 60.0
+# shape.width_share = 0.55
+# caret.color = "palette.accent"
+# caret.width = 2.0
+# caret.height = 16.0
+# separator.color = "palette.muted"
+# separator.height = 1.0
+# separator.margin_x = 4.0
+# separator.margin_y = 2.0
+# shadow.color = "#00000000"
+# shadow.offset_x = 0.0
+# shadow.offset_y = 0.0
+# shadow.blur = 0.0
+# shadow.spread = 0.0
+
+# Known surface names:
+# window, sidebar, pane, pane_empty, pane_header, prompt, tabbar, status,
+# notices, hint, palette, favorite_files, tasks, history, properties, checksum,
+# menu, input, input_field, search_bar, search_field, search_modal, drag,
+# picker_window, picker_path, picker_places, picker_entries, picker_filter,
+# picker_choices, picker_save, picker_new_folder, picker_dialog, picker_messages
 "##;
 
 /// The three files with their names.
@@ -294,6 +366,165 @@ mod tests {
         assert_eq!(
             shadow.get("spread").and_then(toml::Value::as_float),
             Some(0.0)
+        );
+    }
+
+    /// True when the TOML value holds one dotted key path.
+    fn holds_key_path(value: &toml::Value, path: &[&str]) -> bool {
+        let Some(table) = value.as_table() else {
+            return false;
+        };
+        match path {
+            [] => true,
+            [name] => table.contains_key(*name),
+            [name, rest @ ..] => table
+                .get(*name)
+                .is_some_and(|child| holds_key_path(child, rest)),
+        }
+    }
+
+    /// The default theme text holds one commented full surface example
+    /// (R-262, D-265).
+    #[test]
+    fn the_default_theme_comments_a_full_surface_example() {
+        let lines: Vec<&str> = THEME_TEXT.lines().collect();
+        let start = lines
+            .iter()
+            .position(|line| *line == "# [surface.palette]")
+            .expect("the default theme holds the commented surface example");
+        let example_lines: Vec<&str> = lines[start..]
+            .iter()
+            .copied()
+            .take_while(|line| line.starts_with('#'))
+            .collect();
+        assert_eq!(example_lines.first().copied(), Some("# [surface.palette]"));
+        let example = example_lines
+            .iter()
+            .copied()
+            .map(|line| line.strip_prefix("# ").unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let value: toml::Value = toml::from_str(&example).expect("the commented example parses");
+        let surface = value
+            .get("surface")
+            .and_then(|surface| surface.get("palette"))
+            .expect("the commented example holds the palette surface");
+        let keys = [
+            "bg",
+            "fg",
+            "muted_fg",
+            "accent",
+            "rejected",
+            "hidden_fg",
+            "hover_bg",
+            "active_bg",
+            "marked_bg",
+            "opacity",
+            "icon.dir",
+            "font.family",
+            "font.size",
+            "font.weight",
+            "heading.size",
+            "heading.color",
+            "heading.margin_top",
+            "heading.padding_top",
+            "heading.border_color",
+            "heading.border_width",
+            "border.color",
+            "border.width",
+            "border.focus_color",
+            "border.focus_width",
+            "radius",
+            "shape.padding_x",
+            "shape.padding_y",
+            "shape.item_padding_x",
+            "shape.item_padding_y",
+            "shape.control_padding_x",
+            "shape.control_padding_y",
+            "shape.option_padding_x",
+            "shape.option_padding_y",
+            "shape.button_padding_x",
+            "shape.button_padding_y",
+            "shape.gap",
+            "shape.item_gap",
+            "shape.control_gap",
+            "shape.option_gap",
+            "shape.margin_x",
+            "shape.margin_y",
+            "shape.margin_top",
+            "shape.height",
+            "shape.min_width",
+            "shape.min_height",
+            "shape.row_height",
+            "shape.icon_width",
+            "shape.key_width",
+            "shape.width_share",
+            "caret.color",
+            "caret.width",
+            "caret.height",
+            "separator.color",
+            "separator.height",
+            "separator.margin_x",
+            "separator.margin_y",
+            "shadow.color",
+            "shadow.offset_x",
+            "shadow.offset_y",
+            "shadow.blur",
+            "shadow.spread",
+        ];
+        for key in keys {
+            let path: Vec<&str> = key.split('.').collect();
+            assert!(
+                holds_key_path(surface, &path),
+                "the commented example misses the key {key}"
+            );
+        }
+        let combined = format!("{THEME_TEXT}\n{example}\n");
+        let theme = crate::Theme::from_text(Path::new(THEME_FILE), &combined)
+            .expect("the uncommented example parses with the default theme");
+        assert!(theme.surface.contains_key("palette"));
+    }
+
+    /// The default theme text names every known surface in a comment (R-262,
+    /// D-265).
+    #[test]
+    fn the_default_theme_lists_every_known_surface_name() {
+        let lines: Vec<&str> = THEME_TEXT.lines().collect();
+        let start = lines
+            .iter()
+            .position(|line| *line == "# Known surface names:")
+            .expect("the default theme holds the surface name comment");
+        let names: Vec<&str> = lines[start + 1..]
+            .iter()
+            .copied()
+            .take_while(|line| line.starts_with("# "))
+            .flat_map(|line| line.strip_prefix("# ").unwrap_or(line).split(','))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect();
+        assert_eq!(names.len(), 33);
+        assert_eq!(names.as_slice(), crate::theme::KNOWN_SURFACES);
+        for name in crate::theme::KNOWN_SURFACES {
+            assert!(
+                names.contains(name),
+                "the surface name comment misses {name}"
+            );
+        }
+    }
+
+    /// The default theme text holds no active surface key (R-262, D-265).
+    #[test]
+    fn the_default_theme_has_no_active_surface_override() {
+        let value: toml::Value = toml::from_str(THEME_TEXT).expect("the default theme text parses");
+        assert!(
+            value.get("surface").is_none(),
+            "the default theme text holds an active surface table"
+        );
+        let theme = crate::Theme::from_text(Path::new(THEME_FILE), THEME_TEXT)
+            .expect("the default theme text parses");
+        assert!(
+            theme.surface.is_empty(),
+            "the default theme text resolves a surface override"
         );
     }
 

@@ -2,10 +2,10 @@
 
 use std::time::{Duration, Instant};
 
+use bower_config::Theme;
 use bower_core::Axis;
 use bower_shared::{Location, PaneId};
 
-use crate::colour::token;
 use crate::drag_ui::DragMods;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
@@ -17,13 +17,14 @@ use crate::gpui_prelude::{
 };
 use crate::notification::{self, NotificationArea};
 use crate::pane::{PaneDelegate, PaneView};
-use crate::shell::STATUS_HEIGHT;
 use crate::status::StatusView;
+use crate::surface;
 
 use super::Root;
 use super::drag::walk_drag;
 use super::keys::{KeyPress, key_of_event, walk_hint};
 use super::model::{focus_pane, pane_header_text, split_plan};
+use super::overlay::{apply_font, border_override_set};
 use super::root_mode::walk_root_mode;
 use super::search::walk_search;
 
@@ -32,6 +33,75 @@ const SIDEBAR_SHARE: f32 = 0.18;
 
 /// The time between two task poll ticks (R-102, R-126).
 const TASK_POLL: Duration = Duration::from_millis(100);
+
+/// Build one pane header row from the resolved `pane_header` surface
+/// (R-125, R-103).
+fn pane_header_element(theme: &Theme, text: String) -> Div {
+    let style = surface::resolve(theme, "pane_header");
+    let mut header = div()
+        .flex()
+        .flex_row()
+        .px(style.shape.padding_x)
+        .py(style.shape.padding_y)
+        .bg(style.bg)
+        .rounded(style.radius)
+        .opacity(style.opacity)
+        .shadow(style.shadow.boxes.clone())
+        .text_color(style.fg);
+    if border_override_set(theme, "pane_header") {
+        header = header
+            .border(style.border.width)
+            .border_color(style.border.color);
+    }
+    apply_font(header, &style).child(text)
+}
+
+/// Build the empty pane column from the resolved `pane_empty` surface
+/// (design section 5).
+fn pane_empty_element(theme: &Theme, at: String) -> Div {
+    let style = surface::resolve(theme, "pane_empty");
+    let mut column = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .px(style.shape.padding_x)
+        .py(style.shape.padding_y)
+        .bg(style.bg)
+        .rounded(style.radius)
+        .opacity(style.opacity)
+        .shadow(style.shadow.boxes.clone())
+        .text_color(style.fg);
+    if border_override_set(theme, "pane_empty") {
+        column = column
+            .border(style.border.width)
+            .border_color(style.border.color);
+    }
+    apply_font(column, &style).child(at)
+}
+
+/// Build the prompt row from the resolved `prompt` surface (R-70).
+fn prompt_element(theme: &Theme, prompt: String) -> Div {
+    let style = surface::resolve(theme, "prompt");
+    let mut row = div()
+        .h(style.shape.height)
+        .px(style.shape.padding_x)
+        .bg(style.bg)
+        .rounded(style.radius)
+        .opacity(style.opacity)
+        .shadow(style.shadow.boxes.clone())
+        .text_color(style.fg);
+    if border_override_set(theme, "prompt") {
+        row = row
+            .border(style.border.width)
+            .border_color(style.border.color);
+    }
+    apply_font(row, &style).child(prompt)
+}
+
+/// The height of the status row from the resolved `status` surface (R-135).
+fn status_bar_height(theme: &Theme) -> f32 {
+    surface::resolve(theme, "status").shape.height.as_f32()
+}
 
 /// The colours and width of one window region (R-1).
 struct RegionSpec {
@@ -50,16 +120,7 @@ impl Root {
             None => (None, false),
         };
         match pane_header_text(at, root) {
-            Some(text) => boxed.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .text_size(px(12.0))
-                    .text_color(token(&self.theme, "row", "meta"))
-                    .child(text),
-            ),
+            Some(text) => boxed.child(pane_header_element(&self.theme, text)),
             None => boxed,
         }
     }
@@ -77,11 +138,9 @@ impl Root {
         let pane_id = pane.as_ref().map(|(id, _, _)| *id);
         let mut boxed = boxed;
         if let Some(id) = pane_id
-            && let Some(colour) = self.pane_body_colour(id)
+            && let Some((colour, width)) = self.pane_body_mark(id)
         {
-            boxed = boxed
-                .border(px(self.theme.border.width))
-                .border_color(colour);
+            boxed = boxed.border(width).border_color(colour);
         }
         let body = self
             .add_pane_header(boxed, header.as_ref())
@@ -162,12 +221,12 @@ impl Root {
     }
 
     /// The middle column: the tab bar over the pane list.
-    fn main_column(&self, text_colour: Rgba, cx: &mut Context<Self>) -> Div {
+    fn main_column(&self, cx: &mut Context<Self>) -> Div {
         let body = match (&self.list, &self.second) {
             // Two panes draw side by side or stacked, at the split ratio (R-11).
             (Some(list), Some((id, second))) => self.split_column(list, *id, second, cx),
             (Some(list), None) => self.single_column(list, cx),
-            (None, _) => self.empty_column(text_colour),
+            (None, _) => self.empty_column(),
         };
         let mut column = div()
             .flex()
@@ -238,33 +297,17 @@ impl Root {
     }
 
     /// Build the body of a tab before the first list builds (design section 5).
-    fn empty_column(&self, text_colour: Rgba) -> Div {
+    fn empty_column(&self) -> Div {
         let at = focus_pane(&self.state)
             .map(|pane| pane.at.to_string())
             .unwrap_or_default();
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .px(px(8.0))
-            .py(px(4.0))
-            .text_size(px(12.0))
-            .text_color(text_colour)
-            .child(at)
+        pane_empty_element(&self.theme, at)
     }
 
     /// The prompt row of the bottom bar, when one prompt waits (R-70).
     fn prompt_row(&self) -> Option<Div> {
         let prompt = self.prompt_text()?;
-        let accent = self.colour("palette", "accent");
-        Some(
-            div()
-                .h(px(20.0))
-                .px(px(8.0))
-                .text_size(px(12.0))
-                .text_color(accent)
-                .child(prompt),
-        )
+        Some(prompt_element(&self.theme, prompt))
     }
 }
 
@@ -274,7 +317,7 @@ impl Root {
     /// The bar reads `AppState::status` on each draw, so a cursor move and a
     /// mark change reach the same frame.
     fn status_bar(&self) -> Div {
-        StatusView::new(self.state.status()).element(&self.theme, STATUS_HEIGHT)
+        StatusView::new(self.state.status()).element(&self.theme, status_bar_height(&self.theme))
     }
 
     /// The rows of the notification area (R-41).
@@ -294,12 +337,17 @@ impl Root {
             notices,
             theme: self.theme.clone(),
         };
+        let notices_style = surface::resolve(&self.theme, "notices");
+        let status = surface::resolve(&self.theme, "status");
         Some(
             div()
                 .absolute()
                 .right(px(8.0))
-                .bottom(px(STATUS_HEIGHT + 8.0))
-                .child(self.panel().child(area.element_with(cx))),
+                .bottom(status.shape.height + px(8.0))
+                .child(
+                    self.panel_with(&notices_style)
+                        .child(area.element_with_style(cx, &notices_style)),
+                ),
         )
     }
 
@@ -517,12 +565,12 @@ impl Root {
         self.sync_list_selection(cx);
     }
 
-    /// Set the list hover and active tokens from the theme (D-57).
+    /// Set the list hover and active tokens from the resolved pane surface
+    /// (D-57, D-263).
     fn set_hover_tokens(&mut self, cx: &mut Context<Self>) {
-        let colour = token(&self.theme, "row", "hover_bg");
-        let hsla: crate::gpui_prelude::Hsla = colour.into();
-        let cursor = token(&self.theme, "row", "cursor_bg");
-        let cursor: crate::gpui_prelude::Hsla = cursor.into();
+        let pane = surface::resolve(&self.theme, "pane");
+        let hsla: crate::gpui_prelude::Hsla = pane.hover_bg.into();
+        let cursor: crate::gpui_prelude::Hsla = pane.active_bg.into();
         let theme = crate::gpui_prelude::component::Theme::global_mut(cx);
         theme.colors.list_hover = hsla;
         theme.tokens.list_hover = hsla.into();
@@ -587,10 +635,11 @@ impl Root {
 impl Root {
     /// Build the window frame around the sidebar and the main column (R-1).
     fn frame_element(&self, sidebar: Div, main: Div, cx: &mut Context<Self>) -> Div {
-        let surface = self.colour("region", "pane_bg");
+        let style = surface::resolve(&self.theme, "window");
+        let surface = style.bg;
         let sidebar_bg = self.colour("region", "sidebar_bg");
-        let border = self.colour("region", "border");
-        let border_width = px(self.theme.border.width);
+        let border = style.border.color;
+        let border_width = style.border.width;
         let regions = div()
             .flex()
             .flex_row()
@@ -615,7 +664,19 @@ impl Root {
             .size_full()
             .child(regions)
             .child(self.status_bar());
-        let mut root = div().relative().size_full();
+        let mut root = div()
+            .relative()
+            .size_full()
+            .bg(surface)
+            .opacity(style.opacity)
+            .shadow(style.shadow.boxes.clone())
+            .text_color(style.fg);
+        if border_override_set(&self.theme, "window") {
+            root = root
+                .border(style.border.width)
+                .border_color(style.border.color);
+        }
+        let mut root = apply_font(root, &style);
         if let Some(handle) = &self.root_focus {
             root = root.track_focus(handle);
         }
@@ -734,7 +795,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_frame(window, cx);
         let sidebar = self.sidebar_element(cx);
-        let main = self.main_column(self.colour("row", "name"), cx);
+        let main = self.main_column(cx);
         // gpui binds a key listener to an element, so the root element holds
         // the handler. A prefix waits and a command run redraws the frame.
         let keys = cx.listener(|root, event: &KeyDownEvent, window, cx| {
@@ -772,5 +833,153 @@ impl Render for Root {
                     cx.notify();
                 }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::colour::{hex, token};
+    use crate::gpui_prelude::{FontWeight, Styled};
+
+    fn theme_with(text: &str) -> Theme {
+        Theme::from_text(Path::new("/tmp/theme-render.toml"), text).expect("the theme text parses")
+    }
+
+    fn no_shadow(style: &crate::gpui_prelude::StyleRefinement) -> bool {
+        style.box_shadow.as_ref().map_or(true, Vec::is_empty)
+    }
+
+    fn shadow_count(style: &crate::gpui_prelude::StyleRefinement) -> usize {
+        style.box_shadow.as_ref().map_or(0, Vec::len)
+    }
+
+    #[test]
+    fn the_default_pane_header_empty_column_and_prompt_keep_the_look() {
+        let theme = Theme::default();
+        let mut header = pane_header_element(&theme, "archive:/tmp/a.zip:/inner".to_string());
+        let style = header.style();
+        assert_eq!(
+            style.background,
+            Some(token(&theme, "region", "pane_bg").into())
+        );
+        assert_eq!(style.text.color, Some(token(&theme, "row", "meta").into()));
+        assert_eq!(style.text.font_size, Some(px(12.0).into()));
+        assert_eq!(style.padding.left, Some(px(8.0).into()));
+        assert_eq!(style.padding.top, Some(px(2.0).into()));
+        assert_eq!(style.border_widths.left, None);
+        assert!(no_shadow(style));
+
+        let mut empty = pane_empty_element(&theme, "/tmp/one".to_string());
+        let style = empty.style();
+        assert_eq!(
+            style.background,
+            Some(token(&theme, "region", "pane_bg").into())
+        );
+        assert_eq!(style.text.color, Some(token(&theme, "row", "name").into()));
+        assert_eq!(style.text.font_size, Some(px(12.0).into()));
+        assert_eq!(style.padding.left, Some(px(8.0).into()));
+        assert_eq!(style.padding.top, Some(px(4.0).into()));
+        assert!(no_shadow(style));
+
+        let mut prompt = prompt_element(&theme, "go".to_string());
+        let style = prompt.style();
+        assert_eq!(style.size.height, Some(px(20.0).into()));
+        assert_eq!(style.padding.left, Some(px(8.0).into()));
+        assert_eq!(
+            style.text.color,
+            Some(token(&theme, "palette", "accent").into())
+        );
+        assert_eq!(style.text.font_size, Some(px(12.0).into()));
+        assert!(no_shadow(style));
+        assert_eq!(status_bar_height(&theme), crate::shell::STATUS_HEIGHT);
+    }
+
+    #[test]
+    fn a_surface_override_reaches_the_header_empty_column_and_prompt() {
+        let theme = theme_with(
+            "[surface.pane_header]\n\
+             bg = \"#101112\"\n\
+             fg = \"#202122\"\n\
+             border.color = \"#303132\"\n\
+             border.width = 2.0\n\
+             font.family = \"Iosevka\"\n\
+             font.size = 14.0\n\
+             font.weight = 500.0\n\
+             shape.padding_x = 11.0\n\
+             shape.padding_y = 12.0\n\
+             \n[surface.pane_empty]\n\
+             bg = \"#404142\"\n\
+             fg = \"#505152\"\n\
+             shape.padding_x = 13.0\n\
+             shape.padding_y = 14.0\n\
+             font.size = 15.0\n\
+             \n[surface.prompt]\n\
+             bg = \"#606162\"\n\
+             fg = \"#707172\"\n\
+             shape.height = 26.0\n\
+             shape.padding_x = 15.0\n\
+             font.size = 16.0\n\
+             \n[surface.status]\n\
+             shape.height = 30.0\n",
+        );
+        let mut header = pane_header_element(&theme, "header".to_string());
+        let style = header.style();
+        assert_eq!(style.background, Some(hex("#101112").into()));
+        assert_eq!(style.text.color, Some(hex("#202122").into()));
+        assert_eq!(style.text.font_family.as_deref(), Some("Iosevka"));
+        assert_eq!(style.text.font_weight, Some(FontWeight(500.0)));
+        assert_eq!(style.text.font_size, Some(px(14.0).into()));
+        assert_eq!(style.padding.left, Some(px(11.0).into()));
+        assert_eq!(style.padding.top, Some(px(12.0).into()));
+        assert_eq!(style.border_widths.left, Some(px(2.0).into()));
+        assert_eq!(style.border_color, Some(hex("#303132").into()));
+
+        let mut empty = pane_empty_element(&theme, "/tmp/one".to_string());
+        let style = empty.style();
+        assert_eq!(style.background, Some(hex("#404142").into()));
+        assert_eq!(style.text.color, Some(hex("#505152").into()));
+        assert_eq!(style.padding.left, Some(px(13.0).into()));
+        assert_eq!(style.padding.top, Some(px(14.0).into()));
+        assert_eq!(style.text.font_size, Some(px(15.0).into()));
+
+        let mut prompt = prompt_element(&theme, "go".to_string());
+        let style = prompt.style();
+        assert_eq!(style.background, Some(hex("#606162").into()));
+        assert_eq!(style.text.color, Some(hex("#707172").into()));
+        assert_eq!(style.size.height, Some(px(26.0).into()));
+        assert_eq!(style.padding.left, Some(px(15.0).into()));
+        assert_eq!(style.text.font_size, Some(px(16.0).into()));
+        assert_eq!(status_bar_height(&theme), 30.0);
+    }
+
+    #[test]
+    fn the_global_shadow_skips_fixed_surfaces_and_explicit_shadow_draws() {
+        let global = theme_with("[shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
+        let mut header = pane_header_element(&global, "header".to_string());
+        assert!(no_shadow(header.style()));
+        let mut empty = pane_empty_element(&global, "/tmp/one".to_string());
+        assert!(no_shadow(empty.style()));
+        let mut prompt = prompt_element(&global, "go".to_string());
+        assert!(no_shadow(prompt.style()));
+
+        let explicit = theme_with(
+            "[surface.pane_empty]\n\
+             shadow.color = \"#11223380\"\n\
+             shadow.offset_y = 2.0\n\
+             shadow.blur = 4.0\n\
+             \n[surface.pane_header]\n\
+             shadow.color = \"#11223380\"\n\
+             shadow.offset_y = 2.0\n\
+             shadow.blur = 4.0\n",
+        );
+        let mut empty = pane_empty_element(&explicit, "/tmp/one".to_string());
+        assert_eq!(shadow_count(empty.style()), 1);
+        let mut header = pane_header_element(&explicit, "header".to_string());
+        assert_eq!(shadow_count(header.style()), 1);
+        let mut prompt = prompt_element(&explicit, "go".to_string());
+        assert!(no_shadow(prompt.style()));
     }
 }

@@ -671,15 +671,16 @@ impl PickerModel {
     /// The focus ring order of the current mode (R-236, A-111).
     ///
     /// The order is Places, List, Path, Filter, Choices, SaveName, NewFolder,
-    /// Cancel, Accept, and Overwrite when the overwrite row shows.
+    /// Cancel, Accept, and Overwrite when the overwrite row shows. A filter or
+    /// choice stop stays out when the request has no filter or choice.
     pub fn focus_order(&self) -> Vec<PickerFocus> {
-        let mut order = vec![
-            PickerFocus::Places,
-            PickerFocus::List,
-            PickerFocus::Path,
-            PickerFocus::Filter,
-            PickerFocus::Choices,
-        ];
+        let mut order = vec![PickerFocus::Places, PickerFocus::List, PickerFocus::Path];
+        if !self.request.filters.is_empty() {
+            order.push(PickerFocus::Filter);
+        }
+        if !self.choices.is_empty() {
+            order.push(PickerFocus::Choices);
+        }
         if matches!(self.request.mode, PickerMode::Save { .. }) {
             order.push(PickerFocus::SaveName);
         }
@@ -995,7 +996,7 @@ fn valid_local_folder(at: &Location) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bower_core::{FilterKind, FilterPattern, PickerMode};
+    use bower_core::{Choice, ChoiceKind, FilterKind, FilterPattern, PickerMode};
     use bower_shared::{IconId, Kind, Location};
 
     use crate::picker::model::{DISABLED_STATE, REGION_LIST};
@@ -1229,11 +1230,24 @@ mod tests {
     #[test]
     fn the_focus_stops_follow_the_design_order() {
         let home = Location::new_local("/home/ada");
-        let request = request(PickerMode::Save {
+        let mut request = request(PickerMode::Save {
             current_name: Some("a.txt".to_string()),
             current_folder: Some(Location::new_local("/tmp")),
             current_file: None,
         });
+        request.filters = vec![Filter {
+            name: "Text".to_string(),
+            patterns: vec![FilterPattern {
+                kind: FilterKind::Glob,
+                pattern: "*.txt".to_string(),
+            }],
+        }];
+        request.choices = vec![Choice {
+            id: "check".to_string(),
+            label: "Check".to_string(),
+            kind: ChoiceKind::Bool,
+            initial: String::new(),
+        }];
         let mut model = PickerModel::new(request, Vec::new(), home);
         assert_eq!(model.focus_order(), FOCUS_ORDER);
         model.overwrite = Some(Location::new_local("/tmp/a.txt"));
