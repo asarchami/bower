@@ -4,7 +4,7 @@ Depends on: none
 Delivers: The `Theme` type holds border, radius, and shadow sections with validation. Alpha hex passes. A semantic error names its line.
 Shared interfaces: `docs/theme/design.md` sections Data and interfaces, Edge cases and errors.
 
-- [ ] W1-T1 Extend the theme schema, validation, line lookup, and reload test | files: crates/bower-config/src/theme.rs, crates/bower-config/src/reload.rs | test: `cargo test -p bower-config theme && cargo test -p bower-config reload` | commit: `feat(config): extend theme schema with shape tokens`
+- [x] W1-T1 Extend the theme schema, validation, line lookup, and reload test | files: crates/bower-config/src/theme.rs, crates/bower-config/src/reload.rs | test: `cargo test -p bower-config theme && cargo test -p bower-config reload` | commit: `feat(config): extend theme schema with shape tokens`
   - Why: R-243 to R-249, N-50, C-52, D-241, D-243, D-244, D-248
   - Context: Read `crates/bower-config/src/theme.rs`, `crates/bower-config/src/error.rs`, and `docs/theme/design.md` sections Data and interfaces and Edge cases.
   - Steps:
