@@ -78,7 +78,80 @@ holds `$XDG_STATE_HOME/bower/session.toml`, the crash log, and the undo
 journal.
 
 The runtime directory holds preview temporary files. The trash directory
-holds trashed files. The applications directory holds the desktop entry.
+holds trashed files. The applications directory holds the desktop entry. The
+running app writes no portal helper file. The install helper writes the user
+files in the next section.
+
+## File chooser portal
+
+`scripts/install-file-picker.sh` installs the user-level FileChooser portal
+backend. It writes only user files and backups. It never writes `/etc` or a
+system environment file (D-228, C-48).
+
+| Flag | Result |
+| --- | --- |
+| `--install` | Write the portal file, D-Bus service, systemd user unit, and active portal config. |
+| `--uninstall` | Remove the written files and restore each backup. |
+| `--check` | Report the installed state of the portal files and config. |
+| `--no-restart` | Skip the `xdg-desktop-portal.service` restart. |
+| `--route-toolkits` | Write `environment.d/bower-portals.conf` and print the Firefox steps. |
+| `--firefox-profile DIR` | Write or update `DIR/user.js` for one profile. |
+| `--default-files` | Set Bower as the `inode/directory` handler in `mimeapps.list`. |
+
+Example commands:
+
+```sh
+./scripts/install-file-picker.sh --install
+./scripts/install-file-picker.sh --install --route-toolkits
+./scripts/install-file-picker.sh --install --default-files
+./scripts/install-file-picker.sh --install --firefox-profile <DIR>
+```
+
+The opt-in flags work with `--install` or alone. The helper changes no file on
+a second run and keeps one backup. It reads
+`$XDG_DATA_HOME` and `$XDG_CONFIG_HOME`. It uses `~/.local/share` and
+`~/.config` when a variable is unset. A normal install reloads systemd, enables
+and restarts `bower-portal.service`, and restarts `xdg-desktop-portal.service`.
+
+The helper writes these user files:
+
+- `$XDG_DATA_HOME/xdg-desktop-portal/portals/bower.portal`
+- `$XDG_DATA_HOME/dbus-1/services/org.freedesktop.impl.portal.desktop.bower.service`
+- `$XDG_CONFIG_HOME/systemd/user/bower-portal.service`
+- `$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf` or the active `*-portals.conf`
+- `$XDG_CONFIG_HOME/environment.d/bower-portals.conf` with `--route-toolkits`
+- `$XDG_CONFIG_HOME/mimeapps.list` with `--default-files`
+- `DIR/user.js` with `--firefox-profile DIR`
+
+The helper writes one backup at `<file>.bak` before it changes an existing
+file. The portal config edit changes only the `org.freedesktop.impl.portal.FileChooser`
+key. It keeps every other key. The `mimeapps.list` edit changes only
+`inode/directory`. It keeps other entries and the
+`org.freedesktop.FileManager1` service.
+
+`--route-toolkits` writes the GTK and Qt variables at user level. It also
+prints the Firefox `about:config` steps for
+`widget.use-xdg-desktop-portal.file-picker`. The helper scans no Firefox
+profile without `--firefox-profile DIR`. Run
+`dbus-update-activation-environment --systemd` after the session environment
+change.
+
+The helper prints a reversal command after a change. To reverse all changes,
+run:
+
+```sh
+./scripts/install-file-picker.sh --uninstall
+./scripts/install-file-picker.sh --uninstall --firefox-profile <DIR>
+```
+
+The uninstall action removes fresh helper files and restores every backup.
+Add `--no-restart` to skip the portal restart. A failed `--default-files` edit
+keeps the old entry and prints the failed file and the reversal command.
+
+`bower --portal-check` prints the diagnostic. It reports the active portal
+configuration path, install file paths, FileChooser backend, frontend version,
+unit state, and session variables. It also prints `dbus-monitor` and `busctl`
+commands for a live trace. The diagnostic writes no file (R-232, D-233).
 
 ## Config files
 

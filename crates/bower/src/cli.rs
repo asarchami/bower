@@ -10,10 +10,16 @@ use std::path::{Path, PathBuf};
 use bower_shared::Location;
 
 /// The help text of the app.
-pub const USAGE: &str = "bower [PATH]\n\n  PATH  a directory, or a file to put the cursor on\n\n  -h, --help     show this help\n  -V, --version  show the version";
+pub const USAGE: &str = "bower [PATH]\n\n  PATH  a directory, or a file to put the cursor on\n\n  -h, --help       show this help\n  -V, --version    show the version\n  --portal-check   show the portal diagnostic";
 
 /// The hidden argument that selects the helper mode (R-105, D-86).
 pub use bower_fs::elevated::ELEVATED_ARG;
+
+/// The hidden argument that selects the portal backend mode (R-225, D-220).
+pub const PORTAL_ARG: &str = "__portal";
+
+/// The visible argument that prints the portal diagnostic (R-232, D-233).
+pub const PORTAL_CHECK_ARG: &str = "--portal-check";
 
 /// True when the first argument selects the hidden helper mode (R-105, D-86).
 ///
@@ -22,6 +28,24 @@ pub fn elevated_mode(arguments: &[OsString]) -> bool {
     arguments
         .first()
         .is_some_and(|argument| argument == ELEVATED_ARG)
+}
+
+/// True when the first argument selects the hidden portal mode (R-225, D-220).
+///
+/// The portal mode runs before the regular parse, the single-instance socket,
+/// and the main window boot.
+pub fn portal_mode(arguments: &[OsString]) -> bool {
+    arguments
+        .first()
+        .is_some_and(|argument| argument == PORTAL_ARG)
+}
+
+/// True when the command line asks for the portal diagnostic (R-232, D-233).
+///
+/// The diagnostic runs before the regular parse, the single-instance socket,
+/// and the main window boot. It takes the flag only and no other argument.
+pub fn portal_check_mode(arguments: &[OsString]) -> bool {
+    arguments.len() == 1 && arguments[0] == PORTAL_CHECK_ARG
 }
 
 /// The arguments of one app start.
@@ -235,5 +259,33 @@ mod tests {
             OsString::from(ELEVATED_ARG)
         ]));
         assert!(!elevated_mode(&[]));
+    }
+
+    #[test]
+    fn the_portal_argument_is_matched_at_the_first_position() {
+        assert!(portal_mode(&[OsString::from(PORTAL_ARG)]));
+        assert!(portal_mode(&[
+            OsString::from(PORTAL_ARG),
+            OsString::from("/tmp")
+        ]));
+        assert!(!portal_mode(&[
+            OsString::from("/tmp"),
+            OsString::from(PORTAL_ARG)
+        ]));
+        assert!(!portal_mode(&[]));
+    }
+
+    #[test]
+    fn the_portal_check_argument_takes_the_flag_only() {
+        assert!(portal_check_mode(&[OsString::from(PORTAL_CHECK_ARG)]));
+        assert!(!portal_check_mode(&[
+            OsString::from(PORTAL_CHECK_ARG),
+            OsString::from("/tmp")
+        ]));
+        assert!(!portal_check_mode(&[
+            OsString::from("/tmp"),
+            OsString::from(PORTAL_CHECK_ARG)
+        ]));
+        assert!(!portal_check_mode(&[]));
     }
 }

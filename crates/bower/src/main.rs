@@ -16,7 +16,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "portal")]
 use bower::portal;
-use bower::{cli, favorites, file_manager, instance, persist, session};
+use bower::{
+    cli, config_dir, favorites, file_manager, home_dir, instance, persist, session, user_dirs,
+};
 use bower_config::{Config, Keymap, SearchEngine, Theme, defaults};
 use bower_core::{
     AppState, Bindings, FocusId, Notifier, Pane, Registry, Tab, TaskEngine, build_keymap,
@@ -41,47 +43,6 @@ use bower_ui::root::{Persist, Root, WindowHandles};
 /// The time that the app waits for the file manager service (R-55).
 const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The home directory of the user, or the root directory.
-fn home_dir() -> PathBuf {
-    match std::env::var_os("HOME") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => PathBuf::from("/"),
-    }
-}
-
-/// The config directory of the app: `$XDG_CONFIG_HOME/bower` or
-/// `~/.config/bower`.
-fn config_dir() -> PathBuf {
-    match std::env::var_os("XDG_CONFIG_HOME") {
-        Some(value) if !value.is_empty() => PathBuf::from(value).join("bower"),
-        _ => home_dir().join(".config").join("bower"),
-    }
-}
-
-/// The folder rows of the sidebar, from `xdg-user-dir` (R-6).
-///
-/// A failed call or an empty answer drops that row.
-fn user_dirs() -> Vec<(&'static str, PathBuf)> {
-    let mut dirs = Vec::new();
-    for (name, token) in bower_core::sidebar::USER_FOLDERS {
-        let Ok(output) = std::process::Command::new("xdg-user-dir")
-            .arg(token)
-            .output()
-        else {
-            continue;
-        };
-        if !output.status.success() {
-            continue;
-        }
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if path.is_empty() {
-            continue;
-        }
-        dirs.push((name, PathBuf::from(path)));
-    }
-    dirs
-}
-
 /// The bindings of an empty keymap. No command row exists, so the build cannot
 /// fail.
 fn empty_bindings() -> Bindings {
@@ -94,6 +55,17 @@ fn main() -> ExitCode {
         // The helper takes the hidden argument only and no other value (R-105,
         // N-17). This route runs before the parse, the socket, and the UI.
         return elevated_exit(&arguments);
+    }
+    if cli::portal_mode(&arguments) {
+        // The portal backend runs before the parse, the socket, and the main
+        // window (R-225, C-47, D-220).
+        return portal_exit(&arguments);
+    }
+    if cli::portal_check_mode(&arguments) {
+        // The diagnostic changes no state and runs before the parse, the
+        // socket, and the main window (R-232, C-47, D-233).
+        println!("{}", bower_portal::check::report());
+        return ExitCode::SUCCESS;
     }
     let args = match cli::parse(arguments) {
         Ok(args) => args,
@@ -175,6 +147,22 @@ fn elevated_exit(arguments: &[OsString]) -> ExitCode {
     let mut output = std::io::stdout().lock();
     let code = run_elevated(&mut input, &mut output);
     ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+/// Run the hidden portal backend mode (R-225, C-47, D-220).
+fn portal_exit(arguments: &[OsString]) -> ExitCode {
+    if arguments.len() != 1 {
+        eprintln!("the portal mode takes no other argument");
+        return ExitCode::from(1);
+    }
+    let config = bower::PortalAdapter::load().into_run_config();
+    match bower_portal::boot::run(config) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("the portal service does not start: {error}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// Print the binary version and build stamp.

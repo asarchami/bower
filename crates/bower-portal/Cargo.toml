@@ -1,0 +1,15 @@
+[package]
+name = "bower-portal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+bower-config.workspace = true
+bower-core.workspace = true
+bower-fs.workspace = true
+bower-shared.workspace = true
+bower-ui.workspace = true
+zbus.workspace = true

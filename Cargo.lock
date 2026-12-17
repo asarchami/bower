@@ -802,6 +802,7 @@ dependencies = [
  "bower-config",
  "bower-core",
  "bower-fs",
+ "bower-portal",
  "bower-shared",
  "bower-ui",
  "serde",
@@ -850,6 +851,18 @@ dependencies = [
  "walkdir",
  "zbus",
  "zip",
+]
+
+[[package]]
+name = "bower-portal"
+version = "0.1.0"
+dependencies = [
+ "bower-config",
+ "bower-core",
+ "bower-fs",
+ "bower-shared",
+ "bower-ui",
+ "zbus",
 ]
 
 [[package]]
