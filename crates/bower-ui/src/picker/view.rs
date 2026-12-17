@@ -14,13 +14,13 @@ use bower_core::{Bundle, ChoiceKind, PickerMode, PickerOutcome, PickerRequest, P
 use bower_fs::Storage;
 use bower_shared::Kind;
 
-use crate::colour::token;
+use crate::colour::{radius, token};
 use crate::gpui_prelude::assets::IconName;
 use crate::gpui_prelude::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Global, InteractiveElement,
-    IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render,
-    Rgba, Role, ScrollDelta, ScrollEvent, Stateful, StatefulInteractiveElement, Styled,
-    TestSupportExt, Toggled, Window, div, px, relative, transparent_black,
+    IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Render, Rgba, Role, ScrollDelta, ScrollEvent, Stateful, StatefulInteractiveElement, Styled,
+    TestSupportExt, Toggled, Window, div, px, relative,
 };
 
 crate::gpui_prelude::actions!(picker_view, [PickerFocusNext, PickerFocusPrev]);
@@ -328,6 +328,15 @@ impl PickerView {
             Some(token(&self.theme, "row", "hover_bg"))
         } else {
             None
+        }
+    }
+
+    /// The left bar colour of one place or entry row.
+    pub fn marker_fill(&self, active: bool) -> Rgba {
+        if active {
+            token(&self.theme, "palette", "accent")
+        } else {
+            token(&self.theme, "palette", "transparent")
         }
     }
 
@@ -655,6 +664,26 @@ impl PickerView {
         }
     }
 
+    /// The normal border width of the theme.
+    fn border_width(&self) -> Pixels {
+        px(self.theme.border.width)
+    }
+
+    /// The active row marker width of the theme.
+    fn focus_width(&self) -> Pixels {
+        px(self.theme.border.focus_width)
+    }
+
+    /// The corner radius of one picker row.
+    fn row_radius(&self) -> Pixels {
+        radius(&self.theme, "row")
+    }
+
+    /// The corner radius of one picker control.
+    fn control_radius(&self) -> Pixels {
+        radius(&self.theme, "control")
+    }
+
     /// The visible accept button label.
     fn accept_text(&self) -> String {
         match &self.model.request.accept_label {
@@ -702,7 +731,7 @@ impl PickerView {
             .gap(px(4.0))
             .px(px(10.0))
             .py(px(4.0))
-            .border_b_1()
+            .border_b(self.border_width())
             .border_color(token(&self.theme, "region", "border"));
         for (index, segment) in segments.iter().enumerate() {
             bar = bar.child(self.breadcrumb_control((index, segment), cx));
@@ -746,7 +775,8 @@ impl PickerView {
             .min_h(px(22.0))
             .px(px(6.0))
             .bg(token(&self.theme, "region", "sidebar_bg"))
-            .border_1()
+            .border(self.border_width())
+            .rounded(self.control_radius())
             .border_color(self.focus_border(PickerFocus::Path))
             .child(text.clone())
             .id("picker-path")
@@ -779,8 +809,9 @@ impl PickerView {
             .gap(px(8.0))
             .px(px(10.0))
             .py(px(4.0))
-            .border_b_1()
+            .border_b(self.border_width())
             .border_color(token(&self.theme, "region", "border"))
+            .rounded(self.control_radius())
             .child(text)
             .child(self.bundle.message("picker-retry"))
             .id("picker-error")
@@ -811,7 +842,8 @@ impl PickerView {
             .gap(px(8.0))
             .px(px(6.0))
             .py(px(4.0))
-            .border_1()
+            .border(self.border_width())
+            .rounded(self.control_radius())
             .border_color(self.focus_border(PickerFocus::Overwrite))
             .child(text)
             .id("picker-overwrite")
@@ -870,7 +902,7 @@ impl PickerView {
                     div()
                         .mt(px(4.0))
                         .pt(px(6.0))
-                        .border_t_1()
+                        .border_t(self.border_width())
                         .border_color(token(&self.theme, "region", "border"))
                         .text_size(px(11.0))
                         .text_color(token(&self.theme, "row", "meta"))
@@ -928,12 +960,9 @@ impl PickerView {
             .py(px(2.0))
             .text_size(px(12.0))
             .text_color(token(&self.theme, "row", "name"))
-            .border_l(px(2.0))
-            .border_color(if active {
-                token(&self.theme, "palette", "accent").into()
-            } else {
-                transparent_black()
-            })
+            .border_l(self.focus_width())
+            .rounded(self.row_radius())
+            .border_color(self.marker_fill(active))
             .child(
                 div()
                     .flex_shrink_0()
@@ -976,7 +1005,8 @@ impl PickerView {
             .gap(px(8.0))
             .px(px(6.0))
             .py(px(2.0))
-            .border_1()
+            .border(self.border_width())
+            .rounded(self.control_radius())
             .border_color(self.focus_border(PickerFocus::Filter))
             .child(div().child(self.bundle.message("picker-filter")))
             .child(name)
@@ -1087,12 +1117,9 @@ impl PickerView {
             .px(px(8.0))
             .text_size(px(self.theme.text.size))
             .text_color(name_colour)
-            .border_l(px(2.0))
-            .border_color(if active {
-                token(&self.theme, "palette", "accent").into()
-            } else {
-                transparent_black()
-            })
+            .border_l(self.focus_width())
+            .rounded(self.row_radius())
+            .border_color(self.marker_fill(active))
             .child(
                 div()
                     .flex_shrink_0()
@@ -1158,7 +1185,7 @@ impl PickerView {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .border_1()
+            .border(self.border_width())
             .border_color(self.focus_border(PickerFocus::Choices))
             .child(
                 div()
@@ -1192,7 +1219,8 @@ impl PickerView {
             .gap(px(8.0))
             .px(px(6.0))
             .py(px(2.0))
-            .border_1()
+            .border(self.border_width())
+            .rounded(self.control_radius())
             .border_color(token(&self.theme, "region", "border"))
             .id(("picker-choice", index))
             .aria_label(choice_control_label(choice));
@@ -1283,7 +1311,8 @@ impl PickerView {
             .gap(px(8.0))
             .px(px(6.0))
             .py(px(2.0))
-            .border_1()
+            .border(self.border_width())
+            .rounded(self.control_radius())
             .border_color(self.focus_border(PickerFocus::SaveName))
             .child(self.bundle.message("picker-save-name"))
             .child(self.model.save_name.clone())
@@ -1317,7 +1346,8 @@ impl PickerView {
         let button = div()
             .px(px(8.0))
             .py(px(2.0))
-            .border_1()
+            .border(self.border_width())
+            .rounded(self.control_radius())
             .border_color(self.focus_border(PickerFocus::NewFolder))
             .child(self.bundle.message("picker-new-folder"))
             .id("picker-new-folder-button")
@@ -1339,7 +1369,8 @@ impl PickerView {
             .items_center()
             .flex_1()
             .px(px(6.0))
-            .border_1()
+            .border(self.border_width())
+            .rounded(self.control_radius())
             .border_color(self.focus_border(PickerFocus::NewFolder))
             .child(text.clone())
             .id("picker-new-folder")
@@ -1399,7 +1430,8 @@ impl PickerView {
         let cancel = div()
             .px(px(12.0))
             .py(px(4.0))
-            .border_1()
+            .border(self.border_width())
+            .rounded(self.control_radius())
             .border_color(self.focus_border(PickerFocus::Cancel))
             .child(self.bundle.message("picker-cancel"))
             .id("picker-cancel")
@@ -1415,7 +1447,8 @@ impl PickerView {
         let accept = div()
             .px(px(12.0))
             .py(px(4.0))
-            .border_1()
+            .border(self.border_width())
+            .rounded(self.control_radius())
             .border_color(self.focus_border(PickerFocus::Accept))
             .child(self.accept_text())
             .id("picker-accept")
@@ -1437,7 +1470,7 @@ impl PickerView {
             .px(px(10.0))
             .py(px(6.0))
             .bg(token(&self.theme, "region", "sidebar_bg"))
-            .border_t_1()
+            .border_t(self.border_width())
             .border_color(token(&self.theme, "row", "hover_bg"))
             .child(cancel)
             .child(accept)

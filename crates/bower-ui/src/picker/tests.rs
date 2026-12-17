@@ -369,6 +369,61 @@ fn picker_view_hover_sets_each_surface_and_hover_tint(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+#[test]
+fn picker_row_fill_tokens_and_active_marker_come_from_the_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let (mut view, _outcomes, _delivered) = new_view(
+        "theme",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+    );
+    let mut theme = Theme::default();
+    theme
+        .palette
+        .insert("accent".to_string(), "#123456".to_string());
+    theme
+        .palette
+        .insert("transparent".to_string(), "#00000000".to_string());
+    theme
+        .row
+        .insert("cursor_bg".to_string(), "#111111".to_string());
+    theme
+        .row
+        .insert("hover_bg".to_string(), "#222222".to_string());
+    theme
+        .row
+        .insert("marked_bg".to_string(), "#333333".to_string());
+    view.theme = theme.clone();
+    view.model.cursor = 1;
+    view.model.place_cursor = 0;
+    view.hover = Some(PickerHover::Row(0));
+    assert_eq!(
+        view.row_fill(1, false),
+        Some(token(&theme, "row", "cursor_bg"))
+    );
+    assert_eq!(
+        view.row_fill(0, false),
+        Some(token(&theme, "row", "hover_bg"))
+    );
+    assert_eq!(
+        view.row_fill(2, true),
+        Some(token(&theme, "row", "marked_bg"))
+    );
+    assert_eq!(view.row_fill(2, false), None);
+    view.hover = Some(PickerHover::Place(1));
+    assert_eq!(view.place_fill(0), Some(token(&theme, "row", "cursor_bg")));
+    assert_eq!(view.place_fill(1), Some(token(&theme, "row", "hover_bg")));
+    assert_eq!(view.place_fill(2), None);
+    assert_eq!(view.marker_fill(true), token(&theme, "palette", "accent"));
+    assert_eq!(
+        view.marker_fill(false),
+        token(&theme, "palette", "transparent")
+    );
+}
+
 #[gpui_kit::test]
 fn picker_places_show_favorites_headings_and_file_favorites(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

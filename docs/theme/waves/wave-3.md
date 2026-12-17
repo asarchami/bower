@@ -35,7 +35,7 @@ Shared interfaces: `docs/theme/design.md` sections Data and interfaces, Border s
   - Done when: Every `panel()` surface reads its border width, radius, and shadow from the theme. The W4 source scan sees the helper calls.
   - Watch: GPUI does not clip children to a rounded corner. Keep panel padding large enough for the radius.
 
-- [ ] W3-T4 Theme picker controls and rows | files: crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/picker/tests.rs | test: `cargo test -p bower-ui picker` | commit: `feat(ui): theme picker controls and rows`
+- [x] W3-T4 Theme picker controls and rows | files: crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/picker/tests.rs | test: `cargo test -p bower-ui picker` | commit: `feat(ui): theme picker controls and rows`
   - Why: R-242 to R-244, N-51
   - Context: Read `crates/bower-ui/src/picker/view.rs` and the picker token tests. Read the Border site map and Radius map.
   - Steps:
