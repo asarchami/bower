@@ -46,7 +46,7 @@ Shared interfaces: `docs/theme/design.md` sections Data and interfaces, Border s
   - Done when: Picker colours, border widths, and radius come from the theme. The picker has no local colour literal.
   - Watch: The picker has no floating panel. Do not apply `shadow` there.
 
-- [ ] W3-T5 Use theme tokens in notifications | files: crates/bower-ui/src/notification.rs | test: `cargo test -p bower-ui notification` | commit: `feat(ui): use theme tokens in notifications`
+- [x] W3-T5 Use theme tokens in notifications | files: crates/bower-ui/src/notification.rs | test: `cargo test -p bower-ui notification` | commit: `feat(ui): use theme tokens in notifications`
   - Why: R-242, AG-39
   - Context: Read `crates/bower-ui/src/notification.rs` and `colour::token`.
   - Steps:
