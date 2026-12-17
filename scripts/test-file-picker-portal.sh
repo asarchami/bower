@@ -40,6 +40,21 @@ done
 for tool in dbus-daemon gdbus dbus-monitor busctl; do
     command -v "$tool" >/dev/null 2>&1 || die "the command $tool is not installed."
 done
+find_python() {
+    local candidate
+    for candidate in "${PORTAL_PYTHON:-}" /usr/bin/python3 python3; do
+        [[ -n "$candidate" ]] || continue
+        if command -v "$candidate" >/dev/null 2>&1 \
+            && "$candidate" -c 'import gi; gi.require_version("Gio", "2.0"); from gi.repository import Gio' >/dev/null 2>&1; then
+            command -v "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+PYTHON_BIN="$(find_python || true)"
+[[ -n "$PYTHON_BIN" ]] \
+    || die "no Python with Gio is available. Set PORTAL_PYTHON."
 [[ -n "$XDP_BIN" && -x "$XDP_BIN" ]] || die "xdg-desktop-portal is not installed. Set XDP_BIN."
 if [[ "$BOWER_BIN" == */* ]]; then
     [[ -x "$BOWER_BIN" ]] || die "the Bower binary $BOWER_BIN is not executable."
@@ -55,10 +70,11 @@ BUS_PID=""
 BOWER_PID=""
 XDP_PID=""
 MONITOR_PID=""
+CLIENT_PID=""
 
 cleanup() {
     stop_response_monitor
-    for pid in "$XDP_PID" "$BOWER_PID" "$BUS_PID"; do
+    for pid in "$CLIENT_PID" "$XDP_PID" "$BOWER_PID" "$BUS_PID"; do
         if [[ -n "$pid" ]]; then
             kill "$pid" 2>/dev/null || true
         fi
@@ -141,15 +157,26 @@ frontend_call() {
     local parent=$2
     local title=$3
     local options=$4
-    gdbus call --address "$ADDRESS" \
-        --dest org.freedesktop.portal.Desktop \
-        --object-path /org/freedesktop/portal/desktop \
-        --method "org.freedesktop.portal.FileChooser.$method" \
-        "$parent" "$title" "$options"
+    local reply
+    printf 'call\t%s\t%s\t%s\t%s\n' "$method" "$parent" "$title" "$options" \
+        >&"${PORTAL_CLIENT[1]}"
+    IFS= read -r -u "${PORTAL_CLIENT[0]}" reply \
+        || die "the persistent portal client stopped."
+    if [[ "$reply" == ERROR* ]]; then
+        die "the portal frontend call failed: ${reply#ERROR }"
+    fi
+    FRONTEND_REPLY="$reply"
 }
 
-extract_handle() {
-    sed -n "s/.*objectpath '\\([^']*\\)'.*/\\1/p" | head -n 1
+frontend_close() {
+    local handle=$1
+    local reply
+    printf 'close\t%s\n' "$handle" >&"${PORTAL_CLIENT[1]}"
+    IFS= read -r -u "${PORTAL_CLIENT[0]}" reply \
+        || die "the persistent portal client stopped."
+    if [[ "$reply" == ERROR* ]]; then
+        die "the portal Request.Close call failed: ${reply#ERROR }"
+    fi
 }
 
 expect_code() {
@@ -172,8 +199,9 @@ check_open_file() {
     local token handle code
     token="$(unique_token open)"
     start_response_monitor
-    handle="$(frontend_call OpenFile "" "Bower Open Test" \
-        "{'handle_token': <'$token'>}" | extract_handle)"
+    frontend_call OpenFile "" "Bower Open Test" \
+        "{'handle_token': <'$token'>}"
+    handle="$FRONTEND_REPLY"
     [[ -n "$handle" ]] || die "OpenFile returned no handle."
     printf 'Accept the Open dialog and select one file.\n' >&2
     code="$(wait_response "$token")" || die "OpenFile sent no Response signal."
@@ -186,8 +214,9 @@ check_save_file() {
     local token handle code
     token="$(unique_token save)"
     start_response_monitor
-    handle="$(frontend_call SaveFile "" "Bower Save Test" \
-        "{'handle_token': <'$token'>, 'current_name': <'bower-test.txt'>}" | extract_handle)"
+    frontend_call SaveFile "" "Bower Save Test" \
+        "{'handle_token': <'$token'>, 'current_name': <'bower-test.txt'>}"
+    handle="$FRONTEND_REPLY"
     [[ -n "$handle" ]] || die "SaveFile returned no handle."
     printf 'Accept the Save dialog and choose one target file.\n' >&2
     code="$(wait_response "$token")" || die "SaveFile sent no Response signal."
@@ -201,7 +230,7 @@ check_save_files() {
     token="$(unique_token savefiles)"
     start_response_monitor
     frontend_call SaveFiles "" "Bower SaveFiles Test" \
-        "{'handle_token': <'$token'>, 'files': <[b'one.txt', b'two.txt']>}" >/dev/null
+        "{'handle_token': <'$token'>, 'files': <[b'one.txt', b'two.txt']>}"
     printf 'Choose one folder and accept the SaveFiles dialog.\n' >&2
     code="$(wait_response "$token")" || die "SaveFiles sent no Response signal."
     stop_response_monitor
@@ -215,7 +244,7 @@ check_bad_input() {
     token="$(unique_token bad)"
     start_response_monitor
     frontend_call SaveFiles "" "Bower Bad Input Test" \
-        "{'handle_token': <'$token'>, 'files': <@aay []>}" >/dev/null
+        "{'handle_token': <'$token'>, 'files': <@aay []>}"
     code="$(wait_response "$token")" || die "the bad SaveFiles call sent no Response signal."
     stop_response_monitor
     expect_code "SaveFiles empty files" 2 "$code"
@@ -224,8 +253,9 @@ check_bad_input() {
 check_close() {
     local token handle deadline
     token="$(unique_token close)"
-    handle="$(frontend_call OpenFile "" "Bower Close Test" \
-        "{'handle_token': <'$token'>}" | extract_handle)"
+    frontend_call OpenFile "" "Bower Close Test" \
+        "{'handle_token': <'$token'>}"
+    handle="$FRONTEND_REPLY"
     [[ -n "$handle" ]] || die "OpenFile returned no handle for the Close test."
     deadline=$((SECONDS + 10))
     while (( SECONDS < deadline )); do
@@ -235,10 +265,7 @@ check_close() {
         sleep 0.1
     done
     backend_has_object "$handle" || die "the backend exported no Request object."
-    gdbus call --address "$ADDRESS" \
-        --dest org.freedesktop.portal.Desktop \
-        --object-path "$handle" \
-        --method org.freedesktop.portal.Request.Close >/dev/null
+    frontend_close "$handle"
     deadline=$((SECONDS + 10))
     while (( SECONDS < deadline )); do
         if ! backend_has_object "$handle"; then
@@ -255,10 +282,12 @@ check_two_requests() {
     token_one="$(unique_token two_one)"
     token_two="$(unique_token two_two)"
     start_response_monitor
-    handle_one="$(frontend_call OpenFile "" "Bower Two One" \
-        "{'handle_token': <'$token_one'>}" | extract_handle)"
-    handle_two="$(frontend_call OpenFile "" "Bower Two Two" \
-        "{'handle_token': <'$token_two'>}" | extract_handle)"
+    frontend_call OpenFile "" "Bower Two One" \
+        "{'handle_token': <'$token_one'>}"
+    handle_one="$FRONTEND_REPLY"
+    frontend_call OpenFile "" "Bower Two Two" \
+        "{'handle_token': <'$token_two'>}"
+    handle_two="$FRONTEND_REPLY"
     [[ -n "$handle_one" && -n "$handle_two" ]] || die "the two OpenFile calls returned no handles."
     [[ "$handle_one" != "$handle_two" ]] || die "the two OpenFile calls returned the same handle."
     printf 'Accept or cancel both dialogs.\n' >&2
@@ -302,6 +331,66 @@ cat > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf" <<'EOF'
 org.freedesktop.impl.portal.FileChooser=bower;gtk
 EOF
 
+cat > "$WORK/portal-client.py" <<'PY'
+import os
+import sys
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+connection = Gio.DBusConnection.new_for_address_sync(
+    os.environ["DBUS_SESSION_BUS_ADDRESS"],
+    Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+    | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+    None,
+    None,
+)
+
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    if not line:
+        continue
+    parts = line.split("\t")
+    try:
+        if parts[0] == "call":
+            method, parent, title, options_text = parts[1:5]
+            options = GLib.Variant.parse(
+                GLib.VariantType.new("a{sv}"), options_text, None, None
+            )
+            reply = connection.call_sync(
+                "org.freedesktop.portal.Desktop",
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.FileChooser",
+                method,
+                GLib.Variant.new_tuple(
+                    GLib.Variant("s", parent), GLib.Variant("s", title), options
+                ),
+                GLib.VariantType.new("(o)"),
+                Gio.DBusCallFlags.NONE,
+                10000,
+                None,
+            )
+            print(reply.unpack()[0], flush=True)
+        elif parts[0] == "close":
+            connection.call_sync(
+                "org.freedesktop.portal.Desktop",
+                parts[1],
+                "org.freedesktop.portal.Request",
+                "Close",
+                None,
+                None,
+                Gio.DBusCallFlags.NONE,
+                10000,
+                None,
+            )
+            print("ok", flush=True)
+    except Exception as error:
+        print(f"ERROR {error}", flush=True)
+        sys.exit(1)
+PY
+
 ADDRESS_FILE="$WORK/bus-address"
 dbus-daemon --session --nofork --print-address=1 >"$ADDRESS_FILE" 2>"$WORK/bus.log" &
 BUS_PID=$!
@@ -314,6 +403,8 @@ done
 [[ -s "$ADDRESS_FILE" ]] || die "dbus-daemon printed no address."
 ADDRESS="$(head -n 1 "$ADDRESS_FILE")"
 export DBUS_SESSION_BUS_ADDRESS="$ADDRESS"
+coproc PORTAL_CLIENT { "$PYTHON_BIN" -u "$WORK/portal-client.py" 2>"$WORK/client.log"; }
+CLIENT_PID=$PORTAL_CLIENT_PID
 
 "$BOWER_BIN" __portal >"$WORK/bower.log" 2>&1 &
 BOWER_PID=$!
