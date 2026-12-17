@@ -11,25 +11,23 @@ use bower_core::{NameQuery, Pane, START_PX, match_indices};
 use bower_shared::{Entry, Kind, Location, PaneId};
 
 use crate::accessibility;
-use crate::colour::{radius, token};
 use crate::drag_ui::DragMods;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListState};
 use crate::gpui_prelude::{
-    App, AppContext, ClickEvent, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Rgba, Styled, WeakEntity, Window, div, px,
+    App, AppContext, ClickEvent, Context, Entity, FontWeight, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Rgba, Styled, WeakEntity, Window, div, px,
 };
 use crate::root::Root;
+use crate::surface::ResolvedSurface;
 
 /// The height of one row at the default text size, in logical pixels.
 pub const ROW_HEIGHT: f32 = 22.0;
 
-/// The height of one row for a theme, in logical pixels.
-///
-/// The text size of the theme sets the height, and 9.0 remains for the space
-/// above and below the text.
-pub fn row_height(theme: &Theme) -> f32 {
-    theme.text.size + 9.0
+/// The height of one row from the resolved pane surface, in logical pixels
+/// (D-262).
+pub fn row_height(style: &ResolvedSurface) -> f32 {
+    style.shape.row_height.as_f32()
 }
 
 /// The rows that one viewport shows, with the overscan of the kit.
@@ -303,7 +301,8 @@ pub fn click_moved_past_start(event: &ClickEvent) -> bool {
 /// The inputs of one pane delegate (R-148).
 struct DelegateInput {
     source: RowSource,
-    theme: Theme,
+    surface: ResolvedSurface,
+    drag: ResolvedSurface,
     focused: bool,
 }
 
@@ -321,8 +320,10 @@ pub struct PaneDelegate {
     pub source: RowSource,
     /// The selected row of the kit, or `None` when the pane has no focus.
     pub selected: Option<usize>,
-    /// The theme of the window.
-    pub theme: Theme,
+    /// The resolved style of the pane (R-251 to R-263).
+    pub surface: ResolvedSurface,
+    /// The resolved style of the pane drop marks (R-251 to R-263).
+    pub drag: ResolvedSurface,
     /// True when the pane holds the app focus (D-55).
     pub focused: bool,
     /// The row under the pointer (D-57).
@@ -340,7 +341,8 @@ impl PaneDelegate {
         Self {
             source: input.source,
             selected,
-            theme: input.theme,
+            surface: input.surface,
+            drag: input.drag,
             focused: input.focused,
             hover: None,
             pointer: None,
@@ -363,23 +365,23 @@ impl PaneDelegate {
             && row == index
         {
             return match look {
-                DropLook::Accept => token(&self.theme, "row", "marked_bg"),
-                DropLook::Reject => token(&self.theme, "palette", "rejected"),
-                DropLook::Duplicate => token(&self.theme, "palette", "accent"),
+                DropLook::Accept => self.drag.marked_bg,
+                DropLook::Reject => self.drag.rejected,
+                DropLook::Duplicate => self.drag.accent,
             };
         }
         let marked = (state.current && !self.focused) || state.marked || state.clip.is_some();
         if marked {
-            token(&self.theme, "row", "marked_bg")
+            self.surface.marked_bg
         } else {
-            token(&self.theme, "region", "pane_bg")
+            self.surface.bg
         }
     }
 
     /// The left border colour of one row (D-57).
     fn row_border(&self, state: RowState, background: Rgba) -> Rgba {
         if state.current && self.focused {
-            token(&self.theme, "palette", "accent")
+            self.surface.border.focus_color
         } else {
             background
         }
@@ -387,14 +389,13 @@ impl PaneDelegate {
 
     /// The inner content of one row (R-109).
     fn row_content(&self, index: usize, entry: &Entry) -> impl IntoElement {
-        let text = token(&self.theme, "row", "name");
         div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
+            .gap(self.surface.shape.item_gap)
             .w_full()
-            .text_color(text)
+            .text_color(self.surface.fg)
             .child(self.row_icon(entry))
             .child(self.row_tag(self.source.clip_at(index)))
             .child(self.row_name(entry))
@@ -404,17 +405,21 @@ impl PaneDelegate {
     /// The icon cell of one row.
     fn row_icon(&self, entry: &Entry) -> impl IntoElement {
         let icon = bower_shared::icon::kind_icon(entry).to_string();
+        let colour = self
+            .surface
+            .icon
+            .get(&icon)
+            .copied()
+            .unwrap_or(self.surface.fg);
         div()
-            .w(px(14.0))
-            .text_color(token(&self.theme, "icon", &icon))
+            .w(self.surface.shape.icon_width)
+            .text_color(colour)
             .child(crate::icons::entry_icon(entry))
     }
 
     /// The cut or copy tag of one row (R-109).
     fn row_tag(&self, clip: Option<ClipFlag>) -> impl IntoElement {
-        div()
-            .text_color(token(&self.theme, "palette", "accent"))
-            .child(clip_tag(clip))
+        div().text_color(self.surface.accent).child(clip_tag(clip))
     }
 
     /// The name cell of one row (R-219).
@@ -427,18 +432,14 @@ impl PaneDelegate {
             .map(|query| name_segments(&name, query))
             .filter(|segments| segments.iter().any(|(_, matched)| *matched));
         let text = if let Some(segments) = segments {
-            let accent = token(&self.theme, "palette", "accent");
             let mut text = if entry.hidden {
-                div()
-                    .text_color(token(&self.theme, "row", "hidden"))
-                    .flex()
-                    .flex_row()
+                div().text_color(self.surface.hidden_fg).flex().flex_row()
             } else {
                 div().flex().flex_row()
             };
             for (part, matched) in segments {
                 let span = if matched {
-                    div().text_color(accent).child(part)
+                    div().text_color(self.surface.accent).child(part)
                 } else {
                     div().child(part)
                 };
@@ -446,9 +447,7 @@ impl PaneDelegate {
             }
             text
         } else if entry.hidden {
-            div()
-                .text_color(token(&self.theme, "row", "hidden"))
-                .child(name)
+            div().text_color(self.surface.hidden_fg).child(name)
         } else {
             div().child(name)
         };
@@ -458,9 +457,7 @@ impl PaneDelegate {
     /// The extra column cell of one row.
     fn row_columns(&self, index: usize) -> impl IntoElement {
         match self.source.columns(index) {
-            Some(columns) => div()
-                .text_color(token(&self.theme, "row", "meta"))
-                .child(columns),
+            Some(columns) => div().text_color(self.surface.muted_fg).child(columns),
             None => div(),
         }
     }
@@ -495,8 +492,7 @@ impl ListDelegate for PaneDelegate {
         let state = self.row_state(index);
         let label =
             accessibility::row_label(&self.source.label(index), state.marked, state.current);
-        let theme = &self.theme;
-        let text = token(theme, "row", "name");
+        let surface = &self.surface;
         // One element holds the row, so the kit hover, the cursor tint, and the
         // surface meet at the same edge (D-57).
         // The kit paints the selected row from `list_active`, and the root
@@ -505,15 +501,21 @@ impl ListDelegate for PaneDelegate {
         let background = self.row_background(index, state);
         let mut row = ListItem::new(("row", index))
             .accessibility_label(label)
-            .h(px(row_height(theme)))
-            .text_size(px(theme.text.size))
-            .text_color(text)
+            .h(px(row_height(surface)))
+            .text_size(px(surface.font.size))
+            .text_color(surface.fg)
             .bg(background)
             .selected(state.current && self.focused)
-            .border_l(px(theme.border.focus_width))
+            .border_l(surface.border.focus_width)
             .border_color(self.row_border(state, background))
-            .rounded(radius(theme, "row"))
+            .rounded(surface.radius)
             .child(self.row_content(index, entry));
+        if let Some(family) = &surface.font.family {
+            row = row.font_family(family.clone());
+        }
+        if let Some(weight) = surface.font.weight {
+            row = row.font_weight(FontWeight(weight));
+        }
         if let Some(sink) = self.pointer.clone() {
             let click_sink = sink.clone();
             row = row.on_click(move |event: &ClickEvent, window, cx| {
@@ -614,7 +616,8 @@ impl ListDelegate for PaneDelegate {
 struct PaneConfig<'a> {
     rows: RowInput<'a>,
     clip: Vec<Option<ClipFlag>>,
-    theme: Theme,
+    surface: ResolvedSurface,
+    drag: ResolvedSurface,
     focused: bool,
 }
 
@@ -642,8 +645,10 @@ pub struct PaneViewInput<'a> {
 pub struct PaneView {
     /// The text and the flags of the rows.
     pub rows: RowSource,
-    /// The theme of the window.
-    pub theme: Theme,
+    /// The resolved style of the pane (R-251 to R-263).
+    pub surface: ResolvedSurface,
+    /// The resolved style of the pane drop marks (R-251 to R-263).
+    pub drag: ResolvedSurface,
     /// True when the pane holds the app focus (D-55).
     pub focused: bool,
 }
@@ -654,13 +659,16 @@ impl PaneView {
         let rows = RowSource::from_input(config.rows).with_clip(config.clip);
         Self {
             rows,
-            theme: config.theme,
+            surface: config.surface,
+            drag: config.drag,
             focused: config.focused,
         }
     }
 
     /// Build the pane view from one input group (R-148).
     pub fn new(input: PaneViewInput<'_>) -> Self {
+        let surface = crate::surface::resolve(&input.theme, "pane");
+        let drag = crate::surface::resolve(&input.theme, "drag");
         Self::from_config(PaneConfig {
             rows: RowInput {
                 pane: input.pane,
@@ -670,7 +678,8 @@ impl PaneView {
                 at: input.at,
             },
             clip: input.clip,
-            theme: input.theme,
+            surface,
+            drag,
             focused: input.focused,
         })
     }
@@ -683,7 +692,8 @@ impl PaneView {
     ) -> Entity<ListState<PaneDelegate>> {
         let delegate = PaneDelegate::new(DelegateInput {
             source: self.rows,
-            theme: self.theme,
+            surface: self.surface,
+            drag: self.drag,
             focused: self.focused,
         });
         // A press on a row sets the kit selection, and the root mirrors that
@@ -700,9 +710,33 @@ impl PaneView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colour::{hex, radius, token};
     use crate::gpui_prelude::{Modifiers, MouseClickEvent, MouseUpEvent, point};
+    use crate::surface;
     use bower_shared::{Listing, Location, PaneId};
+    use std::path::Path;
     use std::sync::Arc;
+
+    fn inline(text: &str) -> Theme {
+        Theme::from_text(Path::new("/tmp/pane-theme.toml"), text).expect("the inline theme parses")
+    }
+
+    fn shipped() -> Theme {
+        Theme::from_text(
+            Path::new("/tmp/theme.toml"),
+            bower_config::defaults::THEME_TEXT,
+        )
+        .expect("the shipped theme parses")
+    }
+
+    fn delegate_of(theme: &Theme) -> PaneDelegate {
+        PaneDelegate::new(DelegateInput {
+            source: source(4, LineMode::Name),
+            surface: surface::resolve(theme, "pane"),
+            drag: surface::resolve(theme, "drag"),
+            focused: true,
+        })
+    }
 
     fn entry(name: &str, size: u64) -> Entry {
         let mut entry = Entry::file(name);
@@ -743,14 +777,156 @@ mod tests {
     #[test]
     fn a_row_holds_the_theme_text_and_the_row_space() {
         let theme = Theme::default();
-        assert_eq!(row_height(&theme), ROW_HEIGHT);
+        let style = surface::resolve(&theme, "pane");
+        assert_eq!(row_height(&style), ROW_HEIGHT);
         let mut larger = theme.clone();
         larger.text.size = 15.0;
-        assert_eq!(row_height(&larger), 24.0);
+        let style = surface::resolve(&larger, "pane");
+        assert_eq!(row_height(&style), 24.0);
     }
 
     #[test]
-    fn a_pane_view_keeps_the_theme_that_it_receives() {
+    fn the_default_pane_surface_matches_the_current_look() {
+        let theme = shipped();
+        let style = surface::resolve(&theme, "pane");
+        let drag = surface::resolve(&theme, "drag");
+        assert_eq!(style.bg, token(&theme, "region", "pane_bg"));
+        assert_eq!(style.fg, token(&theme, "row", "name"));
+        assert_eq!(style.muted_fg, token(&theme, "row", "meta"));
+        assert_eq!(style.hidden_fg, token(&theme, "row", "hidden"));
+        assert_eq!(style.accent, token(&theme, "palette", "accent"));
+        assert_eq!(style.marked_bg, token(&theme, "row", "marked_bg"));
+        assert_eq!(style.border.focus_color, token(&theme, "palette", "accent"));
+        assert_eq!(style.border.focus_width, px(theme.border.focus_width));
+        assert_eq!(style.radius, radius(&theme, "row"));
+        assert_eq!(style.font.size, theme.text.size);
+        assert_eq!(style.shape.row_height, px(ROW_HEIGHT));
+        assert_eq!(style.shape.item_gap, px(6.0));
+        assert_eq!(style.shape.icon_width, px(14.0));
+        assert_eq!(style.icon.get("dir"), Some(&token(&theme, "icon", "dir")));
+
+        let mut delegate = delegate_of(&theme);
+        let plain = RowState {
+            current: false,
+            marked: false,
+            clip: None,
+        };
+        assert_eq!(delegate.row_background(0, plain), style.bg);
+        let marked = RowState {
+            current: false,
+            marked: true,
+            clip: None,
+        };
+        assert_eq!(delegate.row_background(0, marked), style.marked_bg);
+        let current = RowState {
+            current: true,
+            marked: false,
+            clip: None,
+        };
+        assert_eq!(
+            delegate.row_border(current, style.bg),
+            style.border.focus_color
+        );
+        for (look, colour) in [
+            (DropLook::Accept, drag.marked_bg),
+            (DropLook::Reject, drag.rejected),
+            (DropLook::Duplicate, drag.accent),
+        ] {
+            delegate.drop_highlight = Some((0, look));
+            assert_eq!(delegate.row_background(0, plain), colour);
+        }
+    }
+
+    #[test]
+    fn a_pane_override_changes_the_row_style_and_row_height() {
+        let theme = inline(
+            "[surface.pane]\n\
+             bg = \"#010203\"\n\
+             fg = \"#040506\"\n\
+             muted_fg = \"#0d0e0f\"\n\
+             accent = \"#0a0b0c\"\n\
+             hidden_fg = \"#101112\"\n\
+             marked_bg = \"#070809\"\n\
+             icon.dir = \"#131415\"\n\
+             font.family = \"monospace\"\n\
+             font.size = 15.0\n\
+             font.weight = 500.0\n\
+             border.focus_color = \"#161718\"\n\
+             border.focus_width = 3.0\n\
+             radius = 4.0\n\
+             shape.row_height = 26.0\n\
+             shape.item_gap = 8.0\n\
+             shape.icon_width = 18.0\n",
+        );
+        let style = surface::resolve(&theme, "pane");
+        assert_eq!(style.bg, hex("#010203"));
+        assert_eq!(style.fg, hex("#040506"));
+        assert_eq!(style.muted_fg, hex("#0d0e0f"));
+        assert_eq!(style.accent, hex("#0a0b0c"));
+        assert_eq!(style.hidden_fg, hex("#101112"));
+        assert_eq!(style.marked_bg, hex("#070809"));
+        assert_eq!(style.icon.get("dir"), Some(&hex("#131415")));
+        assert_eq!(style.font.family.as_deref(), Some("monospace"));
+        assert_eq!(style.font.size, 15.0);
+        assert_eq!(style.font.weight, Some(500.0));
+        assert_eq!(style.border.focus_color, hex("#161718"));
+        assert_eq!(style.border.focus_width, px(3.0));
+        assert_eq!(style.radius, px(4.0));
+        assert_eq!(style.shape.item_gap, px(8.0));
+        assert_eq!(style.shape.icon_width, px(18.0));
+        assert_eq!(row_height(&style), 26.0);
+
+        let drag = surface::resolve(&theme, "drag");
+        assert_eq!(drag.marked_bg, token(&theme, "row", "marked_bg"));
+        let delegate = delegate_of(&theme);
+        let plain = RowState {
+            current: false,
+            marked: false,
+            clip: None,
+        };
+        assert_eq!(delegate.row_background(0, plain), style.bg);
+        let current = RowState {
+            current: true,
+            marked: false,
+            clip: None,
+        };
+        assert_eq!(
+            delegate.row_border(current, style.bg),
+            style.border.focus_color
+        );
+    }
+
+    #[test]
+    fn pane_drop_marks_read_the_drag_surface() {
+        let theme = inline(
+            "[surface.pane]\nbg = \"#010203\"\n\
+             \n[surface.drag]\n\
+             marked_bg = \"#111213\"\n\
+             rejected = \"#212223\"\n\
+             accent = \"#313233\"\n",
+        );
+        let pane = surface::resolve(&theme, "pane");
+        let mut delegate = delegate_of(&theme);
+        let plain = RowState {
+            current: false,
+            marked: false,
+            clip: None,
+        };
+        for (look, colour) in [
+            (DropLook::Accept, hex("#111213")),
+            (DropLook::Reject, hex("#212223")),
+            (DropLook::Duplicate, hex("#313233")),
+        ] {
+            delegate.drop_highlight = Some((0, look));
+            assert_eq!(delegate.row_background(0, plain), colour);
+            assert_eq!(delegate.row_background(1, plain), pane.bg);
+        }
+        delegate.drop_highlight = None;
+        assert_eq!(delegate.row_background(0, plain), pane.bg);
+    }
+
+    #[test]
+    fn a_pane_view_resolves_the_surfaces_that_it_receives() {
         let at = Location::new_local("/tmp");
         let listing = Listing {
             at,
@@ -771,7 +947,8 @@ mod tests {
             theme: theme.clone(),
             focused: true,
         });
-        assert_eq!(view.theme, theme);
+        assert_eq!(view.surface, surface::resolve(&theme, "pane"));
+        assert_eq!(view.drag, surface::resolve(&theme, "drag"));
         assert_eq!(view.rows.count(), 1);
     }
 

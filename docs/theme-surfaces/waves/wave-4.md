@@ -25,7 +25,7 @@ Shared interfaces: `docs/theme-surfaces/design.md` sections Data and interfaces,
   - Done when: `cargo test -p bower-ui sidebar` passes and `sidebar.rs` holds no local style literal.
   - Watch: Keep row height and text position unchanged for the default theme.
 
-- [ ] W4-T3 Theme the pane surface | files: crates/bower-ui/src/pane.rs, crates/bower-ui/src/root/list.rs, crates/bower-ui/src/root/search.rs | test: `cargo test -p bower-ui pane && cargo test -p bower-ui root` | commit: `feat(ui): theme pane surface`
+- [x] W4-T3 Theme the pane surface | files: crates/bower-ui/src/pane.rs, crates/bower-ui/src/root/list.rs, crates/bower-ui/src/root/search.rs | test: `cargo test -p bower-ui pane && cargo test -p bower-ui root` | commit: `feat(ui): theme pane surface`
   - Why: R-251 to R-263, N-52, N-53, D-262
   - Context: Read `pane.rs`, `root/list.rs`, `root/search.rs`, and the `pane` and `drag` rows of the Surface map.
   - Steps:
