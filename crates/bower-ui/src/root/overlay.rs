@@ -5,6 +5,7 @@ use std::time::Instant;
 use bower_core::{PlanKind, TaskState, TaskView, compile_query};
 
 use crate::accessibility;
+use crate::colour;
 use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
 use crate::gpui_prelude::{
     ClickEvent, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -245,7 +246,8 @@ impl Root {
 }
 
 impl Root {
-    /// The panel surface: the pane colour and the border (D-62).
+    /// The panel surface: the pane colour, the border, the radius, and the
+    /// shadow (D-62).
     pub(super) fn panel(&self) -> Div {
         div()
             .flex()
@@ -254,8 +256,10 @@ impl Root {
             .px(px(8.0))
             .py(px(6.0))
             .bg(self.colour("region", "pane_bg"))
-            .border_1()
+            .border(px(self.theme.border.width))
             .border_color(self.colour("region", "border"))
+            .rounded(colour::radius(&self.theme, "panel"))
+            .shadow(colour::shadow(&self.theme))
             .text_size(px(12.0))
             .text_color(self.colour("row", "name"))
     }
@@ -438,7 +442,7 @@ impl Root {
                 MenuEntry::Separator => {
                     column = column.child(
                         div()
-                            .h(px(1.0))
+                            .h(px(self.theme.border.width))
                             .mx(px(4.0))
                             .my(px(2.0))
                             .bg(border)
@@ -637,7 +641,7 @@ impl Root {
             .px(px(8.0))
             .py(px(4.0))
             .bg(background)
-            .border_1()
+            .border(px(self.theme.border.width))
             .border_color(accent)
             .text_color(text)
             .child(div().child(before))
@@ -839,7 +843,7 @@ impl Root {
             .px(px(8.0))
             .py(px(4.0))
             .bg(background)
-            .border_1()
+            .border(px(self.theme.border.width))
             .border_color(accent)
             .text_color(text)
             .child(div().child(query))
@@ -914,7 +918,7 @@ impl Root {
             .px(px(8.0))
             .py(px(4.0))
             .bg(background)
-            .border_1()
+            .border(px(self.theme.border.width))
             .border_color(accent)
             .text_color(text)
             .child(div().child(query))

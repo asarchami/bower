@@ -7,7 +7,7 @@
 use bower_config::Theme;
 use bower_core::{Notice, NoticeKind};
 
-use crate::colour::hex;
+use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
     ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement, Render, Rgba,
@@ -40,6 +40,14 @@ pub fn rows(notices: &[Notice]) -> Vec<String> {
         .collect()
 }
 
+/// The colour of one notification row (R-242, AG-39).
+fn row_colour(theme: &Theme, kind: NoticeKind) -> Rgba {
+    match kind {
+        NoticeKind::Error => token(theme, "palette", "rejected"),
+        _ => token(theme, "palette", "muted"),
+    }
+}
+
 /// The notification area of the window (R-41).
 pub struct NotificationArea {
     /// The notices that the area draws.
@@ -49,13 +57,6 @@ pub struct NotificationArea {
 }
 
 impl NotificationArea {
-    /// One palette token of the theme, for example `palette.rejected`.
-    fn palette(&self, name: &str, fallback: &str) -> Rgba {
-        let token = format!("palette.{name}");
-        let value = self.theme.resolve(&token).unwrap_or(fallback);
-        hex(value)
-    }
-
     /// The column of the notification area.
     pub fn element(&self) -> Div {
         self.rows_element(None)
@@ -69,14 +70,9 @@ impl NotificationArea {
 
     /// Draw the rows with or without a root click hook (R-180).
     fn rows_element(&self, mut cx: Option<&mut Context<Root>>) -> Div {
-        let error = self.palette("rejected", "#b34141");
-        let other = self.palette("muted", "#8a8a8a");
         let mut column = div().flex().flex_col().gap(px(4.0)).px(px(8.0)).py(px(6.0));
         for (index, (notice, row)) in self.notices.iter().zip(rows(&self.notices)).enumerate() {
-            let colour = match notice.kind {
-                NoticeKind::Error => error,
-                _ => other,
-            };
+            let colour = row_colour(&self.theme, notice.kind);
             let row = div().text_size(px(12.0)).text_color(colour).child(row);
             if let Some(context) = cx.as_mut() {
                 let context: &mut Context<Root> = context;
@@ -106,6 +102,7 @@ impl Render for NotificationArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colour::hex;
 
     fn notice(kind: NoticeKind, text: &str, action: Option<&str>) -> Notice {
         Notice {
@@ -140,5 +137,26 @@ mod tests {
             theme: Theme::default(),
         };
         assert!(rows(&area.notices).is_empty());
+    }
+
+    #[test]
+    fn a_missing_theme_gives_the_shared_fallback_pair() {
+        let theme = Theme::default();
+        let fallback = hex("#e8e6e3");
+        assert_eq!(
+            row_colour(&theme, NoticeKind::Error),
+            fallback,
+            "an error row takes the shared fallback text"
+        );
+        assert_eq!(
+            row_colour(&theme, NoticeKind::Info),
+            fallback,
+            "an info row takes the shared fallback text"
+        );
+        assert_eq!(
+            row_colour(&theme, NoticeKind::Task),
+            fallback,
+            "a task row takes the shared fallback text"
+        );
     }
 }

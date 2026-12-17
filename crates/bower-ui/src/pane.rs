@@ -11,7 +11,7 @@ use bower_core::{NameQuery, Pane, START_PX, match_indices};
 use bower_shared::{Entry, Kind, Location, PaneId};
 
 use crate::accessibility;
-use crate::colour::token;
+use crate::colour::{radius, token};
 use crate::drag_ui::DragMods;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListState};
@@ -510,8 +510,9 @@ impl ListDelegate for PaneDelegate {
             .text_color(text)
             .bg(background)
             .selected(state.current && self.focused)
-            .border_l(px(2.0))
+            .border_l(px(theme.border.focus_width))
             .border_color(self.row_border(state, background))
+            .rounded(radius(theme, "row"))
             .child(self.row_content(index, entry));
         if let Some(sink) = self.pointer.clone() {
             let click_sink = sink.clone();

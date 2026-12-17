@@ -196,12 +196,44 @@ Bower accepts and ignores the old preview panel keys and `general.preview_delay`
 "t" = "tab:new"
 ```
 
-`theme.toml` holds the colours. One line:
+`theme.toml` holds the colours, border widths, corner radii, and shadow. It
+stays a TOML file, and the app has no theme editor. The theme file is the only
+theme source. The app loads the theme at startup (R-241).
+
+The colour keys:
 
 ```toml
 [palette]
 bg = "#14161a"
+transparent = "#00000000"
 ```
+
+The border, radius, and shadow keys with their default values:
+
+```toml
+[border]
+width = 1.0
+focus_width = 2.0
+
+[radius]
+panel = 0.0
+control = 0.0
+row = 0.0
+
+[shadow]
+color = "#00000000"
+offset_x = 0.0
+offset_y = 0.0
+blur = 0.0
+spread = 0.0
+```
+
+`border.width` sets the normal outline, and `border.focus_width` sets the
+active row left bar. `radius.panel`, `radius.control`, and `radius.row` round
+the panel, control, and row surfaces. `shadow.color` accepts a hex colour or a
+palette reference. A zero alpha or zero size gives no shadow. The default
+radius is 0 and the default shadow is clear, so the look does not change
+(R-244, R-245, R-246).
 
 The status bar uses `region.status_bg`. Bower accepts and ignores the old
 `region.preview_bg` key (R-144).

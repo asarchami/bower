@@ -2,7 +2,7 @@
 
 use bower_config::Theme;
 
-use crate::colour::hex;
+use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name,
 // and that name shadows the `#[test]` attribute of this file.
 use crate::gpui_prelude::{
@@ -135,29 +135,24 @@ impl Shell {
         Self { layout, theme }
     }
 
-    fn colour(&self, group: &str, name: &str, fallback: &str) -> Rgba {
-        let value = self.theme.color(group, name).unwrap_or(fallback);
-        hex(value)
+    fn region_box(&self, region: Region, background: Rgba, border: Rgba, body: Div) -> Div {
+        let width = (region.share * 100.0).max(1.0);
+        div()
+            .flex()
+            .flex_col()
+            .h_full()
+            .w(relative(width / 100.0))
+            .bg(background)
+            .border_l(px(self.theme.border.width))
+            .border_color(border)
+            .child(body)
     }
-}
-
-fn region_box(region: Region, background: Rgba, border: Rgba, body: Div) -> impl IntoElement {
-    let width = (region.share * 100.0).max(1.0);
-    div()
-        .flex()
-        .flex_col()
-        .h_full()
-        .w(relative(width / 100.0))
-        .bg(background)
-        .border_l_1()
-        .border_color(border)
-        .child(body)
 }
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let background = self.colour("region", "pane_bg", "#1b1b1f");
-        let border = self.colour("region", "border", "#8a8a8a");
+        let background = token(&self.theme, "region", "pane_bg");
+        let border = token(&self.theme, "region", "border");
         let mut row = div().flex().flex_row().flex_1().w_full().bg(background);
         for region in self.layout.regions() {
             let body = div()
@@ -165,7 +160,7 @@ impl Render for Shell {
                 .py(px(4.0))
                 .text_size(px(12.0))
                 .child(region.id.label());
-            row = row.child(region_box(region, background, border, body));
+            row = row.child(self.region_box(region, background, border, body));
         }
         // The status row is the bottom row of the window (R-135, D-110).
         let status = StatusView::empty().element(&self.theme, self.layout.status_height());
@@ -228,6 +223,26 @@ mod tests {
         let layout = ShellLayout::new(&[0.18, 0.62, 0.20]);
         let regions = layout.regions();
         assert!((regions[1].share - 0.62).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_theme_border_width_of_three_gives_a_three_px_region_border() {
+        let mut theme = Theme::default();
+        theme.border.width = 3.0;
+        let shell = Shell::new(layout(), theme);
+        let region = shell.layout.regions()[0];
+        let mut boxed = shell.region_box(
+            region,
+            token(&shell.theme, "region", "pane_bg"),
+            token(&shell.theme, "region", "border"),
+            div(),
+        );
+        let left = boxed
+            .style()
+            .border_widths
+            .left
+            .map(|length| length.to_pixels(px(16.0)));
+        assert_eq!(left, Some(px(3.0)));
     }
 
     #[test]

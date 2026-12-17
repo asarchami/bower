@@ -14,6 +14,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | search | done | [requirements.md](search/requirements.md) | [design.md](search/design.md) | [tasks.md](search/tasks.md) |
 | favorites | done | [requirements.md](favorites/requirements.md) | [design.md](favorites/design.md) | [tasks.md](favorites/tasks.md) |
 | file-picker | done | [requirements.md](file-picker/requirements.md) | [design.md](file-picker/design.md) | [tasks.md](file-picker/tasks.md) |
+| theme | done | [requirements.md](theme/requirements.md) | [design.md](theme/design.md) | [tasks.md](theme/tasks.md) |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
@@ -46,13 +47,18 @@ Performance baselines live in `docs/benchmarks/`.
 | W13 | Palette window, one panel flag | 2 | [wave-13.md](overlays/waves/wave-13.md) |
 | W14 | Centered palette, ready rows, useful rows | 3 | [wave-14.md](overlays/waves/wave-14.md) |
 | W15 | Two-pane draw, swap, the `p` layer | 3 | [wave-15.md](overlays/waves/wave-15.md) |
-| W16 | The tabs group, close other tabs | 2 | [wave-16.md](overlays/waves/wave-16.md) |
+| W16 | The tabs group, close other tabs | 4 | [wave-16.md](overlays/waves/wave-16.md) |
 | W17 | File-picker: core types, URI helper, script core | 3 | [wave-1.md](file-picker/waves/wave-1.md) |
 | W18 | File-picker: portal mapping and UI model | 2 | [wave-2.md](file-picker/waves/wave-2.md) |
 | W19 | File-picker: service and picker view | 2 | [wave-3.md](file-picker/waves/wave-3.md) |
 | W20 | File-picker: binary modes, helpers, README | 2 | [wave-4.md](file-picker/waves/wave-4.md) |
+| W21 | Theme: schema, validation, and line lookup | 1 | [wave-1.md](theme/waves/wave-1.md) |
+| W22 | Theme: default text and shared helpers | 2 | [wave-2.md](theme/waves/wave-2.md) |
+| W23 | Theme: view audit | 7 | [wave-3.md](theme/waves/wave-3.md) |
+| W24 | Theme: source scan and README | 2 | [wave-4.md](theme/waves/wave-4.md) |
 
 86 tasks in `initial` and 25 in `overlays`. Every task carries `[x]`. The
 manual checks in `docs/overlays/design.md` and the manual checklist in
 `docs/initial/tasks.md` section 12 hold the items that need a live window.
 `file-picker` has 9 tasks across 4 waves and 5 manual checks.
+`theme` has 12 tasks across 4 waves and 2 manual checks.

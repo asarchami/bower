@@ -146,6 +146,7 @@ marked      = "#2a2f37"
 cursor      = "#382f24"
 hover       = "#1b1e24"
 rejected    = "#e06c75"
+transparent = "#00000000"
 
 [region]
 sidebar_bg  = "palette.sidebar"
@@ -171,6 +172,22 @@ broken      = "palette.rejected"
 [text]
 family      = "monospace"
 size        = 13.0
+
+[border]
+width       = 1.0
+focus_width = 2.0
+
+[radius]
+panel       = 0.0
+control     = 0.0
+row         = 0.0
+
+[shadow]
+color       = "#00000000"
+offset_x    = 0.0
+offset_y    = 0.0
+blur        = 0.0
+spread      = 0.0
 "##;
 
 /// The three files with their names.
@@ -214,6 +231,70 @@ mod tests {
             .expect("the default config text parses");
         crate::Theme::from_text(Path::new(THEME_FILE), THEME_TEXT)
             .expect("the default theme text parses");
+    }
+
+    /// The default theme text holds every shape key with the current look
+    /// (R-246, R-250, D-247).
+    #[test]
+    fn the_default_theme_holds_the_shape_keys() {
+        let value: toml::Value = toml::from_str(THEME_TEXT).expect("the default theme text parses");
+        let palette = value
+            .get("palette")
+            .and_then(toml::Value::as_table)
+            .expect("the default theme holds the palette table");
+        assert_eq!(
+            palette.get("transparent").and_then(toml::Value::as_str),
+            Some("#00000000")
+        );
+        let border = value
+            .get("border")
+            .and_then(toml::Value::as_table)
+            .expect("the default theme holds the border table");
+        assert_eq!(
+            border.get("width").and_then(toml::Value::as_float),
+            Some(1.0)
+        );
+        assert_eq!(
+            border.get("focus_width").and_then(toml::Value::as_float),
+            Some(2.0)
+        );
+        let radius = value
+            .get("radius")
+            .and_then(toml::Value::as_table)
+            .expect("the default theme holds the radius table");
+        assert_eq!(
+            radius.get("panel").and_then(toml::Value::as_float),
+            Some(0.0)
+        );
+        assert_eq!(
+            radius.get("control").and_then(toml::Value::as_float),
+            Some(0.0)
+        );
+        assert_eq!(radius.get("row").and_then(toml::Value::as_float), Some(0.0));
+        let shadow = value
+            .get("shadow")
+            .and_then(toml::Value::as_table)
+            .expect("the default theme holds the shadow table");
+        assert_eq!(
+            shadow.get("color").and_then(toml::Value::as_str),
+            Some("#00000000")
+        );
+        assert_eq!(
+            shadow.get("offset_x").and_then(toml::Value::as_float),
+            Some(0.0)
+        );
+        assert_eq!(
+            shadow.get("offset_y").and_then(toml::Value::as_float),
+            Some(0.0)
+        );
+        assert_eq!(
+            shadow.get("blur").and_then(toml::Value::as_float),
+            Some(0.0)
+        );
+        assert_eq!(
+            shadow.get("spread").and_then(toml::Value::as_float),
+            Some(0.0)
+        );
     }
 
     /// The default config text holds the favorite prompt keys and no favorite
