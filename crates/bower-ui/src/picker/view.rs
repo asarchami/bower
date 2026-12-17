@@ -12,13 +12,15 @@ use std::sync::{Arc, Mutex, mpsc};
 use bower_config::Theme;
 use bower_core::{Bundle, ChoiceKind, PickerMode, PickerOutcome, PickerRequest, PlaceKind};
 use bower_fs::Storage;
+use bower_shared::Kind;
 
 use crate::colour::token;
+use crate::gpui_prelude::assets::IconName;
 use crate::gpui_prelude::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Global, InteractiveElement,
     IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render,
     Rgba, Role, ScrollDelta, ScrollEvent, Stateful, StatefulInteractiveElement, Styled,
-    TestSupportExt, Toggled, Window, div, px,
+    TestSupportExt, Toggled, Window, div, px, relative, transparent_black,
 };
 
 crate::gpui_prelude::actions!(picker_view, [PickerFocusNext, PickerFocusPrev]);
@@ -49,8 +51,8 @@ pub fn install_key_bindings(cx: &mut App) {
 use crate::picker::actions::execute_effect;
 use crate::picker::keys::{KeyChord, PickerTarget, PointerGesture, key_action, pointer_action};
 use crate::picker::model::{
-    BreadcrumbSegment, PickerAction, PickerEffect, PickerFocus, PickerModel, PickerReply,
-    REGION_CHOICES, REGION_ERROR, REGION_LIST, REGION_OVERWRITE, breadcrumb_label,
+    BreadcrumbSegment, PickerAction, PickerEffect, PickerEntry, PickerFocus, PickerModel,
+    PickerReply, REGION_CHOICES, REGION_ERROR, REGION_LIST, REGION_OVERWRITE, breadcrumb_label,
     cancel_button_label, choice_control_label, entry_row_label, new_folder_button_label,
     place_row_label, places_region_label,
 };
@@ -649,7 +651,7 @@ impl PickerView {
         if self.model.focus == focus {
             token(&self.theme, "palette", "accent")
         } else {
-            token(&self.theme, "region", "border")
+            token(&self.theme, "row", "hover_bg")
         }
     }
 
@@ -851,11 +853,12 @@ impl PickerView {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .w(px(180.0))
-            .px(px(4.0))
-            .py(px(4.0))
-            .border_1()
-            .border_color(self.focus_border(PickerFocus::Places))
+            .w(relative(0.18))
+            .h_full()
+            .min_w(px(120.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .bg(token(&self.theme, "region", "sidebar_bg"))
             .id("picker-places")
             .role(Role::List)
             .aria_label(places_region_label());
@@ -900,6 +903,7 @@ impl PickerView {
             return div().into_any_element();
         };
         let current = self.model.place_cursor == index;
+        let active = current && self.model.focus == PickerFocus::Places;
         let target = PickerTarget::Place { index };
         let surface = PickerHover::Place(index);
         let icon = if place.kind == PlaceKind::FavoriteFile {
@@ -917,8 +921,19 @@ impl PickerView {
             .flex_row()
             .items_center()
             .gap(px(6.0))
+            .w_full()
+            .min_w(px(0.0))
+            .overflow_hidden()
             .px(px(8.0))
             .py(px(2.0))
+            .text_size(px(12.0))
+            .text_color(token(&self.theme, "row", "name"))
+            .border_l(px(2.0))
+            .border_color(if active {
+                token(&self.theme, "palette", "accent").into()
+            } else {
+                transparent_black()
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -1030,9 +1045,8 @@ impl PickerView {
             .flex()
             .flex_col()
             .flex_1()
-            .gap(px(1.0))
-            .border_1()
-            .border_color(self.focus_border(PickerFocus::List))
+            .min_h(px(0.0))
+            .gap(px(0.0))
             .id("picker-list")
             .role(Role::List)
             .aria_label(REGION_LIST);
@@ -1054,6 +1068,13 @@ impl PickerView {
         };
         let marked = self.model.marks.contains(&entry.at);
         let current = self.model.cursor == index;
+        let active = current && self.model.focus == PickerFocus::List;
+        let name_colour = if entry.hidden {
+            token(&self.theme, "row", "hidden")
+        } else {
+            token(&self.theme, "row", "name")
+        };
+        let icon_colour = token(&self.theme, "icon", entry_icon_token(entry));
         let target = PickerTarget::Row { index };
         let surface = PickerHover::Row(index);
         let mut row = div()
@@ -1061,9 +1082,31 @@ impl PickerView {
             .flex_row()
             .items_center()
             .gap(px(6.0))
-            .px(px(6.0))
-            .py(px(2.0))
-            .child(entry.display_name())
+            .w_full()
+            .h(px(self.theme.text.size + 9.0))
+            .px(px(8.0))
+            .text_size(px(self.theme.text.size))
+            .text_color(name_colour)
+            .border_l(px(2.0))
+            .border_color(if active {
+                token(&self.theme, "palette", "accent").into()
+            } else {
+                transparent_black()
+            })
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(14.0))
+                    .text_color(icon_colour)
+                    .child(entry_icon(entry)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .child(entry.display_name()),
+            )
             .id(("picker-row", index))
             .role(Role::ListItem)
             .aria_label(entry_row_label(entry, marked, current))
@@ -1317,13 +1360,25 @@ impl PickerView {
             .flex()
             .flex_col()
             .flex_1()
-            .gap(px(4.0))
-            .child(self.filter_section(cx))
-            .child(self.list_section(cx))
-            .child(self.choices_section(cx))
-            .child(self.save_name_section(cx))
-            .child(self.new_folder_section(cx))
-            .child(self.overwrite_row(cx))
+            .min_w(px(0.0))
+            .child(self.path_row(cx))
+            .child(self.error_row(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .gap(px(4.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .child(self.filter_section(cx))
+                    .child(self.list_section(cx))
+                    .child(self.choices_section(cx))
+                    .child(self.save_name_section(cx))
+                    .child(self.new_folder_section(cx))
+                    .child(self.overwrite_row(cx)),
+            )
             .into_any_element()
     }
 
@@ -1333,9 +1388,7 @@ impl PickerView {
             .flex()
             .flex_row()
             .flex_1()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(6.0))
+            .min_h(px(0.0))
             .child(self.places_column(first_place, cx))
             .child(self.main_column(cx))
             .into_any_element()
@@ -1383,8 +1436,9 @@ impl PickerView {
             .gap(px(8.0))
             .px(px(10.0))
             .py(px(6.0))
+            .bg(token(&self.theme, "region", "sidebar_bg"))
             .border_t_1()
-            .border_color(token(&self.theme, "region", "border"))
+            .border_color(token(&self.theme, "row", "hover_bg"))
             .child(cancel)
             .child(accept)
             .into_any_element()
@@ -1481,8 +1535,6 @@ impl Render for PickerView {
             .bg(token(&self.theme, "region", "pane_bg"))
             .text_color(token(&self.theme, "row", "name"))
             .text_size(px(12.0))
-            .child(self.path_row(cx))
-            .child(self.error_row(cx))
             .child(self.body(first_place, cx))
             .child(self.dialog_row(cx));
         if let Some(handle) = &self.root_focus {
@@ -1498,6 +1550,32 @@ impl Render for PickerView {
             .on_key_down(keys)
             .on_action(focus_next)
             .on_action(focus_prev)
+    }
+}
+
+/// The theme icon token of one picker entry.
+fn entry_icon_token(entry: &PickerEntry) -> &'static str {
+    if entry.kind == Kind::Symlink && entry.link_to.is_none() {
+        return "broken";
+    }
+    match entry.kind {
+        Kind::Dir => "dir",
+        Kind::File => "file",
+        Kind::Symlink => "symlink",
+        Kind::Fifo => "fifo",
+        Kind::Socket => "socket",
+        Kind::Char => "char",
+        Kind::Block => "block",
+    }
+}
+
+/// The glyph of one picker entry.
+fn entry_icon(entry: &PickerEntry) -> IconName {
+    match entry.kind {
+        Kind::Dir => IconName::Folder,
+        Kind::Symlink => IconName::Link,
+        Kind::Fifo | Kind::Socket | Kind::Char | Kind::Block => IconName::Cpu,
+        Kind::File => crate::icons::file_name_icon(&entry.name.to_string_lossy()),
     }
 }
 
