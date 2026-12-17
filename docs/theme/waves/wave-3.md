@@ -24,7 +24,7 @@ Shared interfaces: `docs/theme/design.md` sections Data and interfaces, Border s
   - Done when: `root/render.rs` holds no hex literal and reads border widths from the theme. The W4 source scan sees no literal.
   - Watch: Do not edit `root/overlay.rs` or root test files in this task.
 
-- [ ] W3-T3 Theme floating panels with radius, shadow, and border width | files: crates/bower-ui/src/root/overlay.rs | test: `cargo test -p bower-ui root` | commit: `feat(ui): theme panels with radius and shadow`
+- [x] W3-T3 Theme floating panels with radius, shadow, and border width | files: crates/bower-ui/src/root/overlay.rs | test: `cargo test -p bower-ui root` | commit: `feat(ui): theme panels with radius and shadow`
   - Why: R-242 to R-245, D-242, D-245, D-247
   - Context: Read `panel` and the field and menu code in `crates/bower-ui/src/root/overlay.rs`. Read the Radius map.
   - Steps:
