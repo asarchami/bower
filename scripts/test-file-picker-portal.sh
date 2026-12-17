@@ -48,6 +48,8 @@ else
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/bower-file-picker-portal.XXXXXX")"
+REAL_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+REAL_WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}"
 ADDRESS=""
 BUS_PID=""
 BOWER_PID=""
@@ -275,6 +277,14 @@ mkdir -p \
     "$WORK/config/xdg-desktop-portal" \
     "$WORK/runtime"
 chmod 0700 "$WORK/runtime"
+[[ -n "$REAL_WAYLAND_DISPLAY" ]] \
+    || die "WAYLAND_DISPLAY is not set. Run this script in a Wayland session."
+if [[ "$REAL_WAYLAND_DISPLAY" != /* ]]; then
+    [[ -S "$REAL_RUNTIME_DIR/$REAL_WAYLAND_DISPLAY" ]] \
+        || die "the Wayland socket $REAL_RUNTIME_DIR/$REAL_WAYLAND_DISPLAY is absent."
+    ln -s "$REAL_RUNTIME_DIR/$REAL_WAYLAND_DISPLAY" \
+        "$WORK/runtime/$REAL_WAYLAND_DISPLAY"
+fi
 export XDG_DATA_HOME="$WORK/data"
 export XDG_CONFIG_HOME="$WORK/config"
 export XDG_RUNTIME_DIR="$WORK/runtime"
