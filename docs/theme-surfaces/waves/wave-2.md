@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: The default file documents surfaces. One built-in style exists for every surface.
 Shared interfaces: `docs/theme-surfaces/design.md` sections Data and interfaces and Surface map.
 
-- [ ] W2-T1 Add the commented surface example and known name list to the default text | files: crates/bower-config/src/defaults.rs | test: `cargo test -p bower-config defaults` | commit: `feat(config): document theme surfaces in defaults`
+- [x] W2-T1 Add the commented surface example and known name list to the default text | files: crates/bower-config/src/defaults.rs | test: `cargo test -p bower-config defaults` | commit: `feat(config): document theme surfaces in defaults`
   - Why: R-262, A-127, D-265
   - Context: Read `crates/bower-config/src/defaults.rs` and the design Data and interfaces section.
   - Steps:
