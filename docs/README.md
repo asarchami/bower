@@ -15,7 +15,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | favorites | done | [requirements.md](favorites/requirements.md) | [design.md](favorites/design.md) | [tasks.md](favorites/tasks.md) |
 | file-picker | done | [requirements.md](file-picker/requirements.md) | [design.md](file-picker/design.md) | [tasks.md](file-picker/tasks.md) |
 | theme | done | [requirements.md](theme/requirements.md) | [design.md](theme/design.md) | [tasks.md](theme/tasks.md) |
-| theme-surfaces | draft | [requirements.md](theme-surfaces/requirements.md) | [design.md](theme-surfaces/design.md) | — |
+| theme-surfaces | planned | [requirements.md](theme-surfaces/requirements.md) | [design.md](theme-surfaces/design.md) | [tasks.md](theme-surfaces/tasks.md) |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
@@ -57,9 +57,15 @@ Performance baselines live in `docs/benchmarks/`.
 | W22 | Theme: default text and shared helpers | 2 | [wave-2.md](theme/waves/wave-2.md) |
 | W23 | Theme: view audit | 7 | [wave-3.md](theme/waves/wave-3.md) |
 | W24 | Theme: source scan and README | 2 | [wave-4.md](theme/waves/wave-4.md) |
+| W25 | Theme surfaces: schema, names, and validation | 1 | [wave-1.md](theme-surfaces/waves/wave-1.md) |
+| W26 | Theme surfaces: default text and built-in styles | 2 | [wave-2.md](theme-surfaces/waves/wave-2.md) |
+| W27 | Theme surfaces: shared resolver | 1 | [wave-3.md](theme-surfaces/waves/wave-3.md) |
+| W28 | Theme surfaces: view surfaces | 6 | [wave-4.md](theme-surfaces/waves/wave-4.md) |
+| W29 | Theme surfaces: source scan and README | 2 | [wave-5.md](theme-surfaces/waves/wave-5.md) |
 
 86 tasks in `initial` and 25 in `overlays`. Every task carries `[x]`. The
 manual checks in `docs/overlays/design.md` and the manual checklist in
 `docs/initial/tasks.md` section 12 hold the items that need a live window.
 `file-picker` has 9 tasks across 4 waves and 5 manual checks.
 `theme` has 12 tasks across 4 waves and 2 manual checks.
+`theme-surfaces` has 12 tasks across 5 waves and 1 manual check.

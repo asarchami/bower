@@ -1,73 +1,120 @@
 # theme-surfaces: design
 
-The theme file gains one `[surface.<name>]` table for each named surface. Each table holds optional overrides for colour, font, border, radius, shape, and shadow. A missing key falls back to the current shared token or the current surface value. The change adds a typed schema, one resolver module, and a surface audit across the views.
+Each named surface gets one optional style table. The style covers colours, icons, fonts, heading, border, radius, geometry, caret, separator, opacity, and shadow. A resolver in `bower-ui` merges the table over one built-in style. An old theme keeps its current look.
 
 ## Current state
 
-- `crates/bower-config/src/theme.rs`: holds `Theme` with `palette`, `region`, `row`, `icon`, `text`, `border`, `radius`, and `shadow`. `Theme::validate` checks values and gets a key line from `line_of_key`. The type has `serde(default, deny_unknown_fields)`.
-- `crates/bower-config/src/defaults.rs`: `THEME_TEXT` holds the default file text. It has no surface tables.
-- `crates/bower-ui/src/colour.rs`: `token` resolves a group colour. `radius` reads one of three global radii. `shadow` reads the one global shadow. `hex` handles alpha hex.
-- `crates/bower-ui/src/root/overlay.rs`: `panel` builds one surface for many overlays. It reads `region.pane_bg`, `region.border`, `border.width`, `radius.panel`, and `colour::shadow`. It sets fixed `px(8.0)` and `px(6.0)` padding and a fixed `px(2.0)` gap.
-- `crates/bower-ui/src/sidebar.rs`: sets fixed padding, gap, and text sizes `11.0` and `12.0`. It reads the shared border and marker tokens.
-- `crates/bower-ui/src/shell.rs`, `root/render.rs`, `tabbar.rs`, `status.rs`, `tasks.rs`: read shared colour and shape tokens. They set fixed font sizes or spacing in several places.
-- `crates/bower-ui/src/notification.rs`: reads `palette.rejected` and `palette.muted`. It sets fixed padding, gap, and text size.
-- `crates/bower-ui/src/picker/view.rs`: sets fixed padding, gap, and text sizes for places, entries, path bar, fields, and buttons. It reads the shared colour, border, and radius helpers.
-- `crates/bower-ui/tests/theme.rs`: scans view source for local colour and shape literals. It skips `colour.rs` and test-only code.
+- `crates/bower-config/src/theme.rs`: `Theme` holds `palette`, `region`, `row`, `icon`, `text`, `border`, `radius`, and `shadow`. `Theme::validate` checks values and reports a key line by `line_of_key`. `serde(default, deny_unknown_fields)` guards fields.
+- `crates/bower-config/src/defaults.rs`: `THEME_TEXT` holds the default file. It has no `[surface]` table.
+- `crates/bower-ui/src/colour.rs`: `token`, `radius`, `shadow`, and `hex` read the global groups. `shadow` builds `Vec<BoxShadow>` from `Theme.shadow`.
+- `crates/bower-ui/src/root/overlay.rs`: `panel` draws one shared style for thirteen call sites. Hint, palette, favorite files, tasks, history, properties, checksum, menu, input, search bar, search modal, and notices share padding, gap, font size, border, radius, and shadow.
+- `crates/bower-ui/src/sidebar.rs`, `pane.rs`, `root/render.rs`, `tabbar.rs`, `status.rs`, `notification.rs`, `tasks.rs`: hold local constants for text size, spacing, borders, heights, icon widths, and markers.
+- `crates/bower-ui/src/picker/view.rs`: draws picker window, path bar, places, entries, filter, choices, save fields, dialog row, and messages with local constants.
+- `crates/bower-ui/src/root/render.rs`: `set_hover_tokens` writes the kit list tokens from global `row` and `palette` values.
+- `crates/bower-ui/tests/theme.rs`: scans view source for hex colours, `transparent_black`, fixed border widths, literal radius, and literal shadow calls. It skips `colour.rs` and test-only code.
+- `text.family` has no draw call in the app. Views never call `font_family` or `font_weight`.
 
 ## Approach
 
-1. Add surface types in `crates/bower-config/src/theme.rs`. Add `pub surface: BTreeMap<String, SurfaceStyle>` to `Theme`. Keep the current fields and add `serde(default, deny_unknown_fields)`.
-2. Add the known surface name list in `theme.rs`. Reject an unknown key in `[surface]` with a `ConfigError` that names the surface and line.
-3. Validate each surface override. Check colours with `resolve`. Check every number is finite. Check size, width, radius, padding, gap, and min width are positive or zero. Reject an empty font family.
-4. Extend `line_of_key` for nested keys. A section header such as `[surface.palette]` or `[surface.palette.shadow]` sets the full section path. Find `font.size`, `border.width`, `shape.gap`, and other keys inside that path.
-5. Add one default table for each known surface to `THEME_TEXT` in `crates/bower-config/src/defaults.rs`. Each value matches the current view constant and shared token.
-6. Add `crates/bower-ui/src/surface.rs`. It owns the fallback merge for one surface. Views pass their current default value for each field. The module reads the surface override when present and returns the override value.
-7. Change `root/overlay.rs::panel` to take a surface name. Each overlay call site passes its own name: `hint`, `palette`, `tasks`, `search`, `menu`, or `notices`. The notification area uses the `notices` surface.
-8. Update each view to read its surface style: `sidebar`, `pane`, `tabbar`, `status`, and the six overlay names.
-9. Update the picker view to read `picker_places`, `picker_entries`, `picker_path`, and `picker_controls`.
-10. Extend the view source scan. It rejects a local panel font, size, padding, gap, border, radius, or shadow literal. It allows the surface resolver calls.
-11. Add tests for schema, fallback merge, isolation between surfaces, default text, contrast, and the source scan. Run the full workspace test.
+1. The implementation adds `SurfaceStyle`, `SurfaceFont`, `SurfaceHeading`, `SurfaceBorder`, `SurfaceShape`, `SurfaceCaret`, `SurfaceSeparator`, and `SurfaceShadow` in `crates/bower-config/src/theme.rs`. Add `pub surface: BTreeMap<String, SurfaceStyle>` to `Theme`.
+2. Add `KNOWN_SURFACES` with the 33 names below. Reject an unknown name in `[surface]` with a `ConfigError` that names the surface line.
+3. Validate every surface key. Resolve each colour and icon value through `Theme::resolve`. Check numbers for finiteness and the ranges in the validation table. Reject an empty font family.
+4. Use `toml_edit` spans for the surface key line. The lookup covers `[surface.palette] font.size`, `[surface.palette.font] size`, dotted `font.size =`, inline `font = { size = ... }`, and a bad `[surface.typo]` header.
+5. Add one commented `[surface.palette]` example and the known name list to `THEME_TEXT` in `crates/bower-config/src/defaults.rs`. Set no active surface key. Parsing the default file keeps the current look.
+6. Add `crates/bower-ui/src/surface.rs`. It holds one built-in style for each surface name. Built-in values read the current shared token where the view reads one, and use the current code literal where it does not. Fill every unused field with a safe palette or row token.
+7. Add `resolve(theme, name) -> ResolvedSurface` in `surface.rs`. Each field takes the surface override when present, then the built-in value. Colours become `Rgba`. Font family and weight stay optional. Geometry becomes `Pixels`.
+8. Move shadow assembly into `colour::shadow_tokens(&ShadowTokens)`. `surface::resolve` merges a surface shadow field over `Theme.shadow`. The built-in shadow is that result for a floating surface and empty for every other surface. An explicit surface shadow field builds the merged shadow. It draws when the merged colour has alpha and the geometry is not zero.
+9. Change `root/overlay.rs::panel` to `panel(&self, surface: &str)`. Map each call site to one surface name from the table. Pass the resolved style into the drawing code.
+10. Update every view to call `surface::resolve` once per panel frame. Cache the resolved pane style for row height in list and search math. Apply the returned font, colours, border, radius, shape, heading, caret, separator, opacity, and shadow.
+11. Extend `crates/bower-ui/tests/theme.rs`. Reject every local style literal in view code. Allow the resolver, `colour.rs`, and test-only code. Assert the resolver is called for each surface site.
+12. Add tests for parsing, validation, defaults, fallback, isolation, shadow scope, contrast, source scan, and picker surfaces. Run the workspace test and the live check M-1.
 
 ## Components
 
 | Component | Responsibility | New / changed | Serves |
 | --- | --- | --- | --- |
-| `crates/bower-config/src/theme.rs` | Surface types, known names, validation, nested line lookup | changed | R-251, R-254 to R-258, R-261 |
-| `crates/bower-config/src/defaults.rs` | One default surface table for each name | changed | R-259 |
-| `crates/bower-ui/src/surface.rs` | Per-surface override and fallback merge | new | R-252 to R-257, R-260, R-262, N-53 |
-| `crates/bower-ui/src/root/overlay.rs` | Named panels for six overlay surfaces | changed | R-258, R-262 |
-| `crates/bower-ui/src/sidebar.rs`, `pane.rs`, `tabbar.rs`, `status.rs` | Read own surface style | changed | R-252 to R-262 |
-| `crates/bower-ui/src/shell.rs`, `root/render.rs` | Read pane and region surface style | changed | R-252 to R-262 |
-| `crates/bower-ui/src/notification.rs` | Read `notices` surface style | changed | R-252 to R-262 |
-| `crates/bower-ui/src/picker/view.rs` | Read four picker surface styles | changed | R-252 to R-262 |
-| `crates/bower-ui/tests/theme.rs` | Surface resolver use and local literal scan | changed | N-54, AG-43 |
-| `README.md` | Show one surface override example | changed | R-251, R-259 |
+| `crates/bower-config/src/theme.rs` | Surface types, name list, validation, nested line lookup | changed | R-251 to R-258, R-260, R-264 |
+| `crates/bower-config/src/defaults.rs` | Commented example and surface name list | changed | R-262 |
+| `crates/bower-ui/src/surface.rs` | Built-in styles and one resolver | new | R-251 to R-263, N-53 |
+| `crates/bower-ui/src/colour.rs` | Shadow tokens builder and surface colour fallback | changed | R-252, R-258, R-260, N-52 |
+| `crates/bower-ui/src/lib.rs` | Export the surface module | changed | R-263 |
+| `crates/bower-ui/src/root/overlay.rs` | Named panels and overlay styles | changed | R-251 to R-263 |
+| `crates/bower-ui/src/root/render.rs`, `shell.rs` | Window, pane empty column, pane header, prompt, status height, and kit list surfaces | changed | R-251 to R-263 |
+| `crates/bower-ui/src/root/drag.rs` | Drag surface marks | changed | R-251 to R-263 |
+| `crates/bower-ui/src/sidebar.rs` | Sidebar surface | changed | R-251 to R-263 |
+| `crates/bower-ui/src/pane.rs`, `root/list.rs`, `root/search.rs` | Pane surface, drag marks, and cached row height | changed | R-251 to R-263 |
+| `crates/bower-ui/src/tabbar.rs`, `status.rs`, `notification.rs`, `tasks.rs` | Tab, status, notices, and task surfaces | changed | R-251 to R-263 |
+| `crates/bower-ui/src/picker/view.rs`, `picker/tests.rs` | Picker surfaces | changed | R-251 to R-263, A-131 |
+| `crates/bower-ui/tests/theme.rs` | Full style-literal scan and resolver assertions | changed | R-263, N-54, AG-47 |
+| `README.md` | One surface table example | changed | R-251, R-262 |
 
 ## Data and interfaces
 
-`~/.config/bower/theme.toml` accepts one table for each known surface:
+`~/.config/bower/theme.toml` accepts one optional table for each known surface:
 
 ```toml
 [surface.palette]
 bg = "palette.bg"
 fg = "palette.fg"
-radius = 0.0
+muted_fg = "palette.muted"
+accent = "palette.accent"
+rejected = "palette.rejected"
+hidden_fg = "palette.muted"
+hover_bg = "palette.hover"
+active_bg = "palette.cursor"
+marked_bg = "palette.marked"
+opacity = 1.0
+icon.dir = "palette.accent"
 font.family = "monospace"
 font.size = 12.0
+font.weight = 400.0
+heading.size = 11.0
+heading.color = "palette.muted"
+heading.margin_top = 4.0
+heading.padding_top = 6.0
+heading.border_color = "palette.muted"
+heading.border_width = 1.0
 border.color = "palette.muted"
 border.width = 1.0
+border.focus_color = "palette.accent"
 border.focus_width = 2.0
+radius = 0.0
 shape.padding_x = 8.0
 shape.padding_y = 6.0
+shape.item_padding_x = 6.0
+shape.item_padding_y = 2.0
 shape.gap = 2.0
-shape.min_width = 220.0
-
-[surface.palette.shadow]
-color = "#00000000"
-offset_x = 0.0
-offset_y = 0.0
-blur = 0.0
-spread = 0.0
+shape.item_gap = 8.0
+shape.control_padding_x = 6.0
+shape.control_padding_y = 2.0
+shape.option_padding_x = 12.0
+shape.option_padding_y = 2.0
+shape.button_padding_x = 12.0
+shape.button_padding_y = 4.0
+shape.control_gap = 8.0
+shape.option_gap = 1.0
+shape.margin_x = 0.0
+shape.margin_y = 0.0
+shape.margin_top = 0.0
+shape.height = 0.0
+shape.min_width = 0.0
+shape.min_height = 0.0
+shape.row_height = 21.0
+shape.icon_width = 16.0
+shape.key_width = 60.0
+shape.width_share = 0.55
+caret.color = "palette.accent"
+caret.width = 2.0
+caret.height = 16.0
+separator.color = "palette.muted"
+separator.height = 1.0
+separator.margin_x = 4.0
+separator.margin_y = 2.0
+shadow.color = "#00000000"
+shadow.offset_x = 0.0
+shadow.offset_y = 0.0
+shadow.blur = 0.0
+shadow.spread = 0.0
 ```
 
 `crates/bower-config/src/theme.rs` adds these types:
@@ -78,121 +125,203 @@ spread = 0.0
 pub struct SurfaceStyle {
     pub bg: Option<String>,
     pub fg: Option<String>,
+    pub muted_fg: Option<String>,
+    pub accent: Option<String>,
+    pub rejected: Option<String>,
+    pub hidden_fg: Option<String>,
+    pub hover_bg: Option<String>,
+    pub active_bg: Option<String>,
+    pub marked_bg: Option<String>,
+    pub opacity: Option<f32>,
+    pub icon: BTreeMap<String, String>,
     pub font: SurfaceFont,
+    pub heading: SurfaceHeading,
     pub border: SurfaceBorder,
     pub radius: Option<f32>,
     pub shape: SurfaceShape,
+    pub caret: SurfaceCaret,
+    pub separator: SurfaceSeparator,
     pub shadow: SurfaceShadow,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct SurfaceFont {
-    pub family: Option<String>,
-    pub size: Option<f32>,
+pub struct SurfaceFont { pub family: Option<String>, pub size: Option<f32>, pub weight: Option<f32> }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurfaceHeading {
+    pub size: Option<f32>, pub color: Option<String>, pub margin_top: Option<f32>,
+    pub padding_top: Option<f32>, pub border_color: Option<String>, pub border_width: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SurfaceBorder {
-    pub color: Option<String>,
-    pub width: Option<f32>,
-    pub focus_width: Option<f32>,
+    pub color: Option<String>, pub width: Option<f32>,
+    pub focus_color: Option<String>, pub focus_width: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SurfaceShape {
-    pub padding_x: Option<f32>,
-    pub padding_y: Option<f32>,
-    pub gap: Option<f32>,
-    pub min_width: Option<f32>,
+    pub padding_x: Option<f32>, pub padding_y: Option<f32>,
+    pub item_padding_x: Option<f32>, pub item_padding_y: Option<f32>,
+    pub control_padding_x: Option<f32>, pub control_padding_y: Option<f32>,
+    pub option_padding_x: Option<f32>, pub option_padding_y: Option<f32>,
+    pub button_padding_x: Option<f32>, pub button_padding_y: Option<f32>,
+    pub gap: Option<f32>, pub item_gap: Option<f32>,
+    pub control_gap: Option<f32>, pub option_gap: Option<f32>,
+    pub margin_x: Option<f32>, pub margin_y: Option<f32>, pub margin_top: Option<f32>,
+    pub height: Option<f32>,
+    pub min_width: Option<f32>, pub min_height: Option<f32>, pub row_height: Option<f32>,
+    pub icon_width: Option<f32>, pub key_width: Option<f32>, pub width_share: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct SurfaceShadow {
-    pub color: Option<String>,
-    pub offset_x: Option<f32>,
-    pub offset_y: Option<f32>,
-    pub blur: Option<f32>,
-    pub spread: Option<f32>,
-}
+pub struct SurfaceCaret { pub color: Option<String>, pub width: Option<f32>, pub height: Option<f32> }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurfaceSeparator { pub color: Option<String>, pub height: Option<f32>, pub margin_x: Option<f32>, pub margin_y: Option<f32> }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurfaceShadow { pub color: Option<String>, pub offset_x: Option<f32>, pub offset_y: Option<f32>, pub blur: Option<f32>, pub spread: Option<f32> }
 ```
 
-`Theme` gains `pub surface: BTreeMap<String, SurfaceStyle>`. The known names live in one const list. The list matches R-258.
+`Theme` gains `pub surface: BTreeMap<String, SurfaceStyle>`. `KNOWN_SURFACES` is a `&[&str]` const with 33 names.
 
-`crates/bower-ui/src/surface.rs` holds the shared resolver:
+`crates/bower-ui/src/surface.rs` exports:
 
 ```rust
-pub fn bg(theme: &Theme, name: &str, default: Rgba) -> Rgba;
-pub fn fg(theme: &Theme, name: &str, default: Rgba) -> Rgba;
-pub fn font(theme: &Theme, name: &str, default_family: &str, default_size: f32) -> FontSpec;
-pub fn border(theme: &Theme, name: &str, default: BorderSpec) -> BorderSpec;
-pub fn radius(theme: &Theme, name: &str, default: Pixels) -> Pixels;
-pub fn shape(theme: &Theme, name: &str, default: ShapeSpec) -> ShapeSpec;
-pub fn shadow(theme: &Theme, name: &str, default: Vec<BoxShadow>) -> Vec<BoxShadow>;
+pub struct ResolvedSurface { /* all fields concrete; font family and weight are Option */ }
+pub struct ResolvedFont { pub family: Option<String>, pub size: f32, pub weight: Option<f32> }
+pub struct ResolvedHeading { pub size: f32, pub color: Rgba, pub margin_top: Pixels, pub padding_top: Pixels, pub border_color: Rgba, pub border_width: Pixels }
+pub struct ResolvedBorder { pub color: Rgba, pub width: Pixels, pub focus_color: Rgba, pub focus_width: Pixels }
+pub struct ResolvedShape { pub padding_x: Pixels, pub padding_y: Pixels, pub item_padding_x: Pixels, pub item_padding_y: Pixels, pub control_padding_x: Pixels, pub control_padding_y: Pixels, pub option_padding_x: Pixels, pub option_padding_y: Pixels, pub button_padding_x: Pixels, pub button_padding_y: Pixels, pub gap: Pixels, pub item_gap: Pixels, pub control_gap: Pixels, pub option_gap: Pixels, pub margin_x: Pixels, pub margin_y: Pixels, pub margin_top: Pixels, pub height: Pixels, pub min_width: Pixels, pub min_height: Pixels, pub row_height: Pixels, pub icon_width: Pixels, pub key_width: Pixels, pub width_share: f32 }
+pub struct ResolvedCaret { pub color: Rgba, pub width: Pixels, pub height: Pixels }
+pub struct ResolvedSeparator { pub color: Rgba, pub height: Pixels, pub margin_x: Pixels, pub margin_y: Pixels }
+pub struct ResolvedShadow { pub boxes: Vec<BoxShadow> }
+
+pub fn resolve(theme: &Theme, name: &str) -> ResolvedSurface;
 ```
 
-`FontSpec` holds `family` and `size`. `BorderSpec` holds `color`, `width`, and `focus_width`. `ShapeSpec` holds `padding_x`, `padding_y`, `gap`, and `min_width`. A surface without a table returns the passed default. Each missing field returns its matching default. `shadow` merges each optional field with `Theme.shadow`, then calls the current `colour::shadow` logic.
+`resolve` reads `theme.surface.get(name)` and merges each `Some` value over the built-in style. A missing name gives the built-in style. `ResolvedSurface` also holds resolved `bg`, `fg`, `muted_fg`, `accent`, `rejected`, `hidden_fg`, `hover_bg`, `active_bg`, `marked_bg`, `radius`, `opacity`, and `icon` map. `font.family` and `font.weight` remain `None` when unset.
 
-### Surface sites
+### Surface map
 
-| Surface | Draw site | Current default radius source |
+| Surface | Elements | Draw site | Built-in sources |
+| --- | --- | --- | --- |
+| `window` | Root frame, region labels | `shell.rs`, `root/render.rs` | `region.pane_bg`, `region.border`, `border.width`, shell padding, font 12 |
+| `sidebar` | Column, headings, rows | `sidebar.rs` | padding 8/6, gap 2, font 12, heading 11, item gap 6, icon 16, `row` colours, `border` marker, `radius.row` |
+| `pane` | List rows | `pane.rs` | `text.size`, row height `text.size + 9`, item gap 6, icon 14, `row` colours, `border`, `radius.row` |
+| `pane_empty` | Empty column text | `root/render.rs` | padding 8/4, font 12, `row.name` |
+| `pane_header` | Pane header row | `root/render.rs` | padding 8/2, font 12, `row.meta`, `border.width` |
+| `prompt` | Prompt row | `root/render.rs` | height 20, padding 8, font 12, `palette.accent` |
+| `tabbar` | Tab bar and chips | `tabbar.rs` | padding 8/4, gap 4, chip padding 8/2, font 12, `row` colours |
+| `status` | Status bar | `status.rs`, `root/render.rs` | height `STATUS_HEIGHT`, padding 8, `text.size`, `row.meta`, `region.status_bg`, top `border` |
+| `notices` | Notification area and rows | `notification.rs`, `root/render.rs` | panel defaults with padding 16/12, gap 4, font 12, `palette.rejected`, `palette.muted` |
+| `hint` | Floating hint panel and rows | `root/overlay.rs` | panel defaults, share 0.5, item gap 10, key width 60, `row` colours |
+| `palette` | Floating palette panel | `root/overlay.rs` | panel defaults, share 0.55, item padding 6, item gap 8, `row` colours |
+| `favorite_files` | Favorite files panel | `root/overlay.rs` | panel defaults, share 0.55, item padding 6, item gap 8, `row` colours |
+| `tasks` | Task panel, rows, cancel | `overlay.rs`, `tasks.rs` | panel defaults with padding 16/12, share 0.30, gap 4, font 12, cancel 11, `row` colours |
+| `history` | Undo history panel | `root/overlay.rs` | panel defaults, share 0.55, item padding 6, active `row.cursor_bg` |
+| `properties` | Properties panel | `root/overlay.rs` | panel defaults, share 0.55, item padding 6, active `row.cursor_bg` |
+| `checksum` | Checksum panel | `root/overlay.rs` | panel defaults, share 0.55, item padding 6, active `row.cursor_bg` |
+| `menu` | Context menu and separator | `root/overlay.rs` | panel defaults, min width 220, item padding 6/2, item gap 16, separator `border`, margins 4/2 |
+| `input` | Confirm/text prompt panel and buttons | `root/overlay.rs` | panel defaults, share 0.45, font 12, button padding 12/4, active `row.cursor_bg` |
+| `input_field` | Confirm/text field and caret | `root/overlay.rs` | min height 22, padding 8/4, `region.sidebar_bg`, accent `border`, caret 2x16 |
+| `search_bar` | Current search bar panel and buttons | `root/overlay.rs` | panel defaults, share 0.55, `palette.bg` at opacity 0.92, button padding 12/4 |
+| `search_field` | Search field and caret | `root/overlay.rs` | min height 22, padding 8/4, `region.sidebar_bg`, accent `border`, caret 2x16 |
+| `search_modal` | Recursive search panel and rows | `root/overlay.rs` | panel defaults, share 0.72, item padding 6/2, item gap 8, `row` colours |
+| `drag` | Accept, reject, and duplicate marks | `drag.rs`, `pane.rs`, `render.rs` | `row.marked_bg`, `palette.rejected`, `palette.accent` |
+| `picker_window` | Picker frame and main column | `picker/view.rs` | `region.pane_bg`, `row.name`, font 12, column padding 8/6, gap 4 |
+| `picker_path` | Breadcrumb bar, path field | `picker/view.rs` | padding 10/4, gap 4, `row.hover_bg`, field padding 6, min height 22, `border`, `radius.control` |
+| `picker_places` | Places column, headings, rows | `picker/view.rs` | share 0.18, min width 120, padding 8/6, gap 2, item padding 8/2, item gap 6, `region.sidebar_bg`, font 11/12, icon 16, `border`, `radius.row` |
+| `picker_entries` | Entry rows and empty area | `picker/view.rs` | row height `text.size + 9`, item padding 8/0, item gap 6, empty area padding 6/4 and min height 40, `text.size`, icon 14, `border`, `radius.row` |
+| `picker_filter` | Filter combo and options | `picker/view.rs` | padding 6/2, gap 8, font 12, `border`, `radius.control`, option padding 12/2 |
+| `picker_choices` | Choice section, controls, options | `picker/view.rs` | padding 6/2, gap 8, font 12, `border`, `radius.control`, option padding 14/2 |
+| `picker_save` | Save name row and field | `picker/view.rs` | container padding 6/2, gap 8, field control padding 6/2, `border`, `radius.control` |
+| `picker_new_folder` | New Folder row, field, button | `picker/view.rs` | container padding 6/2, gap 8, field control padding 6/0, button padding 8/2, `border`, `radius.control` |
+| `picker_dialog` | Cancel/Accept row and buttons | `picker/view.rs` | row padding 10/6, gap 8, `region.sidebar_bg`, top `row.hover_bg`, button padding 12/4, `border`, `radius.control` |
+| `picker_messages` | Error and overwrite rows | `picker/view.rs` | padding 10/4 or 6/4, gap 8, `border`, `radius.control`, hover `row.hover_bg` |
+
+The built-in table reuses the current constants in the draw sites. A `surface.rs` test locks each built-in value to the current default theme and current view default. Fixed layout offsets (`top`, `right`, `bottom`, `left`) and flex alignment stay outside the surface schema.
+
+## Validation
+
+| Key group | Rule | Error |
 | --- | --- | --- |
-| `sidebar` | `sidebar.rs` | `radius.row` |
-| `pane` | `pane.rs`, `root/render.rs` | `radius.row` |
-| `tabbar` | `tabbar.rs` | `radius.control` |
-| `status` | `status.rs` | `radius.control` |
-| `hint`, `palette`, `tasks`, `search`, `menu`, `notices` | `root/overlay.rs::panel` | `radius.panel` |
-| `picker_places`, `picker_entries` | `picker/view.rs` places and rows | `radius.row` |
-| `picker_path`, `picker_controls` | `picker/view.rs` path bar, fields, buttons, choices | `radius.control` |
+| surface name | In `KNOWN_SURFACES` | `ConfigError` names `surface.<name>` line |
+| colour keys | Hex with alpha or `palette.<name>` reference | names the surface key line |
+| `font.size`, `heading.size` | Finite and positive | names the surface key line |
+| `font.weight` | Finite and positive | names the surface key line |
+| `opacity` | Finite and between 0 and 1 | names the surface key line |
+| `shape.width_share` | Finite and between 0 and 1 | names the surface key line |
+| width, focus width, radius, spacing, margins, minimums, heights, caret sizes, separator size | Finite and zero or positive | names the surface key line |
+| shadow offsets and spread | Finite | names the surface key line |
+| shadow blur | Finite and zero or positive | names the surface key line |
+| font family | Non-empty text when set | names `font.family` line |
 
-The default surface values match the current constants in each file. Examples: overlay panels use padding `8.0` by `6.0`, gap `2.0`, and font size `12.0`. Sidebar rows use font size `12.0` and headings derive `11.0`. Status and pane body text use `text.size`. A default value test locks each table to the matching view default.
+Nested errors use the `toml_edit` path span. A serde unknown field wraps the message with the surface path and key.
 
 ## Edge cases and errors
 
 | Case | Behaviour | Serves |
 | --- | --- | --- |
-| Old theme has no `[surface]` table | Every surface reads its current default. The look stays the same. | R-260 |
-| Surface table is empty | It is valid and gives no override. | R-251, R-260 |
-| Unknown surface name | `ConfigError` names the file, line, and surface name. | R-261, AG-45 |
-| Unknown field in a surface table | Serde rejects it with file and line. | R-261 |
-| Missing field in a surface table | The matching default applies. | R-260 |
-| Bad colour or dangling palette reference | `ConfigError` names the surface, key, and line. | R-261 |
-| Negative padding, gap, min width, or radius | `ConfigError` names the surface, key, and line. | R-261 |
-| Non-finite size, width, offset, blur, or spread | `ConfigError` names the surface, key, and line. | R-261 |
-| Empty font family | `ConfigError` names `font.family` and its line. | R-261 |
-| Surface shadow has one field only | Other shadow fields use `[shadow]` values. | R-257 |
-| Surface overrides one value | Every other surface keeps its own value. | AG-46 |
-| Surface font size is `1.0` | Heading size stays `1.0` and does not go to zero. | R-253 |
+| Old theme has no `[surface]` table | Every surface resolves its built-in style. The look stays the same. | R-259, AG-44 |
+| Empty surface table | Valid and gives no override. | R-259 |
+| Unknown surface name | `ConfigError` names the file, line, and surface name. | R-251, R-264, AG-45 |
+| Unknown nested field | `ConfigError` names the surface, key, and line. | R-264 |
+| Bad colour or missing palette reference | `ConfigError` names the surface, key, and line. | R-252, R-264 |
+| Negative or non-finite number | `ConfigError` names the surface, key, and line. | R-257, R-258, R-264 |
+| Empty font family | `ConfigError` names `font.family` line. | R-254, R-264 |
+| Global `[radius]` changes | Surface radius changes where the current view reads that radius token. A surface with no current radius stays 0. | R-257, R-259 |
+| Global `[shadow]` is visible | Only floating surfaces gain that shadow. Non-floating surfaces stay clear. | R-260, A-130 |
+| A surface sets one shadow key | The shadow builds from `[shadow]` plus that key. It draws when merged alpha and geometry are not zero. | R-260 |
+| Surface table changes one value | Every other surface stays unchanged. | AG-46 |
+| Surface key is absent | Built-in value applies. | R-259 |
+| Heading or font size is very small | Size validation rejects zero. A `1.0` size stays valid. | R-254 |
+| Surface key appears as dotted, nested, or inline table | Line lookup finds the correct line. | R-264 |
+| Picker row has no theme table | Picker uses its own built-in surface styles. | R-261, A-131 |
+| Source scan meets the resolver | The scan allows the resolver and colour helper only. | R-263, N-54 |
 
 ## Decisions
 
 | ID | Decision | Why | Rejected | Serves |
 | --- | --- | --- | --- | --- |
-| D-251 | One optional-field table for each surface. | Each surface owns its full style and costs only used keys. | A fixed full struct repeats values in every table. | R-251, R-259 |
-| D-252 | Nested `font`, `border`, `shape`, and `shadow` fields with flat `bg`, `fg`, and `radius`. | The names match the properties a panel sets. | Flat keys such as `border_width` grow long. | R-252 to R-257 |
-| D-253 | Keep the fourteen surface names in one const list in `theme.rs`. | Validation catches typos in the config crate. | Free-form names hide typos. | R-258, R-261 |
-| D-254 | Put the fallback merge in one `bower-ui` module. | Main window and picker share one rule. | Each view repeats the merge and drifts. | R-262, N-53 |
-| D-255 | Merge each surface shadow field with `[shadow]`. | A panel can change one shadow value without repeating all values. | A full shadow table forces five copies. | R-257 |
-| D-256 | List all fourteen surfaces in the default theme text. | The user sees every editable panel key. | A hidden built-in default is hard to discover. | R-259, A-127 |
-| D-257 | Derive a heading size as one pixel below `font.size` with a floor of 1. | The current `12.0` row and `11.0` heading pair stays the default. | A fixed heading size ignores the panel font setting. | R-253 |
-| D-258 | Change `panel` to take a surface name. | Every overlay panel gets a distinct style with one call. | Each call site rebuilds the panel style. | R-258, R-262 |
-| D-259 | Use `shape.min_width` only where the current view has a minimum width. | Other panels keep their layout share or fill their slot. | A forced width breaks the window layout. | R-256 |
-| D-260 | Reject an unknown surface name at load time. | A typo fails at once with a line number. | Ignoring the typo hides the mistake. | R-261, AG-45 |
+| D-251 | One optional-field table for each of 33 surfaces. | Every surface owns its style and only writes changes. | A fixed struct repeats all values in every table. | R-251, R-261 |
+| D-252 | Group keys by `font`, `heading`, `border`, `shape`, `caret`, `separator`, and `shadow`. | The group names match the visible properties. | Flat keys grow long and collide. | R-252 to R-258 |
+| D-253 | Keep `KNOWN_SURFACES` in `theme.rs`. | The config crate rejects a typo at load time. | Free-form names hide mistakes. | R-251, R-264 |
+| D-254 | One `surface.rs` module owns built-ins and merge. | Main window and picker share one rule. | Each view repeats the merge. | R-263, N-53 |
+| D-255 | A view resolves one surface style per frame. | One lookup serves all elements in that panel. | Per-element lookups repeat work. | N-53 |
+| D-256 | Merge each surface shadow field over `[shadow]`. Draw only when merged alpha and geometry are not zero. | One shadow key can change without five copies, and a clear default stays clear. | A full table forces five fields. | R-260 |
+| D-257 | Built-in shadow appears only for floating surfaces. An explicit surface shadow field enables a merged shadow on any surface. | Old `[shadow]` must not add a shadow to non-floating surfaces. | Applying one shadow to every surface changes the look. | R-260, AG-44 |
+| D-258 | Surface font family and weight are optional. | The current app sets neither. Applying them later stays explicit. | A default family changes the current look. | R-254, C-58 |
+| D-259 | Global `text.family` stays valid and has no draw call. | The current app ignores it. Old files keep their look. | Applying it now changes every view. | C-58, AG-44 |
+| D-260 | Radius built-ins use the token only where the current view calls it. | Tab bar and status have no radius today. | Using `radius.control` there changes old files. | R-257, R-259 |
+| D-261 | Built-in defaults live in `surface.rs`. | Tests and views read one table. | Defaults in `defaults.rs` cannot see view constants. | A-129, N-53 |
+| D-262 | `pane::row_height` reads the resolved pane style. | List and search wheel math follow the theme. | A fixed formula ignores the pane font. | R-257 |
+| D-263 | `set_hover_tokens` reads the resolved pane surface. | Kit list hover and active colours follow the pane override. | Global row tokens leak into the pane. | R-252, R-263 |
+| D-264 | The source scan rejects local view literals outside `surface.rs` and `colour.rs`. | A new view cannot bypass its surface table. | Partial scans miss new literal classes. | R-263, N-54, AG-47 |
+| D-265 | The default text shows a commented example and names every surface. | The file stays small and shared fallbacks still apply. | Active full tables pin every value and block token changes. | R-262 |
+| D-266 | Use `toml_edit` spans for nested surface errors. | Dotted, nested, and inline keys all keep a real line. | A simple line scan misses TOML forms. | R-264 |
 
 ## Testing
 
 | Requirement | How it is proven | Command or check |
 | --- | --- | --- |
-| R-251, R-252, R-253, R-254, R-255, R-256, R-257 | One example table sets every field and the resolver returns each value. | `cargo test -p bower-config theme && cargo test -p bower-ui surface` |
-| R-258, R-261 | Known names pass. An unknown name gives `ConfigError` with its line. Bad fields give `ConfigError`. | `cargo test -p bower-config theme` |
-| R-259 | The default text holds fourteen tables and each table equals the matching view default. | `cargo test -p bower-config defaults` |
-| R-260 | An old theme text reads current defaults for every surface. | `cargo test -p bower-ui surface && cargo test -p bower-config theme` |
-| R-262, N-52, N-53 | Resolver tests cover fallback, override, shadow merge, and surface isolation. The default contrast gate covers each `fg` on its `bg`. | `cargo test -p bower-ui surface && cargo test -p bower-ui colour` |
-| N-54 | The source scan rejects local panel style literals and accepts the resolver calls. | `cargo test -p bower-ui --test theme` |
-| R-251 to R-262 | A live window shows different fonts, padding, borders, radii, and shadows per panel. | Manual check M-1 |
+| R-251, R-252, R-253, R-254, R-255, R-256, R-257, R-258 | One full surface table sets every key and the resolver returns each value. | `cargo test -p bower-config theme && cargo test -p bower-ui surface` |
+| R-251, R-264 | Unknown surface names and bad nested keys give `ConfigError` with a line. | `cargo test -p bower-config theme` |
+| R-259, R-260 | Old theme text resolves built-ins. Global shadow reaches floating surfaces only. A surface shadow field draws a merged shadow when alpha and geometry are not zero. | `cargo test -p bower-ui surface && cargo test -p bower-config theme` |
+| R-261, A-131 | Every known surface resolves. Picker surfaces resolve to distinct styles. | `cargo test -p bower-ui surface && cargo test -p bower-ui picker` |
+| R-262 | Default theme text holds the commented example and all known names. No active surface key. | `cargo test -p bower-config defaults` |
+| R-263, N-54 | The scan finds no local style literal in view source and finds every resolver call. | `cargo test -p bower-ui --test theme` |
+| N-52 | The default gate covers each surface `fg`, `muted_fg`, and heading colour on its `bg`. | `cargo test -p bower-ui surface` and `cargo test -p bower-ui colour` |
+| N-53 | Resolver tests prove one map read and one merge. | `cargo test -p bower-ui surface` |
+| R-251 to R-264 | A live window shows a distinct style for the main window, each overlay, and each picker area. | Manual check M-1 |
 
 ## Mouse support
 
@@ -200,17 +329,28 @@ The surface theme changes appearance only. It adds no pointer surface and no poi
 
 | Surface | Left click | Right click | Double click | Wheel | Drag |
 | --- | --- | --- | --- | --- | --- |
-| Main window regions and rows | Unchanged | Unchanged | Unchanged | Unchanged | Unchanged |
-| Overlay panels and menus | Unchanged | Unchanged | Unchanged | Unchanged | Unchanged |
-| Picker controls and rows | Unchanged | Unchanged | Unchanged | Unchanged | Unchanged |
+| Main window regions, rows, and bars | Unchanged | Unchanged | Unchanged | Unchanged | Unchanged |
+| Overlay panels, menus, and prompts | Unchanged | Unchanged | Unchanged | Unchanged | Unchanged |
+| Picker areas and controls | Unchanged | Unchanged | Unchanged | Unchanged | Unchanged |
 
 ## Risks
 
 | Risk | Mitigation |
 | --- | --- |
-| A default surface value differs from the current constant | A defaults test compares each surface table with its view default. |
-| A font size change breaks row height or clips text | Row heights derive from the surface font size. The live check covers a large size. |
+| A built-in surface value differs from the current view | A `surface.rs` test compares every built-in with the current default view values. |
+| A font size change breaks row height or clips text | Row height is a surface key. The live check covers a large size and matching row height. |
 | A rounded panel shows square child backgrounds in a corner | Keep panel padding at or above the radius. The live check covers a non-zero value. |
-| A shadow applies to a non-floating panel | Only floating surface tables set a visible shadow. The default shadow stays clear. |
-| An unknown surface name blocks load after a rename | The name list and error message sit in one file. A rename updates the list and tests. |
-| A view misses a surface lookup | The source scan rejects local panel style literals. |
+| A global shadow adds a shadow to a non-floating surface | Built-in shadow is empty outside floating surfaces. A test covers the old file path. |
+| A view ignores a surface override | The source scan checks resolver calls and rejects local view literals. |
+| A renamed surface breaks old theme files | The known list stays in one file. An unknown name gives a clear line error. |
+| Picker uses a different style rule | Both windows call the same `surface::resolve` helper. |
+
+## Wave order
+
+W1 -> W2 -> W3 -> W4 -> W5.
+
+- W1 supplies the schema and validation that later tasks compile against.
+- W2 supplies the default text and built-in surface styles.
+- W3 supplies the resolver that all view tasks call.
+- W4 changes disjoint view files in parallel.
+- W5 updates the source scan and README after the views settle.
