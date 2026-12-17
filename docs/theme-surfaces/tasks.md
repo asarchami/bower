@@ -4,7 +4,7 @@
 
 The waves build the surface schema first. Then the default text and built-in styles run in parallel. Then the resolver lands. The view updates run in parallel by file. The last wave updates the source scan and README.
 
-- [ ] W1 0/1 [wave-1.md](waves/wave-1.md) Surface schema, known names, validation, and line lookup
+- [x] W1 1/1 [wave-1.md](waves/wave-1.md) Surface schema, known names, validation, and line lookup
 - [ ] W2 0/2 [wave-2.md](waves/wave-2.md) Default text and built-in surface styles
 - [ ] W3 0/1 [wave-3.md](waves/wave-3.md) Shared surface resolver and shadow builder
 - [ ] W4 0/6 [wave-4.md](waves/wave-4.md) View updates for every surface, including the picker

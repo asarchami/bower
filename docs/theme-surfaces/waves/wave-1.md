@@ -4,7 +4,7 @@ Depends on: none
 Delivers: `Theme` holds surface overrides with validation and nested line lookup.
 Shared interfaces: `docs/theme-surfaces/design.md` sections Data and interfaces, Validation, and Edge cases and errors.
 
-- [ ] W1-T1 Add the surface schema, known names, validation, and nested line lookup | files: crates/bower-config/src/theme.rs | test: `cargo test -p bower-config theme` | commit: `feat(config): add theme surface schema`
+- [x] W1-T1 Add the surface schema, known names, validation, and nested line lookup | files: crates/bower-config/src/theme.rs | test: `cargo test -p bower-config theme` | commit: `feat(config): add theme surface schema`
   - Why: R-251 to R-258, R-260, R-264, AG-45, D-251 to D-253, D-266
   - Context: Read `crates/bower-config/src/theme.rs`, `crates/bower-config/src/error.rs`, `crates/bower-config/Cargo.toml`, and the design Data and Validation sections.
   - Steps:
