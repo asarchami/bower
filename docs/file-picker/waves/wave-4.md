@@ -17,7 +17,7 @@ Shared interfaces: design.md sections "Data and interfaces", "Edge cases and err
   - Done when: Both test commands pass. `bower --portal-check` works with no window.
   - Watch: Keep one binary. Do not add a second binary target. Keep C-5 and initial D-17 for running app reads and writes.
 
-- [ ] W4-T2 Add toolkit and directory helpers and README | files: scripts/install-file-picker.sh, crates/bower/tests/portal_install.rs, README.md | test: `cargo test -p bower portal_install` | commit: `feat(install): add toolkit and directory helpers`
+- [x] W4-T2 Add toolkit and directory helpers and README | files: scripts/install-file-picker.sh, crates/bower/tests/portal_install.rs, README.md | test: `cargo test -p bower portal_install` | commit: `feat(install): add toolkit and directory helpers`
   - Why: R-230, R-231, R-232, R-233, C-48, AG-35, A-116, D-228, D-234
   - Context: Read `design.md` sections "Approach" steps 14 and 15 and "Edge cases and errors". Read `research.md` section 3 and `README.md` install and write-location sections.
   - Steps:
@@ -28,3 +28,12 @@ Shared interfaces: design.md sections "Data and interfaces", "Edge cases and err
     5. Update `README.md` with helper flags, written paths, diagnostic, and reversal commands.
   - Done when: The test command passes. `bash -n scripts/install-file-picker.sh` passes. Manual checks M-3 and M-5 cover live apps and reversal.
   - Watch: Never set global environment variables or `/etc` values. Keep existing MIME entries. Keep no profile change without the explicit flag.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T1 | Filtered Trash and inserted a Root row in the binary picker places. | `boot_places` keeps Trash for the main sidebar, while A-112 drops Trash and includes root for the picker. |
+| W4-T1 | Fixed the W4 task lines' code-span and commit-subject format before implementation. | The original W4-T1 line had an unformatted commit subject and test field. |
+| W4-T1 | Kept the W3 GPUI run loop, which exits after the last window closes. | D-Bus activation starts a new portal process for the next request; W3-T2 owned the window loop. |
+| W4-T2 | Helper flags work alone or with `--install`; `--uninstall` needs the same `--firefox-profile DIR` to restore that profile file. | No profile is scanned without the explicit path, and the rollback command prints that path. |

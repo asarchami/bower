@@ -121,6 +121,18 @@ impl Fixture {
         self.config.join("xdg-desktop-portal/hyprland-portals.conf")
     }
 
+    fn toolkit_env(&self) -> PathBuf {
+        self.config.join("environment.d/bower-portals.conf")
+    }
+
+    fn mimeapps(&self) -> PathBuf {
+        self.config.join("mimeapps.list")
+    }
+
+    fn firefox_profile(&self) -> PathBuf {
+        self.root.join("firefox-profile")
+    }
+
     fn systemctl_calls(&self) -> Vec<String> {
         fs::read_to_string(&self.systemctl_log)
             .unwrap_or_default()
@@ -179,6 +191,18 @@ fn expected_unit(binary: &Path) -> String {
         "[Unit]\nDescription=Bower file chooser portal backend\n[Service]\nType=dbus\nBusName={DBUS_NAME}\nExecStart={} __portal\n[Install]\nWantedBy=default.target\n",
         binary.display()
     )
+}
+
+fn expected_toolkit_env() -> String {
+    "# Bower file chooser portal environment routes (R-231, D-228).\nGTK_USE_PORTAL=1\nGDK_DEBUG=portals\nQT_QPA_PLATFORMTHEME=xdgdesktopportal\n".to_string()
+}
+
+fn expected_mimeapps() -> String {
+    "[Default Applications]\ninode/directory=org.bower.Bower.desktop\n".to_string()
+}
+
+fn expected_firefox_user_js() -> String {
+    "// Bower file picker portal preference (R-231, D-228).\nuser_pref(\"widget.use-xdg-desktop-portal.file-picker\", 1);\n".to_string()
 }
 
 fn output_text(output: &Output) -> String {
@@ -672,4 +696,524 @@ fn portal_install_check_reports_missing_then_installed() {
     assert!(stdout.contains(&fixture.portals_conf().display().to_string()));
     assert!(stdout.contains("(installed)"));
     assert!(stdout.contains("(set)"));
+}
+
+#[test]
+fn portal_install_route_toolkits_writes_env_file_and_prints_firefox_steps() {
+    let fixture = Fixture::new();
+
+    let output = fixture
+        .command(&["--route-toolkits"])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(fixture.toolkit_env()).expect("the toolkit environment file"),
+        expected_toolkit_env()
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("about:config"), "stdout is {stdout:?}");
+    assert!(
+        stdout.contains("widget.use-xdg-desktop-portal.file-picker"),
+        "stdout is {stdout:?}"
+    );
+    assert!(stdout.contains("Reversal:"), "stdout is {stdout:?}");
+    assert!(stdout.contains("--uninstall"), "stdout is {stdout:?}");
+    assert!(!fixture.portal_file().exists());
+    assert!(!fixture.mimeapps().exists());
+    assert!(fixture.backup_paths().is_empty());
+
+    let output = fixture
+        .command(&["--uninstall", "--no-restart"])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert!(!fixture.toolkit_env().exists());
+    assert!(fixture.backup_paths().is_empty());
+}
+
+#[test]
+fn portal_install_route_toolkits_backs_up_and_restores_existing_file() {
+    let fixture = Fixture::new();
+    let env_file = fixture.toolkit_env();
+    fs::create_dir_all(env_file.parent().expect("the env dir")).expect("the env directory");
+    let original = "GTK_USE_PORTAL=0\nQT_QPA_PLATFORMTHEME=gtk\n";
+    fs::write(&env_file, original).expect("the original env file");
+
+    for _ in 0..2 {
+        let output = fixture
+            .command(&["--route-toolkits"])
+            .output()
+            .expect("the install script runs");
+        assert_success(&output);
+    }
+
+    assert_eq!(
+        fs::read_to_string(&env_file).expect("the edited env file"),
+        expected_toolkit_env()
+    );
+    assert_eq!(
+        fs::read_to_string(env_file.with_file_name("bower-portals.conf.bak"))
+            .expect("the env file backup"),
+        original
+    );
+    let backups = fixture.backup_paths();
+    assert_eq!(backups.len(), 1, "the backups are {backups:?}");
+
+    let output = fixture
+        .command(&["--uninstall", "--no-restart"])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(&env_file).expect("the restored env file"),
+        original
+    );
+    assert!(fixture.backup_paths().is_empty());
+}
+
+#[test]
+fn portal_install_firefox_profile_updates_user_js_with_backup_and_restores() {
+    let fixture = Fixture::new();
+    let profile = fixture.firefox_profile();
+    fs::create_dir_all(&profile).expect("the profile directory");
+    let user_js = profile.join("user.js");
+    let original = "// User settings.\nuser_pref(\"browser.startup.homepage\", \"about:blank\");\nuser_pref(\"widget.use-xdg-desktop-portal.file-picker\", 0);\n";
+    fs::write(&user_js, original).expect("the original user.js");
+    let profile_arg = profile.display().to_string();
+
+    let output = fixture
+        .command(&["--firefox-profile", &profile_arg])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Reversal:"), "stdout is {stdout:?}");
+    assert!(stdout.contains("--firefox-profile"), "stdout is {stdout:?}");
+
+    let output = fixture
+        .command(&["--firefox-profile", &profile_arg])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+
+    let expected = original.replace(
+        "user_pref(\"widget.use-xdg-desktop-portal.file-picker\", 0);",
+        "user_pref(\"widget.use-xdg-desktop-portal.file-picker\", 1);",
+    );
+    assert_eq!(
+        fs::read_to_string(&user_js).expect("the edited user.js"),
+        expected
+    );
+    assert_eq!(
+        fs::read_to_string(profile.join("user.js.bak")).expect("the user.js backup"),
+        original
+    );
+    let backups = fixture.backup_paths();
+    assert_eq!(backups.len(), 1, "the backups are {backups:?}");
+    assert!(!fixture.toolkit_env().exists());
+
+    let output = fixture
+        .command(&[
+            "--uninstall",
+            "--firefox-profile",
+            &profile_arg,
+            "--no-restart",
+        ])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(&user_js).expect("the restored user.js"),
+        original
+    );
+    assert!(fixture.backup_paths().is_empty());
+}
+
+#[test]
+fn portal_install_firefox_profile_creates_user_js_and_uninstall_removes_it() {
+    let fixture = Fixture::new();
+    let profile = fixture.firefox_profile();
+    fs::create_dir_all(&profile).expect("the profile directory");
+    let profile_arg = profile.display().to_string();
+    let user_js = profile.join("user.js");
+
+    let output = fixture
+        .command(&["--firefox-profile", &profile_arg])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(&user_js).expect("the created user.js"),
+        expected_firefox_user_js()
+    );
+    assert!(fixture.backup_paths().is_empty());
+
+    let output = fixture
+        .command(&[
+            "--uninstall",
+            "--firefox-profile",
+            &profile_arg,
+            "--no-restart",
+        ])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert!(!user_js.exists());
+    assert!(profile.is_dir());
+    assert!(fixture.backup_paths().is_empty());
+}
+
+#[test]
+fn portal_install_firefox_profile_appends_missing_preference() {
+    let fixture = Fixture::new();
+    let profile = fixture.firefox_profile();
+    fs::create_dir_all(&profile).expect("the profile directory");
+    let user_js = profile.join("user.js");
+    let original =
+        "// Keep these prefs.\nuser_pref(\"browser.startup.homepage\", \"about:blank\");\n";
+    fs::write(&user_js, original).expect("the original user.js");
+    let profile_arg = profile.display().to_string();
+
+    let output = fixture
+        .command(&["--firefox-profile", &profile_arg])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+
+    let expected =
+        format!("{original}user_pref(\"widget.use-xdg-desktop-portal.file-picker\", 1);\n");
+    assert_eq!(
+        fs::read_to_string(&user_js).expect("the edited user.js"),
+        expected
+    );
+    assert_eq!(
+        fs::read_to_string(profile.join("user.js.bak")).expect("the user.js backup"),
+        original
+    );
+}
+
+#[test]
+fn portal_install_firefox_profile_absent_prints_steps_and_writes_nothing() {
+    let fixture = Fixture::new();
+    let profile = fixture.root.join("missing-profile");
+    let profile_arg = profile.display().to_string();
+
+    let output = fixture
+        .command(&["--firefox-profile", &profile_arg])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("about:config"), "stdout is {stdout:?}");
+    assert!(
+        stdout.contains("widget.use-xdg-desktop-portal.file-picker"),
+        "stdout is {stdout:?}"
+    );
+    assert!(!profile.exists());
+    assert!(fixture.backup_paths().is_empty());
+}
+
+#[test]
+fn portal_install_without_helper_flags_writes_no_helper_files_or_profiles() {
+    let fixture = Fixture::new();
+    let binary = fixture.binary("bower");
+    let profile = fixture.home.join(".mozilla/firefox/default");
+    fs::create_dir_all(&profile).expect("the default profile directory");
+    let user_js = profile.join("user.js");
+    let original = "user_pref(\"browser.startup.homepage\", \"about:blank\");\n";
+    fs::write(&user_js, original).expect("the untouched user.js");
+
+    let output = fixture.run_with_bin(&["--install", "--no-restart"], &binary);
+    assert_success(&output);
+    assert!(!fixture.toolkit_env().exists());
+    assert!(!fixture.mimeapps().exists());
+    assert_eq!(
+        fs::read_to_string(&user_js).expect("the untouched user.js"),
+        original
+    );
+    assert!(fixture.backup_paths().is_empty());
+
+    let output = fixture
+        .command(&["--route-toolkits"])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(&user_js).expect("the untouched user.js"),
+        original
+    );
+    assert!(!profile.join("user.js.bak").exists());
+}
+
+#[test]
+fn portal_install_default_files_edits_mimeapps_and_keeps_entries_and_service() {
+    let fixture = Fixture::new();
+    let mimeapps = fixture.mimeapps();
+    fs::create_dir_all(mimeapps.parent().expect("the config dir")).expect("the config directory");
+    let original = "# User defaults.\n[Default Applications]\ninode/directory=org.kde.dolphin.desktop\napplication/pdf=org.gnome.Evince.desktop\ntext/plain=org.gnome.TextEditor.desktop;\n\n[Added Associations]\ninode/directory=org.gnome.Nautilus.desktop\n\n[Removed Associations]\nimage/png=org.gimp.GIMP.desktop;\n";
+    fs::write(&mimeapps, original).expect("the original mimeapps.list");
+    let service = fixture
+        .data
+        .join("dbus-1/services/org.freedesktop.FileManager1.service");
+    write_executable(
+        &service,
+        "[D-BUS Service]\nName=org.freedesktop.FileManager1\n",
+    );
+    let service_original = fs::read_to_string(&service).expect("the FileManager1 service");
+
+    let output = fixture
+        .command(&["--default-files"])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Reversal:"), "stdout is {stdout:?}");
+    assert!(stdout.contains("--uninstall"), "stdout is {stdout:?}");
+
+    let output = fixture
+        .command(&["--default-files"])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+
+    let expected = original.replace(
+        "inode/directory=org.kde.dolphin.desktop",
+        "inode/directory=org.bower.Bower.desktop",
+    );
+    assert_eq!(
+        fs::read_to_string(&mimeapps).expect("the edited mimeapps.list"),
+        expected
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.config.join("mimeapps.list.bak"))
+            .expect("the mimeapps.list backup"),
+        original
+    );
+    let backups = fixture.backup_paths();
+    assert_eq!(backups.len(), 1, "the backups are {backups:?}");
+    assert_eq!(
+        fs::read_to_string(&service).expect("the FileManager1 service"),
+        service_original
+    );
+
+    let output = fixture
+        .command(&["--uninstall", "--no-restart"])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(&mimeapps).expect("the restored mimeapps.list"),
+        original
+    );
+    assert_eq!(
+        fs::read_to_string(&service).expect("the FileManager1 service"),
+        service_original
+    );
+    assert!(fixture.backup_paths().is_empty());
+}
+
+#[test]
+fn portal_install_default_files_creates_file_and_uninstall_removes_it() {
+    let fixture = Fixture::new();
+
+    let output = fixture
+        .command(&["--default-files"])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(fixture.mimeapps()).expect("the created mimeapps.list"),
+        expected_mimeapps()
+    );
+    assert!(fixture.backup_paths().is_empty());
+
+    let output = fixture
+        .command(&["--uninstall", "--no-restart"])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert!(!fixture.mimeapps().exists());
+    assert!(fixture.backup_paths().is_empty());
+}
+
+#[test]
+fn portal_install_default_files_adds_default_section_and_keeps_other_sections() {
+    let fixture = Fixture::new();
+    let mimeapps = fixture.mimeapps();
+    fs::create_dir_all(mimeapps.parent().expect("the config dir")).expect("the config directory");
+    let original = "[Added Associations]\ntext/plain=org.gnome.TextEditor.desktop;\ninode/directory=org.gnome.Nautilus.desktop\n";
+    fs::write(&mimeapps, original).expect("the original mimeapps.list");
+
+    let output = fixture
+        .command(&["--default-files"])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+
+    assert_eq!(
+        fs::read_to_string(&mimeapps).expect("the edited mimeapps.list"),
+        format!("{original}{}", expected_mimeapps())
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.config.join("mimeapps.list.bak"))
+            .expect("the mimeapps.list backup"),
+        original
+    );
+}
+
+#[test]
+fn portal_install_default_files_failure_keeps_entry_and_prints_reversal() {
+    let fixture = Fixture::new();
+    let mimeapps = fixture.mimeapps();
+    let config_dir = mimeapps.parent().expect("the config dir").to_path_buf();
+    fs::create_dir_all(&config_dir).expect("the config directory");
+    let original = "[Default Applications]\ninode/directory=org.gnome.Nautilus.desktop\n";
+    fs::write(&mimeapps, original).expect("the original mimeapps.list");
+    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o555))
+        .expect("the read-only config directory");
+
+    let output = fixture
+        .command(&["--default-files"])
+        .output()
+        .expect("the install script runs");
+    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o755))
+        .expect("the writable config directory");
+
+    assert!(!output.status.success());
+    let text = output_text(&output);
+    assert!(
+        text.contains(&mimeapps.display().to_string()),
+        "text is {text}"
+    );
+    assert!(text.contains("Reversal:"), "text is {text}");
+    assert_eq!(
+        fs::read_to_string(&mimeapps).expect("the unchanged mimeapps.list"),
+        original
+    );
+    assert!(fixture.backup_paths().is_empty());
+}
+
+#[test]
+fn portal_install_uninstall_restores_all_helper_backups() {
+    let fixture = Fixture::new();
+    let binary = fixture.binary("bower");
+    let env_file = fixture.toolkit_env();
+    fs::create_dir_all(env_file.parent().expect("the env dir")).expect("the env directory");
+    let env_original = "GTK_USE_PORTAL=0\n";
+    fs::write(&env_file, env_original).expect("the original env file");
+    let mimeapps = fixture.mimeapps();
+    fs::create_dir_all(mimeapps.parent().expect("the config dir")).expect("the config directory");
+    let mime_original = "[Default Applications]\ninode/directory=org.gnome.Nautilus.desktop\n";
+    fs::write(&mimeapps, mime_original).expect("the original mimeapps.list");
+    let profile = fixture.firefox_profile();
+    fs::create_dir_all(&profile).expect("the profile directory");
+    let user_js = profile.join("user.js");
+    let user_original = "user_pref(\"browser.startup.homepage\", \"about:blank\");\n";
+    fs::write(&user_js, user_original).expect("the original user.js");
+    let profile_arg = profile.display().to_string();
+
+    let output = fixture.run_with_bin(
+        &[
+            "--install",
+            "--no-restart",
+            "--route-toolkits",
+            "--default-files",
+            "--firefox-profile",
+            &profile_arg,
+        ],
+        &binary,
+    );
+    assert_success(&output);
+    assert_installed(&fixture, &binary);
+    assert_eq!(
+        fs::read_to_string(&env_file).expect("the edited env file"),
+        expected_toolkit_env()
+    );
+    assert_eq!(
+        fs::read_to_string(&mimeapps).expect("the edited mimeapps.list"),
+        format!("[Default Applications]\ninode/directory=org.bower.Bower.desktop\n")
+    );
+    assert_eq!(
+        fs::read_to_string(&user_js).expect("the edited user.js"),
+        format!("{user_original}user_pref(\"widget.use-xdg-desktop-portal.file-picker\", 1);\n")
+    );
+    let backups = fixture.backup_paths();
+    assert_eq!(backups.len(), 3, "the backups are {backups:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("about:config"), "stdout is {stdout:?}");
+    assert!(stdout.contains("Reversal:"), "stdout is {stdout:?}");
+
+    let output = fixture
+        .command(&[
+            "--uninstall",
+            "--firefox-profile",
+            &profile_arg,
+            "--no-restart",
+        ])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert!(!fixture.portal_file().exists());
+    assert!(!fixture.dbus_file().exists());
+    assert!(!fixture.unit_file().exists());
+    assert!(!fixture.portals_conf().exists());
+    assert_eq!(
+        fs::read_to_string(&env_file).expect("the restored env file"),
+        env_original
+    );
+    assert_eq!(
+        fs::read_to_string(&mimeapps).expect("the restored mimeapps.list"),
+        mime_original
+    );
+    assert_eq!(
+        fs::read_to_string(&user_js).expect("the restored user.js"),
+        user_original
+    );
+    assert!(fixture.backup_paths().is_empty());
+}
+
+#[test]
+fn portal_install_uninstall_removes_fresh_helper_files() {
+    let fixture = Fixture::new();
+    let binary = fixture.binary("bower");
+    let profile = fixture.firefox_profile();
+    fs::create_dir_all(&profile).expect("the profile directory");
+    let profile_arg = profile.display().to_string();
+
+    let output = fixture.run_with_bin(
+        &[
+            "--install",
+            "--no-restart",
+            "--route-toolkits",
+            "--default-files",
+            "--firefox-profile",
+            &profile_arg,
+        ],
+        &binary,
+    );
+    assert_success(&output);
+    assert!(fixture.toolkit_env().exists());
+    assert!(fixture.mimeapps().exists());
+    assert!(profile.join("user.js").exists());
+    assert!(fixture.backup_paths().is_empty());
+
+    let output = fixture
+        .command(&[
+            "--uninstall",
+            "--firefox-profile",
+            &profile_arg,
+            "--no-restart",
+        ])
+        .output()
+        .expect("the install script runs");
+    assert_success(&output);
+    assert!(!fixture.portal_file().exists());
+    assert!(!fixture.dbus_file().exists());
+    assert!(!fixture.unit_file().exists());
+    assert!(!fixture.portals_conf().exists());
+    assert!(!fixture.toolkit_env().exists());
+    assert!(!fixture.mimeapps().exists());
+    assert!(!profile.join("user.js").exists());
+    assert!(fixture.backup_paths().is_empty());
 }
