@@ -20,7 +20,7 @@ use bower_fs::Storage;
 use bower_shared::Location;
 
 use crate::gpui_prelude::{
-    AnyWindowHandle, App, AppContext, Bounds, Subscription, TitlebarOptions, WindowBounds,
+    AnyWindowHandle, App, AppContext, Bounds, QuitMode, Subscription, TitlebarOptions, WindowBounds,
     WindowId, WindowOptions, application, init, open_window, point, px, size,
 };
 
@@ -222,6 +222,7 @@ pub fn run(
 ) {
     application()
         .with_assets(crate::gpui_prelude::assets::AllAssets)
+        .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             init(cx);
             let runner = Rc::new(RefCell::new(PickerRunner::new(config, outcomes)));
@@ -258,6 +259,7 @@ pub fn run(
                         });
                     }
                     if disconnected {
+                        cx.update(|cx| cx.quit());
                         break;
                     }
                 }
