@@ -337,7 +337,9 @@ AG-37). A manual check on Hyprland covers the hover look and window close.
 | `Tab`, `Shift+Tab` | Walk the focus stops Places, List, Path, Filter, Choices, SaveName, NewFolder, Cancel, Accept |
 | `Esc` | Cancel the request |
 | `Ctrl+L` | Open the location entry |
-| `Ctrl+H` | Toggle hidden files |
+| `Ctrl+H` | Move the focus to the places column |
+| `Ctrl+J`, `Ctrl+K` | Move the places cursor between locations, Favorites, and Favorite files |
+| `.` | Toggle hidden files |
 | `Ctrl+Shift+N` | Open New Folder in save modes |
 
 Each focus stop reports its AccessKit role, name, and state. List rows report

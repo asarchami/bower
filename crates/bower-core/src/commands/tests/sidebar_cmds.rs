@@ -39,6 +39,31 @@ fn a_sidebar_cursor_step_leaves_the_pane_rows_alone() {
 }
 
 #[test]
+fn sidebar_focus_down_and_up_jump_between_sections() {
+    let mut state = sidebar_state(&[("Work", "/work")]);
+    crate::sidebar::set_favorite_files(
+        &mut state.sidebar,
+        &[("Notes".to_string(), "/home/ada/notes.txt".to_string())],
+        Path::new("/home/ada"),
+    );
+    state.focus = FocusId::Sidebar;
+    state.sidebar.cursor = 0;
+    let mut run = TestRun::new(state);
+    assert_eq!(run.run(&FocusDown), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 1);
+    assert_eq!(run.run(&FocusDown), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 2);
+    assert_eq!(run.run(&FocusDown), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 2);
+    assert_eq!(run.run(&FocusUp), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 1);
+    assert_eq!(run.run(&FocusUp), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 0);
+    assert_eq!(run.run(&FocusUp), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 0);
+}
+
+#[test]
 fn sidebar_goto_a_file_favorite_opens_the_parent_and_sets_the_cursor() {
     let dir = tempfile::tempdir().expect("the file directory");
     let storage: Arc<dyn Storage> = Arc::new(Local::new());

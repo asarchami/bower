@@ -126,7 +126,9 @@ impl PickerModel {
             | PickerAction::FocusNext
             | PickerAction::FocusPrev
             | PickerAction::SelectPlace(_) => self.apply_motion(action),
-            PickerAction::ToggleHidden | PickerAction::SetFilter(_) => self.apply_view(action),
+            PickerAction::ToggleHidden
+            | PickerAction::SetFilter(_)
+            | PickerAction::MoveSection(_) => self.apply_view(action),
             PickerAction::ToggleMark
             | PickerAction::MarkRange
             | PickerAction::SelectAll
@@ -167,6 +169,7 @@ impl PickerModel {
         match action {
             PickerAction::ToggleHidden => self.toggle_hidden(),
             PickerAction::SetFilter(index) => self.set_filter(index),
+            PickerAction::MoveSection(delta) => self.move_section(delta),
             _ => {}
         }
         Vec::new()
@@ -361,6 +364,18 @@ impl PickerModel {
         self.cursor = next as usize;
         if self.anchor.is_none() {
             self.anchor = Some(self.cursor);
+        }
+    }
+
+    /// Move the places cursor to the next or previous section.
+    fn move_section(&mut self, delta: i32) {
+        if self.focus != PickerFocus::Places {
+            return;
+        }
+        if let Some(next) =
+            bower_core::sidebar::section_step(&self.places, self.place_cursor, delta)
+        {
+            self.place_cursor = next;
         }
     }
 

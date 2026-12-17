@@ -145,6 +145,8 @@ pub enum PickerAction {
     SelectPlace(usize),
     /// Retry the failed read or action, or refresh the current folder.
     Retry,
+    /// Jump the places cursor by one section.
+    MoveSection(i32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
