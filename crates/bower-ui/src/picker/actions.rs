@@ -63,6 +63,39 @@ pub fn execute_effect(storage: &dyn Storage, effect: PickerEffect) -> Option<Pic
     }
 }
 
+struct StatReply {
+    generation: u64,
+    at: Location,
+    purpose: StatPurpose,
+    result: Result<Entry>,
+}
+
+struct RowClick {
+    index: usize,
+    click_count: usize,
+    ctrl: bool,
+    shift: bool,
+}
+
+struct NavTarget {
+    target: Location,
+    history: HistoryMove,
+    save_name: Option<String>,
+}
+
+struct ListingReply {
+    generation: u64,
+    at: Location,
+    result: Result<Listing>,
+}
+
+struct CreatedDirReply {
+    generation: u64,
+    at: Location,
+    name: String,
+    result: Result<()>,
+}
+
 impl PickerModel {
     /// Request the first directory read (R-229, D-235).
     ///
@@ -85,35 +118,79 @@ impl PickerModel {
             return Vec::new();
         }
         match action {
-            PickerAction::MoveCursor(delta) => {
+            PickerAction::MoveCursor(_)
+            | PickerAction::Top
+            | PickerAction::Bottom
+            | PickerAction::Page(_)
+            | PickerAction::Focus(_)
+            | PickerAction::FocusNext
+            | PickerAction::FocusPrev
+            | PickerAction::SelectPlace(_) => self.apply_motion(action),
+            PickerAction::ToggleHidden | PickerAction::SetFilter(_) => self.apply_view(action),
+            PickerAction::ToggleMark
+            | PickerAction::MarkRange
+            | PickerAction::SelectAll
+            | PickerAction::SetChoice(..)
+            | PickerAction::SaveName(_)
+            | PickerAction::OpenPathEdit
+            | PickerAction::OpenNewFolder => self.apply_select(action),
+            PickerAction::Enter
+            | PickerAction::Back
+            | PickerAction::Forward
+            | PickerAction::Up
+            | PickerAction::OpenLocation(_)
+            | PickerAction::NewFolder(_)
+            | PickerAction::Retry => self.apply_navigation(action),
+            _ => self.apply_dialog(action),
+        }
+    }
+
+    /// Apply one cursor, focus, or visibility action.
+    fn apply_motion(&mut self, action: PickerAction) -> Vec<PickerEffect> {
+        match action {
+            PickerAction::MoveCursor(delta) | PickerAction::Page(delta) => {
                 self.move_cursor(delta);
-                Vec::new()
             }
-            PickerAction::Top => {
-                self.cursor_edge(true);
-                Vec::new()
-            }
-            PickerAction::Bottom => {
-                self.cursor_edge(false);
-                Vec::new()
-            }
-            PickerAction::Page(delta) => {
-                self.move_cursor(delta);
-                Vec::new()
-            }
+            PickerAction::Top => self.cursor_edge(true),
+            PickerAction::Bottom => self.cursor_edge(false),
+            PickerAction::Focus(focus) => self.set_focus(focus),
+            PickerAction::FocusNext => self.focus_step(true),
+            PickerAction::FocusPrev => self.focus_step(false),
+            PickerAction::SelectPlace(index) => self.select_place(index),
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    /// Apply one hidden-file or filter action.
+    fn apply_view(&mut self, action: PickerAction) -> Vec<PickerEffect> {
+        match action {
+            PickerAction::ToggleHidden => self.toggle_hidden(),
+            PickerAction::SetFilter(index) => self.set_filter(index),
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    /// Apply one selection or field edit action.
+    fn apply_select(&mut self, action: PickerAction) -> Vec<PickerEffect> {
+        match action {
+            PickerAction::ToggleMark => self.toggle_mark(),
+            PickerAction::MarkRange => self.mark_range(),
+            PickerAction::SelectAll => self.select_all(),
+            PickerAction::SetChoice(id, value) => self.set_choice(&id, &value),
+            PickerAction::SaveName(text) => self.set_save_name(text),
+            PickerAction::OpenPathEdit => self.open_path_edit(),
+            PickerAction::OpenNewFolder => self.open_new_folder(),
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    /// Apply one navigation or retry action.
+    fn apply_navigation(&mut self, action: PickerAction) -> Vec<PickerEffect> {
+        match action {
             PickerAction::Enter => self.enter(),
-            PickerAction::ToggleMark => {
-                self.toggle_mark();
-                Vec::new()
-            }
-            PickerAction::MarkRange => {
-                self.mark_range();
-                Vec::new()
-            }
-            PickerAction::SelectAll => {
-                self.select_all();
-                Vec::new()
-            }
             PickerAction::Back => self.history_step(true),
             PickerAction::Forward => self.history_step(false),
             PickerAction::Up => self.go_up(),
@@ -121,26 +198,18 @@ impl PickerModel {
                 self.retry = Some(PickerAction::OpenLocation(text.clone()));
                 self.open_location(&text)
             }
-            PickerAction::ToggleHidden => {
-                self.toggle_hidden();
-                Vec::new()
-            }
-            PickerAction::SetFilter(index) => {
-                self.set_filter(index);
-                Vec::new()
-            }
-            PickerAction::SetChoice(id, value) => {
-                self.set_choice(&id, &value);
-                Vec::new()
-            }
-            PickerAction::SaveName(text) => {
-                self.set_save_name(text);
-                Vec::new()
-            }
             PickerAction::NewFolder(name) => {
                 self.retry = Some(PickerAction::NewFolder(name.clone()));
                 self.new_folder(name)
             }
+            PickerAction::Retry => self.retry_failed(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Apply one dialog or row click action.
+    fn apply_dialog(&mut self, action: PickerAction) -> Vec<PickerEffect> {
+        match action {
             PickerAction::ConfirmOverwrite(confirm) => self.confirm_overwrite(confirm),
             PickerAction::Cancel | PickerAction::Close => {
                 vec![self.finish(PickerOutcome::Cancelled)]
@@ -149,37 +218,18 @@ impl PickerModel {
                 self.retry = Some(PickerAction::Accept);
                 self.accept()
             }
-            PickerAction::Focus(focus) => {
-                self.set_focus(focus);
-                Vec::new()
-            }
-            PickerAction::FocusNext => {
-                self.focus_step(true);
-                Vec::new()
-            }
-            PickerAction::FocusPrev => {
-                self.focus_step(false);
-                Vec::new()
-            }
-            PickerAction::OpenPathEdit => {
-                self.open_path_edit();
-                Vec::new()
-            }
-            PickerAction::OpenNewFolder => {
-                self.open_new_folder();
-                Vec::new()
-            }
             PickerAction::ClickRow {
                 index,
                 click_count,
                 ctrl,
                 shift,
-            } => self.click_row(index, click_count, ctrl, shift),
-            PickerAction::SelectPlace(index) => {
-                self.select_place(index);
-                Vec::new()
-            }
-            PickerAction::Retry => self.retry_failed(),
+            } => self.click_row(RowClick {
+                index,
+                click_count,
+                ctrl,
+                shift,
+            }),
+            _ => Vec::new(),
         }
     }
 
@@ -195,19 +245,33 @@ impl PickerModel {
                 generation,
                 at,
                 result,
-            } => self.apply_listing(generation, at, result),
+            } => self.apply_listing(ListingReply {
+                generation,
+                at,
+                result,
+            }),
             PickerReply::Stat {
                 generation,
                 at,
                 purpose,
                 result,
-            } => self.apply_stat(generation, at, purpose, result),
+            } => self.apply_stat(StatReply {
+                generation,
+                at,
+                purpose,
+                result,
+            }),
             PickerReply::CreatedDir {
                 generation,
                 at,
                 name,
                 result,
-            } => self.apply_created_dir(generation, at, name, result),
+            } => self.apply_created_dir(CreatedDirReply {
+                generation,
+                at,
+                name,
+                result,
+            }),
         }
     }
 
@@ -435,13 +499,13 @@ impl PickerModel {
     }
 
     /// Apply one pointer click to one list row.
-    fn click_row(
-        &mut self,
-        index: usize,
-        click_count: usize,
-        ctrl: bool,
-        shift: bool,
-    ) -> Vec<PickerEffect> {
+    fn click_row(&mut self, click: RowClick) -> Vec<PickerEffect> {
+        let RowClick {
+            index,
+            click_count,
+            ctrl,
+            shift,
+        } = click;
         if index >= self.entries.len() {
             return Vec::new();
         }
@@ -453,46 +517,60 @@ impl PickerModel {
             return self.enter_list_row();
         }
         if shift {
-            if self.is_multiple() {
-                let anchor = self.anchor.unwrap_or(index).min(self.entries.len() - 1);
-                let (start, end) = if anchor <= index {
-                    (anchor, index)
-                } else {
-                    (index, anchor)
-                };
-                let paths: Vec<Location> = self.entries[start..=end]
-                    .iter()
-                    .filter(|entry| self.selectable(entry))
-                    .map(|entry| entry.at.clone())
-                    .collect();
-                self.marks.clear();
-                self.marks.extend(paths);
-                self.anchor = Some(anchor);
-            } else {
-                self.anchor = Some(index);
-            }
-            self.cursor = index;
-            return Vec::new();
+            self.click_range(index);
+        } else if ctrl && self.is_multiple() {
+            self.click_toggle(index);
+        } else {
+            self.click_plain(index);
         }
-        if ctrl && self.is_multiple() {
-            self.cursor = index;
+        Vec::new()
+    }
+
+    /// Mark the visible range from the anchor to one row.
+    fn click_range(&mut self, index: usize) {
+        if !self.is_multiple() {
             self.anchor = Some(index);
-            if !self.selectable(&self.entries[index]) {
-                return Vec::new();
-            }
-            let at = self.entries[index].at.clone();
-            if !self.marks.remove(&at) {
-                self.marks.insert(at);
-            }
-            return Vec::new();
+            self.cursor = index;
+            return;
         }
+        let anchor = self.anchor.unwrap_or(index).min(self.entries.len() - 1);
+        let (start, end) = if anchor <= index {
+            (anchor, index)
+        } else {
+            (index, anchor)
+        };
+        let paths: Vec<Location> = self.entries[start..=end]
+            .iter()
+            .filter(|entry| self.selectable(entry))
+            .map(|entry| entry.at.clone())
+            .collect();
+        self.marks.clear();
+        self.marks.extend(paths);
+        self.anchor = Some(anchor);
+        self.cursor = index;
+    }
+
+    /// Toggle the mark of one row in multiple mode.
+    fn click_toggle(&mut self, index: usize) {
+        self.cursor = index;
+        self.anchor = Some(index);
+        if !self.selectable(&self.entries[index]) {
+            return;
+        }
+        let at = self.entries[index].at.clone();
+        if !self.marks.remove(&at) {
+            self.marks.insert(at);
+        }
+    }
+
+    /// Select one row and clear other marks when needed.
+    fn click_plain(&mut self, index: usize) {
         let marked = self.marks.contains(&self.entries[index].at);
         self.cursor = index;
         self.anchor = Some(index);
         if self.is_multiple() && !marked {
             self.marks.clear();
         }
-        Vec::new()
     }
 
     /// Select one place row without opening it.
@@ -563,47 +641,63 @@ impl PickerModel {
 
     /// Apply one Enter key or button press to the focused control.
     fn enter(&mut self) -> Vec<PickerEffect> {
+        if let Some(effects) = self.enter_editable() {
+            return effects;
+        }
         match self.focus {
             PickerFocus::Cancel => self.apply(PickerAction::Cancel),
-            PickerFocus::Accept => {
+            PickerFocus::Accept | PickerFocus::SaveName => {
                 self.retry = Some(PickerAction::Accept);
                 self.accept()
             }
             PickerFocus::Overwrite => self.confirm_overwrite(true),
-            PickerFocus::Path => {
-                if let Some(text) = self.path_edit.clone() {
-                    if !text.is_empty() {
-                        self.retry = Some(PickerAction::OpenLocation(text.clone()));
-                        return self.open_location(&text);
-                    }
-                }
-                self.open_path_edit();
-                Vec::new()
-            }
-            PickerFocus::NewFolder => {
-                if let Some(name) = self.new_folder.clone() {
-                    self.retry = Some(PickerAction::NewFolder(name.clone()));
-                    self.new_folder(name)
-                } else {
-                    self.open_new_folder();
-                    Vec::new()
-                }
-            }
-            PickerFocus::Places => {
-                let Some(place) = self.current_place().cloned() else {
-                    return Vec::new();
-                };
-                let text = place.at.to_string();
-                self.retry = Some(PickerAction::OpenLocation(text.clone()));
-                self.open_location(&text)
-            }
-            PickerFocus::SaveName => {
-                self.retry = Some(PickerAction::Accept);
-                self.accept()
-            }
             PickerFocus::Filter | PickerFocus::Choices => Vec::new(),
             PickerFocus::List => self.enter_list_row(),
+            _ => Vec::new(),
         }
+    }
+
+    /// Apply Enter to the path, New Folder, or Places focus stop.
+    fn enter_editable(&mut self) -> Option<Vec<PickerEffect>> {
+        match self.focus {
+            PickerFocus::Path => Some(self.enter_path()),
+            PickerFocus::NewFolder => Some(self.enter_new_folder()),
+            PickerFocus::Places => Some(self.enter_place()),
+            _ => None,
+        }
+    }
+
+    /// Apply Enter to the path entry.
+    fn enter_path(&mut self) -> Vec<PickerEffect> {
+        if let Some(text) = self.path_edit.clone() {
+            if !text.is_empty() {
+                self.retry = Some(PickerAction::OpenLocation(text.clone()));
+                return self.open_location(&text);
+            }
+        }
+        self.open_path_edit();
+        Vec::new()
+    }
+
+    /// Apply Enter to the New Folder field.
+    fn enter_new_folder(&mut self) -> Vec<PickerEffect> {
+        if let Some(name) = self.new_folder.clone() {
+            self.retry = Some(PickerAction::NewFolder(name.clone()));
+            self.new_folder(name)
+        } else {
+            self.open_new_folder();
+            Vec::new()
+        }
+    }
+
+    /// Apply Enter to the places column.
+    fn enter_place(&mut self) -> Vec<PickerEffect> {
+        let Some(place) = self.current_place().cloned() else {
+            return Vec::new();
+        };
+        let text = place.at.to_string();
+        self.retry = Some(PickerAction::OpenLocation(text.clone()));
+        self.open_location(&text)
     }
 
     /// Enter a folder or accept the row under the list cursor.
@@ -614,7 +708,11 @@ impl PickerModel {
         match entry.kind {
             Kind::Dir => {
                 self.retry = Some(PickerAction::Enter);
-                self.navigate(entry.at, HistoryMove::Push, None)
+                self.navigate(NavTarget {
+                    target: entry.at,
+                    history: HistoryMove::Push,
+                    save_name: None,
+                })
             }
             Kind::Symlink => {
                 if let Some(target) = entry.link_to {
@@ -637,12 +735,8 @@ impl PickerModel {
 
     /// Apply Enter to one file row.
     fn row_file_enter(&mut self, at: Location) -> Vec<PickerEffect> {
-        if matches!(self.request.mode, PickerMode::Open { .. }) {
-            let paths = self.selection_paths();
-            if paths.is_empty() {
-                return Vec::new();
-            }
-            return self.finish_accept(paths);
+        if let Some(effects) = self.finish_open_if_selected() {
+            return effects;
         }
         if matches!(self.request.mode, PickerMode::Save { .. }) {
             let Some(name) = at
@@ -709,7 +803,11 @@ impl PickerModel {
                 return Vec::new();
             }
             self.retry = Some(PickerAction::OpenLocation(at.to_string()));
-            return self.navigate(parent, HistoryMove::Push, Some(name));
+            return self.navigate(NavTarget {
+                target: parent,
+                history: HistoryMove::Push,
+                save_name: Some(name),
+            });
         }
         self.error = Some(ERROR_NO_FOLDER.to_string());
         Vec::new()
@@ -723,6 +821,18 @@ impl PickerModel {
         self.error = None;
         let effect = self.request_stat(target, StatPurpose::AcceptSaveTarget);
         vec![effect]
+    }
+
+    /// Finish an Open selection when one or more paths are selected.
+    fn finish_open_if_selected(&mut self) -> Option<Vec<PickerEffect>> {
+        if !matches!(self.request.mode, PickerMode::Open { .. }) {
+            return None;
+        }
+        let paths = self.selection_paths();
+        if paths.is_empty() {
+            return Some(Vec::new());
+        }
+        Some(self.finish_accept(paths))
     }
 
     /// Apply the Accept action (R-227, A-107, A-113).
@@ -741,12 +851,8 @@ impl PickerModel {
         if !self.accept_enabled() {
             return Vec::new();
         }
-        if matches!(self.request.mode, PickerMode::Open { .. }) {
-            let paths = self.selection_paths();
-            if paths.is_empty() {
-                return Vec::new();
-            }
-            return self.finish_accept(paths);
+        if let Some(effects) = self.finish_open_if_selected() {
+            return effects;
         }
         if matches!(self.request.mode, PickerMode::Save { .. }) {
             return self.start_save_accept();
@@ -833,15 +939,15 @@ impl PickerModel {
         } else {
             PickerAction::Forward
         });
-        self.navigate(
+        self.navigate(NavTarget {
             target,
-            if back {
+            history: if back {
                 HistoryMove::Back
             } else {
                 HistoryMove::Forward
             },
-            None,
-        )
+            save_name: None,
+        })
     }
 
     /// Navigate to the parent folder.
@@ -850,20 +956,20 @@ impl PickerModel {
             return Vec::new();
         };
         self.retry = Some(PickerAction::Up);
-        self.navigate(parent, HistoryMove::Push, None)
+        self.navigate(NavTarget {
+            target: parent,
+            history: HistoryMove::Push,
+            save_name: None,
+        })
     }
 
     /// Request one folder read and commit it on success.
-    fn navigate(
-        &mut self,
-        target: Location,
-        history: HistoryMove,
-        save_name: Option<String>,
-    ) -> Vec<PickerEffect> {
+    fn navigate(&mut self, nav: NavTarget) -> Vec<PickerEffect> {
+        let target = nav.target.clone();
         self.pending_nav = Some(PendingNav {
-            target: target.clone(),
-            history,
-            save_name,
+            target: nav.target,
+            history: nav.history,
+            save_name: nav.save_name,
         });
         self.error = None;
         let effect = self.request_read(target);
@@ -871,12 +977,12 @@ impl PickerModel {
     }
 
     /// Apply one directory read reply.
-    fn apply_listing(
-        &mut self,
-        generation: u64,
-        at: Location,
-        result: Result<Listing>,
-    ) -> Vec<PickerEffect> {
+    fn apply_listing(&mut self, reply: ListingReply) -> Vec<PickerEffect> {
+        let ListingReply {
+            generation,
+            at,
+            result,
+        } = reply;
         if !self.read_pending || generation != self.read_generation {
             return Vec::new();
         }
@@ -889,42 +995,57 @@ impl PickerModel {
         }
     }
 
+    /// Apply one pending navigation and answer its save name.
+    fn apply_nav(&mut self, nav: PendingNav) -> Option<String> {
+        let old = self.folder.clone();
+        let target = nav.target;
+        let changed = target != old;
+        match nav.history {
+            HistoryMove::Push => {
+                if changed {
+                    self.history.visit(old);
+                }
+            }
+            HistoryMove::Back => {
+                let _ = self.history.back(old);
+            }
+            HistoryMove::Forward => {
+                let _ = self.history.forward(old);
+            }
+        }
+        if changed {
+            self.marks.clear();
+            self.cursor = 0;
+            self.anchor = None;
+        }
+        self.folder = target;
+        nav.save_name
+    }
+
+    /// Store one readable listing and rebuild the visible rows.
+    fn store_listing(&mut self, listing: Listing) {
+        self.unreadable = false;
+        self.raw_entries = listing.entries.as_ref().to_vec();
+        self.folder_names = listing
+            .entries
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect();
+        self.loaded = true;
+        self.rebuild_entries();
+        if self.anchor.is_none() && !self.entries.is_empty() {
+            self.anchor = Some(self.cursor);
+        }
+    }
+
     /// Commit one readable listing.
     fn commit_listing(&mut self, at: Location, listing: Listing) -> Vec<PickerEffect> {
         self.initial_pending = false;
         let nav = self.pending_nav.take();
         if let Some(nav) = nav {
-            let old = self.folder.clone();
-            let target = nav.target;
-            let changed = target != old;
-            match nav.history {
-                HistoryMove::Push => {
-                    if changed {
-                        self.history.visit(old);
-                    }
-                }
-                HistoryMove::Back => {
-                    let _ = self.history.back(old);
-                }
-                HistoryMove::Forward => {
-                    let _ = self.history.forward(old);
-                }
-            }
-            if changed {
-                self.marks.clear();
-                self.cursor = 0;
-                self.anchor = None;
-            }
-            self.folder = target;
-            self.unreadable = false;
-            self.raw_entries = listing.entries.as_ref().to_vec();
-            self.folder_names = listing
-                .entries
-                .iter()
-                .map(|entry| entry.name.clone())
-                .collect();
-            self.loaded = true;
-            if let Some(name) = nav.save_name {
+            let save_name = self.apply_nav(nav);
+            self.store_listing(listing);
+            if let Some(name) = save_name {
                 self.save_name = name;
                 self.overwrite = None;
                 self.focus = PickerFocus::SaveName;
@@ -935,31 +1056,16 @@ impl PickerModel {
             self.error = None;
             self.retry = None;
             self.keep_error = false;
-            self.rebuild_entries();
-            if self.anchor.is_none() && !self.entries.is_empty() {
-                self.anchor = Some(self.cursor);
-            }
             return Vec::new();
         }
         self.folder = at;
-        self.unreadable = false;
-        self.raw_entries = listing.entries.as_ref().to_vec();
-        self.folder_names = listing
-            .entries
-            .iter()
-            .map(|entry| entry.name.clone())
-            .collect();
-        self.loaded = true;
+        self.store_listing(listing);
         if self.keep_error {
             self.keep_error = false;
             self.retry = None;
         } else {
             self.error = None;
             self.retry = None;
-        }
-        self.rebuild_entries();
-        if self.anchor.is_none() && !self.entries.is_empty() {
-            self.anchor = Some(self.cursor);
         }
         Vec::new()
     }
@@ -973,29 +1079,8 @@ impl PickerModel {
         self.initial_pending = false;
         let nav = self.pending_nav.take();
         if let Some(nav) = nav {
-            let old = self.folder.clone();
-            let target = nav.target;
-            let changed = target != old;
-            match nav.history {
-                HistoryMove::Push => {
-                    if changed {
-                        self.history.visit(old);
-                    }
-                }
-                HistoryMove::Back => {
-                    let _ = self.history.back(old);
-                }
-                HistoryMove::Forward => {
-                    let _ = self.history.forward(old);
-                }
-            }
-            if changed {
-                self.marks.clear();
-                self.cursor = 0;
-                self.anchor = None;
-            }
-            self.folder = target;
-            if let Some(name) = nav.save_name {
+            let save_name = self.apply_nav(nav);
+            if let Some(name) = save_name {
                 self.save_name = name;
                 self.overwrite = None;
             }
@@ -1055,119 +1140,143 @@ impl PickerModel {
     }
 
     /// Apply one stat reply.
-    fn apply_stat(
-        &mut self,
-        generation: u64,
-        at: Location,
-        purpose: StatPurpose,
-        result: Result<Entry>,
-    ) -> Vec<PickerEffect> {
-        if !self.stat_pending || generation != self.stat_generation {
+    fn apply_stat(&mut self, reply: StatReply) -> Vec<PickerEffect> {
+        if !self.stat_pending || reply.generation != self.stat_generation {
             return Vec::new();
         }
         self.stat_pending = false;
         self.sync_busy();
-        match purpose {
-            StatPurpose::OpenPath => match result {
-                Ok(entry) if entry.kind == Kind::Dir => self.navigate(at, HistoryMove::Push, None),
-                Ok(entry) if entry.kind == Kind::Symlink => {
-                    if let Some(target) = entry.link_to {
-                        self.error = None;
-                        let effect = self.request_stat(
-                            target,
-                            StatPurpose::ProbeSymlink {
-                                entry: at,
-                                typed: true,
-                            },
-                        );
-                        vec![effect]
-                    } else {
-                        self.open_typed_path(at)
-                    }
-                }
-                Ok(_) => self.open_typed_path(at),
-                Err(error) => {
-                    self.error = Some(error.to_string());
-                    Vec::new()
-                }
-            },
-            StatPurpose::AcceptSaveTarget => {
-                if self.save_target().as_ref() != Some(&at) {
-                    return Vec::new();
-                }
-                match result {
-                    Ok(_) => {
-                        self.overwrite = Some(at);
-                        self.error = None;
-                        self.retry = None;
-                        self.focus = PickerFocus::Overwrite;
-                        Vec::new()
-                    }
-                    Err(error) if error.kind == ErrorKind::NotFound => {
-                        self.overwrite = None;
-                        self.finish_accept(vec![at])
-                    }
-                    Err(error) => {
-                        self.error = Some(error.to_string());
-                        Vec::new()
-                    }
-                }
-            }
+        match reply.purpose {
+            StatPurpose::OpenPath => self.apply_open_path_stat(reply.at, reply.result),
+            StatPurpose::AcceptSaveTarget => self.apply_save_target_stat(reply.at, reply.result),
             StatPurpose::NewFolder { name } => {
-                if self.new_folder.as_deref() != Some(name.as_str()) {
-                    return Vec::new();
-                }
-                match result {
-                    Ok(_) => {
-                        self.error = Some(ERROR_FOLDER_EXISTS.to_string());
-                        self.focus = PickerFocus::NewFolder;
-                        self.retry = Some(PickerAction::NewFolder(name));
-                        Vec::new()
-                    }
-                    Err(error) if error.kind == ErrorKind::NotFound => {
-                        self.error = None;
-                        let effect = self.request_create(at, name);
-                        vec![effect]
-                    }
-                    Err(error) => {
-                        self.error = Some(error.to_string());
-                        self.focus = PickerFocus::NewFolder;
-                        self.retry = Some(PickerAction::NewFolder(name));
-                        Vec::new()
-                    }
-                }
+                self.apply_new_folder_stat(reply.at, (name, reply.result))
             }
             StatPurpose::ProbeSymlink { entry, typed } => {
-                let is_dir = matches!(&result, Ok(meta) if meta.kind == Kind::Dir);
-                if is_dir {
-                    self.retry = Some(if typed {
-                        PickerAction::OpenLocation(entry.to_string())
-                    } else {
-                        PickerAction::Enter
-                    });
-                    self.navigate(entry, HistoryMove::Push, None)
-                } else if typed {
-                    self.open_typed_path(entry)
-                } else {
-                    self.row_file_enter(entry)
-                }
+                self.apply_symlink_stat(entry, (typed, reply.result))
             }
         }
     }
 
-    /// Apply one create directory reply.
-    fn apply_created_dir(
+    /// Apply the stat result of a typed or clicked path.
+    fn apply_open_path_stat(&mut self, at: Location, result: Result<Entry>) -> Vec<PickerEffect> {
+        match result {
+            Ok(entry) if entry.kind == Kind::Dir => self.navigate(NavTarget {
+                target: at,
+                history: HistoryMove::Push,
+                save_name: None,
+            }),
+            Ok(entry) if entry.kind == Kind::Symlink => {
+                let Some(target) = entry.link_to else {
+                    return self.open_typed_path(at);
+                };
+                self.error = None;
+                let purpose = StatPurpose::ProbeSymlink {
+                    entry: at,
+                    typed: true,
+                };
+                let effect = self.request_stat(target, purpose);
+                vec![effect]
+            }
+            Ok(_) => self.open_typed_path(at),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                Vec::new()
+            }
+        }
+    }
+
+    /// Apply the stat result of a save target check.
+    fn apply_save_target_stat(&mut self, at: Location, result: Result<Entry>) -> Vec<PickerEffect> {
+        if self.save_target().as_ref() != Some(&at) {
+            return Vec::new();
+        }
+        match result {
+            Ok(_) => {
+                self.overwrite = Some(at);
+                self.error = None;
+                self.retry = None;
+                self.focus = PickerFocus::Overwrite;
+                Vec::new()
+            }
+            Err(error) if error.kind == ErrorKind::NotFound => {
+                self.overwrite = None;
+                self.finish_accept(vec![at])
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+                Vec::new()
+            }
+        }
+    }
+
+    /// Apply the stat result of a New Folder target check.
+    fn apply_new_folder_stat(
         &mut self,
-        generation: u64,
         at: Location,
-        name: String,
-        result: Result<()>,
+        name: (String, Result<Entry>),
     ) -> Vec<PickerEffect> {
-        if !self.create_pending || generation != self.create_generation {
+        let (name, result) = name;
+        if self.new_folder.as_deref() != Some(name.as_str()) {
+            return Vec::new();
+        }
+        match result {
+            Ok(_) => {
+                self.error = Some(ERROR_FOLDER_EXISTS.to_string());
+                self.focus = PickerFocus::NewFolder;
+                self.retry = Some(PickerAction::NewFolder(name));
+                Vec::new()
+            }
+            Err(error) if error.kind == ErrorKind::NotFound => {
+                self.error = None;
+                let effect = self.request_create(at, name);
+                vec![effect]
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.focus = PickerFocus::NewFolder;
+                self.retry = Some(PickerAction::NewFolder(name));
+                Vec::new()
+            }
+        }
+    }
+
+    /// Apply the stat result of a symlink probe.
+    fn apply_symlink_stat(
+        &mut self,
+        entry: Location,
+        probe: (bool, Result<Entry>),
+    ) -> Vec<PickerEffect> {
+        let (typed, result) = probe;
+        let is_dir = matches!(&result, Ok(meta) if meta.kind == Kind::Dir);
+        if is_dir {
+            self.retry = Some(if typed {
+                PickerAction::OpenLocation(entry.to_string())
+            } else {
+                PickerAction::Enter
+            });
+            self.navigate(NavTarget {
+                target: entry,
+                history: HistoryMove::Push,
+                save_name: None,
+            })
+        } else if typed {
+            self.open_typed_path(entry)
+        } else {
+            self.row_file_enter(entry)
+        }
+    }
+
+    /// Apply one create directory reply.
+    fn apply_created_dir(&mut self, reply: CreatedDirReply) -> Vec<PickerEffect> {
+        if !self.create_pending || reply.generation != self.create_generation {
             return Vec::new();
         }
         self.create_pending = false;
         self.sync_busy();
+        let CreatedDirReply {
+            at, name, result, ..
+        } = reply;
         match result {
             Ok(()) => {
                 let target_folder = at.parent().unwrap_or_else(|| self.folder.clone());
@@ -1267,14 +1376,7 @@ mod tests {
                 .unwrap()
                 .insert(location.clone(), Ok(listing));
             let mut stats = self.stats.lock().unwrap();
-            let mut folder = Entry::file(
-                location
-                    .file_name()
-                    .map(|name| name.to_os_string())
-                    .unwrap_or_default(),
-            );
-            folder.kind = Kind::Dir;
-            stats.insert(location.clone(), Ok(folder));
+            stats.insert(location.clone(), Ok(folder_entry(&location)));
             for entry in entries {
                 stats.insert(location.join(&entry.name), Ok(entry));
             }
@@ -1286,14 +1388,10 @@ mod tests {
                 location.clone(),
                 Ok(Listing::unreadable(location.clone(), 0)),
             );
-            let mut folder = Entry::file(
-                location
-                    .file_name()
-                    .map(|name| name.to_os_string())
-                    .unwrap_or_default(),
-            );
-            folder.kind = Kind::Dir;
-            self.stats.lock().unwrap().insert(location, Ok(folder));
+            self.stats
+                .lock()
+                .unwrap()
+                .insert(location.clone(), Ok(folder_entry(&location)));
         }
 
         fn with_stat_error(&self, at: &str, error: BowerError) {
@@ -1448,22 +1546,25 @@ mod tests {
         }
     }
 
+    use crate::picker::test_support::request;
+
     fn home() -> Location {
         Location::new_local("/home/ada")
     }
 
-    fn request(mode: PickerMode) -> PickerRequest {
-        PickerRequest {
-            mode,
-            title: "Picker".to_string(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            current_folder: None,
-            filters: Vec::new(),
-            current_filter: None,
-            choices: Vec::new(),
-        }
+    fn folder_entry(location: &Location) -> Entry {
+        let mut folder = Entry::file(
+            location
+                .file_name()
+                .map(|name| name.to_os_string())
+                .unwrap_or_default(),
+        );
+        folder.kind = Kind::Dir;
+        folder
+    }
+
+    fn entry_names(entries: &[PickerEntry]) -> Vec<String> {
+        entries.iter().map(PickerEntry::display_name).collect()
     }
 
     fn open_request(multiple: bool, directory: bool) -> PickerRequest {
@@ -1532,12 +1633,7 @@ mod tests {
         driver.drive(effects);
         assert!(!driver.model.busy);
         assert!(!driver.model.unreadable);
-        let names: Vec<String> = driver
-            .model
-            .entries
-            .iter()
-            .map(PickerEntry::display_name)
-            .collect();
+        let names = entry_names(&driver.model.entries);
         assert_eq!(names, ["docs", "notes.txt", "photo.png"]);
         assert!(
             driver
@@ -1549,7 +1645,7 @@ mod tests {
 
     #[test]
     fn the_start_folder_falls_back_to_home_with_the_reason() {
-        let mut storage = standard_storage();
+        let storage = standard_storage();
         storage.with_dir_error(
             "/missing",
             BowerError::new(ErrorKind::NotFound, "the folder is gone"),
@@ -1576,7 +1672,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_start_folder_falls_back_to_home() {
-        let mut storage = standard_storage();
+        let storage = standard_storage();
         storage.with_unreadable("/locked");
         let request = request(PickerMode::Open {
             multiple: false,
@@ -1609,21 +1705,11 @@ mod tests {
         let model = PickerModel::new(request, Vec::new(), home());
         let mut driver = Driver::new(model, storage);
         driver.start();
-        let names: Vec<String> = driver
-            .model
-            .entries
-            .iter()
-            .map(PickerEntry::display_name)
-            .collect();
+        let names = entry_names(&driver.model.entries);
         assert_eq!(names, ["docs", "notes.txt"]);
         driver.apply(PickerAction::ToggleHidden);
         assert!(driver.model.hidden);
-        let names: Vec<String> = driver
-            .model
-            .entries
-            .iter()
-            .map(PickerEntry::display_name)
-            .collect();
+        let names = entry_names(&driver.model.entries);
         assert_eq!(names, ["docs", "notes.txt"]);
         driver.apply(PickerAction::SetFilter(9));
         assert_eq!(driver.model.filter, Some(filter));
@@ -1640,12 +1726,7 @@ mod tests {
         let mut driver = Driver::new(model, standard_storage());
         driver.start();
         driver.apply(PickerAction::SetFilter(0));
-        let names: Vec<String> = driver
-            .model
-            .entries
-            .iter()
-            .map(PickerEntry::display_name)
-            .collect();
+        let names = entry_names(&driver.model.entries);
         assert_eq!(names, ["docs", "notes.txt", "photo.png"]);
     }
 
@@ -2044,7 +2125,7 @@ mod tests {
 
     #[test]
     fn a_symlink_to_a_file_accepts_the_link_path() {
-        let mut storage = standard_storage();
+        let storage = standard_storage();
         storage.with_dir(
             "/home/ada",
             vec![symlink_entry("linked.txt", "/home/ada/notes.txt")],

@@ -123,16 +123,19 @@ fn new_view(
 ) {
     let (outcomes, receiver) = mpsc::channel();
     let delivered = Arc::new(AtomicBool::new(false));
-    let view = PickerView::new(
-        id.to_string(),
-        request,
+    let config = PickerRunConfig {
         storage,
         places,
-        home(),
-        Theme::default(),
-        outcomes,
-        Arc::clone(&delivered),
-    );
+        home: home(),
+        theme: Theme::default(),
+    };
+    let view = PickerView::new(crate::picker::view::PickerViewInit {
+        id: id.to_string(),
+        request,
+        config,
+        outcomes: outcomes.clone(),
+        delivered: Arc::clone(&delivered),
+    });
     (view, receiver, delivered)
 }
 
@@ -422,17 +425,8 @@ fn picker_view_focus_walk_matches_the_design_order(cx: &mut TestAppContext) {
             entity.read_with(cx, |view, _| view.model.focus),
             PickerFocus::List
         );
-        let expected = [
-            PickerFocus::Path,
-            PickerFocus::Filter,
-            PickerFocus::Choices,
-            PickerFocus::SaveName,
-            PickerFocus::NewFolder,
-            PickerFocus::Cancel,
-            PickerFocus::Accept,
-            PickerFocus::Places,
-            PickerFocus::List,
-        ];
+        let mut expected = crate::picker::test_support::FOCUS_ORDER;
+        expected.rotate_left(2);
         for focus in expected {
             window.press("tab", cx);
             assert_eq!(entity.read_with(cx, |view, _| view.model.focus), focus);
@@ -739,14 +733,32 @@ fn picker_runner_opens_one_window_per_request_and_cancels_on_close(cx: &mut Test
     let (first, second) = cx.update(|cx| {
         gpui_kit::init(cx);
         let first = runner
-            .open("first", open_request(&at, false, false), cx)
+            .open(
+                crate::picker::run::OpenRequest {
+                    id: "first".to_string(),
+                    request: open_request(&at, false, false),
+                },
+                cx,
+            )
             .unwrap();
         let second = runner
-            .open("second", open_request(&at, false, false), cx)
+            .open(
+                crate::picker::run::OpenRequest {
+                    id: "second".to_string(),
+                    request: open_request(&at, false, false),
+                },
+                cx,
+            )
             .unwrap();
         assert!(
             runner
-                .open("first", open_request(&at, false, false), cx)
+                .open(
+                    crate::picker::run::OpenRequest {
+                        id: "first".to_string(),
+                        request: open_request(&at, false, false),
+                    },
+                    cx,
+                )
                 .is_err(),
             "a duplicate request id opens no window"
         );

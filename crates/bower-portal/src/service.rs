@@ -297,9 +297,11 @@ impl FileChooser {
         let request_object = RequestObject::new(
             id.clone(),
             handle_text.clone(),
-            self.outcomes.clone(),
-            self.requests.clone(),
-            Arc::clone(&self.active),
+            (
+                self.outcomes.clone(),
+                self.requests.clone(),
+                Arc::clone(&self.active),
+            ),
         );
         let added = match object_server.at(handle_text.as_str(), request_object).await {
             Ok(added) => added,
@@ -471,6 +473,7 @@ mod tests {
         OutcomeSender, RequestMessage, RequestReceiver, outcome_channel, request_channel,
     };
     use crate::request_object::{CREATED_SIGNAL, REQUEST_INTERFACE};
+    use crate::test_support::take;
 
     type Reply = (u32, HashMap<String, OwnedValue>);
 
@@ -596,15 +599,6 @@ mod tests {
         OwnedValue::try_from(value.into()).expect("the value encodes")
     }
 
-    fn take<T>(map: &mut HashMap<String, OwnedValue>, key: &str) -> T
-    where
-        T: TryFrom<OwnedValue>,
-        T::Error: std::fmt::Debug,
-    {
-        let value = map.remove(key).expect("result key is present");
-        T::try_from(value).unwrap()
-    }
-
     fn accepted(path: &str) -> PickerOutcome {
         PickerOutcome::Accepted {
             paths: vec![Location::new_local(path)],
@@ -635,6 +629,26 @@ mod tests {
             .body()
             .deserialize()
             .expect("the FileChooser reply decodes")
+    }
+
+    fn call_open(
+        call: (
+            &BlockingConnection,
+            &OwnedObjectPath,
+            &str,
+            HashMap<String, OwnedValue>,
+        ),
+    ) -> Reply {
+        let (connection, handle, title, options) = call;
+        call_method(
+            connection,
+            "OpenFile",
+            handle,
+            "org.example.App",
+            "x11:parent",
+            title,
+            options,
+        )
     }
 
     fn spawn_call(
@@ -866,15 +880,7 @@ mod tests {
         let handle = handle_path("bad1");
         let mut options = HashMap::new();
         options.insert("modal".to_string(), owned_value("yes".to_string()));
-        let (response, results) = call_method(
-            &frontend,
-            "OpenFile",
-            &handle,
-            "org.example.App",
-            "x11:parent",
-            "Open File",
-            options,
-        );
+        let (response, results) = call_open((&frontend, &handle, "Open File", options));
         assert_eq!(response, 2);
         assert!(results.is_empty());
         assert!(fixture.no_message());
@@ -887,15 +893,7 @@ mod tests {
         let frontend = fixture.frontend();
         let handle = OwnedObjectPath::try_from("/org/freedesktop/portal/desktop/request/1_42")
             .expect("the path is a valid object path");
-        let (response, results) = call_method(
-            &frontend,
-            "OpenFile",
-            &handle,
-            "org.example.App",
-            "x11:parent",
-            "Open File",
-            HashMap::new(),
-        );
+        let (response, results) = call_open((&frontend, &handle, "Open File", HashMap::new()));
         assert_eq!(response, 2);
         assert!(results.is_empty());
         assert!(fixture.no_message());
@@ -909,15 +907,7 @@ mod tests {
         let handle = handle_path("duplicate1");
         let calling = spawn_open(&frontend, &handle, "First");
         let (id, _request) = fixture.receive_open();
-        let (response, results) = call_method(
-            &frontend,
-            "OpenFile",
-            &handle,
-            "org.example.App",
-            "x11:parent",
-            "Second",
-            HashMap::new(),
-        );
+        let (response, results) = call_open((&frontend, &handle, "Second", HashMap::new()));
         assert_eq!(response, 2);
         assert!(results.is_empty());
         assert!(fixture.no_message());
@@ -935,15 +925,7 @@ mod tests {
         let _frontend = fixture.frontend();
         let client = fixture.client();
         let handle = handle_path("caller1");
-        let (response, results) = call_method(
-            &client,
-            "OpenFile",
-            &handle,
-            "org.example.App",
-            "x11:parent",
-            "Open File",
-            HashMap::new(),
-        );
+        let (response, results) = call_open((&client, &handle, "Open File", HashMap::new()));
         assert_eq!(response, 2);
         assert!(results.is_empty());
         assert!(fixture.no_message());

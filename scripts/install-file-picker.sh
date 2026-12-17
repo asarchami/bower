@@ -195,28 +195,17 @@ print_firefox_user_js() {
         'user_pref("widget.use-xdg-desktop-portal.file-picker", 1);'
 }
 
-write_content() {
+prepare_replace() {
     local target=$1
-    local dir tmp backup
-    DID_CHANGE=0
-    dir="$(dirname -- "$target")"
-    mkdir -p -- "$dir" || die "the script cannot create the directory $dir."
-    tmp="$(mktemp "${target}.XXXXXX")" || die "the script cannot create a temporary file for $target."
-    if ! cat > "$tmp"; then
-        rm -f -- "$tmp"
-        die "the script cannot write the content for $target."
-    fi
+    local tmp=$2
     if [[ -f "$target" ]] && cmp -s -- "$tmp" "$target"; then
         rm -f -- "$tmp"
-        return 0
+        return 1
     fi
     if [[ -e "$target" ]]; then
-        backup="${target}.bak"
-        if [[ ! -e "$backup" ]]; then
-            if ! cp -p -- "$target" "$backup"; then
-                rm -f -- "$tmp"
-                die "the script cannot back up $target."
-            fi
+        if [[ ! -e "${target}.bak" ]] && ! cp -p -- "$target" "${target}.bak"; then
+            rm -f -- "$tmp"
+            return 2
         fi
         if ! chmod --reference="$target" "$tmp" 2>/dev/null; then
             :
@@ -228,24 +217,33 @@ write_content() {
     fi
     if ! mv -f -- "$tmp" "$target"; then
         rm -f -- "$tmp"
-        die "the script cannot replace $target."
+        return 2
     fi
-    DID_CHANGE=1
+    return 0
 }
 
-write_portal_config() {
+write_content() {
     local target=$1
-    local tmp backup
+    local dir tmp backup
     DID_CHANGE=0
-    if [[ ! -e "$target" ]]; then
-        write_content "$target" <<'EOF'
-[preferred]
-org.freedesktop.impl.portal.FileChooser=bower;gtk
-EOF
-        return 0
-    fi
+    dir="$(dirname -- "$target")"
+    mkdir -p -- "$dir" || die "the script cannot create the directory $dir."
     tmp="$(mktemp "${target}.XXXXXX")" || die "the script cannot create a temporary file for $target."
-    if ! awk -v key='org.freedesktop.impl.portal.FileChooser=bower;gtk' '
+    if ! cat > "$tmp"; then
+        rm -f -- "$tmp"
+        die "the script cannot write the content for $target."
+    fi
+    local rc=0
+    prepare_replace "$target" "$tmp" || rc=$?
+    if [[ $rc -eq 2 ]]; then
+        die "the script cannot replace $target."
+    fi
+    if [[ $rc -eq 0 ]]; then
+        DID_CHANGE=1
+    fi
+}
+
+PORTAL_CONFIG_AWK='
         function is_preferred(line) {
             return line ~ /^[[:space:]]*\[preferred\][[:space:]]*$/
         }
@@ -282,71 +280,8 @@ EOF
                 print key
             }
         }
-    ' "$target" > "$tmp"; then
-        rm -f -- "$tmp"
-        die "the script cannot edit $target."
-    fi
-    if cmp -s -- "$tmp" "$target"; then
-        rm -f -- "$tmp"
-        return 0
-    fi
-    backup="${target}.bak"
-    if [[ ! -e "$backup" ]]; then
-        if ! cp -p -- "$target" "$backup"; then
-            rm -f -- "$tmp"
-            die "the script cannot back up $target."
-        fi
-    fi
-    if ! chmod --reference="$target" "$tmp" 2>/dev/null; then
-        :
-    fi
-    if ! mv -f -- "$tmp" "$target"; then
-        rm -f -- "$tmp"
-        die "the script cannot replace $target."
-    fi
-    DID_CHANGE=1
-}
-
-fail_mime_edit() {
-    local target=$1
-    local reason=$2
-    printf 'Error: %s: %s. The old entry stays.\n' "$reason" "$target" >&2
-    printf 'Reversal: %q --uninstall --no-restart\n' "$SCRIPT_PATH" >&2
-    exit 1
-}
-
-write_mimeapps_conf() {
-    local target=$1
-    local key='inode/directory=org.bower.Bower.desktop'
-    local dir tmp backup
-    DID_CHANGE=0
-    dir="$(dirname -- "$target")"
-    if [[ ! -d "$dir" ]]; then
-        if ! mkdir -p -- "$dir"; then
-            fail_mime_edit "$target" "the script cannot create the directory $dir"
-        fi
-    fi
-    if [[ ! -e "$target" ]]; then
-        tmp="$(mktemp "${target}.XXXXXX")" || fail_mime_edit "$target" "the script cannot create a temporary file"
-        if ! print_mimeapps_file > "$tmp"; then
-            rm -f -- "$tmp"
-            fail_mime_edit "$target" "the script cannot write the content"
-        fi
-        if ! chmod 0644 "$tmp" 2>/dev/null; then
-            :
-        fi
-        if ! mv -f -- "$tmp" "$target"; then
-            rm -f -- "$tmp"
-            fail_mime_edit "$target" "the script cannot replace the file"
-        fi
-        DID_CHANGE=1
-        return 0
-    fi
-    if [[ ! -f "$target" ]]; then
-        fail_mime_edit "$target" "the target is not a regular file"
-    fi
-    tmp="$(mktemp "${target}.XXXXXX")" || fail_mime_edit "$target" "the script cannot create a temporary file"
-    if ! awk -v key="$key" '
+    '
+MIMEAPPS_AWK='
         function is_default(line) {
             return line ~ /^[[:space:]]*\[Default Applications\][[:space:]]*$/
         }
@@ -383,46 +318,8 @@ write_mimeapps_conf() {
                 print key
             }
         }
-    ' "$target" > "$tmp"; then
-        rm -f -- "$tmp"
-        fail_mime_edit "$target" "the script cannot edit the file"
-    fi
-    if cmp -s -- "$tmp" "$target"; then
-        rm -f -- "$tmp"
-        return 0
-    fi
-    backup="${target}.bak"
-    if [[ ! -e "$backup" ]]; then
-        if ! cp -p -- "$target" "$backup"; then
-            rm -f -- "$tmp"
-            fail_mime_edit "$target" "the script cannot back up the file"
-        fi
-    fi
-    if ! chmod --reference="$target" "$tmp" 2>/dev/null; then
-        :
-    fi
-    if ! mv -f -- "$tmp" "$target"; then
-        rm -f -- "$tmp"
-        fail_mime_edit "$target" "the script cannot replace the file"
-    fi
-    DID_CHANGE=1
-}
-
-write_firefox_user_js() {
-    local profile=$1
-    local target="$profile/user.js"
-    local key='user_pref("widget.use-xdg-desktop-portal.file-picker", 1);'
-    local tmp backup
-    DID_CHANGE=0
-    if [[ ! -e "$target" ]]; then
-        write_content "$target" < <(print_firefox_user_js)
-        return 0
-    fi
-    if [[ ! -f "$target" ]]; then
-        die "the script cannot edit $target because it is not a regular file."
-    fi
-    tmp="$(mktemp "${target}.XXXXXX")" || die "the script cannot create a temporary file for $target."
-    if ! awk -v key="$key" '
+    '
+FIREFOX_AWK='
         {
             line = $0
             if (line ~ /^[[:space:]]*user_pref[[:space:]]*\([[:space:]]*"widget\.use-xdg-desktop-portal\.file-picker"/) {
@@ -439,29 +336,93 @@ write_firefox_user_js() {
                 print key
             }
         }
-    ' "$target" > "$tmp"; then
+    '
+
+edit_file_with_key() {
+    local target=$1
+    local key=$2
+    local program=$3
+    local tmp
+    local rc=0
+    tmp="$(mktemp "${target}.XXXXXX")" || return 2
+    if ! awk -v key="$key" "$program" "$target" > "$tmp"; then
         rm -f -- "$tmp"
-        die "the script cannot edit $target."
+        return 2
     fi
-    if cmp -s -- "$tmp" "$target"; then
-        rm -f -- "$tmp"
+    prepare_replace "$target" "$tmp" || rc=$?
+    return "$rc"
+}
+
+fail_die() {
+    die "$2"
+}
+
+edit_managed_file() {
+    local target=$1
+    local key=$2
+    local program=$3
+    local failure=$4
+    local rc=0
+    edit_file_with_key "$target" "$key" "$program" || rc=$?
+    if [[ $rc -eq 2 ]]; then
+        "$failure" "$target" "the script cannot edit $target."
+    fi
+    if [[ $rc -eq 0 ]]; then
+        DID_CHANGE=1
+    fi
+}
+
+write_portal_config() {
+    local target=$1
+    DID_CHANGE=0
+    if [[ ! -e "$target" ]]; then
+        write_content "$target" <<'EOF'
+[preferred]
+org.freedesktop.impl.portal.FileChooser=bower;gtk
+EOF
         return 0
     fi
-    backup="${target}.bak"
-    if [[ ! -e "$backup" ]]; then
-        if ! cp -p -- "$target" "$backup"; then
-            rm -f -- "$tmp"
-            die "the script cannot back up $target."
-        fi
+    edit_managed_file "$target" 'org.freedesktop.impl.portal.FileChooser=bower;gtk' "$PORTAL_CONFIG_AWK" fail_die
+}
+
+fail_mime_edit() {
+    local target=$1
+    local reason=$2
+    printf 'Error: %s: %s. The old entry stays.\n' "$reason" "$target" >&2
+    printf 'Reversal: %q --uninstall --no-restart\n' "$SCRIPT_PATH" >&2
+    exit 1
+}
+
+write_mimeapps_conf() {
+    local target=$1
+    local dir
+    DID_CHANGE=0
+    dir="$(dirname -- "$target")"
+    if [[ ! -d "$dir" ]] && ! mkdir -p -- "$dir"; then
+        fail_mime_edit "$target" "the script cannot create the directory $dir"
     fi
-    if ! chmod --reference="$target" "$tmp" 2>/dev/null; then
-        :
+    if [[ ! -e "$target" ]]; then
+        write_content "$target" < <(print_mimeapps_file)
+        return 0
     fi
-    if ! mv -f -- "$tmp" "$target"; then
-        rm -f -- "$tmp"
-        die "the script cannot replace $target."
+    if [[ ! -f "$target" ]]; then
+        fail_mime_edit "$target" "the target is not a regular file"
     fi
-    DID_CHANGE=1
+    edit_managed_file "$target" 'inode/directory=org.bower.Bower.desktop' "$MIMEAPPS_AWK" fail_mime_edit
+}
+
+write_firefox_user_js() {
+    local profile=$1
+    local target="$profile/user.js"
+    DID_CHANGE=0
+    if [[ ! -e "$target" ]]; then
+        write_content "$target" < <(print_firefox_user_js)
+        return 0
+    fi
+    if [[ ! -f "$target" ]]; then
+        die "the script cannot edit $target because it is not a regular file."
+    fi
+    edit_managed_file "$target" 'user_pref("widget.use-xdg-desktop-portal.file-picker", 1);' "$FIREFOX_AWK" fail_die
 }
 
 print_firefox_steps() {
@@ -609,23 +570,29 @@ run_helpers() {
     fi
 }
 
+write_managed() {
+    local target=$1
+    local generator=$2
+    local verb=$3
+    write_content "$target" < <("$generator")
+    if [[ $DID_CHANGE -eq 1 ]]; then
+        printf 'The script %s %s.\n' "$verb" "$target"
+        return 0
+    fi
+    return 1
+}
+
 run_install() {
     local core_changed=0
     HELPER_CHANGED=0
-    write_content "$PORTAL_FILE" < <(print_portal_file)
-    if [[ $DID_CHANGE -eq 1 ]]; then
+    if write_managed "$PORTAL_FILE" print_portal_file writes; then
         core_changed=1
-        printf 'The script writes %s.\n' "$PORTAL_FILE"
     fi
-    write_content "$DBUS_FILE" < <(print_dbus_service)
-    if [[ $DID_CHANGE -eq 1 ]]; then
+    if write_managed "$DBUS_FILE" print_dbus_service writes; then
         core_changed=1
-        printf 'The script writes %s.\n' "$DBUS_FILE"
     fi
-    write_content "$UNIT_FILE" < <(print_systemd_unit)
-    if [[ $DID_CHANGE -eq 1 ]]; then
+    if write_managed "$UNIT_FILE" print_systemd_unit writes; then
         core_changed=1
-        printf 'The script writes %s.\n' "$UNIT_FILE"
     fi
     write_portal_config "$ACTIVE_CONF"
     if [[ $DID_CHANGE -eq 1 ]]; then
@@ -688,9 +655,22 @@ restore_backup_or_remove_generated() {
     fi
 }
 
+uninstall_entry() {
+    local kind=$1
+    local target=$2
+    local generator=$3
+    if [[ "$kind" == file ]]; then
+        remove_or_restore "$target"
+    else
+        restore_backup_or_remove_generated "$target" "$generator"
+    fi
+    [[ $DID_CHANGE -eq 1 ]]
+}
+
 run_uninstall() {
     local core_changed=0
     local helper_changed=0
+    local target
     local conf
     local -a configs=("$PORTALS_CONF")
     if [[ -n "$DESKTOP_LOWER" ]]; then
@@ -699,37 +679,25 @@ run_uninstall() {
     if [[ $no_restart -eq 0 && -e "$UNIT_FILE" ]]; then
         systemctl --user disable --now bower-portal.service >/dev/null 2>&1 || true
     fi
-    remove_or_restore "$PORTAL_FILE"
-    if [[ $DID_CHANGE -eq 1 ]]; then
-        core_changed=1
-    fi
-    remove_or_restore "$DBUS_FILE"
-    if [[ $DID_CHANGE -eq 1 ]]; then
-        core_changed=1
-    fi
-    remove_or_restore "$UNIT_FILE"
-    if [[ $DID_CHANGE -eq 1 ]]; then
-        core_changed=1
-    fi
-    for conf in "${configs[@]}"; do
-        restore_backup_or_remove_generated "$conf" print_portal_config
-        if [[ $DID_CHANGE -eq 1 ]]; then
+    for target in "$PORTAL_FILE" "$DBUS_FILE" "$UNIT_FILE"; do
+        if uninstall_entry file "$target" ""; then
             core_changed=1
         fi
     done
-    restore_backup_or_remove_generated "$TOOLKIT_ENV_FILE" print_toolkit_env
-    if [[ $DID_CHANGE -eq 1 ]]; then
-        helper_changed=1
-    fi
-    restore_backup_or_remove_generated "$MIMEAPPS_FILE" print_mimeapps_file
-    if [[ $DID_CHANGE -eq 1 ]]; then
-        helper_changed=1
-    fi
-    if [[ -n "$firefox_profile" ]]; then
-        restore_backup_or_remove_generated "$firefox_profile/user.js" print_firefox_user_js
-        if [[ $DID_CHANGE -eq 1 ]]; then
-            helper_changed=1
+    for conf in "${configs[@]}"; do
+        if uninstall_entry config "$conf" print_portal_config; then
+            core_changed=1
         fi
+    done
+    if uninstall_entry config "$TOOLKIT_ENV_FILE" print_toolkit_env; then
+        helper_changed=1
+    fi
+    if uninstall_entry config "$MIMEAPPS_FILE" print_mimeapps_file; then
+        helper_changed=1
+    fi
+    if [[ -n "$firefox_profile" ]] \
+        && uninstall_entry config "$firefox_profile/user.js" print_firefox_user_js; then
+        helper_changed=1
     fi
     if [[ $core_changed -eq 0 && $helper_changed -eq 0 ]]; then
         printf 'The script finds no portal files to remove.\n'

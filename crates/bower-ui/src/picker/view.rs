@@ -10,9 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use bower_config::Theme;
-use bower_core::{Bundle, ChoiceKind, PickerMode, PickerOutcome, PickerRequest, Place, PlaceKind};
+use bower_core::{Bundle, ChoiceKind, PickerMode, PickerOutcome, PickerRequest, PlaceKind};
 use bower_fs::Storage;
-use bower_shared::Location;
 
 use crate::colour::token;
 use crate::gpui_prelude::{
@@ -48,14 +47,14 @@ pub fn install_key_bindings(cx: &mut App) {
     ]);
 }
 use crate::picker::actions::execute_effect;
-use crate::picker::keys::{PickerTarget, PointerGesture, key_action, pointer_action};
+use crate::picker::keys::{KeyChord, PickerTarget, PointerGesture, key_action, pointer_action};
 use crate::picker::model::{
     BreadcrumbSegment, PickerAction, PickerEffect, PickerFocus, PickerModel, PickerReply,
     REGION_CHOICES, REGION_ERROR, REGION_LIST, REGION_OVERWRITE, breadcrumb_label,
     cancel_button_label, choice_control_label, entry_row_label, new_folder_button_label,
     place_row_label, places_region_label,
 };
-use crate::picker::run::PickerOutcomeMessage;
+use crate::picker::run::{PickerOutcomeMessage, PickerRunConfig};
 
 /// The number of list rows that the view draws at one time (N-48).
 const LIST_ROWS: usize = 20;
@@ -173,6 +172,27 @@ impl PickerIo {
     }
 }
 
+/// One interactive control with its click target and hover state.
+struct PickerControl {
+    target: PickerTarget,
+    surface: PickerHover,
+    fill: Option<Rgba>,
+}
+
+/// The inputs of one new picker view.
+pub struct PickerViewInit {
+    /// The request id that the outcome names.
+    pub id: String,
+    /// The decoded picker request.
+    pub request: PickerRequest,
+    /// The shared storage and display settings.
+    pub config: PickerRunConfig,
+    /// The outcome channel of the portal boot.
+    pub outcomes: mpsc::Sender<PickerOutcomeMessage>,
+    /// The one-outcome guard of the request.
+    pub delivered: Arc<AtomicBool>,
+}
+
 /// The view of one picker request (R-229, R-234 to R-236).
 pub struct PickerView {
     /// The request id that the outcome names.
@@ -202,21 +222,19 @@ pub struct PickerView {
 
 impl PickerView {
     /// Build one picker view and start its first directory read.
-    pub fn new(
-        id: String,
-        request: PickerRequest,
-        storage: Arc<dyn Storage>,
-        places: Vec<Place>,
-        home: Location,
-        theme: Theme,
-        outcomes: mpsc::Sender<PickerOutcomeMessage>,
-        delivered: Arc<AtomicBool>,
-    ) -> Self {
-        let model = PickerModel::new(request, places, home);
+    pub fn new(init: PickerViewInit) -> Self {
+        let PickerViewInit {
+            id,
+            request,
+            config,
+            outcomes,
+            delivered,
+        } = init;
+        let model = PickerModel::new(request, config.places, config.home);
         let mut view = Self {
             id,
             model,
-            theme,
+            theme: config.theme,
             hover: None,
             filter_open: false,
             choice_open: None,
@@ -224,7 +242,7 @@ impl PickerView {
             select_all: None,
             delivered,
             outcomes,
-            io: PickerIo::start(storage),
+            io: PickerIo::start(config.storage),
             bundle: Bundle::load(),
             root_focus: None,
             walk_scheduled: false,
@@ -444,7 +462,15 @@ impl PickerView {
             cx.stop_propagation();
             return;
         }
-        if let Some(action) = key_action(&self.model, &key, ctrl, shift, alt) {
+        if let Some(action) = key_action(
+            &self.model,
+            KeyChord {
+                key: &key,
+                ctrl,
+                shift,
+                alt,
+            },
+        ) {
             self.perform(action, window, cx);
             cx.stop_propagation();
         }
@@ -480,15 +506,7 @@ impl PickerView {
         let Some(focus) = self.text_focus() else {
             return false;
         };
-        let typed = event
-            .keystroke
-            .key_char
-            .clone()
-            .filter(|text| text.chars().count() == 1)
-            .or_else(|| {
-                (key.chars().count() == 1 && !key.chars().next().is_some_and(char::is_control))
-                    .then(|| key.to_string())
-            });
+        let typed = typed_char(key, event);
         let replace = self.select_all == Some(focus);
         match key {
             "Backspace" => {
@@ -643,62 +661,6 @@ impl PickerView {
         }
     }
 
-    /// Attach the left click path and its hover event to one element.
-    fn attach_left(
-        &self,
-        element: Stateful<Div>,
-        target: PickerTarget,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let context: &Context<Self> = cx;
-        element.on_click(
-            context.listener(move |view, event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                let gesture = if event.click_count() >= 2 {
-                    PointerGesture::Double
-                } else {
-                    let modifiers = event.modifiers();
-                    PointerGesture::Left {
-                        ctrl: modifiers.control,
-                        shift: modifiers.shift,
-                    }
-                };
-                view.pointer(target.clone(), gesture, window, cx);
-            }),
-        )
-    }
-
-    /// Attach the right click path that opens no menu (NG-52).
-    fn attach_right(
-        &self,
-        element: Stateful<Div>,
-        target: PickerTarget,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let context: &Context<Self> = cx;
-        element.on_mouse_down(
-            MouseButton::Right,
-            context.listener(move |view, _: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                view.pointer(target.clone(), PointerGesture::Right, window, cx);
-            }),
-        )
-    }
-
-    /// Attach the hover event of one surface.
-    fn attach_hover(
-        &self,
-        element: Stateful<Div>,
-        surface: PickerHover,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let context: &Context<Self> = cx;
-        element.on_hover(context.listener(move |view, hovered: &bool, _window, cx| {
-            view.hovered(surface.clone(), *hovered);
-            cx.notify();
-        }))
-    }
-
     /// Attach the list wheel path that moves the cursor.
     fn attach_list_wheel(&self, element: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         let context: &Context<Self> = cx;
@@ -718,6 +680,16 @@ impl PickerView {
         }))
     }
 
+    /// Build the interaction data of one control.
+    fn control(&self, target: PickerTarget, surface: PickerHover) -> PickerControl {
+        let fill = self.hover_fill(&surface);
+        PickerControl {
+            target,
+            surface,
+            fill,
+        }
+    }
+
     /// Draw the breadcrumb path bar and the editable location entry.
     fn path_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let segments = self.model.breadcrumb();
@@ -731,7 +703,7 @@ impl PickerView {
             .border_b_1()
             .border_color(token(&self.theme, "region", "border"));
         for (index, segment) in segments.iter().enumerate() {
-            bar = bar.child(self.breadcrumb_control(index, segment, cx));
+            bar = bar.child(self.breadcrumb_control((index, segment), cx));
         }
         bar.child(self.path_field(cx)).into_any_element()
     }
@@ -739,29 +711,23 @@ impl PickerView {
     /// Draw one breadcrumb segment (R-234).
     fn breadcrumb_control(
         &self,
-        index: usize,
-        segment: &BreadcrumbSegment,
+        step: (usize, &BreadcrumbSegment),
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (index, segment) = step;
         let target = PickerTarget::Breadcrumb {
             at: segment.at.clone(),
         };
         let surface = PickerHover::Breadcrumb(index);
-        let mut control = div()
+        let control = div()
             .px(px(4.0))
             .py(px(2.0))
             .child(segment.name.clone())
             .id(("picker-breadcrumb", index))
             .role(Role::Link)
             .aria_label(breadcrumb_label(segment));
-        if let Some(fill) = self.hover_fill(&surface) {
-            control = control.bg(fill);
-        }
-        let control = self.attach_left(control, target.clone(), cx);
-        let control = self.attach_right(control, target, cx);
-        self.attach_hover(control, surface, cx)
-            .test_support()
-            .into_any_element()
+        let control = wire_control(control, self.control(target, surface), cx);
+        control.test_support().into_any_element()
     }
 
     /// Draw the location entry field (R-234, R-235).
@@ -770,7 +736,7 @@ impl PickerView {
             Some(text) => text.clone(),
             None => self.model.folder.to_string(),
         };
-        let mut field = div()
+        let field = div()
             .flex()
             .flex_row()
             .items_center()
@@ -785,14 +751,12 @@ impl PickerView {
             .role(Role::TextInput)
             .aria_label(self.model.path_field_label())
             .aria_value(text);
-        if let Some(fill) = self.hover_fill(&PickerHover::Path) {
-            field = field.bg(fill);
-        }
-        let field = self.attach_left(field, PickerTarget::LocationEntry, cx);
-        let field = self.attach_right(field, PickerTarget::LocationEntry, cx);
-        self.attach_hover(field, PickerHover::Path, cx)
-            .test_support()
-            .into_any_element()
+        let field = wire_control(
+            field,
+            self.control(PickerTarget::LocationEntry, PickerHover::Path),
+            cx,
+        );
+        field.test_support().into_any_element()
     }
 
     /// Draw the error line when the model holds an error (R-234, D-236).
@@ -805,7 +769,7 @@ impl PickerView {
             .error_line_label()
             .unwrap_or_else(|| REGION_ERROR.to_string());
         let text = format!("{}: {}", self.bundle.message("picker-error"), reason);
-        let mut row = div()
+        let row = div()
             .flex()
             .flex_row()
             .items_center()
@@ -820,14 +784,12 @@ impl PickerView {
             .id("picker-error")
             .role(Role::Button)
             .aria_label(label);
-        if let Some(fill) = self.hover_fill(&PickerHover::ErrorLine) {
-            row = row.bg(fill);
-        }
-        let row = self.attach_left(row, PickerTarget::ErrorLine, cx);
-        let row = self.attach_right(row, PickerTarget::ErrorLine, cx);
-        self.attach_hover(row, PickerHover::ErrorLine, cx)
-            .test_support()
-            .into_any_element()
+        let row = wire_control(
+            row,
+            self.control(PickerTarget::ErrorLine, PickerHover::ErrorLine),
+            cx,
+        );
+        row.test_support().into_any_element()
     }
 
     /// Draw the overwrite confirmation row when the save target exists.
@@ -840,7 +802,7 @@ impl PickerView {
             .overwrite_row_label()
             .unwrap_or_else(|| REGION_OVERWRITE.to_string());
         let text = format!("{} {}", self.bundle.message("picker-overwrite"), at);
-        let mut row = div()
+        let row = div()
             .flex()
             .flex_row()
             .items_center()
@@ -853,14 +815,12 @@ impl PickerView {
             .id("picker-overwrite")
             .role(Role::Button)
             .aria_label(label);
-        if let Some(fill) = self.hover_fill(&PickerHover::Overwrite) {
-            row = row.bg(fill);
-        }
-        let row = self.attach_left(row, PickerTarget::OverwriteRow, cx);
-        let row = self.attach_right(row, PickerTarget::OverwriteRow, cx);
-        self.attach_hover(row, PickerHover::Overwrite, cx)
-            .test_support()
-            .into_any_element()
+        let row = wire_control(
+            row,
+            self.control(PickerTarget::OverwriteRow, PickerHover::Overwrite),
+            cx,
+        );
+        row.test_support().into_any_element()
     }
 
     /// The section headings for folder favorites and file favorites.
@@ -980,11 +940,8 @@ impl PickerView {
         if let Some(fill) = self.place_fill(index) {
             row = row.bg(fill);
         }
-        let row = self.attach_left(row, target.clone(), cx);
-        let row = self.attach_right(row, target, cx);
-        self.attach_hover(row, surface, cx)
-            .test_support()
-            .into_any_element()
+        let row = wire_control(row, self.control(target, surface), cx);
+        row.test_support().into_any_element()
     }
 
     /// Draw the filter combo box and its open option list (R-235).
@@ -996,7 +953,7 @@ impl PickerView {
             Some(filter) => filter.name.clone(),
             None => self.bundle.message("picker-all-files"),
         };
-        let mut combo = div()
+        let combo = div()
             .flex()
             .flex_row()
             .items_center()
@@ -1012,56 +969,59 @@ impl PickerView {
             .role(Role::ComboBox)
             .aria_label(self.model.filter_control_label())
             .aria_expanded(self.filter_open);
-        if let Some(fill) = self.hover_fill(&PickerHover::Filter) {
-            combo = combo.bg(fill);
-        }
-        let target = PickerTarget::Filter;
-        let combo = self.attach_left(combo, target.clone(), cx);
-        let combo = self.attach_right(combo, target, cx);
-        let mut section = div().flex().flex_col().gap(px(2.0));
-        section = section.child(
-            self.attach_hover(combo, PickerHover::Filter, cx)
-                .test_support(),
+        let combo = wire_control(
+            combo,
+            self.control(PickerTarget::Filter, PickerHover::Filter),
+            cx,
         );
+        let mut section = div().flex().flex_col().gap(px(2.0));
+        section = section.child(combo.test_support());
         if self.filter_open {
-            for (index, filter) in self.model.request.filters.iter().enumerate() {
-                let selected = self.model.filter_index() == Some(index);
-                let surface = PickerHover::FilterOption(index);
-                let mut option = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(12.0))
-                    .py(px(2.0))
-                    .child(filter.name.clone())
-                    .id(("picker-filter-option", index))
-                    .role(Role::ListBoxOption)
-                    .aria_label(filter.name.clone())
-                    .aria_selected(selected);
-                if let Some(fill) = self.hover_fill(&surface) {
-                    option = option.bg(fill);
-                }
-                let option = self.attach_hover(option, surface, cx);
-                let context: &Context<Self> = cx;
-                let option = option
-                    .on_click(context.listener(move |view, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        view.filter_open = false;
-                        view.perform(PickerAction::SetFilter(index), window, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        context.listener(move |view, _: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            view.pointer(PickerTarget::Filter, PointerGesture::Right, window, cx);
-                        }),
-                    )
-                    .test_support();
-                section = section.child(option);
-            }
+            section = section.child(self.filter_options(cx));
         }
         section.into_any_element()
+    }
+
+    /// Draw the open filter option list.
+    fn filter_options(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut column = div().flex().flex_col().gap(px(1.0));
+        for (index, filter) in self.model.request.filters.iter().enumerate() {
+            let selected = self.model.filter_index() == Some(index);
+            let surface = PickerHover::FilterOption(index);
+            let mut option = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(12.0))
+                .py(px(2.0))
+                .child(filter.name.clone())
+                .id(("picker-filter-option", index))
+                .role(Role::ListBoxOption)
+                .aria_label(filter.name.clone())
+                .aria_selected(selected);
+            if let Some(fill) = self.hover_fill(&surface) {
+                option = option.bg(fill);
+            }
+            let option = attach_hover(option, surface, cx);
+            let context: &Context<Self> = cx;
+            let option = option
+                .on_click(context.listener(move |view, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    view.filter_open = false;
+                    view.perform(PickerAction::SetFilter(index), window, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    context.listener(move |view, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        view.pointer(PickerTarget::Filter, PointerGesture::Right, window, cx);
+                    }),
+                )
+                .test_support();
+            column = column.child(option);
+        }
+        column.into_any_element()
     }
 
     /// Draw the file and folder list (R-234, R-235).
@@ -1113,26 +1073,9 @@ impl PickerView {
         if let Some(fill) = self.row_fill(index, marked) {
             row = row.bg(fill);
         }
-        let row = self.attach_left(row, target.clone(), cx);
-        let row = self.attach_right(row, target, cx);
-        let row = self.attach_hover(row, surface, cx);
-        let context: &Context<Self> = cx;
-        row.on_scroll(context.listener(|view, event: &ScrollEvent, window, cx| {
-            cx.stop_propagation();
-            let steps = wheel_rows(event.delta);
-            if steps != 0 {
-                view.pointer(
-                    PickerTarget::Row {
-                        index: view.model.cursor,
-                    },
-                    PointerGesture::Wheel(steps),
-                    window,
-                    cx,
-                );
-            }
-        }))
-        .test_support()
-        .into_any_element()
+        let row = wire_control(row, self.control(target, surface), cx);
+        let row = self.attach_list_wheel(row, cx);
+        row.test_support().into_any_element()
     }
 
     /// Draw the empty list area (R-235, C-46).
@@ -1154,27 +1097,13 @@ impl PickerView {
         if let Some(fill) = self.hover_fill(&PickerHover::ListEmpty) {
             empty = empty.bg(fill);
         }
-        let empty = self.attach_left(empty, PickerTarget::ListEmpty, cx);
-        let empty = self.attach_right(empty, PickerTarget::ListEmpty, cx);
-        let empty = self.attach_hover(empty, PickerHover::ListEmpty, cx);
-        let context: &Context<Self> = cx;
-        empty
-            .on_scroll(context.listener(|view, event: &ScrollEvent, window, cx| {
-                cx.stop_propagation();
-                let steps = wheel_rows(event.delta);
-                if steps != 0 {
-                    view.pointer(
-                        PickerTarget::Row {
-                            index: view.model.cursor,
-                        },
-                        PointerGesture::Wheel(steps),
-                        window,
-                        cx,
-                    );
-                }
-            }))
-            .test_support()
-            .into_any_element()
+        let empty = wire_control(
+            empty,
+            self.control(PickerTarget::ListEmpty, PickerHover::ListEmpty),
+            cx,
+        );
+        let empty = self.attach_list_wheel(empty, cx);
+        empty.test_support().into_any_element()
     }
 
     /// Draw the choices controls (R-235).
@@ -1248,14 +1177,8 @@ impl PickerView {
             }
         };
         control = control.child(visible);
-        if let Some(fill) = self.hover_fill(&surface) {
-            control = control.bg(fill);
-        }
-        let control = self.attach_left(control, target.clone(), cx);
-        let control = self.attach_right(control, target, cx);
-        self.attach_hover(control, surface, cx)
-            .test_support()
-            .into_any_element()
+        let control = wire_control(control, self.control(target, surface), cx);
+        control.test_support().into_any_element()
     }
 
     /// Draw the options of one combo choice.
@@ -1291,15 +1214,15 @@ impl PickerView {
                 choice: choice_index,
                 value: value.clone(),
             };
-            let option = self.attach_left(option, target, cx);
-            let option = self.attach_right(
+            let option = attach_left(option, target, cx);
+            let option = attach_right(
                 option,
                 PickerTarget::Choice {
                     index: choice_index,
                 },
                 cx,
             );
-            let option = self.attach_hover(option, surface, cx);
+            let option = attach_hover(option, surface, cx);
             column = column.child(option.test_support());
         }
         column.into_any_element()
@@ -1310,7 +1233,7 @@ impl PickerView {
         if !matches!(self.model.request.mode, PickerMode::Save { .. }) {
             return div().into_any_element();
         }
-        let mut field = div()
+        let field = div()
             .flex()
             .flex_row()
             .items_center()
@@ -1325,14 +1248,12 @@ impl PickerView {
             .role(Role::TextInput)
             .aria_label(self.model.save_name_field_label())
             .aria_value(self.model.save_name.clone());
-        if let Some(fill) = self.hover_fill(&PickerHover::SaveName) {
-            field = field.bg(fill);
-        }
-        let field = self.attach_left(field, PickerTarget::SaveName, cx);
-        let field = self.attach_right(field, PickerTarget::SaveName, cx);
-        self.attach_hover(field, PickerHover::SaveName, cx)
-            .test_support()
-            .into_any_element()
+        let field = wire_control(
+            field,
+            self.control(PickerTarget::SaveName, PickerHover::SaveName),
+            cx,
+        );
+        field.test_support().into_any_element()
     }
 
     /// Draw the New Folder field and button in save modes (R-234).
@@ -1348,30 +1269,9 @@ impl PickerView {
             .px(px(6.0))
             .py(px(2.0));
         if let Some(text) = self.model.new_folder.clone() {
-            let mut field = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .flex_1()
-                .px(px(6.0))
-                .border_1()
-                .border_color(self.focus_border(PickerFocus::NewFolder))
-                .child(text.clone())
-                .id("picker-new-folder")
-                .role(Role::TextInput)
-                .aria_label(self.model.new_folder_control_label())
-                .aria_value(text);
-            if let Some(fill) = self.hover_fill(&PickerHover::NewFolderField) {
-                field = field.bg(fill);
-            }
-            let field = self.attach_left(field, PickerTarget::NewFolderField, cx);
-            let field = self.attach_right(field, PickerTarget::NewFolderField, cx);
-            row = row.child(
-                self.attach_hover(field, PickerHover::NewFolderField, cx)
-                    .test_support(),
-            );
+            row = row.child(self.new_folder_field(text, cx));
         }
-        let mut button = div()
+        let button = div()
             .px(px(8.0))
             .py(px(2.0))
             .border_1()
@@ -1380,16 +1280,35 @@ impl PickerView {
             .id("picker-new-folder-button")
             .role(Role::Button)
             .aria_label(new_folder_button_label());
-        if let Some(fill) = self.hover_fill(&PickerHover::NewFolderButton) {
-            button = button.bg(fill);
-        }
-        let button = self.attach_left(button, PickerTarget::NewFolderButton, cx);
-        let button = self.attach_right(button, PickerTarget::NewFolderButton, cx);
-        row.child(
-            self.attach_hover(button, PickerHover::NewFolderButton, cx)
-                .test_support(),
-        )
-        .into_any_element()
+        let button = wire_control(
+            button,
+            self.control(PickerTarget::NewFolderButton, PickerHover::NewFolderButton),
+            cx,
+        );
+        row.child(button.test_support()).into_any_element()
+    }
+
+    /// Draw the New Folder text field.
+    fn new_folder_field(&self, text: String, cx: &mut Context<Self>) -> AnyElement {
+        let field = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_1()
+            .px(px(6.0))
+            .border_1()
+            .border_color(self.focus_border(PickerFocus::NewFolder))
+            .child(text.clone())
+            .id("picker-new-folder")
+            .role(Role::TextInput)
+            .aria_label(self.model.new_folder_control_label())
+            .aria_value(text);
+        let field = wire_control(
+            field,
+            self.control(PickerTarget::NewFolderField, PickerHover::NewFolderField),
+            cx,
+        );
+        field.test_support().into_any_element()
     }
 
     /// Draw the main column beside the places.
@@ -1424,7 +1343,7 @@ impl PickerView {
 
     /// Draw the Cancel and Accept buttons (R-229, R-235).
     fn dialog_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut cancel = div()
+        let cancel = div()
             .px(px(12.0))
             .py(px(4.0))
             .border_1()
@@ -1433,16 +1352,14 @@ impl PickerView {
             .id("picker-cancel")
             .role(Role::Button)
             .aria_label(cancel_button_label());
-        if let Some(fill) = self.hover_fill(&PickerHover::Cancel) {
-            cancel = cancel.bg(fill);
-        }
-        let cancel = self.attach_left(cancel, PickerTarget::CancelButton, cx);
-        let cancel = self.attach_right(cancel, PickerTarget::CancelButton, cx);
-        let cancel = self
-            .attach_hover(cancel, PickerHover::Cancel, cx)
-            .test_support();
+        let cancel = wire_control(
+            cancel,
+            self.control(PickerTarget::CancelButton, PickerHover::Cancel),
+            cx,
+        );
+        let cancel = cancel.test_support();
 
-        let mut accept = div()
+        let accept = div()
             .px(px(12.0))
             .py(px(4.0))
             .border_1()
@@ -1451,14 +1368,12 @@ impl PickerView {
             .id("picker-accept")
             .role(Role::Button)
             .aria_label(self.model.accept_button_label());
-        if let Some(fill) = self.hover_fill(&PickerHover::Accept) {
-            accept = accept.bg(fill);
-        }
-        let accept = self.attach_left(accept, PickerTarget::AcceptButton, cx);
-        let accept = self.attach_right(accept, PickerTarget::AcceptButton, cx);
-        let accept = self
-            .attach_hover(accept, PickerHover::Accept, cx)
-            .test_support();
+        let accept = wire_control(
+            accept,
+            self.control(PickerTarget::AcceptButton, PickerHover::Accept),
+            cx,
+        );
+        let accept = accept.test_support();
 
         div()
             .flex()
@@ -1474,6 +1389,73 @@ impl PickerView {
             .child(accept)
             .into_any_element()
     }
+}
+
+/// Attach the left click path and its hover event to one element.
+fn attach_left(
+    element: Stateful<Div>,
+    target: PickerTarget,
+    cx: &mut Context<PickerView>,
+) -> Stateful<Div> {
+    let context: &Context<PickerView> = cx;
+    element.on_click(
+        context.listener(move |view, event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            let gesture = if event.click_count() >= 2 {
+                PointerGesture::Double
+            } else {
+                let modifiers = event.modifiers();
+                PointerGesture::Left {
+                    ctrl: modifiers.control,
+                    shift: modifiers.shift,
+                }
+            };
+            view.pointer(target.clone(), gesture, window, cx);
+        }),
+    )
+}
+
+/// Attach the right click path that opens no menu (NG-52).
+fn attach_right(
+    element: Stateful<Div>,
+    target: PickerTarget,
+    cx: &mut Context<PickerView>,
+) -> Stateful<Div> {
+    let context: &Context<PickerView> = cx;
+    element.on_mouse_down(
+        MouseButton::Right,
+        context.listener(move |view, _: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            view.pointer(target.clone(), PointerGesture::Right, window, cx);
+        }),
+    )
+}
+
+/// Attach the hover event of one surface.
+fn attach_hover(
+    element: Stateful<Div>,
+    surface: PickerHover,
+    cx: &mut Context<PickerView>,
+) -> Stateful<Div> {
+    let context: &Context<PickerView> = cx;
+    element.on_hover(context.listener(move |view, hovered: &bool, _window, cx| {
+        view.hovered(surface.clone(), *hovered);
+        cx.notify();
+    }))
+}
+
+/// Attach the hover fill, left and right clicks, and hover state.
+fn wire_control(
+    mut element: Stateful<Div>,
+    control: PickerControl,
+    cx: &mut Context<PickerView>,
+) -> Stateful<Div> {
+    if let Some(fill) = control.fill {
+        element = element.bg(fill);
+    }
+    let element = attach_left(element, control.target.clone(), cx);
+    let element = attach_right(element, control.target, cx);
+    attach_hover(element, control.surface, cx)
 }
 
 impl Render for PickerView {
@@ -1539,6 +1521,19 @@ fn walk_io(entity: Entity<PickerView>, window: &mut Window, cx: &mut crate::gpui
             view.walk_scheduled = false;
         });
     }
+}
+
+/// The typed character of one key press, when it holds one character.
+fn typed_char(key: &str, event: &KeyDownEvent) -> Option<String> {
+    event
+        .keystroke
+        .key_char
+        .clone()
+        .filter(|text| text.chars().count() == 1)
+        .or_else(|| {
+            (key.chars().count() == 1 && !key.chars().next().is_some_and(char::is_control))
+                .then(|| key.to_string())
+        })
 }
 
 /// The app name of one key press, with the shifted letter rule of the root.

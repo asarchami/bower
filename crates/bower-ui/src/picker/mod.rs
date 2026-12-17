@@ -10,6 +10,8 @@ pub mod keys;
 pub mod model;
 pub mod run;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 pub mod view;
 

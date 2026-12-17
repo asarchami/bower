@@ -123,58 +123,80 @@ fn decode_mode(
         PickerMode::Open {
             multiple,
             directory,
-        } => {
-            let multiple = option_bool(options, "multiple")?.unwrap_or(multiple);
-            let directory = option_bool(options, "directory")?.unwrap_or(directory);
-            let current_folder = match option_bytes(options, "current_folder")? {
-                Some(bytes) => folder_of_bytes("current_folder", bytes)?,
-                None => None,
-            };
-            Ok((
-                PickerMode::Open {
-                    multiple,
-                    directory,
-                },
-                current_folder,
-            ))
-        }
+        } => decode_open(options, multiple, directory),
         PickerMode::Save {
             current_name,
             current_folder,
             current_file,
-        } => {
-            let current_name = match option_string(options, "current_name")? {
-                Some(name) => decode_save_name("current_name", Some(name))?,
-                None => decode_save_name("current_name", current_name)?,
-            };
-            let current_folder = match option_bytes(options, "current_folder")? {
-                Some(bytes) => folder_of_bytes("current_folder", bytes)?,
-                None => current_folder.and_then(sanitize_folder),
-            };
-            let current_file = match option_bytes(options, "current_file")? {
-                Some(bytes) => file_of_bytes("current_file", bytes)?,
-                None => current_file.and_then(sanitize_file),
-            };
-            Ok((
-                PickerMode::Save {
-                    current_name,
-                    current_folder: current_folder.clone(),
-                    current_file,
-                },
-                current_folder,
-            ))
-        }
-        PickerMode::SaveFiles { files } => {
-            let current_folder = match option_bytes(options, "current_folder")? {
-                Some(bytes) => folder_of_bytes("current_folder", bytes)?,
-                None => None,
-            };
-            let files = match option_files(options, "files")? {
-                Some(files) => files,
-                None => validate_files("files", files)?,
-            };
-            Ok((PickerMode::SaveFiles { files }, current_folder))
-        }
+        } => decode_save(options, (current_name, current_folder, current_file)),
+        PickerMode::SaveFiles { files } => decode_save_files(options, files),
+    }
+}
+
+/// Decode one Open mode and its start folder.
+fn decode_open(
+    options: &HashMap<String, OwnedValue>,
+    multiple: bool,
+    directory: bool,
+) -> Result<(PickerMode, Option<Location>), RequestError> {
+    let multiple = option_bool(options, "multiple")?.unwrap_or(multiple);
+    let directory = option_bool(options, "directory")?.unwrap_or(directory);
+    let current_folder = current_folder_option(options, None)?;
+    Ok((
+        PickerMode::Open {
+            multiple,
+            directory,
+        },
+        current_folder,
+    ))
+}
+
+/// Decode one Save mode and its start folder.
+fn decode_save(
+    options: &HashMap<String, OwnedValue>,
+    start: (Option<String>, Option<Location>, Option<Location>),
+) -> Result<(PickerMode, Option<Location>), RequestError> {
+    let (current_name, current_folder, current_file) = start;
+    let current_name = match option_string(options, "current_name")? {
+        Some(name) => decode_save_name("current_name", Some(name))?,
+        None => decode_save_name("current_name", current_name)?,
+    };
+    let current_folder = current_folder_option(options, current_folder)?;
+    let current_file = match option_bytes(options, "current_file")? {
+        Some(bytes) => file_of_bytes("current_file", bytes)?,
+        None => current_file.and_then(sanitize_file),
+    };
+    Ok((
+        PickerMode::Save {
+            current_name,
+            current_folder: current_folder.clone(),
+            current_file,
+        },
+        current_folder,
+    ))
+}
+
+/// Decode one SaveFiles mode and its start folder.
+fn decode_save_files(
+    options: &HashMap<String, OwnedValue>,
+    files: Vec<OsString>,
+) -> Result<(PickerMode, Option<Location>), RequestError> {
+    let current_folder = current_folder_option(options, None)?;
+    let files = match option_files(options, "files")? {
+        Some(files) => files,
+        None => validate_files("files", files)?,
+    };
+    Ok((PickerMode::SaveFiles { files }, current_folder))
+}
+
+/// Decode the `current_folder` option with its mode fallback.
+fn current_folder_option(
+    options: &HashMap<String, OwnedValue>,
+    fallback: Option<Location>,
+) -> Result<Option<Location>, RequestError> {
+    match option_bytes(options, "current_folder")? {
+        Some(bytes) => folder_of_bytes("current_folder", bytes),
+        None => Ok(fallback.and_then(sanitize_folder)),
     }
 }
 
