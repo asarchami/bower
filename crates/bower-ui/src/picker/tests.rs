@@ -1217,8 +1217,62 @@ fn picker_vim_motion_and_panel_focus_keys(cx: &mut TestAppContext) {
             entity.read_with(cx, |view, _| view.model.path_edit.clone()),
             None
         );
+        window.press("ctrl-l", cx);
+        assert_eq!(
+            entity.read_with(cx, |view, _| view.model.focus),
+            PickerFocus::Path
+        );
+        window.press("ctrl-j", cx);
+        assert_eq!(
+            entity.read_with(cx, |view, _| view.model.focus),
+            PickerFocus::List
+        );
+        window.press("ctrl-k", cx);
+        assert_eq!(
+            entity.read_with(cx, |view, _| view.model.focus),
+            PickerFocus::Path
+        );
+        window.press("ctrl-k", cx);
+        assert_eq!(
+            entity.read_with(cx, |view, _| view.model.focus),
+            PickerFocus::List
+        );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn picker_h_and_l_navigate_folders(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let (view, _outcomes, _delivered) = new_view(
+        "folders",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+    );
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.press("l", cx);
+    })
+    .unwrap();
+    settle(&entity, cx);
+    render(window, cx);
+    entity.read_with(cx, |view, _| {
+        assert_eq!(view.model.folder, at.join("sub"));
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.press("h", cx);
+    })
+    .unwrap();
+    settle(&entity, cx);
+    render(window, cx);
+    entity.read_with(cx, |view, _| {
+        assert_eq!(view.model.folder, at);
+    });
 }
 
 #[gpui_kit::test]

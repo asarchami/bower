@@ -82,7 +82,7 @@ impl<'a> KeyChord<'a> {
 /// letter arrives as an upper-case key with `shift` false.
 pub fn key_action(model: &PickerModel, chord: KeyChord<'_>) -> Option<PickerAction> {
     match (chord.ctrl, chord.alt) {
-        (false, false) => unmodified_action(chord),
+        (false, false) => unmodified_action(model, chord),
         (true, false) => ctrl_action(model, chord.key, chord.shift),
         (false, true) => alt_action(chord.key),
         (true, true) => None,
@@ -90,12 +90,12 @@ pub fn key_action(model: &PickerModel, chord: KeyChord<'_>) -> Option<PickerActi
 }
 
 /// Map one key without Ctrl or Alt.
-fn unmodified_action(chord: KeyChord<'_>) -> Option<PickerAction> {
+fn unmodified_action(model: &PickerModel, chord: KeyChord<'_>) -> Option<PickerAction> {
     match chord.key {
         "Tab" if chord.shift => Some(PickerAction::FocusPrev),
         "Tab" => Some(PickerAction::FocusNext),
         "Esc" => Some(PickerAction::Cancel),
-        _ => plain_action(chord.key),
+        _ => plain_action(model, chord.key),
     }
 }
 
@@ -117,11 +117,20 @@ fn ctrl_action(model: &PickerModel, key: &str, shift: bool) -> Option<PickerActi
     if key.eq_ignore_ascii_case("h") {
         return Some(PickerAction::Focus(PickerFocus::Places));
     }
-    if key.eq_ignore_ascii_case("j") && model.focus == PickerFocus::Places {
-        return Some(PickerAction::MoveSection(1));
+    if key.eq_ignore_ascii_case("j") {
+        return match model.focus {
+            PickerFocus::Places => Some(PickerAction::MoveSection(1)),
+            PickerFocus::Path => Some(PickerAction::Focus(PickerFocus::List)),
+            _ => None,
+        };
     }
-    if key.eq_ignore_ascii_case("k") && model.focus == PickerFocus::Places {
-        return Some(PickerAction::MoveSection(-1));
+    if key.eq_ignore_ascii_case("k") {
+        return match model.focus {
+            PickerFocus::Places => Some(PickerAction::MoveSection(-1)),
+            PickerFocus::Path => Some(PickerAction::Focus(PickerFocus::List)),
+            PickerFocus::List => Some(PickerAction::OpenPathEdit),
+            _ => None,
+        };
     }
     if key.eq_ignore_ascii_case("l") {
         if matches!(model.focus, PickerFocus::Places | PickerFocus::Path) {
@@ -136,10 +145,14 @@ fn ctrl_action(model: &PickerModel, key: &str, shift: bool) -> Option<PickerActi
 }
 
 /// Map one key without a modifier.
-fn plain_action(key: &str) -> Option<PickerAction> {
+fn plain_action(model: &PickerModel, key: &str) -> Option<PickerAction> {
     match key {
         "Up" | "k" => Some(PickerAction::MoveCursor(-1)),
         "Down" | "j" => Some(PickerAction::MoveCursor(1)),
+        "h" if model.focus == PickerFocus::List => Some(PickerAction::Up),
+        "l" if matches!(model.focus, PickerFocus::List | PickerFocus::Places) => {
+            Some(PickerAction::Enter)
+        }
         "Home" => Some(PickerAction::Top),
         "End" => Some(PickerAction::Bottom),
         "PageUp" => Some(PickerAction::Page(-(PAGE_ROWS as i32))),
@@ -467,6 +480,8 @@ mod tests {
             ("Down", false, false, false, PickerAction::MoveCursor(1)),
             ("j", false, false, false, PickerAction::MoveCursor(1)),
             ("k", false, false, false, PickerAction::MoveCursor(-1)),
+            ("h", false, false, false, PickerAction::Up),
+            ("l", false, false, false, PickerAction::Enter),
             ("Home", false, false, false, PickerAction::Top),
             ("End", false, false, false, PickerAction::Bottom),
             (
@@ -583,11 +598,47 @@ mod tests {
             key_action(&model, KeyChord::new("l").ctrl()),
             Some(PickerAction::Focus(PickerFocus::List))
         );
+        assert_eq!(
+            key_action(&model, KeyChord::new("j").ctrl()),
+            Some(PickerAction::Focus(PickerFocus::List))
+        );
+        assert_eq!(
+            key_action(&model, KeyChord::new("k").ctrl()),
+            Some(PickerAction::Focus(PickerFocus::List))
+        );
         model.focus = PickerFocus::List;
         assert_eq!(
             key_action(&model, KeyChord::new("l").ctrl()),
             Some(PickerAction::OpenPathEdit)
         );
+        assert_eq!(
+            key_action(&model, KeyChord::new("k").ctrl()),
+            Some(PickerAction::OpenPathEdit)
+        );
+        assert_eq!(key_action(&model, KeyChord::new("j").ctrl()), None);
+    }
+
+    #[test]
+    fn h_and_l_reach_folder_motion_only_from_the_list() {
+        let mut model = open_model();
+        model.focus = PickerFocus::List;
+        assert_eq!(
+            key_action(&model, KeyChord::new("h")),
+            Some(PickerAction::Up)
+        );
+        assert_eq!(
+            key_action(&model, KeyChord::new("l")),
+            Some(PickerAction::Enter)
+        );
+        model.focus = PickerFocus::Places;
+        assert_eq!(key_action(&model, KeyChord::new("h")), None);
+        assert_eq!(
+            key_action(&model, KeyChord::new("l")),
+            Some(PickerAction::Enter)
+        );
+        model.focus = PickerFocus::Path;
+        assert_eq!(key_action(&model, KeyChord::new("h")), None);
+        assert_eq!(key_action(&model, KeyChord::new("l")), None);
     }
 
     #[test]
