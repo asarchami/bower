@@ -25,3 +25,40 @@ filter-prompt = Filter
 tab-name-prompt = New tab name
 favorite-name-prompt = New favorite name
 shell-command-prompt = Command
+
+## The file picker window (R-236).
+picker-title = File picker
+
+picker-close = Close
+
+picker-places = Places
+
+picker-files = Files
+
+picker-path = Path
+
+picker-filter = Filter
+
+picker-all-files = All files
+
+picker-choices = Choices
+
+picker-checked = checked
+
+picker-unchecked = unchecked
+
+picker-save-name = Save name
+
+picker-new-folder = New folder
+
+picker-cancel = Cancel
+
+picker-accept = Accept
+
+picker-overwrite = Overwrite
+
+picker-error = Error
+
+picker-retry = Retry
+
+picker-empty = This folder has no matching entries.

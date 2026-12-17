@@ -8,6 +8,10 @@
 pub mod actions;
 pub mod keys;
 pub mod model;
+pub mod run;
+#[cfg(test)]
+mod tests;
+pub mod view;
 
 pub use actions::execute_effect;
 pub use keys::{
@@ -24,6 +28,8 @@ pub use model::{
     cancel_button_label, choice_control_label, close_action_label, entry_row_label,
     new_folder_button_label, place_row_label, places_region_label, retry_label, row_state_words,
 };
+pub use run::{PickerOutcomeMessage, PickerRequestMessage, PickerRunConfig, PickerRunner};
+pub use view::{PickerHover, PickerView};
 
 /// The screen reader name of the Accept button.
 pub fn accept_button_label(model: &PickerModel) -> String {

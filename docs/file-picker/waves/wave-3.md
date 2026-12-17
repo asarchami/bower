@@ -18,7 +18,7 @@ Shared interfaces: design.md sections "Data and interfaces", "Mouse support", an
   - Done when: Both test commands pass. The private-bus tests prove accept, cancel, `Close`, bad input, two requests, and object removal.
   - Watch: Do not block the zbus executor on a channel. Do not add a channel dependency. Drop a late result.
 
-- [ ] W3-T2 Add picker view and window boot | files: crates/bower-ui/src/picker/{mod.rs,view.rs,run.rs,tests.rs}, assets/i18n/en-US/bower.ftl | test: `cargo test -p bower-ui picker` | commit: `feat(ui): render picker view`
+- [x] W3-T2 Add picker view and window boot | files: crates/bower-ui/src/picker/{mod.rs,view.rs,run.rs,tests.rs}, assets/i18n/en-US/bower.ftl | test: `cargo test -p bower-ui picker` | commit: `feat(ui): render picker view`
   - Why: R-229, R-234, R-235, R-236, N-46, N-48, C-44, C-46, AG-37, A-110, D-230, D-232
   - Context: Read `design.md` sections "Approach" steps 8 to 10, "Mouse support", and "Keyboard and accessibility". Read `crates/bower-ui/src/root/tests/search.rs` for label and pointer tests.
   - Steps:
@@ -31,3 +31,10 @@ Shared interfaces: design.md sections "Data and interfaces", "Mouse support", an
     7. Add view tests for labels, hover, pointer parity, focus walk, and close.
   - Done when: `cargo test -p bower-ui picker` passes. Manual check M-1 covers the live window.
   - Watch: No backdrop exists in a separate window. Do not attach a parent window. Keep no direct file call in the view.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W3-T1 | Used `RequestId` strings and in-process channel types from `bower-portal::channel`; the W4 adapter converts them for the UI runner. | The design signature keeps the service free of GPUI and leaves channel wiring to boot. |
+| W3-T2 | Kept `PickerRequestMessage` and the outcome `mpsc` in `bower-ui` instead of importing `bower-portal`. | `bower-portal` depends on `bower-ui`, so the reverse import would make a crate cycle. |
