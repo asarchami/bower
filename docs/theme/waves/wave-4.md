@@ -4,7 +4,7 @@ Depends on: W3
 Delivers: A source scan guards the view audit. The README describes the new theme keys.
 Shared interfaces: `docs/theme/design.md` sections Approach, Testing, and Risks.
 
-- [ ] W4-T1 Add the view source-scan test | files: crates/bower-ui/tests/theme.rs | test: `cargo test -p bower-ui --test theme && cargo test --workspace` | commit: `test(ui): scan views for theme literals`
+- [x] W4-T1 Add the view source-scan test | files: crates/bower-ui/tests/theme.rs | test: `cargo test -p bower-ui --test theme && cargo test --workspace` | commit: `test(ui): scan views for theme literals`
   - Why: R-242 to R-245, AG-39, N-51
   - Context: Read `crates/bower-core/tests/layer.rs` for the source-scan style. Read `docs/theme/design.md` section Risks.
   - Steps:
@@ -24,3 +24,9 @@ Shared interfaces: `docs/theme/design.md` sections Approach, Testing, and Risks.
     3. Keep the note about the old `region.preview_bg` key.
   - Done when: The README names the new sections and their default values. It states that the theme file is the only source.
   - Watch: Do not claim live theme reload. The app loads the theme at startup.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T1 | Treat `#[cfg(test)]` module content and test-only paths as test code. | View files keep unit tests with hex values. The scan checks production view code only. |
