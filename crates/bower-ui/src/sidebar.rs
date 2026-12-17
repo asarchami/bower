@@ -8,12 +8,13 @@ use bower_config::Theme;
 use bower_core::{PlaceKind, SidebarState};
 use bower_shared::{IconId, Location, Scheme};
 
-use crate::colour::{radius, token};
+use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    TestSupportExt, Window, div, px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    Styled, TestSupportExt, Window, div, px,
 };
+use crate::surface::{self, ResolvedSurface};
 
 #[derive(Clone, Debug, PartialEq)]
 /// One drawn row of the sidebar.
@@ -184,6 +185,33 @@ impl SidebarView {
         headings
     }
 
+    /// The icon element of one row.
+    fn icon_element(&self, style: &ResolvedSurface, row: &SidebarRow) -> Div {
+        let class = row.icon.as_str();
+        let colour = style
+            .icon
+            .get(class)
+            .copied()
+            .unwrap_or_else(|| token(&self.theme, "icon", class));
+        div()
+            .flex_shrink_0()
+            .w(style.shape.icon_width)
+            .text_color(colour)
+            .child(self.row_icon(row))
+    }
+
+    /// Apply the body font of one resolved surface to an element.
+    fn body_font(element: Div, style: &ResolvedSurface) -> Div {
+        let mut element = element.text_size(px(style.font.size)).text_color(style.fg);
+        if let Some(family) = &style.font.family {
+            element = element.font_family(family.clone());
+        }
+        if let Some(weight) = style.font.weight {
+            element = element.font_weight(FontWeight(weight));
+        }
+        element
+    }
+
     /// The column of rows, with no mouse binding.
     ///
     /// The row at the cursor reads `row/cursor_bg` and an accent bar when the
@@ -206,83 +234,78 @@ impl SidebarView {
         mut on_row: impl FnMut(usize, Div) -> AnyElement,
         mut on_heading: impl FnMut(usize, Div) -> AnyElement,
     ) -> Div {
-        let text_colour = token(&self.theme, "row", "name");
-        let cursor_colour = token(&self.theme, "row", "cursor_bg");
-        let mark_colour = token(&self.theme, "row", "marked_bg");
-        let border_colour = token(&self.theme, "region", "border");
-        let meta_colour = token(&self.theme, "row", "meta");
+        let style = surface::resolve(&self.theme, "sidebar");
         let headings = self.headings();
-        let accent = token(&self.theme, "palette", "accent");
         let transparent = token(&self.theme, "palette", "transparent");
-        let focus_width = px(self.theme.border.focus_width);
-        let border_width = px(self.theme.border.width);
-        let row_radius = radius(&self.theme, "row");
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .w_full()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .px(px(8.0))
-            .py(px(6.0));
+        let mut column = Self::body_font(
+            div()
+                .flex()
+                .flex_col()
+                .gap(style.shape.gap)
+                .w_full()
+                .h_full()
+                .min_w(style.shape.min_width)
+                .overflow_hidden()
+                .px(style.shape.padding_x)
+                .py(style.shape.padding_y)
+                .bg(style.bg)
+                .opacity(style.opacity)
+                .shadow(style.shadow.boxes.clone()),
+            &style,
+        );
         for row in self.rows() {
             if let Some((_, label)) = headings.iter().find(|(at, _)| *at == row.index) {
                 let mut heading = div()
-                    .mt(px(4.0))
-                    .pt(px(6.0))
-                    .border_t(border_width)
-                    .border_color(border_colour)
-                    .text_size(px(11.0))
-                    .text_color(meta_colour)
+                    .mt(style.heading.margin_top)
+                    .pt(style.heading.padding_top)
+                    .border_t(style.heading.border_width)
+                    .border_color(style.heading.border_color)
+                    .text_size(px(style.heading.size))
+                    .text_color(style.heading.color)
                     .truncate()
                     .child(*label);
                 if self.heading_highlight == Some(row.index) {
-                    heading = heading.bg(mark_colour);
+                    heading = heading.bg(style.marked_bg);
                 }
                 column = column.child(on_heading(row.index, heading));
             }
-            let icon_colour = token(&self.theme, "icon", &row.icon.to_string());
             // The bar marks the row that a key press moves (R-13). Every row
             // holds the bar width, so the text never shifts.
             let current = self.focused && row.index == self.state.cursor;
+            let marker_colour = if current {
+                style.border.focus_color
+            } else {
+                transparent
+            };
             let mut line = div()
                 .flex()
                 .flex_row()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(style.shape.min_width)
                 .overflow_hidden()
-                .gap(px(6.0))
-                .text_size(px(12.0))
-                .text_color(text_colour)
-                .border_l(focus_width)
-                .border_color(if current { accent.into() } else { transparent })
-                .rounded(row_radius)
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(px(16.0))
-                        .text_color(icon_colour)
-                        .child(self.row_icon(&row)),
-                )
+                .gap(style.shape.item_gap)
+                .text_color(style.fg)
+                .border_l(style.border.focus_width)
+                .border_color(marker_colour)
+                .rounded(style.radius)
+                .child(self.icon_element(&style, &row))
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(style.shape.min_width)
                         .truncate()
                         .id(("sidebar-name", row.index))
                         .test_support()
                         .child(row.name),
                 );
-            if current {
-                line = line.bg(cursor_colour);
+            if self.highlight == Some(row.index) {
+                line = line.bg(style.marked_bg);
+            } else if current {
+                line = line.bg(style.active_bg);
             } else if self.hover == Some(row.index) {
                 // A row under the pointer reads a light tint, and the cursor
                 // row keeps its own colour (D-57).
-                line = line.bg(token(&self.theme, "row", "hover_bg"));
-            }
-            if self.highlight == Some(row.index) {
-                line = line.bg(mark_colour);
+                line = line.bg(style.hover_bg);
             }
             column = column.child(on_row(row.index, line));
         }
@@ -298,7 +321,13 @@ impl Render for SidebarView {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use bower_config::defaults;
     use bower_core::Place;
+
+    use crate::colour::hex;
+    use crate::gpui_prelude::StyleRefinement;
 
     use super::*;
 
@@ -359,6 +388,199 @@ mod tests {
 
     fn file_view() -> SidebarView {
         SidebarView::new(file_state(), true, Theme::default())
+    }
+
+    fn shipped_theme() -> Theme {
+        Theme::from_text(Path::new("/tmp/theme.toml"), defaults::THEME_TEXT)
+            .expect("the shipped theme parses")
+    }
+
+    fn sidebar_override_theme() -> Theme {
+        Theme::from_text(
+            Path::new("/tmp/sidebar-theme.toml"),
+            &format!(
+                "{}\n[surface.sidebar]\n\
+                 bg = \"#010203\"\n\
+                 fg = \"#111213\"\n\
+                 muted_fg = \"#212223\"\n\
+                 hover_bg = \"#313233\"\n\
+                 active_bg = \"#414243\"\n\
+                 marked_bg = \"#515253\"\n\
+                 icon.dir = \"#616263\"\n\
+                 font.family = \"Iosevka\"\n\
+                 font.size = 14.0\n\
+                 font.weight = 600.0\n\
+                 heading.size = 10.0\n\
+                 heading.color = \"#717273\"\n\
+                 heading.margin_top = 2.0\n\
+                 heading.padding_top = 3.0\n\
+                 heading.border_color = \"#818283\"\n\
+                 heading.border_width = 4.0\n\
+                 border.focus_color = \"#919293\"\n\
+                 border.focus_width = 5.0\n\
+                 radius = 7.0\n\
+                 shape.padding_x = 11.0\n\
+                 shape.padding_y = 12.0\n\
+                 shape.gap = 8.0\n\
+                 shape.item_gap = 9.0\n\
+                 shape.icon_width = 15.0\n\
+                 shape.min_width = 13.0\n\
+                 opacity = 0.8\n",
+                defaults::THEME_TEXT
+            ),
+        )
+        .expect("the sidebar theme parses")
+    }
+
+    struct Captured {
+        column: StyleRefinement,
+        rows: Vec<(usize, StyleRefinement)>,
+        headings: Vec<(usize, StyleRefinement)>,
+    }
+
+    fn capture(view: &SidebarView) -> Captured {
+        let mut rows = Vec::new();
+        let mut headings = Vec::new();
+        let mut column = view.element_with(
+            |index, mut row| {
+                rows.push((index, row.style().clone()));
+                row.into_any_element()
+            },
+            |anchor, mut heading| {
+                headings.push((anchor, heading.style().clone()));
+                heading.into_any_element()
+            },
+        );
+        Captured {
+            column: column.style().clone(),
+            rows,
+            headings,
+        }
+    }
+
+    #[test]
+    fn the_default_sidebar_keeps_the_surface_map_look() {
+        let theme = shipped_theme();
+        let view = SidebarView::new(state(), true, theme.clone());
+        let captured = capture(&view);
+        let bg = token(&theme, "region", "sidebar_bg");
+        let fg = token(&theme, "row", "name");
+        let meta = token(&theme, "row", "meta");
+        let accent = token(&theme, "palette", "accent");
+        let cursor_bg = token(&theme, "row", "cursor_bg");
+        let transparent = token(&theme, "palette", "transparent");
+
+        assert_eq!(captured.column.background, Some(bg.into()));
+        assert_eq!(captured.column.padding.left, Some(px(8.0).into()));
+        assert_eq!(captured.column.padding.right, Some(px(8.0).into()));
+        assert_eq!(captured.column.padding.top, Some(px(6.0).into()));
+        assert_eq!(captured.column.padding.bottom, Some(px(6.0).into()));
+        assert_eq!(captured.column.gap.width, Some(px(2.0).into()));
+        assert_eq!(captured.column.gap.height, Some(px(2.0).into()));
+        assert_eq!(captured.column.text.font_size, Some(px(12.0).into()));
+        assert_eq!(captured.column.text.color, Some(fg.into()));
+        assert_eq!(captured.column.text.font_family, None);
+        assert_eq!(captured.column.text.font_weight, None);
+        assert_eq!(captured.column.opacity, Some(1.0));
+        assert!(
+            captured
+                .column
+                .box_shadow
+                .as_ref()
+                .is_some_and(Vec::is_empty)
+        );
+
+        let (anchor, heading) = &captured.headings[0];
+        assert_eq!(*anchor, 1);
+        assert_eq!(heading.margin.top, Some(px(4.0).into()));
+        assert_eq!(heading.padding.top, Some(px(6.0).into()));
+        assert_eq!(heading.border_widths.top, Some(px(1.0).into()));
+        assert_eq!(heading.border_color, Some(meta.into()));
+        assert_eq!(heading.text.font_size, Some(px(11.0).into()));
+        assert_eq!(heading.text.color, Some(meta.into()));
+
+        let (index, current) = &captured.rows[0];
+        assert_eq!(*index, 0);
+        assert_eq!(current.gap.width, Some(px(6.0).into()));
+        assert_eq!(current.border_widths.left, Some(px(2.0).into()));
+        assert_eq!(current.border_color, Some(accent.into()));
+        assert_eq!(current.corner_radii.top_left, Some(px(0.0).into()));
+        assert_eq!(current.background, Some(cursor_bg.into()));
+        assert_eq!(current.text.color, Some(fg.into()));
+        assert_eq!(current.size.height, None);
+
+        let (_, idle) = &captured.rows[1];
+        assert_eq!(idle.border_color, Some(transparent.into()));
+        assert_eq!(idle.background, None);
+        assert_eq!(idle.size.height, None);
+
+        let style = surface::resolve(&theme, "sidebar");
+        let rows = view.rows();
+        let mut home = view.icon_element(&style, &rows[0]);
+        assert_eq!(home.style().size.width, Some(px(16.0).into()));
+        assert_eq!(
+            home.style().text.color,
+            Some(token(&theme, "icon", "home").into())
+        );
+        let mut work = view.icon_element(&style, &rows[1]);
+        assert_eq!(
+            work.style().text.color,
+            Some(token(&theme, "icon", "dir").into())
+        );
+    }
+
+    #[test]
+    fn a_sidebar_surface_override_reaches_the_drawn_sidebar() {
+        let theme = sidebar_override_theme();
+        let mut view = SidebarView::new(state(), true, theme);
+        view.heading_highlight = Some(1);
+        view.highlight = Some(1);
+        view.hover = Some(2);
+        let captured = capture(&view);
+
+        assert_eq!(captured.column.background, Some(hex("#010203").into()));
+        assert_eq!(captured.column.padding.left, Some(px(11.0).into()));
+        assert_eq!(captured.column.padding.right, Some(px(11.0).into()));
+        assert_eq!(captured.column.padding.top, Some(px(12.0).into()));
+        assert_eq!(captured.column.padding.bottom, Some(px(12.0).into()));
+        assert_eq!(captured.column.gap.width, Some(px(8.0).into()));
+        assert_eq!(captured.column.gap.height, Some(px(8.0).into()));
+        assert_eq!(captured.column.min_size.width, Some(px(13.0).into()));
+        assert_eq!(captured.column.text.font_family.as_deref(), Some("Iosevka"));
+        assert_eq!(captured.column.text.font_weight, Some(FontWeight(600.0)));
+        assert_eq!(captured.column.text.font_size, Some(px(14.0).into()));
+        assert_eq!(captured.column.text.color, Some(hex("#111213").into()));
+        assert_eq!(captured.column.opacity, Some(0.8));
+
+        let (_, heading) = &captured.headings[0];
+        assert_eq!(heading.margin.top, Some(px(2.0).into()));
+        assert_eq!(heading.padding.top, Some(px(3.0).into()));
+        assert_eq!(heading.border_widths.top, Some(px(4.0).into()));
+        assert_eq!(heading.border_color, Some(hex("#818283").into()));
+        assert_eq!(heading.text.font_size, Some(px(10.0).into()));
+        assert_eq!(heading.text.color, Some(hex("#717273").into()));
+        assert_eq!(heading.background, Some(hex("#515253").into()));
+
+        let (_, current) = &captured.rows[0];
+        assert_eq!(current.background, Some(hex("#414243").into()));
+        assert_eq!(current.border_color, Some(hex("#919293").into()));
+        assert_eq!(current.border_widths.left, Some(px(5.0).into()));
+        assert_eq!(current.gap.width, Some(px(9.0).into()));
+        assert_eq!(current.corner_radii.top_left, Some(px(7.0).into()));
+        assert_eq!(current.corner_radii.bottom_right, Some(px(7.0).into()));
+        assert_eq!(current.text.color, Some(hex("#111213").into()));
+
+        let (_, marked) = &captured.rows[1];
+        assert_eq!(marked.background, Some(hex("#515253").into()));
+
+        let (_, hovered) = &captured.rows[2];
+        assert_eq!(hovered.background, Some(hex("#313233").into()));
+
+        let style = surface::resolve(&view.theme, "sidebar");
+        let rows = view.rows();
+        let mut work = view.icon_element(&style, &rows[1]);
+        assert_eq!(work.style().size.width, Some(px(15.0).into()));
+        assert_eq!(work.style().text.color, Some(hex("#616263").into()));
     }
 
     #[test]

@@ -15,7 +15,7 @@ Shared interfaces: `docs/theme-surfaces/design.md` sections Data and interfaces,
   - Done when: `cargo test -p bower-ui root && cargo test -p bower-ui shell` passes and every mapped surface reads its named style.
   - Watch: Do not edit `sidebar.rs`, `pane.rs`, `tasks.rs`, or picker files in this task.
 
-- [ ] W4-T2 Theme the sidebar surface | files: crates/bower-ui/src/sidebar.rs | test: `cargo test -p bower-ui sidebar` | commit: `feat(ui): theme sidebar surface`
+- [x] W4-T2 Theme the sidebar surface | files: crates/bower-ui/src/sidebar.rs | test: `cargo test -p bower-ui sidebar` | commit: `feat(ui): theme sidebar surface`
   - Why: R-251 to R-263, N-52, N-53
   - Context: Read `sidebar.rs` and the `sidebar` row of the Surface map.
   - Steps:
