@@ -4,7 +4,7 @@ Depends on: W2
 Delivers: Every view reads colours, border widths, radius, and shadow from the theme helpers.
 Shared interfaces: `docs/theme/design.md` sections Data and interfaces, Border site map, and Radius map.
 
-- [ ] W3-T1 Theme the window shell | files: crates/bower-ui/src/shell.rs | test: `cargo test -p bower-ui shell` | commit: `feat(ui): theme the window shell`
+- [x] W3-T1 Theme the window shell | files: crates/bower-ui/src/shell.rs | test: `cargo test -p bower-ui shell` | commit: `feat(ui): theme the window shell`
   - Why: R-242, R-243, D-244
   - Context: Read `crates/bower-ui/src/shell.rs` and the Border site map.
   - Steps:
