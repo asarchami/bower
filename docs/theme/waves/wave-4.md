@@ -15,7 +15,7 @@ Shared interfaces: `docs/theme/design.md` sections Approach, Testing, and Risks.
   - Done when: The scan passes on the finished views and fails if a local colour or fixed shape value returns.
   - Watch: Skip `colour.rs` and test-only files. The helper owns the fallback values.
 
-- [ ] W4-T2 Document the new theme keys in the README | files: README.md | test: `grep -q "radius" README.md && grep -q "shadow" README.md` | commit: `docs: document theme shape keys`
+- [x] W4-T2 Document the new theme keys in the README | files: README.md | test: `grep -q "radius" README.md && grep -q "shadow" README.md` | commit: `docs: document theme shape keys`
   - Why: R-241, R-246
   - Context: Read the `theme.toml` text under `## Config files` in `README.md` and `docs/theme/design.md` section Data and interfaces.
   - Steps:

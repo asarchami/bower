@@ -1,13 +1,13 @@
 # theme: tasks
 
-**Progress:** 11/12 tasks across 4 waves
+**Progress:** 12/12 tasks across 4 waves
 
 The waves build the schema first. Then the default text and helper API run in parallel. Then the view audit runs in parallel by file. The last wave adds the source scan and updates the README.
 
 - [x] W1 1/1 [wave-1.md](waves/wave-1.md) Theme schema, validation, and line lookup
 - [x] W2 2/2 [wave-2.md](waves/wave-2.md) Default theme text and shared colour helpers
 - [x] W3 1/7 [wave-3.md](waves/wave-3.md) View audit for tokens, borders, radius, and shadow
-- [x] W4 1/2 [wave-4.md](waves/wave-4.md) Source-scan test and README update
+- [x] W4 2/2 [wave-4.md](waves/wave-4.md) Source-scan test and README update
 
 ## Manual checks
 
