@@ -1,6 +1,7 @@
 //! Theme colours for the views (design section 3.8, R-45, D-42).
 
 use bower_config::Theme;
+use bower_config::theme::ShadowTokens;
 
 use crate::gpui_prelude::{BoxShadow, Pixels, Rgba, px, rgb, rgba};
 
@@ -83,12 +84,12 @@ pub fn radius(theme: &Theme, name: &str) -> Pixels {
     }
 }
 
-/// Read the panel shadow (R-245, D-245).
+/// Build the box shadow list from one shadow token table (R-245, R-260, D-245,
+/// D-256).
 ///
 /// The colour accepts a hex value or a palette reference. A zero alpha or all
 /// zero offsets and sizes give an empty value.
-pub fn shadow(theme: &Theme) -> Vec<BoxShadow> {
-    let value = &theme.shadow;
+pub fn shadow_tokens(theme: &Theme, value: &ShadowTokens) -> Vec<BoxShadow> {
     let color = theme
         .resolve(&value.color)
         .map(hex)
@@ -103,6 +104,13 @@ pub fn shadow(theme: &Theme) -> Vec<BoxShadow> {
             .blur_radius(px(value.blur))
             .spread_radius(px(value.spread)),
     ]
+}
+
+/// Read the panel shadow (R-245, D-245).
+///
+/// This wrapper builds the shadow of the global `[shadow]` table.
+pub fn shadow(theme: &Theme) -> Vec<BoxShadow> {
+    shadow_tokens(theme, &theme.shadow)
 }
 
 /// The contrast ratio of two colours, by the WCAG relative luminance (N-7).
@@ -336,5 +344,28 @@ mod tests {
         assert_eq!(value.color, hex("#d7a86e").into());
         assert_eq!(value.blur_radius, px(8.0));
         assert_eq!(value.spread_radius, px(1.0));
+    }
+
+    #[test]
+    fn shadow_tokens_builds_a_value_table_and_drops_clear_or_zero_shapes() {
+        let theme = inline_theme(
+            "[palette]\nclear = \"#00000000\"\naccent = \"#d7a86e\"\n\n[shadow]\ncolor = \"palette.clear\"\noffset_x = 2.0\noffset_y = 4.0\nblur = 8.0\nspread = 1.0\n",
+        );
+        assert!(shadow_tokens(&theme, &theme.shadow).is_empty());
+        let mut tokens = theme.shadow.clone();
+        tokens.color = "palette.accent".to_string();
+        let shadows = shadow_tokens(&theme, &tokens);
+        assert_eq!(shadows.len(), 1);
+        assert_eq!(shadows[0].offset, point(px(2.0), px(4.0)));
+        assert_eq!(shadows[0].color, hex("#d7a86e").into());
+        assert_eq!(shadows[0].blur_radius, px(8.0));
+        assert_eq!(shadows[0].spread_radius, px(1.0));
+
+        let mut zero = tokens.clone();
+        zero.offset_x = 0.0;
+        zero.offset_y = 0.0;
+        zero.blur = 0.0;
+        zero.spread = 0.0;
+        assert!(shadow_tokens(&theme, &zero).is_empty());
     }
 }

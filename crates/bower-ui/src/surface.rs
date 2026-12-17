@@ -8,10 +8,10 @@
 use std::collections::BTreeMap;
 
 use bower_config::Theme;
-use bower_config::theme::{SurfaceShadow, SurfaceStyle};
+use bower_config::theme::{ShadowTokens, SurfaceShadow, SurfaceStyle};
 
 use crate::colour::{self, token};
-use crate::gpui_prelude::{BoxShadow, Pixels, Rgba, px, rgba};
+use crate::gpui_prelude::{BoxShadow, Pixels, Rgba, px};
 
 /// The concrete style of one named surface (R-251 to R-263).
 #[derive(Clone, Debug, PartialEq)]
@@ -749,38 +749,27 @@ fn override_colour(theme: &Theme, value: &str, fallback: Rgba) -> Rgba {
 
 /// Build the merged shadow of one surface.
 ///
-/// The shadow draws only when the merged colour has alpha and the geometry
-/// is not zero (R-260, D-256). W3 moves this assembly into
-/// `colour::shadow_tokens`.
+/// Each set surface shadow field replaces the matching `[shadow]` value, and
+/// the merged table builds through `colour::shadow_tokens` (R-260, D-256).
 fn merged_shadow(theme: &Theme, shadow: Option<&SurfaceShadow>) -> ResolvedShadow {
     let base = &theme.shadow;
-    let color_value = shadow
-        .and_then(|shadow| shadow.color.as_deref())
-        .unwrap_or(&base.color);
-    let color = theme
-        .resolve(color_value)
-        .map(colour::hex)
-        .unwrap_or_else(|| rgba(0x00000000));
-    let offset_x = shadow
-        .and_then(|shadow| shadow.offset_x)
-        .unwrap_or(base.offset_x);
-    let offset_y = shadow
-        .and_then(|shadow| shadow.offset_y)
-        .unwrap_or(base.offset_y);
-    let blur = shadow.and_then(|shadow| shadow.blur).unwrap_or(base.blur);
-    let spread = shadow
-        .and_then(|shadow| shadow.spread)
-        .unwrap_or(base.spread);
-    let zero_shape = offset_x == 0.0 && offset_y == 0.0 && blur == 0.0 && spread == 0.0;
-    if color.a == 0.0 || zero_shape {
-        return ResolvedShadow { boxes: Vec::new() };
-    }
+    let merged = ShadowTokens {
+        color: shadow
+            .and_then(|shadow| shadow.color.clone())
+            .unwrap_or_else(|| base.color.clone()),
+        offset_x: shadow
+            .and_then(|shadow| shadow.offset_x)
+            .unwrap_or(base.offset_x),
+        offset_y: shadow
+            .and_then(|shadow| shadow.offset_y)
+            .unwrap_or(base.offset_y),
+        blur: shadow.and_then(|shadow| shadow.blur).unwrap_or(base.blur),
+        spread: shadow
+            .and_then(|shadow| shadow.spread)
+            .unwrap_or(base.spread),
+    };
     ResolvedShadow {
-        boxes: vec![
-            BoxShadow::new(px(offset_x), px(offset_y), color.into())
-                .blur_radius(px(blur))
-                .spread_radius(px(spread)),
-        ],
+        boxes: colour::shadow_tokens(theme, &merged),
     }
 }
 
@@ -1425,6 +1414,38 @@ mod tests {
             resolve(&zero, "window").shadow.boxes.is_empty(),
             "zero geometry draws no shadow"
         );
+
+        let fully_merged = inline(
+            "[shadow]\ncolor = \"#11223380\"\noffset_x = 2.0\noffset_y = 4.0\nblur = 8.0\nspread = 1.0\n\
+             \n[surface.status]\nshadow.color = \"#445566cc\"\nshadow.offset_x = 6.0\n\
+             shadow.offset_y = 7.0\nshadow.blur = 10.0\nshadow.spread = 2.0\n",
+        );
+        let status = resolve(&fully_merged, "status");
+        assert_eq!(status.shadow.boxes.len(), 1);
+        let value = &status.shadow.boxes[0];
+        assert_eq!(value.offset, crate::gpui_prelude::point(px(6.0), px(7.0)));
+        assert_eq!(value.color, colour::hex("#445566cc").into());
+        assert_eq!(value.blur_radius, px(10.0));
+        assert_eq!(value.spread_radius, px(2.0));
+    }
+
+    #[test]
+    fn every_surface_text_colour_holds_the_default_contrast_gate() {
+        let theme = shipped();
+        for &name in KNOWN_SURFACES {
+            let style = resolve(&theme, name);
+            for (field, colour) in [
+                ("fg", style.fg),
+                ("muted_fg", style.muted_fg),
+                ("heading.color", style.heading.color),
+            ] {
+                let ratio = colour::contrast(colour, style.bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{name}.{field} on bg reads {ratio}, under 4.5"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1446,5 +1467,23 @@ mod tests {
             Some(&token(&theme, "icon", "dir")),
             "the override stays in its surface"
         );
+        let shipped = shipped();
+        let overridden = inline(&format!(
+            "{}\n[surface.palette]\nicon.dir = \"#010203\"\n",
+            bower_config::defaults::THEME_TEXT
+        ));
+        let palette = resolve(&overridden, "palette");
+        for class in shipped.icon.keys() {
+            let expected = if class == "dir" {
+                rgba_of("#010203")
+            } else {
+                token(&shipped, "icon", class)
+            };
+            assert_eq!(
+                palette.icon.get(class),
+                Some(&expected),
+                "{class} keeps the icon group fallback"
+            );
+        }
     }
 }
