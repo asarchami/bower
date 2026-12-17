@@ -3,15 +3,13 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use tempfile::TempDir;
-
 mod common;
 
-use common::PrivateBus;
+use common::{PortalTree, PrivateBus, output_text, write_executable};
 
 /// The frontend bus name of the portal (R-225).
 const FRONTEND_NAME: &str = "org.freedesktop.portal.Desktop";
@@ -34,36 +32,25 @@ impl FakeFrontend {
 
 /// A temporary HOME and XDG tree with a fake `systemctl` (R-232).
 struct Fixture {
-    _temp: TempDir,
-    root: PathBuf,
-    home: PathBuf,
-    data: PathBuf,
-    config: PathBuf,
-    bin: PathBuf,
+    tree: PortalTree,
+}
+
+impl Deref for Fixture {
+    type Target = PortalTree;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tree
+    }
 }
 
 impl Fixture {
     fn new(systemctl_state: &str, systemctl_exit: i32) -> Self {
-        let temp = tempfile::tempdir().expect("a temp directory");
-        let root = temp.path().to_path_buf();
-        let home = root.join("home");
-        let data = root.join("data");
-        let config = root.join("config");
-        let bin = root.join("bin");
-        fs::create_dir_all(&home).expect("the home directory");
-        fs::create_dir_all(&bin).expect("the bin directory");
+        let tree = PortalTree::new();
         write_executable(
-            &bin.join("systemctl"),
+            &tree.bin.join("systemctl"),
             &format!("#!/bin/sh\nprintf '%s\\n' '{systemctl_state}'\nexit {systemctl_exit}\n"),
         );
-        Self {
-            _temp: temp,
-            root,
-            home,
-            data,
-            config,
-            bin,
-        }
+        Self { tree }
     }
 
     fn portal_config_dir(&self) -> PathBuf {
@@ -127,28 +114,12 @@ impl Fixture {
     }
 }
 
-fn write_executable(path: &Path, content: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("the parent directory");
-    }
-    fs::write(path, content).expect("the executable file");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("the executable mode");
-}
-
-fn text(output: &Output) -> String {
-    format!(
-        "stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
 fn assert_success(output: &Output) {
     assert!(
         output.status.success(),
         "the diagnostic failed with {:?}\n{}",
         output.status.code(),
-        text(output)
+        output_text(output)
     );
 }
 

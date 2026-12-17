@@ -78,6 +78,14 @@ struct RunnerShared {
     outcomes: mpsc::Sender<PickerOutcomeMessage>,
 }
 
+/// One request to open a picker window.
+pub struct OpenRequest {
+    /// The request id from the D-Bus handle.
+    pub id: String,
+    /// The decoded picker request.
+    pub request: PickerRequest,
+}
+
 /// The request-to-window map of one portal process (R-229, N-46, D-230).
 pub struct PickerRunner {
     config: PickerRunConfig,
@@ -128,13 +136,8 @@ impl PickerRunner {
     /// A duplicate request id answers an error and opens no window. The window
     /// has no parent attach, because Wayland parent handles do not cross
     /// process boundaries (A-110, D-232).
-    pub fn open(
-        &mut self,
-        id: impl Into<String>,
-        request: PickerRequest,
-        cx: &mut App,
-    ) -> Result<AnyWindowHandle, String> {
-        let id = id.into();
+    pub fn open(&mut self, open: OpenRequest, cx: &mut App) -> Result<AnyWindowHandle, String> {
+        let OpenRequest { id, request } = open;
         if self.shared.borrow().windows.contains_key(&id) {
             return Err(format!("the picker request {id} is already open"));
         }
@@ -142,16 +145,13 @@ impl PickerRunner {
         crate::picker::view::install_key_bindings(cx);
         let delivered = Arc::new(AtomicBool::new(false));
         let outcomes = self.shared.borrow().outcomes.clone();
-        let view = PickerView::new(
-            id.clone(),
+        let view = PickerView::new(crate::picker::view::PickerViewInit {
+            id: id.clone(),
             request,
-            Arc::clone(&self.config.storage),
-            self.config.places.clone(),
-            self.config.home.clone(),
-            self.config.theme.clone(),
+            config: self.config.clone(),
             outcomes,
-            Arc::clone(&delivered),
-        );
+            delivered: Arc::clone(&delivered),
+        });
         let title = view.window_title();
         let bounds = Bounds {
             origin: point(px(220.0), px(220.0)),
@@ -210,6 +210,39 @@ impl PickerRunner {
     }
 }
 
+/// Drain the request channel and report a closed sender.
+fn take_messages(
+    requests: &mpsc::Receiver<PickerRequestMessage>,
+) -> (Vec<PickerRequestMessage>, bool) {
+    let mut messages = Vec::new();
+    loop {
+        match requests.try_recv() {
+            Ok(message) => messages.push(message),
+            Err(mpsc::TryRecvError::Empty) => return (messages, false),
+            Err(mpsc::TryRecvError::Disconnected) => return (messages, true),
+        }
+    }
+}
+
+/// Apply one batch of portal messages to the picker runner.
+fn apply_messages(
+    messages: Vec<PickerRequestMessage>,
+    runner: &Rc<RefCell<PickerRunner>>,
+    cx: &mut App,
+) {
+    let mut runner = runner.borrow_mut();
+    for message in messages {
+        match message {
+            PickerRequestMessage::Open { id, request } => {
+                let _ = runner.open(OpenRequest { id, request }, cx);
+            }
+            PickerRequestMessage::Close { id } => {
+                runner.close(&id, cx);
+            }
+        }
+    }
+}
+
 /// Run the picker process and open one window per request (R-229, N-46).
 ///
 /// The call blocks in the GPUI application loop. `bower __portal` calls it
@@ -231,32 +264,9 @@ pub fn run(
                     cx.background_executor()
                         .timer(Duration::from_millis(10))
                         .await;
-                    let mut messages = Vec::new();
-                    let mut disconnected = false;
-                    loop {
-                        match requests.try_recv() {
-                            Ok(message) => messages.push(message),
-                            Err(mpsc::TryRecvError::Empty) => break,
-                            Err(mpsc::TryRecvError::Disconnected) => {
-                                disconnected = true;
-                                break;
-                            }
-                        }
-                    }
+                    let (messages, disconnected) = take_messages(&requests);
                     if !messages.is_empty() {
-                        cx.update(|cx| {
-                            let mut runner = runner.borrow_mut();
-                            for message in messages {
-                                match message {
-                                    PickerRequestMessage::Open { id, request } => {
-                                        let _ = runner.open(id, request, cx);
-                                    }
-                                    PickerRequestMessage::Close { id } => {
-                                        runner.close(&id, cx);
-                                    }
-                                }
-                            }
-                        });
+                        cx.update(|cx| apply_messages(messages, &runner, cx));
                     }
                     if disconnected {
                         cx.update(|cx| cx.quit());

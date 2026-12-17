@@ -105,7 +105,13 @@ impl PortalAdapter {
         ))));
         let favorites_path = favorites::favorites_path(Some(data_home.clone()));
         let rows = favorites::load_or_migrate(&favorites_path, &config.favorites.items);
-        let places = picker_places(&storage, &home, &data_home, &rows.folders, &rows.files);
+        let places = picker_places(PickerPlaceInput {
+            storage: &storage,
+            home: &home,
+            data_home: &data_home,
+            favorite_folders: &rows.folders,
+            favorite_files: &rows.files,
+        });
         Self {
             storage,
             places,
@@ -127,34 +133,37 @@ impl PortalAdapter {
 
 /// Build the picker place rows from the mounts, user dirs, and favorites
 /// (D-235).
-fn picker_places(
-    storage: &Arc<dyn Storage>,
-    home: &Location,
-    data_home: &Path,
-    favorite_folders: &[(String, String)],
-    favorite_files: &[(String, String)],
-) -> Vec<Place> {
-    let mounts = storage.mounts().unwrap_or_default();
+struct PickerPlaceInput<'a> {
+    storage: &'a Arc<dyn Storage>,
+    home: &'a Location,
+    data_home: &'a Path,
+    favorite_folders: &'a [(String, String)],
+    favorite_files: &'a [(String, String)],
+}
+
+fn picker_places(input: PickerPlaceInput<'_>) -> Vec<Place> {
+    let mounts = input.storage.mounts().unwrap_or_default();
     let dirs = user_dirs();
     let exists = |at: &Location| std::fs::metadata(&at.path).is_ok();
     let places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
-        home,
-        data_home,
+        home: input.home,
+        data_home: input.data_home,
         dirs: &dirs,
         mounts: &mounts,
         exists: &exists,
     });
-    assemble_picker_places(places, favorite_folders, favorite_files, &home.path)
+    let favorites = (input.favorite_folders, input.favorite_files);
+    assemble_picker_places(places, favorites, &input.home.path)
 }
 
 /// Keep the picker places: no Trash, one root row before mounts, then
 /// folder favorites and file favorites.
 fn assemble_picker_places(
     mut places: Vec<Place>,
-    favorite_folders: &[(String, String)],
-    favorite_files: &[(String, String)],
+    favorites: (&[(String, String)], &[(String, String)]),
     home: &Path,
 ) -> Vec<Place> {
+    let (favorite_folders, favorite_files) = favorites;
     places.retain(|place| !(place.kind == PlaceKind::Fixed && place.name == "Trash"));
     let root = Location::new_local("/");
     if !places.iter().any(|place| place.at == root) {
@@ -202,7 +211,7 @@ mod tests {
         ];
         let favorites = vec![("Work".to_string(), "/work".to_string())];
         let files = vec![("notes.txt".to_string(), "/home/ada/notes.txt".to_string())];
-        let rows = assemble_picker_places(places, &favorites, &files, Path::new("/home/ada"));
+        let rows = assemble_picker_places(places, (&favorites, &files), Path::new("/home/ada"));
         let names: Vec<&str> = rows.iter().map(|place| place.name.as_str()).collect();
         assert_eq!(names, ["Home", "Root", "USB", "Work", "notes.txt"]);
         assert_eq!(rows[1].at, Location::new_local("/"));

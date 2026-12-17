@@ -405,20 +405,45 @@ pub struct PickerModel {
     pub(super) retry: Option<PickerAction>,
 }
 
+/// The static screen reader names of focus stops.
+fn static_focus_label(focus: PickerFocus) -> Option<&'static str> {
+    match focus {
+        PickerFocus::Places => Some(REGION_PLACES),
+        PickerFocus::List => Some(REGION_LIST),
+        PickerFocus::Choices => Some(REGION_CHOICES),
+        PickerFocus::Cancel => Some("Cancel"),
+        _ => None,
+    }
+}
+
+/// Build the filter, choices, and start values of one model.
+fn new_parts(
+    request: &PickerRequest,
+    home: &Location,
+) -> (
+    Option<Filter>,
+    Vec<ChoiceState>,
+    StartValues,
+    Option<String>,
+) {
+    let filter = start_filter(request);
+    let choices = request
+        .choices
+        .iter()
+        .map(ChoiceState::from_choice)
+        .collect();
+    let start = start_values(request, home);
+    let initial_error = start.error.clone();
+    (filter, choices, start, initial_error)
+}
+
 impl PickerModel {
     /// Build one picker model from the request, the places, and the home folder.
     ///
     /// The call does no storage call. Call `start` to request the first
     /// directory read (R-229, R-238, D-235).
     pub fn new(request: PickerRequest, places: Vec<Place>, home: Location) -> Self {
-        let filter = start_filter(&request);
-        let choices = request
-            .choices
-            .iter()
-            .map(ChoiceState::from_choice)
-            .collect();
-        let start = start_values(&request, &home);
-        let initial_error = start.error.clone();
+        let (filter, choices, start, initial_error) = new_parts(&request, &home);
         Self {
             request,
             folder: start.folder,
@@ -502,29 +527,41 @@ impl PickerModel {
             return false;
         }
         match &self.request.mode {
-            PickerMode::Open { .. } => {
-                if self.read_pending || self.stat_pending || self.create_pending {
-                    return false;
-                }
-                let typed_path = self.focus == PickerFocus::Path
-                    && self
-                        .path_edit
-                        .as_deref()
-                        .is_some_and(|text| !text.is_empty());
-                typed_path || !self.selection_paths().is_empty()
-            }
-            PickerMode::Save { .. } => {
-                !self.stat_pending && !self.create_pending && self.save_target().is_some()
-            }
-            PickerMode::SaveFiles { files } => {
-                !self.read_pending
-                    && !self.stat_pending
-                    && !self.create_pending
-                    && self.loaded
-                    && !files.is_empty()
-                    && files.iter().all(|name| valid_file_name(name))
-            }
+            PickerMode::Open { .. } => self.open_accept_enabled(),
+            PickerMode::Save { .. } => self.save_accept_enabled(),
+            PickerMode::SaveFiles { files } => self.save_files_accept_enabled(files),
         }
+    }
+
+    /// True when Open mode can accept one selection or typed path.
+    fn open_accept_enabled(&self) -> bool {
+        if self.busy_read() {
+            return false;
+        }
+        let typed_path = self.focus == PickerFocus::Path
+            && self
+                .path_edit
+                .as_deref()
+                .is_some_and(|text| !text.is_empty());
+        typed_path || !self.selection_paths().is_empty()
+    }
+
+    /// True when Save mode can accept one target path.
+    fn save_accept_enabled(&self) -> bool {
+        !self.stat_pending && !self.create_pending && self.save_target().is_some()
+    }
+
+    /// True when SaveFiles mode can accept its file list.
+    fn save_files_accept_enabled(&self, files: &[OsString]) -> bool {
+        !self.busy_read()
+            && self.loaded
+            && !files.is_empty()
+            && files.iter().all(|name| valid_file_name(name))
+    }
+
+    /// True when a read, stat, or create call is in flight.
+    fn busy_read(&self) -> bool {
+        self.read_pending || self.stat_pending || self.create_pending
     }
 
     /// The paths that the current selection accepts in Open mode.
@@ -657,19 +694,19 @@ impl PickerModel {
 
     /// The screen reader name of one focus stop.
     pub fn focus_stop_label(&self, focus: PickerFocus) -> String {
+        if let Some(label) = static_focus_label(focus) {
+            return label.to_string();
+        }
         match focus {
-            PickerFocus::Places => REGION_PLACES.to_string(),
-            PickerFocus::List => REGION_LIST.to_string(),
             PickerFocus::Path => self.path_field_label(),
             PickerFocus::Filter => self.filter_control_label(),
-            PickerFocus::Choices => REGION_CHOICES.to_string(),
             PickerFocus::SaveName => self.save_name_field_label(),
             PickerFocus::NewFolder => self.new_folder_control_label(),
-            PickerFocus::Cancel => cancel_button_label().to_string(),
             PickerFocus::Accept => self.accept_button_label(),
             PickerFocus::Overwrite => self
                 .overwrite_row_label()
                 .unwrap_or_else(|| REGION_OVERWRITE.to_string()),
+            _ => String::new(),
         }
     }
 
@@ -880,51 +917,58 @@ struct StartValues {
 /// Choose the start folder and save name without a file system call.
 fn start_values(request: &PickerRequest, home: &Location) -> StartValues {
     match &request.mode {
-        PickerMode::Open { .. } | PickerMode::SaveFiles { .. } => match &request.current_folder {
-            Some(folder) if valid_local_folder(folder) => StartValues {
-                folder: folder.clone(),
-                save_name: String::new(),
-                error: None,
-            },
-            Some(_) => StartValues {
-                folder: home.clone(),
-                save_name: String::new(),
-                error: Some("the current folder path is not absolute or not local".to_string()),
-            },
-            None => StartValues {
-                folder: home.clone(),
-                save_name: String::new(),
-                error: None,
-            },
-        },
+        PickerMode::Open { .. } | PickerMode::SaveFiles { .. } => {
+            start_folder(request.current_folder.as_ref(), home)
+        }
         PickerMode::Save {
             current_name,
             current_folder,
             current_file,
-        } => {
-            if let Some(file) = current_file {
-                if let Some((folder, name)) = valid_current_file(file) {
-                    return StartValues {
-                        folder,
-                        save_name: name,
-                        error: None,
-                    };
-                }
-            }
-            let (folder, error) = match current_folder {
-                Some(folder) if valid_local_folder(folder) => (folder.clone(), None),
-                Some(_) => (
-                    home.clone(),
-                    Some("the current folder path is not absolute or not local".to_string()),
-                ),
-                None => (home.clone(), None),
-            };
-            StartValues {
+        } => save_start((current_name, current_folder, current_file), home),
+    }
+}
+
+/// Start an Open or SaveFiles request from its current folder option.
+fn start_folder(folder: Option<&Location>, home: &Location) -> StartValues {
+    match folder {
+        Some(folder) if valid_local_folder(folder) => StartValues {
+            folder: folder.clone(),
+            save_name: String::new(),
+            error: None,
+        },
+        Some(_) => StartValues {
+            folder: home.clone(),
+            save_name: String::new(),
+            error: Some("the current folder path is not absolute or not local".to_string()),
+        },
+        None => StartValues {
+            folder: home.clone(),
+            save_name: String::new(),
+            error: None,
+        },
+    }
+}
+
+/// Start a Save request from its file, folder, and name options.
+fn save_start(
+    options: (&Option<String>, &Option<Location>, &Option<Location>),
+    home: &Location,
+) -> StartValues {
+    let (current_name, current_folder, current_file) = options;
+    if let Some(file) = current_file {
+        if let Some((folder, name)) = valid_current_file(file) {
+            return StartValues {
                 folder,
-                save_name: current_name.clone().unwrap_or_default(),
-                error,
-            }
+                save_name: name,
+                error: None,
+            };
         }
+    }
+    let start = start_folder(current_folder.as_ref(), home);
+    StartValues {
+        folder: start.folder,
+        save_name: current_name.clone().unwrap_or_default(),
+        error: start.error,
     }
 }
 
@@ -953,6 +997,7 @@ mod tests {
     use bower_shared::{IconId, Kind, Location};
 
     use crate::picker::model::{DISABLED_STATE, REGION_LIST};
+    use crate::picker::test_support::{FOCUS_ORDER, request};
 
     #[test]
     fn directories_sort_first_by_name_bytes() {
@@ -1010,21 +1055,11 @@ mod tests {
     #[test]
     fn current_file_sets_the_save_folder_and_name_first() {
         let home = Location::new_local("/home/ada");
-        let request = PickerRequest {
-            mode: PickerMode::Save {
-                current_name: Some("other.txt".to_string()),
-                current_folder: Some(Location::new_local("/tmp")),
-                current_file: Some(Location::new_local("/work/existing.txt")),
-            },
-            title: "Save".to_string(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            current_folder: None,
-            filters: Vec::new(),
-            current_filter: None,
-            choices: Vec::new(),
-        };
+        let request = request(PickerMode::Save {
+            current_name: Some("other.txt".to_string()),
+            current_folder: Some(Location::new_local("/tmp")),
+            current_file: Some(Location::new_local("/work/existing.txt")),
+        });
         let model = PickerModel::new(request, Vec::new(), home);
         assert_eq!(model.folder, Location::new_local("/work"));
         assert_eq!(model.save_name, "existing.txt");
@@ -1034,21 +1069,11 @@ mod tests {
     #[test]
     fn current_folder_and_current_name_set_the_save_start() {
         let home = Location::new_local("/home/ada");
-        let request = PickerRequest {
-            mode: PickerMode::Save {
-                current_name: Some("draft.txt".to_string()),
-                current_folder: Some(Location::new_local("/tmp")),
-                current_file: None,
-            },
-            title: "Save".to_string(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            current_folder: None,
-            filters: Vec::new(),
-            current_filter: None,
-            choices: Vec::new(),
-        };
+        let request = request(PickerMode::Save {
+            current_name: Some("draft.txt".to_string()),
+            current_folder: Some(Location::new_local("/tmp")),
+            current_file: None,
+        });
         let model = PickerModel::new(request, Vec::new(), home);
         assert_eq!(model.folder, Location::new_local("/tmp"));
         assert_eq!(model.save_name, "draft.txt");
@@ -1057,21 +1082,12 @@ mod tests {
     #[test]
     fn an_empty_save_name_keeps_accept_disabled() {
         let home = Location::new_local("/home/ada");
-        let request = PickerRequest {
-            mode: PickerMode::Save {
-                current_name: Some(String::new()),
-                current_folder: Some(Location::new_local("/tmp")),
-                current_file: None,
-            },
-            title: "Save".to_string(),
-            accept_label: Some("Save".to_string()),
-            modal: true,
-            parent_window: None,
-            current_folder: None,
-            filters: Vec::new(),
-            current_filter: None,
-            choices: Vec::new(),
-        };
+        let mut request = request(PickerMode::Save {
+            current_name: Some(String::new()),
+            current_folder: Some(Location::new_local("/tmp")),
+            current_file: None,
+        });
+        request.accept_label = Some("Save".to_string());
         let model = PickerModel::new(request, Vec::new(), home);
         assert!(!model.accept_enabled());
         assert_eq!(
@@ -1084,21 +1100,11 @@ mod tests {
     fn a_relative_current_folder_starts_at_home_with_an_error() {
         let home = Location::new_local("/home/ada");
         let relative = Location::from_parts(Scheme::Local, PathBuf::from("work"));
-        let request = PickerRequest {
-            mode: PickerMode::Save {
-                current_name: None,
-                current_folder: Some(relative),
-                current_file: None,
-            },
-            title: "Save".to_string(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            current_folder: None,
-            filters: Vec::new(),
-            current_filter: None,
-            choices: Vec::new(),
-        };
+        let request = request(PickerMode::Save {
+            current_name: None,
+            current_folder: Some(relative),
+            current_file: None,
+        });
         let model = PickerModel::new(request, Vec::new(), home.clone());
         assert_eq!(model.folder, home);
         assert!(model.error.is_some());
@@ -1107,20 +1113,11 @@ mod tests {
     #[test]
     fn an_open_request_starts_at_its_current_folder() {
         let home = Location::new_local("/home/ada");
-        let request = PickerRequest {
-            mode: PickerMode::Open {
-                multiple: false,
-                directory: false,
-            },
-            title: "Open".to_string(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            current_folder: Some(Location::new_local("/work")),
-            filters: Vec::new(),
-            current_filter: None,
-            choices: Vec::new(),
-        };
+        let mut request = request(PickerMode::Open {
+            multiple: false,
+            directory: false,
+        });
+        request.current_folder = Some(Location::new_local("/work"));
         let model = PickerModel::new(request, Vec::new(), home);
         assert_eq!(model.folder, Location::new_local("/work"));
         assert!(model.error.is_none());
@@ -1136,20 +1133,11 @@ mod tests {
             }],
         };
         let home = Location::new_local("/home/ada");
-        let request = PickerRequest {
-            mode: PickerMode::Open {
-                multiple: false,
-                directory: false,
-            },
-            title: "Open".to_string(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            current_folder: None,
-            filters: vec![filter.clone()],
-            current_filter: None,
-            choices: Vec::new(),
-        };
+        let mut request = request(PickerMode::Open {
+            multiple: false,
+            directory: false,
+        });
+        request.filters = vec![filter.clone()];
         let model = PickerModel::new(request, Vec::new(), home);
         assert_eq!(model.filter, Some(filter));
         assert_eq!(model.filter_index(), Some(0));
@@ -1158,36 +1146,27 @@ mod tests {
     #[test]
     fn a_choice_starts_from_core_defaults_and_keeps_order() {
         let home = Location::new_local("/home/ada");
-        let request = PickerRequest {
-            mode: PickerMode::Open {
-                multiple: false,
-                directory: false,
+        let mut request = request(PickerMode::Open {
+            multiple: false,
+            directory: false,
+        });
+        request.choices = vec![
+            Choice {
+                id: "one".to_string(),
+                label: "One".to_string(),
+                kind: ChoiceKind::Bool,
+                initial: String::new(),
             },
-            title: "Open".to_string(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            current_folder: None,
-            filters: Vec::new(),
-            current_filter: None,
-            choices: vec![
-                Choice {
-                    id: "one".to_string(),
-                    label: "One".to_string(),
-                    kind: ChoiceKind::Bool,
-                    initial: String::new(),
-                },
-                Choice {
-                    id: "two".to_string(),
-                    label: "Two".to_string(),
-                    kind: ChoiceKind::List(vec![
-                        ("pdf".to_string(), "PDF".to_string()),
-                        ("png".to_string(), "PNG".to_string()),
-                    ]),
-                    initial: String::new(),
-                },
-            ],
-        };
+            Choice {
+                id: "two".to_string(),
+                label: "Two".to_string(),
+                kind: ChoiceKind::List(vec![
+                    ("pdf".to_string(), "PDF".to_string()),
+                    ("png".to_string(), "PNG".to_string()),
+                ]),
+                initial: String::new(),
+            },
+        ];
         let model = PickerModel::new(request, Vec::new(), home);
         assert_eq!(
             model.choice_values(),
@@ -1248,36 +1227,13 @@ mod tests {
     #[test]
     fn the_focus_stops_follow_the_design_order() {
         let home = Location::new_local("/home/ada");
-        let request = PickerRequest {
-            mode: PickerMode::Save {
-                current_name: Some("a.txt".to_string()),
-                current_folder: Some(Location::new_local("/tmp")),
-                current_file: None,
-            },
-            title: "Save".to_string(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            current_folder: None,
-            filters: Vec::new(),
-            current_filter: None,
-            choices: Vec::new(),
-        };
+        let request = request(PickerMode::Save {
+            current_name: Some("a.txt".to_string()),
+            current_folder: Some(Location::new_local("/tmp")),
+            current_file: None,
+        });
         let mut model = PickerModel::new(request, Vec::new(), home);
-        assert_eq!(
-            model.focus_order(),
-            vec![
-                PickerFocus::Places,
-                PickerFocus::List,
-                PickerFocus::Path,
-                PickerFocus::Filter,
-                PickerFocus::Choices,
-                PickerFocus::SaveName,
-                PickerFocus::NewFolder,
-                PickerFocus::Cancel,
-                PickerFocus::Accept,
-            ]
-        );
+        assert_eq!(model.focus_order(), FOCUS_ORDER);
         model.overwrite = Some(Location::new_local("/tmp/a.txt"));
         assert_eq!(model.focus_order().last(), Some(&PickerFocus::Overwrite));
         assert!(model.focus_stop_labels()[1].contains(REGION_LIST));
@@ -1287,27 +1243,19 @@ mod tests {
     #[test]
     fn field_and_button_labels_name_their_region_and_value() {
         let home = Location::new_local("/home/ada");
-        let request = PickerRequest {
-            mode: PickerMode::Save {
-                current_name: Some("draft.txt".to_string()),
-                current_folder: Some(Location::new_local("/tmp")),
-                current_file: None,
-            },
-            title: "Save".to_string(),
-            accept_label: Some("Save".to_string()),
-            modal: true,
-            parent_window: None,
-            current_folder: None,
-            filters: vec![Filter {
-                name: "Text".to_string(),
-                patterns: vec![FilterPattern {
-                    kind: FilterKind::Glob,
-                    pattern: "*.txt".to_string(),
-                }],
+        let mut request = request(PickerMode::Save {
+            current_name: Some("draft.txt".to_string()),
+            current_folder: Some(Location::new_local("/tmp")),
+            current_file: None,
+        });
+        request.accept_label = Some("Save".to_string());
+        request.filters = vec![Filter {
+            name: "Text".to_string(),
+            patterns: vec![FilterPattern {
+                kind: FilterKind::Glob,
+                pattern: "*.txt".to_string(),
             }],
-            current_filter: None,
-            choices: Vec::new(),
-        };
+        }];
         let mut model = PickerModel::new(request, Vec::new(), home);
         assert_eq!(model.path_field_label(), "Path, /tmp");
         model.path_edit = Some("~/docs".to_string());
@@ -1323,20 +1271,10 @@ mod tests {
     #[test]
     fn the_error_and_overwrite_labels_carry_their_reason() {
         let home = Location::new_local("/home/ada");
-        let request = PickerRequest {
-            mode: PickerMode::Open {
-                multiple: false,
-                directory: false,
-            },
-            title: "Open".to_string(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            current_folder: None,
-            filters: Vec::new(),
-            current_filter: None,
-            choices: Vec::new(),
-        };
+        let request = request(PickerMode::Open {
+            multiple: false,
+            directory: false,
+        });
         let mut model = PickerModel::new(request, Vec::new(), home);
         model.error = Some("missing".to_string());
         model.overwrite = Some(Location::new_local("/tmp/a.txt"));

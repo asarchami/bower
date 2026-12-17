@@ -34,10 +34,9 @@ impl RequestObject {
     pub fn new(
         id: RequestId,
         handle: String,
-        outcomes: OutcomeReceiver,
-        requests: RequestSender,
-        active: Arc<RequestRegistry>,
+        channels: (OutcomeReceiver, RequestSender, Arc<RequestRegistry>),
     ) -> Self {
+        let (outcomes, requests, active) = channels;
         Self {
             id,
             handle,

@@ -111,27 +111,7 @@ pub fn report() -> String {
     let backend = file_chooser_backend_at(&paths.active_config);
     let facts = frontend_facts();
     let unit_state = unit_state();
-    let mut lines = Vec::new();
-    lines.push(format!(
-        "Active portal config: {}",
-        paths.active_config.display()
-    ));
-    lines.push("Install files:".to_string());
-    lines.push(format!(
-        "  Portal file: {} ({})",
-        paths.portal_file.display(),
-        file_status(&paths.portal_file)
-    ));
-    lines.push(format!(
-        "  D-Bus service: {} ({})",
-        paths.dbus_file.display(),
-        file_status(&paths.dbus_file)
-    ));
-    lines.push(format!(
-        "  Systemd unit: {} ({})",
-        paths.unit_file.display(),
-        file_status(&paths.unit_file)
-    ));
+    let mut lines = install_lines(&paths);
     lines.push(format!("Portal owner: {}", facts.owner));
     let backend_text = backend.as_deref().unwrap_or("(missing)");
     lines.push(format!("Active FileChooser backend: {backend_text}"));
@@ -146,7 +126,37 @@ pub fn report() -> String {
              A FileChooser call fails with response 2."
         ));
     }
-    lines.push("Session variables:".to_string());
+    lines.extend(session_lines());
+    lines.extend(trace_lines());
+    lines.join("\n")
+}
+
+/// The active config and install-file rows of the report.
+fn install_lines(paths: &PortalPaths) -> Vec<String> {
+    vec![
+        format!("Active portal config: {}", paths.active_config.display()),
+        "Install files:".to_string(),
+        format!(
+            "  Portal file: {} ({})",
+            paths.portal_file.display(),
+            file_status(&paths.portal_file)
+        ),
+        format!(
+            "  D-Bus service: {} ({})",
+            paths.dbus_file.display(),
+            file_status(&paths.dbus_file)
+        ),
+        format!(
+            "  Systemd unit: {} ({})",
+            paths.unit_file.display(),
+            file_status(&paths.unit_file)
+        ),
+    ]
+}
+
+/// The session variable rows of the report.
+fn session_lines() -> Vec<String> {
+    let mut lines = vec!["Session variables:".to_string()];
     for name in SESSION_VARIABLES {
         let value = std::env::var(name)
             .ok()
@@ -154,16 +164,20 @@ pub fn report() -> String {
             .unwrap_or_else(|| "(unset)".to_string());
         lines.push(format!("  {name}={}", one_line(&value)));
     }
-    lines.push("Live trace commands:".to_string());
-    lines.push(
+    lines
+}
+
+/// The live trace command rows of the report.
+fn trace_lines() -> Vec<String> {
+    vec![
+        "Live trace commands:".to_string(),
         "  dbus-monitor --session \"interface=org.freedesktop.portal.FileChooser\"".to_string(),
-    );
-    lines.push("  busctl --user monitor org.freedesktop.portal.Desktop".to_string());
-    lines.push(format!(
-        "  busctl --user introspect org.freedesktop.portal.Desktop {FRONTEND_OBJECT_PATH} \
-         {FRONTEND_FILE_CHOOSER_INTERFACE}"
-    ));
-    lines.join("\n")
+        "  busctl --user monitor org.freedesktop.portal.Desktop".to_string(),
+        format!(
+            "  busctl --user introspect org.freedesktop.portal.Desktop {FRONTEND_OBJECT_PATH} \
+             {FRONTEND_FILE_CHOOSER_INTERFACE}"
+        ),
+    ]
 }
 
 /// Read the `org.freedesktop.impl.portal.FileChooser` value of `[preferred]`

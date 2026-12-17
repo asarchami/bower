@@ -33,56 +33,101 @@ pub fn focus_step(model: &PickerModel, forward: bool) -> PickerFocus {
     order[next]
 }
 
+/// One key press with its modifiers.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyChord<'a> {
+    /// The key name.
+    pub key: &'a str,
+    /// True holds Control.
+    pub ctrl: bool,
+    /// True holds Shift.
+    pub shift: bool,
+    /// True holds Alt.
+    pub alt: bool,
+}
+
+impl<'a> KeyChord<'a> {
+    /// Build one key press without modifiers.
+    pub fn new(key: &'a str) -> Self {
+        Self {
+            key,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        }
+    }
+
+    /// Add Control.
+    pub fn ctrl(mut self) -> Self {
+        self.ctrl = true;
+        self
+    }
+
+    /// Add Shift.
+    pub fn shift(mut self) -> Self {
+        self.shift = true;
+        self
+    }
+
+    /// Add Alt.
+    pub fn alt(mut self) -> Self {
+        self.alt = true;
+        self
+    }
+}
+
 /// Map one key press to one picker action (R-235, A-111).
 ///
 /// The key names follow `bower_ui::root::keys::key_of_event`. A shifted
 /// letter arrives as an upper-case key with `shift` false.
-pub fn key_action(
-    model: &PickerModel,
-    key: &str,
-    ctrl: bool,
-    shift: bool,
-    alt: bool,
-) -> Option<PickerAction> {
-    if key == "Tab" && !ctrl && !alt {
-        return Some(if shift {
-            PickerAction::FocusPrev
-        } else {
-            PickerAction::FocusNext
-        });
+pub fn key_action(model: &PickerModel, chord: KeyChord<'_>) -> Option<PickerAction> {
+    match (chord.ctrl, chord.alt) {
+        (false, false) => unmodified_action(chord),
+        (true, false) => ctrl_action(model, chord.key, chord.shift),
+        (false, true) => alt_action(chord.key),
+        (true, true) => None,
     }
-    if key == "Esc" && !alt {
-        return Some(PickerAction::Cancel);
+}
+
+/// Map one key without Ctrl or Alt.
+fn unmodified_action(chord: KeyChord<'_>) -> Option<PickerAction> {
+    match chord.key {
+        "Tab" if chord.shift => Some(PickerAction::FocusPrev),
+        "Tab" => Some(PickerAction::FocusNext),
+        "Esc" => Some(PickerAction::Cancel),
+        _ => plain_action(chord.key),
     }
-    if alt && !ctrl {
-        return match key {
-            "Left" => Some(PickerAction::Back),
-            "Right" => Some(PickerAction::Forward),
-            "Up" => Some(PickerAction::Up),
-            _ => None,
-        };
+}
+
+/// Map one Alt chord.
+fn alt_action(key: &str) -> Option<PickerAction> {
+    match key {
+        "Left" => Some(PickerAction::Back),
+        "Right" => Some(PickerAction::Forward),
+        "Up" => Some(PickerAction::Up),
+        _ => None,
     }
-    if ctrl && !alt {
-        if key.eq_ignore_ascii_case("a") {
-            return Some(PickerAction::SelectAll);
-        }
-        if key.eq_ignore_ascii_case("h") {
-            return Some(PickerAction::ToggleHidden);
-        }
-        if key.eq_ignore_ascii_case("l") {
-            return Some(PickerAction::OpenPathEdit);
-        }
-        if (key == "N" || shift) && key.eq_ignore_ascii_case("n") {
-            if model.is_save_mode() {
-                return Some(PickerAction::OpenNewFolder);
-            }
-            return None;
-        }
-        return None;
+}
+
+/// Map one Ctrl chord.
+fn ctrl_action(model: &PickerModel, key: &str, shift: bool) -> Option<PickerAction> {
+    if key.eq_ignore_ascii_case("a") {
+        return Some(PickerAction::SelectAll);
     }
-    if ctrl || alt {
-        return None;
+    if key.eq_ignore_ascii_case("h") {
+        return Some(PickerAction::ToggleHidden);
     }
+    if key.eq_ignore_ascii_case("l") {
+        return Some(PickerAction::OpenPathEdit);
+    }
+    if (key == "N" || shift) && key.eq_ignore_ascii_case("n") && model.is_save_mode() {
+        return Some(PickerAction::OpenNewFolder);
+    }
+    None
+}
+
+/// Map one key without a modifier.
+fn plain_action(key: &str) -> Option<PickerAction> {
     match key {
         "Up" => Some(PickerAction::MoveCursor(-1)),
         "Down" => Some(PickerAction::MoveCursor(1)),
@@ -97,14 +142,8 @@ pub fn key_action(
 }
 
 /// Apply one key press to the model and answer its effects.
-pub fn apply_key(
-    model: &mut PickerModel,
-    key: &str,
-    ctrl: bool,
-    shift: bool,
-    alt: bool,
-) -> Vec<PickerEffect> {
-    match key_action(model, key, ctrl, shift, alt) {
+pub fn apply_key(model: &mut PickerModel, chord: KeyChord<'_>) -> Vec<PickerEffect> {
+    match key_action(model, chord) {
         Some(action) => model.apply(action),
         None => Vec::new(),
     }
@@ -197,204 +236,137 @@ pub fn pointer_action(
     target: &PickerTarget,
     gesture: &PointerGesture,
 ) -> Option<PickerAction> {
-    match target {
-        PickerTarget::Place { index } => match gesture {
-            PointerGesture::Left { .. } | PointerGesture::Double => model
-                .places
-                .get(*index)
-                .map(|place| PickerAction::OpenLocation(place.at.to_string())),
-            PointerGesture::Right => {
-                if *index < model.places.len() {
-                    Some(PickerAction::SelectPlace(*index))
-                } else {
-                    None
-                }
-            }
-            PointerGesture::Wheel(_) | PointerGesture::Drag | PointerGesture::Drop => None,
-        },
-        PickerTarget::Breadcrumb { at } => match gesture {
-            PointerGesture::Left { .. } => Some(PickerAction::OpenLocation(at.to_string())),
-            PointerGesture::Double
-            | PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::LocationEntry => match gesture {
-            PointerGesture::Left { .. } | PointerGesture::Double => {
-                Some(PickerAction::Focus(PickerFocus::Path))
-            }
-            PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::Row { index } => match gesture {
-            PointerGesture::Left { ctrl, shift } => {
-                if *index < model.entries.len() {
-                    Some(PickerAction::ClickRow {
-                        index: *index,
-                        click_count: 1,
-                        ctrl: *ctrl,
-                        shift: *shift,
-                    })
-                } else {
-                    None
-                }
-            }
-            PointerGesture::Double => {
-                if *index < model.entries.len() {
-                    Some(PickerAction::ClickRow {
-                        index: *index,
-                        click_count: 2,
-                        ctrl: false,
-                        shift: false,
-                    })
-                } else {
-                    None
-                }
-            }
-            PointerGesture::Right => {
-                if *index < model.entries.len() {
-                    Some(PickerAction::ClickRow {
-                        index: *index,
-                        click_count: 1,
-                        ctrl: false,
-                        shift: false,
-                    })
-                } else {
-                    None
-                }
-            }
-            PointerGesture::Wheel(rows) => Some(PickerAction::MoveCursor(*rows)),
-            PointerGesture::Drag | PointerGesture::Drop => None,
-        },
-        PickerTarget::ListEmpty => match gesture {
-            PointerGesture::Left { .. } => Some(PickerAction::Focus(PickerFocus::List)),
-            PointerGesture::Double
-            | PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::Filter => match gesture {
-            PointerGesture::Left { .. } => Some(PickerAction::Focus(PickerFocus::Filter)),
-            PointerGesture::Double
-            | PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::Choice { index } => match gesture {
-            PointerGesture::Left { .. } => {
-                let choice = model.choices.get(*index)?;
-                match &choice.kind {
-                    bower_core::ChoiceKind::Bool => {
-                        let next = if choice.checked() { "false" } else { "true" };
-                        Some(PickerAction::SetChoice(choice.id.clone(), next.to_string()))
-                    }
-                    bower_core::ChoiceKind::List(_) => {
-                        Some(PickerAction::Focus(PickerFocus::Choices))
-                    }
-                }
-            }
-            PointerGesture::Double
-            | PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::ChoiceOption { choice, value } => match gesture {
-            PointerGesture::Left { .. } => {
-                let choice = model.choices.get(*choice)?;
-                let valid = match &choice.kind {
-                    bower_core::ChoiceKind::List(options) => {
-                        options.iter().any(|(option, _label)| option == value)
-                    }
-                    bower_core::ChoiceKind::Bool => value == "true" || value == "false",
-                };
-                if valid {
-                    Some(PickerAction::SetChoice(choice.id.clone(), value.clone()))
-                } else {
-                    None
-                }
-            }
-            PointerGesture::Double
-            | PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::SaveName => match gesture {
-            PointerGesture::Left { .. } | PointerGesture::Double => {
-                Some(PickerAction::Focus(PickerFocus::SaveName))
-            }
-            PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::NewFolderField | PickerTarget::NewFolderButton => match gesture {
-            PointerGesture::Left { .. } => {
-                if model.is_save_mode() {
-                    Some(PickerAction::OpenNewFolder)
-                } else {
-                    None
-                }
-            }
-            PointerGesture::Double
-            | PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::CancelButton => match gesture {
-            PointerGesture::Left { .. } => Some(PickerAction::Cancel),
-            PointerGesture::Double
-            | PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::AcceptButton => match gesture {
-            PointerGesture::Left { .. } => Some(PickerAction::Accept),
-            PointerGesture::Double
-            | PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::CloseAction => match gesture {
-            PointerGesture::Left { .. } => Some(PickerAction::Close),
-            PointerGesture::Double
-            | PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::OverwriteRow => match gesture {
-            PointerGesture::Left { .. } => {
-                if model.overwrite.is_some() {
-                    Some(PickerAction::ConfirmOverwrite(true))
-                } else {
-                    None
-                }
-            }
-            PointerGesture::Double
-            | PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
-        PickerTarget::ErrorLine => match gesture {
-            PointerGesture::Left { .. } => Some(PickerAction::Retry),
-            PointerGesture::Double
-            | PointerGesture::Right
-            | PointerGesture::Wheel(_)
-            | PointerGesture::Drag
-            | PointerGesture::Drop => None,
-        },
+    match gesture {
+        PointerGesture::Left { ctrl, shift } => left_action(model, target, (*ctrl, *shift)),
+        PointerGesture::Double => double_action(model, target),
+        PointerGesture::Right => right_action(model, target),
+        PointerGesture::Wheel(rows) => wheel_action(model, target, *rows),
+        PointerGesture::Drag | PointerGesture::Drop => None,
     }
+}
+
+/// Map one left click with its modifier keys.
+fn left_action(
+    model: &PickerModel,
+    target: &PickerTarget,
+    mods: (bool, bool),
+) -> Option<PickerAction> {
+    left_navigation(model, target, mods).or_else(|| left_control(model, target))
+}
+
+/// Map a left click on a navigation surface.
+fn left_navigation(
+    model: &PickerModel,
+    target: &PickerTarget,
+    mods: (bool, bool),
+) -> Option<PickerAction> {
+    match target {
+        PickerTarget::Place { index } => model
+            .places
+            .get(*index)
+            .map(|place| PickerAction::OpenLocation(place.at.to_string())),
+        PickerTarget::Breadcrumb { at } => Some(PickerAction::OpenLocation(at.to_string())),
+        PickerTarget::LocationEntry => Some(PickerAction::Focus(PickerFocus::Path)),
+        PickerTarget::SaveName => Some(PickerAction::Focus(PickerFocus::SaveName)),
+        PickerTarget::Row { index } => row_click(model, *index, (1, mods.0, mods.1)),
+        PickerTarget::ListEmpty => Some(PickerAction::Focus(PickerFocus::List)),
+        PickerTarget::Filter => Some(PickerAction::Focus(PickerFocus::Filter)),
+        _ => None,
+    }
+}
+
+/// Map a left click on a control.
+fn left_control(model: &PickerModel, target: &PickerTarget) -> Option<PickerAction> {
+    match target {
+        PickerTarget::Choice { index } => choice_click(model, *index),
+        PickerTarget::ChoiceOption { choice, value } => option_click(model, *choice, value),
+        PickerTarget::NewFolderField | PickerTarget::NewFolderButton => {
+            model.is_save_mode().then_some(PickerAction::OpenNewFolder)
+        }
+        PickerTarget::CancelButton => Some(PickerAction::Cancel),
+        PickerTarget::AcceptButton => Some(PickerAction::Accept),
+        PickerTarget::CloseAction => Some(PickerAction::Close),
+        PickerTarget::OverwriteRow => model
+            .overwrite
+            .is_some()
+            .then_some(PickerAction::ConfirmOverwrite(true)),
+        PickerTarget::ErrorLine => Some(PickerAction::Retry),
+        _ => None,
+    }
+}
+
+/// Map one double click.
+fn double_action(model: &PickerModel, target: &PickerTarget) -> Option<PickerAction> {
+    match target {
+        PickerTarget::Place { index } => model
+            .places
+            .get(*index)
+            .map(|place| PickerAction::OpenLocation(place.at.to_string())),
+        PickerTarget::LocationEntry => Some(PickerAction::Focus(PickerFocus::Path)),
+        PickerTarget::Row { index } => row_click(model, *index, (2, false, false)),
+        PickerTarget::SaveName => Some(PickerAction::Focus(PickerFocus::SaveName)),
+        _ => None,
+    }
+}
+
+/// Map one right click without a context menu (NG-52).
+fn right_action(model: &PickerModel, target: &PickerTarget) -> Option<PickerAction> {
+    match target {
+        PickerTarget::Place { index } => {
+            (*index < model.places.len()).then_some(PickerAction::SelectPlace(*index))
+        }
+        PickerTarget::Row { index } => row_click(model, *index, (1, false, false)),
+        _ => None,
+    }
+}
+
+/// Map one list wheel step. The places wheel scrolls the column in the view.
+fn wheel_action(model: &PickerModel, target: &PickerTarget, rows: i32) -> Option<PickerAction> {
+    match target {
+        PickerTarget::Row { index } if *index < model.entries.len() => {
+            Some(PickerAction::MoveCursor(rows))
+        }
+        _ => None,
+    }
+}
+
+/// Build one row click action for an in-range row.
+fn row_click(
+    model: &PickerModel,
+    index: usize,
+    click: (usize, bool, bool),
+) -> Option<PickerAction> {
+    let (click_count, ctrl, shift) = click;
+    (index < model.entries.len()).then_some(PickerAction::ClickRow {
+        index,
+        click_count,
+        ctrl,
+        shift,
+    })
+}
+
+/// Toggle a boolean choice or focus a list choice.
+fn choice_click(model: &PickerModel, index: usize) -> Option<PickerAction> {
+    let choice = model.choices.get(index)?;
+    match &choice.kind {
+        bower_core::ChoiceKind::Bool => {
+            let next = if choice.checked() { "false" } else { "true" };
+            Some(PickerAction::SetChoice(choice.id.clone(), next.to_string()))
+        }
+        bower_core::ChoiceKind::List(_) => Some(PickerAction::Focus(PickerFocus::Choices)),
+    }
+}
+
+/// Select one valid option of a choice.
+fn option_click(model: &PickerModel, index: usize, value: &str) -> Option<PickerAction> {
+    let choice = model.choices.get(index)?;
+    let valid = match &choice.kind {
+        bower_core::ChoiceKind::List(options) => {
+            options.iter().any(|(option, _label)| option == value)
+        }
+        bower_core::ChoiceKind::Bool => value == "true" || value == "false",
+    };
+    valid.then(|| PickerAction::SetChoice(choice.id.clone(), value.to_string()))
 }
 
 #[cfg(test)]
@@ -406,33 +378,25 @@ mod tests {
     use crate::picker::model::{PickerModel, REGION_PLACES};
 
     fn request(mode: PickerMode) -> PickerRequest {
-        PickerRequest {
-            mode,
-            title: "Picker".to_string(),
-            accept_label: None,
-            modal: true,
-            parent_window: None,
-            current_folder: None,
-            filters: Vec::new(),
-            current_filter: None,
-            choices: vec![
-                Choice {
-                    id: "check".to_string(),
-                    label: "Check".to_string(),
-                    kind: ChoiceKind::Bool,
-                    initial: String::new(),
-                },
-                Choice {
-                    id: "pick".to_string(),
-                    label: "Pick".to_string(),
-                    kind: ChoiceKind::List(vec![
-                        ("one".to_string(), "One".to_string()),
-                        ("two".to_string(), "Two".to_string()),
-                    ]),
-                    initial: String::new(),
-                },
-            ],
-        }
+        let mut request = crate::picker::test_support::request(mode);
+        request.choices = vec![
+            Choice {
+                id: "check".to_string(),
+                label: "Check".to_string(),
+                kind: ChoiceKind::Bool,
+                initial: String::new(),
+            },
+            Choice {
+                id: "pick".to_string(),
+                label: "Pick".to_string(),
+                kind: ChoiceKind::List(vec![
+                    ("one".to_string(), "One".to_string()),
+                    ("two".to_string(), "Two".to_string()),
+                ]),
+                initial: String::new(),
+            },
+        ];
+        request
     }
 
     fn open_model() -> PickerModel {
@@ -481,85 +445,60 @@ mod tests {
     #[test]
     fn every_key_maps_to_one_action() {
         let model = save_model();
-        assert_eq!(
-            key_action(&model, "Up", false, false, false),
-            Some(PickerAction::MoveCursor(-1))
-        );
-        assert_eq!(
-            key_action(&model, "Down", false, false, false),
-            Some(PickerAction::MoveCursor(1))
-        );
-        assert_eq!(
-            key_action(&model, "Home", false, false, false),
-            Some(PickerAction::Top)
-        );
-        assert_eq!(
-            key_action(&model, "End", false, false, false),
-            Some(PickerAction::Bottom)
-        );
-        assert_eq!(
-            key_action(&model, "PageUp", false, false, false),
-            Some(PickerAction::Page(-(PAGE_ROWS as i32)))
-        );
-        assert_eq!(
-            key_action(&model, "PageDown", false, false, false),
-            Some(PickerAction::Page(PAGE_ROWS as i32))
-        );
-        assert_eq!(
-            key_action(&model, "Enter", false, false, false),
-            Some(PickerAction::Enter)
-        );
-        assert_eq!(
-            key_action(&model, "Space", false, false, false),
-            Some(PickerAction::ToggleMark)
-        );
-        assert_eq!(
-            key_action(&model, "Tab", false, false, false),
-            Some(PickerAction::FocusNext)
-        );
-        assert_eq!(
-            key_action(&model, "Tab", false, true, false),
-            Some(PickerAction::FocusPrev)
-        );
-        assert_eq!(
-            key_action(&model, "Esc", false, false, false),
-            Some(PickerAction::Cancel)
-        );
-        assert_eq!(
-            key_action(&model, "a", true, false, false),
-            Some(PickerAction::SelectAll)
-        );
-        assert_eq!(
-            key_action(&model, "h", true, false, false),
-            Some(PickerAction::ToggleHidden)
-        );
-        assert_eq!(
-            key_action(&model, "l", true, false, false),
-            Some(PickerAction::OpenPathEdit)
-        );
-        assert_eq!(
-            key_action(&model, "N", true, false, false),
-            Some(PickerAction::OpenNewFolder)
-        );
-        assert_eq!(
-            key_action(&model, "Left", false, false, true),
-            Some(PickerAction::Back)
-        );
-        assert_eq!(
-            key_action(&model, "Right", false, false, true),
-            Some(PickerAction::Forward)
-        );
-        assert_eq!(
-            key_action(&model, "Up", false, false, true),
-            Some(PickerAction::Up)
-        );
+        let cases = [
+            ("Up", false, false, false, PickerAction::MoveCursor(-1)),
+            ("Down", false, false, false, PickerAction::MoveCursor(1)),
+            ("Home", false, false, false, PickerAction::Top),
+            ("End", false, false, false, PickerAction::Bottom),
+            (
+                "PageUp",
+                false,
+                false,
+                false,
+                PickerAction::Page(-(PAGE_ROWS as i32)),
+            ),
+            (
+                "PageDown",
+                false,
+                false,
+                false,
+                PickerAction::Page(PAGE_ROWS as i32),
+            ),
+            ("Enter", false, false, false, PickerAction::Enter),
+            ("Space", false, false, false, PickerAction::ToggleMark),
+            ("Tab", false, false, false, PickerAction::FocusNext),
+            ("Tab", false, true, false, PickerAction::FocusPrev),
+            ("Esc", false, false, false, PickerAction::Cancel),
+            ("a", true, false, false, PickerAction::SelectAll),
+            ("h", true, false, false, PickerAction::ToggleHidden),
+            ("l", true, false, false, PickerAction::OpenPathEdit),
+            ("N", true, false, false, PickerAction::OpenNewFolder),
+            ("Left", false, false, true, PickerAction::Back),
+            ("Right", false, false, true, PickerAction::Forward),
+            ("Up", false, false, true, PickerAction::Up),
+        ];
+        for (key, ctrl, shift, alt, action) in cases {
+            assert_eq!(
+                key_action(
+                    &model,
+                    KeyChord {
+                        key,
+                        ctrl,
+                        shift,
+                        alt
+                    }
+                ),
+                Some(action),
+                "key {key}"
+            );
+        }
     }
 
     #[test]
     fn new_folder_key_stays_inactive_outside_save_modes() {
         let model = open_model();
-        assert_eq!(key_action(&model, "N", true, false, false), None);
-        assert_eq!(key_action(&model, "n", true, true, false), None);
+        assert_eq!(key_action(&model, KeyChord::new("N").ctrl()), None);
+        assert_eq!(key_action(&model, KeyChord::new("n").ctrl().shift()), None);
     }
 
     #[test]
@@ -567,17 +506,7 @@ mod tests {
         let model = with_entries(save_model());
         assert_eq!(
             focus_order(&model),
-            vec![
-                PickerFocus::Places,
-                PickerFocus::List,
-                PickerFocus::Path,
-                PickerFocus::Filter,
-                PickerFocus::Choices,
-                PickerFocus::SaveName,
-                PickerFocus::NewFolder,
-                PickerFocus::Cancel,
-                PickerFocus::Accept,
-            ]
+            crate::picker::test_support::FOCUS_ORDER
         );
         let mut model = model;
         model.overwrite = Some(bower_shared::Location::new_local("/work/a.txt"));
@@ -603,11 +532,11 @@ mod tests {
     #[test]
     fn ctrl_l_opens_the_path_entry_and_escape_cancels() {
         let mut model = save_model();
-        let effects = apply_key(&mut model, "l", true, false, false);
+        let effects = apply_key(&mut model, KeyChord::new("l").ctrl());
         assert!(effects.is_empty());
         assert_eq!(model.focus, PickerFocus::Path);
         assert_eq!(model.path_edit.as_deref(), Some("/work"));
-        let effects = apply_key(&mut model, "Esc", false, false, false);
+        let effects = apply_key(&mut model, KeyChord::new("Esc"));
         assert_eq!(
             effects,
             vec![PickerEffect::Outcome(PickerOutcome::Cancelled)]
@@ -618,7 +547,7 @@ mod tests {
     #[test]
     fn ctrl_shift_n_opens_the_new_folder_field_in_save_modes() {
         let mut model = save_model();
-        let effects = apply_key(&mut model, "N", true, false, false);
+        let effects = apply_key(&mut model, KeyChord::new("N").ctrl());
         assert!(effects.is_empty());
         assert_eq!(model.focus, PickerFocus::NewFolder);
         assert_eq!(model.new_folder.as_deref(), Some(""));
@@ -628,78 +557,35 @@ mod tests {
     fn row_pointer_gestures_map_to_the_key_actions() {
         let model = with_entries(open_model());
         let row = PickerTarget::Row { index: 1 };
+        let left = PointerGesture::Left {
+            ctrl: false,
+            shift: false,
+        };
         assert_eq!(
-            pointer_action(
-                &model,
-                &row,
-                &PointerGesture::Left {
-                    ctrl: false,
-                    shift: false,
-                }
-            ),
-            Some(PickerAction::ClickRow {
-                index: 1,
-                click_count: 1,
-                ctrl: false,
-                shift: false,
-            })
+            pointer_action(&model, &row, &left),
+            row_click(&model, 1, (1, false, false))
         );
         assert_eq!(
             pointer_action(&model, &row, &PointerGesture::Double),
-            Some(PickerAction::ClickRow {
-                index: 1,
-                click_count: 2,
-                ctrl: false,
-                shift: false,
-            })
+            row_click(&model, 1, (2, false, false))
         );
         assert_eq!(
             pointer_action(&model, &row, &PointerGesture::Right),
-            Some(PickerAction::ClickRow {
-                index: 1,
-                click_count: 1,
-                ctrl: false,
-                shift: false,
-            })
+            row_click(&model, 1, (1, false, false))
         );
         assert_eq!(
             pointer_action(&model, &row, &PointerGesture::Wheel(2)),
-            key_action(&model, "Down", false, false, false).map(|_| PickerAction::MoveCursor(2))
+            key_action(&model, KeyChord::new("Down")).map(|_| PickerAction::MoveCursor(2))
         );
         assert_eq!(pointer_action(&model, &row, &PointerGesture::Drag), None);
         assert_eq!(pointer_action(&model, &row, &PointerGesture::Drop), None);
-        assert_eq!(
-            pointer_action(
-                &model,
-                &row,
-                &PointerGesture::Left {
-                    ctrl: true,
-                    shift: false,
-                }
-            ),
-            Some(PickerAction::ClickRow {
-                index: 1,
-                click_count: 1,
-                ctrl: true,
-                shift: false,
-            })
-        );
-        assert_eq!(
-            pointer_action(
-                &model,
-                &row,
-                &PointerGesture::Left {
-                    ctrl: false,
-                    shift: true,
-                }
-            ),
-            Some(PickerAction::ClickRow {
-                index: 1,
-                click_count: 1,
-                ctrl: false,
-                shift: true,
-            })
-        );
+        for (ctrl, shift) in [(true, false), (false, true)] {
+            let gesture = PointerGesture::Left { ctrl, shift };
+            assert_eq!(
+                pointer_action(&model, &row, &gesture),
+                row_click(&model, 1, (1, ctrl, shift))
+            );
+        }
     }
 
     #[test]
@@ -711,21 +597,16 @@ mod tests {
             at: Location::new_local("/home/ada"),
             kind: bower_core::PlaceKind::Fixed,
         }];
+        let left = PointerGesture::Left {
+            ctrl: false,
+            shift: false,
+        };
         let place = PickerTarget::Place { index: 0 };
-        assert_eq!(
-            pointer_action(
-                &model,
-                &place,
-                &PointerGesture::Left {
-                    ctrl: false,
-                    shift: false
-                }
-            ),
-            Some(PickerAction::OpenLocation("/home/ada".to_string()))
-        );
+        let open = Some(PickerAction::OpenLocation("/home/ada".to_string()));
+        assert_eq!(pointer_action(&model, &place, &left), open);
         assert_eq!(
             pointer_action(&model, &place, &PointerGesture::Double),
-            Some(PickerAction::OpenLocation("/home/ada".to_string()))
+            open
         );
         assert_eq!(
             pointer_action(&model, &place, &PointerGesture::Right),
@@ -735,28 +616,15 @@ mod tests {
             pointer_action(&model, &place, &PointerGesture::Wheel(1)),
             None
         );
+        let crumb = PickerTarget::Breadcrumb {
+            at: Location::new_local("/home"),
+        };
         assert_eq!(
-            pointer_action(
-                &model,
-                &PickerTarget::Breadcrumb {
-                    at: Location::new_local("/home")
-                },
-                &PointerGesture::Left {
-                    ctrl: false,
-                    shift: false
-                }
-            ),
+            pointer_action(&model, &crumb, &left),
             Some(PickerAction::OpenLocation("/home".to_string()))
         );
         assert_eq!(
-            pointer_action(
-                &model,
-                &PickerTarget::ListEmpty,
-                &PointerGesture::Left {
-                    ctrl: false,
-                    shift: false
-                }
-            ),
+            pointer_action(&model, &PickerTarget::ListEmpty, &left),
             Some(PickerAction::Focus(PickerFocus::List))
         );
         assert_eq!(
@@ -768,14 +636,7 @@ mod tests {
             Some(PickerAction::Focus(PickerFocus::Path))
         );
         assert_eq!(
-            pointer_action(
-                &model,
-                &PickerTarget::SaveName,
-                &PointerGesture::Left {
-                    ctrl: false,
-                    shift: false
-                }
-            ),
+            pointer_action(&model, &PickerTarget::SaveName, &left),
             Some(PickerAction::Focus(PickerFocus::SaveName))
         );
     }
@@ -787,34 +648,27 @@ mod tests {
             ctrl: false,
             shift: false,
         };
-        assert_eq!(
-            pointer_action(&model, &PickerTarget::CancelButton, &left),
-            key_action(&model, "Esc", false, false, false)
-        );
-        assert_eq!(
-            pointer_action(&model, &PickerTarget::AcceptButton, &left),
-            Some(PickerAction::Accept)
-        );
-        assert_eq!(
-            pointer_action(&model, &PickerTarget::CloseAction, &left),
-            Some(PickerAction::Close)
-        );
-        assert_eq!(
-            pointer_action(&model, &PickerTarget::NewFolderField, &left),
-            key_action(&model, "N", true, false, false)
-        );
-        assert_eq!(
-            pointer_action(&model, &PickerTarget::NewFolderButton, &left),
-            key_action(&model, "N", true, false, false)
-        );
-        assert_eq!(
-            pointer_action(&model, &PickerTarget::Filter, &left),
-            Some(PickerAction::Focus(PickerFocus::Filter))
-        );
-        assert_eq!(
-            pointer_action(&model, &PickerTarget::ErrorLine, &left),
-            Some(PickerAction::Retry)
-        );
+        let cases = [
+            (PickerTarget::CancelButton, Some(PickerAction::Cancel)),
+            (PickerTarget::AcceptButton, Some(PickerAction::Accept)),
+            (PickerTarget::CloseAction, Some(PickerAction::Close)),
+            (
+                PickerTarget::NewFolderField,
+                Some(PickerAction::OpenNewFolder),
+            ),
+            (
+                PickerTarget::NewFolderButton,
+                Some(PickerAction::OpenNewFolder),
+            ),
+            (
+                PickerTarget::Filter,
+                Some(PickerAction::Focus(PickerFocus::Filter)),
+            ),
+            (PickerTarget::ErrorLine, Some(PickerAction::Retry)),
+        ];
+        for (target, action) in cases {
+            assert_eq!(pointer_action(&model, &target, &left), action);
+        }
         model.overwrite = Some(Location::new_local("/work/a.txt"));
         assert_eq!(
             pointer_action(&model, &PickerTarget::OverwriteRow, &left),

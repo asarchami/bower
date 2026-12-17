@@ -41,11 +41,7 @@ pub fn result_map(
     mode: &PickerMode,
 ) -> Result<HashMap<String, OwnedValue>, RequestError> {
     match outcome {
-        PickerOutcome::Accepted {
-            paths,
-            choices,
-            current_filter,
-        } => accepted_map(paths, choices, current_filter, mode),
+        accepted @ PickerOutcome::Accepted { .. } => accepted_map(accepted, mode),
         PickerOutcome::Cancelled => Ok(HashMap::new()),
         PickerOutcome::Failed(reason) => Err(RequestError::new(reason)),
     }
@@ -53,11 +49,17 @@ pub fn result_map(
 
 /// Build the map of one accepted selection.
 fn accepted_map(
-    paths: Vec<Location>,
-    choices: Vec<(String, String)>,
-    current_filter: Option<Filter>,
+    outcome: PickerOutcome,
     mode: &PickerMode,
 ) -> Result<HashMap<String, OwnedValue>, RequestError> {
+    let PickerOutcome::Accepted {
+        paths,
+        choices,
+        current_filter,
+    } = outcome
+    else {
+        return Ok(HashMap::new());
+    };
     let locals: Vec<Location> = paths
         .into_iter()
         .filter(|at| file_uri(at).is_some())
@@ -225,6 +227,7 @@ mod tests {
     use bower_shared::uri::percent_encode_path;
 
     use super::*;
+    use crate::test_support::take;
 
     fn filter_of(name: &str, pattern: &str) -> Filter {
         Filter {
@@ -255,15 +258,6 @@ mod tests {
             choices,
             current_filter,
         }
-    }
-
-    fn take<T>(map: &mut HashMap<String, OwnedValue>, key: &str) -> T
-    where
-        T: TryFrom<OwnedValue>,
-        T::Error: std::fmt::Debug,
-    {
-        let value = map.remove(key).expect("result key is present");
-        T::try_from(value).unwrap()
     }
 
     /// One temporary folder with a drop cleanup. The path holds only
