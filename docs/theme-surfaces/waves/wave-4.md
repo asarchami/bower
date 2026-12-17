@@ -45,7 +45,7 @@ Shared interfaces: `docs/theme-surfaces/design.md` sections Data and interfaces,
   - Done when: `cargo test -p bower-ui tabbar && cargo test -p bower-ui status` passes.
   - Watch: The default tab bar and status bar keep no corner radius.
 
-- [ ] W4-T5 Theme notices and tasks surfaces | files: crates/bower-ui/src/notification.rs, crates/bower-ui/src/tasks.rs | test: `cargo test -p bower-ui notification && cargo test -p bower-ui tasks` | commit: `feat(ui): theme notice and task surfaces`
+- [x] W4-T5 Theme notices and tasks surfaces | files: crates/bower-ui/src/notification.rs, crates/bower-ui/src/tasks.rs | test: `cargo test -p bower-ui notification && cargo test -p bower-ui tasks` | commit: `feat(ui): theme notice and task surfaces`
   - Why: R-251 to R-263, N-52, N-53
   - Context: Read `notification.rs`, `tasks.rs`, and the `notices` and `tasks` rows of the Surface map.
   - Steps:
