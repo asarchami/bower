@@ -1,12 +1,20 @@
-//! The XDG Desktop Portal FileChooser backend mapping (R-225 to R-227,
-//! R-237, R-238, C-43, C-49, D-221).
+//! The XDG Desktop Portal FileChooser backend mapping and service (R-225 to
+//! R-228, R-237, R-238, C-43, C-49, D-221).
 //!
-//! This crate owns the D-Bus option decode and the result map of the
-//! FileChooser backend. The service that exports the interface joins this
-//! crate in wave 3.
+//! This crate owns the D-Bus option decode, the result map, the FileChooser
+//! service, the Request objects, and the channels to the picker windows.
 
+pub mod channel;
 pub mod request;
+mod request_object;
 pub mod result;
+pub mod service;
 
+pub use channel::{
+    OutcomeReceiver, OutcomeSender, RequestId, RequestMessage, RequestReceiver, RequestSender,
+    outcome_channel, request_channel,
+};
 pub use request::{RequestError, decode_request};
+pub use request_object::{CREATED_SIGNAL, REQUEST_INTERFACE};
 pub use result::result_map;
+pub use service::{BUS_NAME, FILE_CHOOSER_INTERFACE, FRONTEND_BUS_NAME, OBJECT_PATH, serve};

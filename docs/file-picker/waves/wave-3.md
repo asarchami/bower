@@ -4,7 +4,7 @@ Depends on: W2
 Delivers: The D-Bus FileChooser service and the picker window view with pointer and accessibility paths.
 Shared interfaces: design.md sections "Data and interfaces", "Mouse support", and "Edge cases and errors".
 
-- [ ] W3-T1 Add FileChooser service and Request objects | files: crates/bower-portal/src/service.rs, crates/bower-portal/src/channel.rs, crates/bower-portal/src/request_object.rs, crates/bower-portal/src/lib.rs, scripts/test-file-picker-portal.sh | test: `cargo test -p bower-portal service && bash -n scripts/test-file-picker-portal.sh` | commit: `feat(portal): serve file chooser backend with request objects`
+- [x] W3-T1 Add FileChooser service and Request objects | files: crates/bower-portal/src/service.rs, crates/bower-portal/src/channel.rs, crates/bower-portal/src/request_object.rs, crates/bower-portal/src/lib.rs, scripts/test-file-picker-portal.sh | test: `cargo test -p bower-portal service && bash -n scripts/test-file-picker-portal.sh` | commit: `feat(portal): serve file chooser backend with request objects`
   - Why: R-225, R-228, R-237, N-46, N-47, AG-33, AG-36, AG-38, D-222, D-231, D-232
   - Context: Read `design.md` sections "Approach" steps 5 and 6 and "Data and interfaces". Read `crates/bower/src/portal.rs` and `crates/bower/tests/common/mod.rs` for the zbus and private-bus patterns.
   - Steps:
