@@ -4,7 +4,12 @@
 //! This crate owns the D-Bus option decode, the result map, the FileChooser
 //! service, the Request objects, and the channels to the picker windows.
 
+// The portal diagnostic reads the user files and the unit state (R-232, D-233).
+#![allow(clippy::disallowed_methods)]
+
+pub mod boot;
 pub mod channel;
+pub mod check;
 pub mod request;
 mod request_object;
 pub mod result;

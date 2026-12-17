@@ -4,7 +4,7 @@ Depends on: W3, W1-T3
 Delivers: The hidden binary modes, the diagnostic, the toolkit and directory helpers, and the README.
 Shared interfaces: design.md sections "Data and interfaces", "Edge cases and errors", and "Wave order".
 
-- [ ] W4-T1 Add portal mode and diagnostic | files: crates/bower,crates/bower-portal | test: cargo test -p bower portal | commit: feat(bower):portal mode
+- [x] W4-T1 Add portal mode and diagnostic | files: crates/bower, crates/bower-portal | test: `cargo test -p bower portal` | commit: `feat(bower): add portal mode and diagnostic`
   - Files: `crates/bower/Cargo.toml`, `crates/bower/src/{cli.rs,main.rs,lib.rs}`, `crates/bower-portal/src/{boot.rs,check.rs,lib.rs}`, `crates/bower/tests/{portal_picker.rs,portal_check.rs}`
   - Why: R-225, R-228, R-232, N-46, N-47, C-47, D-220, D-233, D-235
   - Context: Read `design.md` sections "Approach" steps 4 and 16 and "Data and interfaces". Read `crates/bower/src/cli.rs`, `crates/bower/src/main.rs`, and `crates/bower/src/portal.rs`.
@@ -17,7 +17,7 @@ Shared interfaces: design.md sections "Data and interfaces", "Edge cases and err
   - Done when: Both test commands pass. `bower --portal-check` works with no window.
   - Watch: Keep one binary. Do not add a second binary target. Keep C-5 and initial D-17 for running app reads and writes.
 
-- [ ] W4-T2 Add toolkit and directory helpers and README | files: scripts/install-file-picker.sh,crates/bower/tests/portal_install.rs,README.md | test: cargo test -p bower portal_install | commit: feat(install):toolkit helpers
+- [ ] W4-T2 Add toolkit and directory helpers and README | files: scripts/install-file-picker.sh, crates/bower/tests/portal_install.rs, README.md | test: `cargo test -p bower portal_install` | commit: `feat(install): add toolkit and directory helpers`
   - Why: R-230, R-231, R-232, R-233, C-48, AG-35, A-116, D-228, D-234
   - Context: Read `design.md` sections "Approach" steps 14 and 15 and "Edge cases and errors". Read `research.md` section 3 and `README.md` install and write-location sections.
   - Steps:

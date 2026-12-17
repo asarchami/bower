@@ -1,0 +1,109 @@
+//! The portal picker process boot (R-225, R-228, N-46, D-220).
+//!
+//! The hidden `bower __portal` mode calls [`run`]. The call opens the session
+//! bus, serves the FileChooser backend on a worker thread, and runs the GPUI
+//! picker window loop on the main thread. Two bridge threads translate between
+//! the `bower-portal` channels and the `bower-ui` picker channels.
+
+use std::fmt;
+use std::sync::mpsc;
+use std::thread;
+
+use bower_ui::picker::{PickerOutcomeMessage, PickerRequestMessage, PickerRunConfig};
+use zbus::Connection;
+
+use crate::channel::{
+    OutcomeSender, RequestMessage, RequestReceiver, outcome_channel, request_channel,
+};
+use crate::service::serve;
+
+/// The failure of one portal picker boot (R-225, D-220).
+#[derive(Debug)]
+pub enum BootError {
+    /// The session bus does not open.
+    Bus(zbus::Error),
+    /// A worker thread does not start.
+    Thread(std::io::Error),
+}
+
+impl fmt::Display for BootError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bus(error) => write!(f, "the session bus does not open: {error}"),
+            Self::Thread(error) => write!(f, "a portal worker does not start: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for BootError {}
+
+/// Translate one portal request message into one picker window message
+/// (R-228, N-46).
+///
+/// `Open` opens one window for the request id. `Close` names the request id
+/// whose window closes.
+pub fn translate_request(message: RequestMessage) -> PickerRequestMessage {
+    match message {
+        RequestMessage::Open { id, request } => PickerRequestMessage::Open { id, request },
+        RequestMessage::Close { id } => PickerRequestMessage::Close { id },
+    }
+}
+
+/// Send each portal request message to the picker window loop.
+///
+/// The call returns when the channel closes or the picker loop is absent.
+pub fn forward_requests(receiver: RequestReceiver, sender: mpsc::Sender<PickerRequestMessage>) {
+    while let Ok(message) = receiver.recv() {
+        if sender.send(translate_request(message)).is_err() {
+            break;
+        }
+    }
+}
+
+/// Send each picker outcome to its waiting portal method call (R-228).
+///
+/// A late outcome drops in [`OutcomeSender::send`].
+pub fn forward_outcomes(receiver: mpsc::Receiver<PickerOutcomeMessage>, sender: OutcomeSender) {
+    while let Ok(message) = receiver.recv() {
+        let _ = sender.send(&message.id, message.outcome);
+    }
+}
+
+/// Serve the FileChooser backend and run the picker window loop (R-225,
+/// R-228, N-46).
+///
+/// The call connects to the session bus, starts the D-Bus service and the two
+/// channel bridges, and blocks in the GPUI window loop. Each `Open` message
+/// opens one picker window. Each `Close` message closes the window of that
+/// request id. Each outcome answers the pending method call.
+pub fn run(config: PickerRunConfig) -> Result<(), BootError> {
+    let connection = zbus::block_on(Connection::session()).map_err(BootError::Bus)?;
+    let (requests, request_receiver) = request_channel();
+    let (outcomes, outcomes_receiver) = outcome_channel();
+    let (ui_requests_tx, ui_requests_rx) = mpsc::channel::<PickerRequestMessage>();
+    let (ui_outcomes_tx, ui_outcomes_rx) = mpsc::channel::<PickerOutcomeMessage>();
+    spawn("bower-portal-dbus", move || {
+        if let Err(error) = serve(connection, requests, outcomes_receiver) {
+            eprintln!("the portal service stops: {error}");
+        }
+    })?;
+    spawn("bower-portal-requests", move || {
+        forward_requests(request_receiver, ui_requests_tx);
+    })?;
+    spawn("bower-portal-outcomes", move || {
+        forward_outcomes(ui_outcomes_rx, outcomes);
+    })?;
+    bower_ui::picker::run::run(ui_requests_rx, ui_outcomes_tx, config);
+    Ok(())
+}
+
+/// Spawn one named worker thread and give its spawn error.
+fn spawn(
+    name: &str,
+    work: impl FnOnce() + Send + 'static,
+) -> Result<thread::JoinHandle<()>, BootError> {
+    thread::Builder::new()
+        .name(name.to_string())
+        .spawn(work)
+        .map_err(BootError::Thread)
+}

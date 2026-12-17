@@ -802,6 +802,7 @@ dependencies = [
  "bower-config",
  "bower-core",
  "bower-fs",
+ "bower-portal",
  "bower-shared",
  "bower-ui",
  "serde",
