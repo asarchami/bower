@@ -142,7 +142,7 @@ impl StatusView {
             .items_center()
             .px(px(8.0))
             .bg(token(theme, "region", "status_bg"))
-            .border_t_1()
+            .border_t(px(theme.border.width))
             .border_color(token(theme, "region", "border"))
             .text_size(px(theme.text.size))
             .text_color(token(theme, "row", "meta"))
@@ -174,14 +174,16 @@ fn item_label(items: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
+    use bower_config::defaults;
     use bower_core::{AppState, Pane, Tab};
     use bower_shared::{Entry, Listing, Location, PaneId, Perms, Scheme, TabId};
 
     use super::*;
+    use crate::gpui_prelude::Styled;
 
     /// One tab with two entries. The cursor sits on the first one.
     fn state() -> AppState {
@@ -327,5 +329,14 @@ mod tests {
         assert_eq!(short.chars().count(), NAME_CHARS);
         assert!(short.ends_with('…'));
         assert_eq!(short_name("alpha.txt"), "alpha.txt");
+    }
+
+    #[test]
+    fn the_bar_top_border_follows_the_theme_width() {
+        let mut theme = Theme::from_text(Path::new("/tmp/theme.toml"), defaults::THEME_TEXT)
+            .unwrap_or_else(|error| panic!("the shipped theme parses: {error}"));
+        theme.border.width = 3.0;
+        let mut element = StatusView::empty().element(&theme, 22.0);
+        assert_eq!(element.style().border_widths.top, Some(px(3.0).into()));
     }
 }

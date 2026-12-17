@@ -56,7 +56,7 @@ Shared interfaces: `docs/theme/design.md` sections Data and interfaces, Border s
   - Done when: Notification rows read their colours through the shared helper and hold no hex fallback.
   - Watch: Keep the row text and click behavior unchanged.
 
-- [ ] W3-T6 Theme the status bar border | files: crates/bower-ui/src/status.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): theme the status bar border`
+- [x] W3-T6 Theme the status bar border | files: crates/bower-ui/src/status.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): theme the status bar border`
   - Why: R-242, R-243, D-244
   - Context: Read `crates/bower-ui/src/status.rs` and the Border site map.
   - Steps:
