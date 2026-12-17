@@ -2,13 +2,13 @@
 
 use bower_config::Theme;
 
-use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name,
 // and that name shadows the `#[test]` attribute of this file.
 use crate::gpui_prelude::{
-    Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px, relative,
+    Context, Div, FontWeight, IntoElement, ParentElement, Render, Styled, Window, div, px, relative,
 };
 use crate::status::StatusView;
+use crate::surface::{self, ResolvedSurface};
 
 /// The height of the status row, in logical pixels (R-135).
 ///
@@ -129,57 +129,96 @@ pub struct Shell {
     pub theme: Theme,
 }
 
+/// Apply the resolved body font size, family, and weight to one element
+/// (D-258).
+fn apply_font(element: Div, style: &ResolvedSurface) -> Div {
+    let mut element = element.text_size(px(style.font.size));
+    if let Some(family) = &style.font.family {
+        element = element.font_family(family.clone());
+    }
+    if let Some(weight) = style.font.weight {
+        element = element.font_weight(FontWeight(weight));
+    }
+    element
+}
+
 impl Shell {
     /// Build the window shell from one layout and one theme.
     pub fn new(layout: ShellLayout, theme: Theme) -> Self {
         Self { layout, theme }
     }
 
-    fn region_box(&self, region: Region, background: Rgba, border: Rgba, body: Div) -> Div {
+    fn region_box(&self, region: Region, window: &ResolvedSurface, body: Div) -> Div {
         let width = (region.share * 100.0).max(1.0);
         div()
             .flex()
             .flex_col()
             .h_full()
             .w(relative(width / 100.0))
-            .bg(background)
-            .border_l(px(self.theme.border.width))
-            .border_color(border)
+            .bg(window.bg)
+            .border_l(window.border.width)
+            .border_color(window.border.color)
+            .rounded(window.radius)
             .child(body)
+    }
+
+    /// The height of the status row from the resolved `status` surface
+    /// (R-135).
+    fn status_height(&self) -> f32 {
+        surface::resolve(&self.theme, "status")
+            .shape
+            .height
+            .as_f32()
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let background = token(&self.theme, "region", "pane_bg");
-        let border = token(&self.theme, "region", "border");
-        let mut row = div().flex().flex_row().flex_1().w_full().bg(background);
+        let window = surface::resolve(&self.theme, "window");
+        let row = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .w_full()
+            .bg(window.bg)
+            .text_color(window.fg);
+        let mut row = apply_font(row, &window);
         for region in self.layout.regions() {
             let body = div()
-                .px(px(8.0))
-                .py(px(4.0))
-                .text_size(px(12.0))
+                .px(window.shape.padding_x)
+                .py(window.shape.padding_y)
+                .text_color(window.fg)
                 .child(region.id.label());
-            row = row.child(self.region_box(region, background, border, body));
+            let body = apply_font(body, &window);
+            row = row.child(self.region_box(region, &window, body));
         }
         // The status row is the bottom row of the window (R-135, D-110).
-        let status = StatusView::empty().element(&self.theme, self.layout.status_height());
-        div()
+        let status = StatusView::empty().element(&self.theme, self.status_height());
+        let root = div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(background)
-            .child(row)
-            .child(status)
+            .bg(window.bg)
+            .opacity(window.opacity)
+            .shadow(window.shadow.boxes.clone())
+            .text_color(window.fg);
+        apply_font(root, &window).child(row).child(status)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+    use crate::colour::token;
 
     fn layout() -> ShellLayout {
         ShellLayout::new(&[0.18, 0.82])
+    }
+
+    fn theme_with(text: &str) -> Theme {
+        Theme::from_text(Path::new("/tmp/theme-shell.toml"), text).expect("the theme text parses")
     }
 
     #[test]
@@ -230,19 +269,83 @@ mod tests {
         let mut theme = Theme::default();
         theme.border.width = 3.0;
         let shell = Shell::new(layout(), theme);
+        let window = surface::resolve(&shell.theme, "window");
         let region = shell.layout.regions()[0];
-        let mut boxed = shell.region_box(
-            region,
-            token(&shell.theme, "region", "pane_bg"),
-            token(&shell.theme, "region", "border"),
-            div(),
-        );
+        let mut boxed = shell.region_box(region, &window, div());
         let left = boxed
             .style()
             .border_widths
             .left
             .map(|length| length.to_pixels(px(16.0)));
         assert_eq!(left, Some(px(3.0)));
+    }
+
+    #[test]
+    fn the_default_shell_uses_the_window_surface_look() {
+        let theme = Theme::default();
+        let shell = Shell::new(layout(), theme.clone());
+        let window = surface::resolve(&theme, "window");
+        assert_eq!(window.bg, token(&theme, "region", "pane_bg"));
+        assert_eq!(window.fg, token(&theme, "row", "name"));
+        assert_eq!(window.border.color, token(&theme, "region", "border"));
+        assert_eq!(window.border.width, px(1.0));
+        assert_eq!(window.shape.padding_x, px(8.0));
+        assert_eq!(window.shape.padding_y, px(4.0));
+        assert_eq!(window.font.size, 12.0);
+        assert_eq!(window.radius, px(0.0));
+        assert!(window.shadow.boxes.is_empty());
+        assert_eq!(shell.status_height(), STATUS_HEIGHT);
+
+        let region = shell.layout.regions()[0];
+        let mut boxed = shell.region_box(region, &window, div());
+        let style = boxed.style();
+        assert_eq!(style.background, Some(window.bg.into()));
+        assert_eq!(style.border_widths.left, Some(px(1.0).into()));
+        assert_eq!(style.border_color, Some(window.border.color.into()));
+        assert_eq!(style.corner_radii.top_left, Some(px(0.0).into()));
+    }
+
+    #[test]
+    fn a_window_surface_override_reaches_the_shell_frame() {
+        let theme = theme_with(
+            "[surface.window]\n\
+             bg = \"#102030\"\n\
+             fg = \"#f0f1f2\"\n\
+             border.color = \"#405060\"\n\
+             border.width = 3.0\n\
+             radius = 4.0\n\
+             shape.padding_x = 12.0\n\
+             shape.padding_y = 5.0\n\
+             font.size = 15.0\n\
+             \n[surface.status]\n\
+             shape.height = 30.0\n",
+        );
+        let shell = Shell::new(layout(), theme);
+        let window = surface::resolve(&shell.theme, "window");
+        assert_eq!(window.bg, crate::colour::hex("#102030"));
+        assert_eq!(window.fg, crate::colour::hex("#f0f1f2"));
+        assert_eq!(window.border.width, px(3.0));
+        assert_eq!(window.border.color, crate::colour::hex("#405060"));
+        assert_eq!(window.shape.padding_x, px(12.0));
+        assert_eq!(window.shape.padding_y, px(5.0));
+        assert_eq!(window.font.size, 15.0);
+        assert_eq!(window.radius, px(4.0));
+
+        let region = shell.layout.regions()[0];
+        let mut boxed = shell.region_box(region, &window, div());
+        let style = boxed.style();
+        assert_eq!(style.background, Some(window.bg.into()));
+        assert_eq!(style.border_widths.left, Some(px(3.0).into()));
+        assert_eq!(style.border_color, Some(window.border.color.into()));
+        assert_eq!(style.corner_radii.top_left, Some(px(4.0).into()));
+        assert_eq!(shell.status_height(), 30.0);
+    }
+
+    #[test]
+    fn the_global_shadow_does_not_reach_the_window_frame() {
+        let theme = theme_with("[shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
+        let window = surface::resolve(&theme, "window");
+        assert!(window.shadow.boxes.is_empty());
     }
 
     #[test]

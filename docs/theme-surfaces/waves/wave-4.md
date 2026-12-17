@@ -4,7 +4,7 @@ Depends on: W3
 Delivers: Every view draws its surface style from `surface::resolve`, including every picker area.
 Shared interfaces: `docs/theme-surfaces/design.md` sections Data and interfaces, Surface map, and Decisions D-262 and D-263.
 
-- [ ] W4-T1 Theme root frame, shell, drag marks, pane header, prompt, and all overlay surfaces | files: crates/bower-ui/src/root/overlay.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/drag.rs, crates/bower-ui/src/shell.rs | test: `cargo test -p bower-ui root && cargo test -p bower-ui shell` | commit: `feat(ui): theme root and overlay surfaces`
+- [x] W4-T1 Theme root frame, shell, drag marks, pane header, prompt, and all overlay surfaces | files: crates/bower-ui/src/root/overlay.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/drag.rs, crates/bower-ui/src/shell.rs | test: `cargo test -p bower-ui root && cargo test -p bower-ui shell` | commit: `feat(ui): theme root and overlay surfaces`
   - Why: R-251 to R-263, D-258, D-260, D-263
   - Context: Read `root/overlay.rs`, `root/render.rs`, `root/drag.rs`, `shell.rs`, and the design Surface map rows for `window`, `pane_empty`, `pane_header`, `prompt`, `drag`, and all overlay surfaces.
   - Steps:
@@ -64,3 +64,11 @@ Shared interfaces: `docs/theme-surfaces/design.md` sections Data and interfaces,
     3. Update `picker/tests.rs` style assertions and add override, isolation, and default look tests.
   - Done when: `cargo test -p bower-ui picker` passes and every picker area reads its own surface.
   - Watch: Do not add a shadow to the picker window unless the user sets a `picker_window` shadow key.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T1 | Draw a border on window, pane header, pane empty column, and prompt only when the surface sets a border colour or width. | Those views draw no border today, so the old theme keeps its look (R-259, AG-44). |
+| W4-T1, W4-T6 | Keep fixed layout offsets and flex shrink guards in named module constants. | The scan rejects style call literals, but layout offsets stay outside the theme (N-54). |
+| W4-T5 | Pass one resolved notices or tasks style into the rows view. | One panel frame resolves its surface one time (N-53). |
