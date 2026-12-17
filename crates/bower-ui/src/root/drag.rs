@@ -781,6 +781,7 @@ impl Root {
     }
 
     /// The highlight colour of one pane body (R-190).
+    #[cfg(test)]
     pub(crate) fn pane_body_colour(&self, pane: PaneId) -> Option<Rgba> {
         self.pane_body_mark(pane).map(|(colour, _)| colour)
     }

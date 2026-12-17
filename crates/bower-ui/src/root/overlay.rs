@@ -1185,6 +1185,7 @@ impl Root {
 
     /// The background of one current-search button: its hover tint, or none
     /// (R-214).
+    #[cfg(test)]
     pub(super) fn search_button_background(&self, control: SearchHover) -> Option<Rgba> {
         let style = surface::resolve(&self.theme, "search_bar");
         self.search_button_background_with(control, &style)
@@ -1206,6 +1207,7 @@ impl Root {
 
     /// The background of one recursive result row: its cursor tint, its
     /// hover tint, or none (R-214, R-215).
+    #[cfg(test)]
     pub(super) fn search_row_background(&self, index: usize) -> Option<Rgba> {
         let style = surface::resolve(&self.theme, "search_modal");
         self.search_row_background_with(index, &style)
