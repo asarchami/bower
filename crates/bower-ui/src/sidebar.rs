@@ -280,6 +280,7 @@ impl SidebarView {
             let mut line = div()
                 .flex()
                 .flex_row()
+                .items_center()
                 .w_full()
                 .min_w(style.shape.min_width)
                 .overflow_hidden()
@@ -327,7 +328,7 @@ mod tests {
     use bower_core::Place;
 
     use crate::colour::hex;
-    use crate::gpui_prelude::StyleRefinement;
+    use crate::gpui_prelude::{AlignItems, StyleRefinement};
 
     use super::*;
 
@@ -508,6 +509,7 @@ mod tests {
         assert_eq!(current.background, Some(cursor_bg.into()));
         assert_eq!(current.text.color, Some(fg.into()));
         assert_eq!(current.size.height, None);
+        assert_eq!(current.align_items, Some(AlignItems::Center));
 
         let (_, idle) = &captured.rows[1];
         assert_eq!(idle.border_color, Some(transparent.into()));
@@ -569,6 +571,7 @@ mod tests {
         assert_eq!(current.corner_radii.top_left, Some(px(7.0).into()));
         assert_eq!(current.corner_radii.bottom_right, Some(px(7.0).into()));
         assert_eq!(current.text.color, Some(hex("#111213").into()));
+        assert_eq!(current.align_items, Some(AlignItems::Center));
 
         let (_, marked) = &captured.rows[1];
         assert_eq!(marked.background, Some(hex("#515253").into()));
