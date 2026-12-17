@@ -1,11 +1,12 @@
 //! The picker view tests (R-229, R-234 to R-236, N-46, N-48, C-44, C-46,
 //! AG-37, A-110, D-230, D-232).
 
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use bower_config::Theme;
+use bower_config::{Theme, defaults};
 use bower_core::{
     Bundle, Choice, ChoiceKind, Filter, FilterKind, FilterPattern, MAX_LIST_ITEMS, PickerMode,
     PickerOutcome, PickerRequest, Place, PlaceKind,
@@ -13,7 +14,7 @@ use bower_core::{
 use bower_fs::{Local, Storage};
 use bower_shared::{IconId, Location};
 
-use crate::colour::token;
+use crate::colour::{hex, token};
 use crate::gpui_prelude::test::TestWindowExt;
 use crate::gpui_prelude::{
     AnyWindowHandle, AppContext, Bounds, Entity, FileDropEvent, InputEvent, Modifiers, Role,
@@ -121,13 +122,27 @@ fn new_view(
     mpsc::Receiver<PickerOutcomeMessage>,
     Arc<AtomicBool>,
 ) {
+    new_view_with_theme(id, request, storage, places, Theme::default())
+}
+
+fn new_view_with_theme(
+    id: &str,
+    request: PickerRequest,
+    storage: Arc<dyn Storage>,
+    places: Vec<Place>,
+    theme: Theme,
+) -> (
+    PickerView,
+    mpsc::Receiver<PickerOutcomeMessage>,
+    Arc<AtomicBool>,
+) {
     let (outcomes, receiver) = mpsc::channel();
     let delivered = Arc::new(AtomicBool::new(false));
     let config = PickerRunConfig {
         storage,
         places,
         home: home(),
-        theme: Theme::default(),
+        theme,
     };
     let view = PickerView::new(crate::picker::view::PickerViewInit {
         id: id.to_string(),
@@ -137,6 +152,19 @@ fn new_view(
         delivered: Arc::clone(&delivered),
     });
     (view, receiver, delivered)
+}
+
+fn shipped_theme() -> Theme {
+    Theme::from_text(Path::new("/tmp/picker-theme.toml"), defaults::THEME_TEXT)
+        .expect("the shipped theme parses")
+}
+
+fn theme_with(extra: &str) -> Theme {
+    Theme::from_text(
+        Path::new("/tmp/picker-theme-inline.toml"),
+        &format!("{}\n{extra}", defaults::THEME_TEXT),
+    )
+    .expect("the inline picker theme parses")
 }
 
 fn open_live(view: PickerView, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<PickerView>) {
@@ -397,6 +425,7 @@ fn picker_row_fill_tokens_and_active_marker_come_from_the_theme() {
         .row
         .insert("marked_bg".to_string(), "#333333".to_string());
     view.theme = theme.clone();
+    view.refresh_surfaces();
     view.model.cursor = 1;
     view.model.place_cursor = 0;
     view.hover = Some(PickerHover::Row(0));
@@ -422,6 +451,646 @@ fn picker_row_fill_tokens_and_active_marker_come_from_the_theme() {
         view.marker_fill(false),
         token(&theme, "palette", "transparent")
     );
+}
+
+#[test]
+fn picker_surfaces_keep_the_built_in_default_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let theme = shipped_theme();
+    let (view, _outcomes, _delivered) = new_view_with_theme(
+        "default-look",
+        save_request(&at),
+        storage,
+        vec![place("Home", &at.to_string())],
+        theme.clone(),
+    );
+    let surfaces = view.surfaces();
+
+    assert_eq!(surfaces.window.bg, token(&theme, "region", "pane_bg"));
+    assert_eq!(surfaces.window.fg, token(&theme, "row", "name"));
+    assert_eq!(surfaces.window.font.size, 12.0);
+    assert_eq!(surfaces.window.shape.padding_x, px(8.0));
+    assert_eq!(surfaces.window.shape.padding_y, px(6.0));
+    assert_eq!(surfaces.window.shape.gap, px(4.0));
+    assert_eq!(surfaces.window.radius, px(0.0));
+    assert!(surfaces.window.shadow.boxes.is_empty());
+
+    assert_eq!(surfaces.path.bg, token(&theme, "region", "sidebar_bg"));
+    assert_eq!(surfaces.path.border.color, token(&theme, "row", "hover_bg"));
+    assert_eq!(surfaces.path.shape.padding_x, px(10.0));
+    assert_eq!(surfaces.path.shape.padding_y, px(4.0));
+    assert_eq!(surfaces.path.shape.gap, px(4.0));
+    assert_eq!(surfaces.path.shape.control_padding_x, px(6.0));
+    assert_eq!(surfaces.path.shape.min_height, px(22.0));
+    assert_eq!(
+        surfaces.path.caret.color,
+        token(&theme, "palette", "accent")
+    );
+    assert_eq!(surfaces.path.caret.width, px(2.0));
+    assert_eq!(surfaces.path.caret.height, px(16.0));
+
+    assert_eq!(surfaces.places.bg, token(&theme, "region", "sidebar_bg"));
+    assert_eq!(surfaces.places.shape.padding_x, px(8.0));
+    assert_eq!(surfaces.places.shape.padding_y, px(6.0));
+    assert_eq!(surfaces.places.shape.gap, px(2.0));
+    assert_eq!(surfaces.places.shape.item_padding_x, px(8.0));
+    assert_eq!(surfaces.places.shape.item_padding_y, px(2.0));
+    assert_eq!(surfaces.places.shape.item_gap, px(6.0));
+    assert_eq!(surfaces.places.shape.icon_width, px(16.0));
+    assert!((surfaces.places.shape.width_share - 0.18).abs() < 0.001);
+    assert_eq!(surfaces.places.shape.min_width, px(120.0));
+    assert_eq!(surfaces.places.heading.size, 11.0);
+    assert_eq!(surfaces.places.heading.color, token(&theme, "row", "meta"));
+    assert_eq!(surfaces.places.font.size, 12.0);
+
+    assert_eq!(surfaces.entries.font.size, theme.text.size);
+    assert_eq!(surfaces.entries.shape.row_height, px(theme.text.size + 9.0));
+    assert_eq!(surfaces.entries.shape.item_padding_x, px(8.0));
+    assert_eq!(surfaces.entries.shape.item_padding_y, px(0.0));
+    assert_eq!(surfaces.entries.shape.item_gap, px(6.0));
+    assert_eq!(surfaces.entries.shape.padding_x, px(6.0));
+    assert_eq!(surfaces.entries.shape.padding_y, px(4.0));
+    assert_eq!(surfaces.entries.shape.min_height, px(40.0));
+    assert_eq!(surfaces.entries.shape.icon_width, px(14.0));
+    assert_eq!(surfaces.entries.radius, px(0.0));
+
+    assert_eq!(surfaces.filter.shape.padding_x, px(6.0));
+    assert_eq!(surfaces.filter.shape.padding_y, px(2.0));
+    assert_eq!(surfaces.filter.shape.gap, px(8.0));
+    assert_eq!(surfaces.filter.shape.item_gap, px(2.0));
+    assert_eq!(surfaces.filter.shape.option_padding_x, px(12.0));
+    assert_eq!(surfaces.filter.shape.option_padding_y, px(2.0));
+    assert_eq!(surfaces.filter.shape.option_gap, px(1.0));
+
+    assert_eq!(surfaces.choices.shape.padding_x, px(6.0));
+    assert_eq!(surfaces.choices.shape.padding_y, px(2.0));
+    assert_eq!(surfaces.choices.shape.gap, px(8.0));
+    assert_eq!(surfaces.choices.shape.item_gap, px(2.0));
+    assert_eq!(surfaces.choices.shape.option_padding_x, px(14.0));
+    assert_eq!(surfaces.choices.shape.option_padding_y, px(2.0));
+    assert_eq!(surfaces.choices.shape.option_gap, px(1.0));
+
+    assert_eq!(surfaces.save.shape.padding_x, px(6.0));
+    assert_eq!(surfaces.save.shape.padding_y, px(2.0));
+    assert_eq!(surfaces.save.shape.gap, px(8.0));
+    assert_eq!(surfaces.save.shape.control_padding_x, px(6.0));
+    assert_eq!(surfaces.save.shape.control_padding_y, px(2.0));
+
+    assert_eq!(surfaces.new_folder.shape.padding_x, px(6.0));
+    assert_eq!(surfaces.new_folder.shape.padding_y, px(2.0));
+    assert_eq!(surfaces.new_folder.shape.gap, px(8.0));
+    assert_eq!(surfaces.new_folder.shape.control_padding_x, px(6.0));
+    assert_eq!(surfaces.new_folder.shape.control_padding_y, px(0.0));
+    assert_eq!(surfaces.new_folder.shape.button_padding_x, px(8.0));
+    assert_eq!(surfaces.new_folder.shape.button_padding_y, px(2.0));
+
+    assert_eq!(surfaces.dialog.bg, token(&theme, "region", "sidebar_bg"));
+    assert_eq!(
+        surfaces.dialog.border.color,
+        token(&theme, "row", "hover_bg")
+    );
+    assert_eq!(surfaces.dialog.shape.padding_x, px(10.0));
+    assert_eq!(surfaces.dialog.shape.padding_y, px(6.0));
+    assert_eq!(surfaces.dialog.shape.gap, px(8.0));
+    assert_eq!(surfaces.dialog.shape.button_padding_x, px(12.0));
+    assert_eq!(surfaces.dialog.shape.button_padding_y, px(4.0));
+
+    assert_eq!(
+        surfaces.messages.border.color,
+        token(&theme, "row", "hover_bg")
+    );
+    assert_eq!(surfaces.messages.shape.padding_x, px(10.0));
+    assert_eq!(surfaces.messages.shape.padding_y, px(4.0));
+    assert_eq!(surfaces.messages.shape.item_padding_x, px(6.0));
+    assert_eq!(surfaces.messages.shape.item_padding_y, px(4.0));
+    assert_eq!(surfaces.messages.shape.gap, px(8.0));
+    assert_eq!(surfaces.messages.hover_bg, token(&theme, "row", "hover_bg"));
+}
+
+#[test]
+fn picker_surface_overrides_reach_every_picker_area() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let theme = theme_with(
+        r##"
+[surface.picker_window]
+bg = "#101010"
+fg = "#111111"
+opacity = 0.9
+font.family = "Iosevka"
+font.size = 14.0
+font.weight = 500.0
+shape.padding_x = 11.0
+shape.padding_y = 7.0
+shape.gap = 5.0
+
+[surface.picker_path]
+bg = "#202020"
+fg = "#212121"
+hover_bg = "#222222"
+border.color = "#232323"
+border.focus_color = "#242424"
+border.width = 1.5
+border.focus_width = 2.5
+radius = 3.0
+font.size = 13.0
+caret.color = "#252525"
+caret.width = 4.0
+caret.height = 5.0
+shape.padding_x = 12.0
+shape.padding_y = 8.0
+shape.gap = 6.0
+shape.control_padding_x = 9.0
+shape.min_height = 23.0
+
+[surface.picker_places]
+bg = "#303030"
+fg = "#313131"
+muted_fg = "#323232"
+hover_bg = "#333333"
+active_bg = "#343434"
+border.color = "#353535"
+border.focus_color = "#363636"
+border.width = 1.5
+border.focus_width = 2.5
+radius = 4.0
+font.size = 12.5
+heading.size = 10.5
+heading.color = "#373737"
+heading.margin_top = 1.0
+heading.padding_top = 2.0
+heading.border_color = "#383838"
+heading.border_width = 1.5
+shape.width_share = 0.25
+shape.min_width = 130.0
+shape.padding_x = 13.0
+shape.padding_y = 5.0
+shape.gap = 3.0
+shape.item_padding_x = 7.0
+shape.item_padding_y = 1.0
+shape.item_gap = 5.0
+shape.icon_width = 17.0
+
+[surface.picker_entries]
+bg = "#404040"
+fg = "#414141"
+hidden_fg = "#424242"
+hover_bg = "#434343"
+active_bg = "#444444"
+marked_bg = "#454545"
+border.color = "#464646"
+border.focus_color = "#474747"
+border.width = 1.5
+border.focus_width = 2.5
+radius = 6.0
+font.size = 15.0
+shape.row_height = 33.0
+shape.item_padding_x = 10.0
+shape.item_padding_y = 2.0
+shape.item_gap = 7.0
+shape.padding_x = 9.0
+shape.padding_y = 8.0
+shape.min_height = 44.0
+shape.icon_width = 18.0
+
+[surface.picker_filter]
+bg = "#505050"
+fg = "#515151"
+hover_bg = "#525252"
+border.color = "#535353"
+border.focus_color = "#545454"
+border.width = 1.5
+border.focus_width = 2.5
+radius = 5.0
+font.size = 13.5
+shape.padding_x = 7.0
+shape.padding_y = 3.0
+shape.gap = 9.0
+shape.item_gap = 4.0
+shape.option_padding_x = 15.0
+shape.option_padding_y = 3.0
+shape.option_gap = 2.0
+
+[surface.picker_choices]
+bg = "#606060"
+fg = "#616161"
+hover_bg = "#626262"
+border.color = "#636363"
+border.focus_color = "#646464"
+border.width = 1.5
+border.focus_width = 2.5
+radius = 5.5
+font.size = 13.75
+shape.padding_x = 7.5
+shape.padding_y = 3.5
+shape.gap = 9.5
+shape.item_gap = 4.5
+shape.option_padding_x = 16.0
+shape.option_padding_y = 3.0
+shape.option_gap = 2.0
+
+[surface.picker_save]
+bg = "#707070"
+fg = "#717171"
+hover_bg = "#727272"
+border.color = "#737373"
+border.focus_color = "#747474"
+border.width = 1.5
+border.focus_width = 2.5
+radius = 7.0
+font.size = 13.25
+caret.color = "#757575"
+caret.width = 3.5
+caret.height = 4.5
+shape.padding_x = 8.0
+shape.padding_y = 4.0
+shape.gap = 9.0
+shape.control_padding_x = 10.0
+shape.control_padding_y = 5.0
+
+[surface.picker_new_folder]
+bg = "#808080"
+fg = "#818181"
+hover_bg = "#828282"
+border.color = "#838383"
+border.focus_color = "#848484"
+border.width = 1.5
+border.focus_width = 2.5
+radius = 9.0
+font.size = 13.75
+caret.color = "#858585"
+caret.width = 3.0
+caret.height = 4.0
+shape.padding_x = 8.5
+shape.padding_y = 4.5
+shape.gap = 9.5
+shape.control_padding_x = 10.5
+shape.control_padding_y = 1.5
+shape.button_padding_x = 11.5
+shape.button_padding_y = 3.5
+
+[surface.picker_dialog]
+bg = "#909090"
+fg = "#919191"
+hover_bg = "#929292"
+border.color = "#939393"
+border.focus_color = "#949494"
+border.width = 1.5
+border.focus_width = 2.5
+radius = 11.0
+font.size = 13.0
+shape.padding_x = 14.0
+shape.padding_y = 9.0
+shape.gap = 10.0
+shape.button_padding_x = 15.0
+shape.button_padding_y = 6.0
+
+[surface.picker_messages]
+bg = "#a0a0a0"
+fg = "#a1a1a1"
+hover_bg = "#a2a2a2"
+border.color = "#a3a3a3"
+border.focus_color = "#a4a4a4"
+border.width = 1.5
+border.focus_width = 2.5
+radius = 12.0
+font.size = 13.25
+shape.padding_x = 16.0
+shape.padding_y = 5.0
+shape.item_padding_x = 7.5
+shape.item_padding_y = 6.0
+shape.gap = 9.0
+"##,
+    );
+    let (mut view, _outcomes, _delivered) = new_view_with_theme(
+        "override",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+        theme.clone(),
+    );
+    let surfaces = view.surfaces();
+
+    assert_eq!(surfaces.window.bg, hex("#101010"));
+    assert_eq!(surfaces.window.fg, hex("#111111"));
+    assert!((surfaces.window.opacity - 0.9).abs() < 0.001);
+    assert_eq!(surfaces.window.font.family.as_deref(), Some("Iosevka"));
+    assert_eq!(surfaces.window.font.size, 14.0);
+    assert_eq!(surfaces.window.font.weight, Some(500.0));
+    assert_eq!(surfaces.window.shape.padding_x, px(11.0));
+    assert_eq!(surfaces.window.shape.padding_y, px(7.0));
+    assert_eq!(surfaces.window.shape.gap, px(5.0));
+
+    assert_eq!(surfaces.path.bg, hex("#202020"));
+    assert_eq!(surfaces.path.fg, hex("#212121"));
+    assert_eq!(surfaces.path.hover_bg, hex("#222222"));
+    assert_eq!(surfaces.path.border.color, hex("#232323"));
+    assert_eq!(surfaces.path.border.focus_color, hex("#242424"));
+    assert_eq!(surfaces.path.border.width, px(1.5));
+    assert_eq!(surfaces.path.border.focus_width, px(2.5));
+    assert_eq!(surfaces.path.radius, px(3.0));
+    assert_eq!(surfaces.path.font.size, 13.0);
+    assert_eq!(surfaces.path.caret.color, hex("#252525"));
+    assert_eq!(surfaces.path.caret.width, px(4.0));
+    assert_eq!(surfaces.path.caret.height, px(5.0));
+    assert_eq!(surfaces.path.shape.padding_x, px(12.0));
+    assert_eq!(surfaces.path.shape.padding_y, px(8.0));
+    assert_eq!(surfaces.path.shape.gap, px(6.0));
+    assert_eq!(surfaces.path.shape.control_padding_x, px(9.0));
+    assert_eq!(surfaces.path.shape.min_height, px(23.0));
+
+    assert_eq!(surfaces.places.bg, hex("#303030"));
+    assert_eq!(surfaces.places.fg, hex("#313131"));
+    assert_eq!(surfaces.places.muted_fg, hex("#323232"));
+    assert_eq!(surfaces.places.hover_bg, hex("#333333"));
+    assert_eq!(surfaces.places.active_bg, hex("#343434"));
+    assert_eq!(surfaces.places.border.color, hex("#353535"));
+    assert_eq!(surfaces.places.border.focus_color, hex("#363636"));
+    assert_eq!(surfaces.places.border.width, px(1.5));
+    assert_eq!(surfaces.places.border.focus_width, px(2.5));
+    assert_eq!(surfaces.places.radius, px(4.0));
+    assert_eq!(surfaces.places.font.size, 12.5);
+    assert_eq!(surfaces.places.heading.size, 10.5);
+    assert_eq!(surfaces.places.heading.color, hex("#373737"));
+    assert_eq!(surfaces.places.heading.margin_top, px(1.0));
+    assert_eq!(surfaces.places.heading.padding_top, px(2.0));
+    assert_eq!(surfaces.places.heading.border_color, hex("#383838"));
+    assert_eq!(surfaces.places.heading.border_width, px(1.5));
+    assert!((surfaces.places.shape.width_share - 0.25).abs() < 0.001);
+    assert_eq!(surfaces.places.shape.min_width, px(130.0));
+    assert_eq!(surfaces.places.shape.padding_x, px(13.0));
+    assert_eq!(surfaces.places.shape.padding_y, px(5.0));
+    assert_eq!(surfaces.places.shape.gap, px(3.0));
+    assert_eq!(surfaces.places.shape.item_padding_x, px(7.0));
+    assert_eq!(surfaces.places.shape.item_padding_y, px(1.0));
+    assert_eq!(surfaces.places.shape.item_gap, px(5.0));
+    assert_eq!(surfaces.places.shape.icon_width, px(17.0));
+
+    assert_eq!(surfaces.entries.bg, hex("#404040"));
+    assert_eq!(surfaces.entries.fg, hex("#414141"));
+    assert_eq!(surfaces.entries.hidden_fg, hex("#424242"));
+    assert_eq!(surfaces.entries.hover_bg, hex("#434343"));
+    assert_eq!(surfaces.entries.active_bg, hex("#444444"));
+    assert_eq!(surfaces.entries.marked_bg, hex("#454545"));
+    assert_eq!(surfaces.entries.border.color, hex("#464646"));
+    assert_eq!(surfaces.entries.border.focus_color, hex("#474747"));
+    assert_eq!(surfaces.entries.border.width, px(1.5));
+    assert_eq!(surfaces.entries.border.focus_width, px(2.5));
+    assert_eq!(surfaces.entries.radius, px(6.0));
+    assert_eq!(surfaces.entries.font.size, 15.0);
+    assert_eq!(surfaces.entries.shape.row_height, px(33.0));
+    assert_eq!(surfaces.entries.shape.item_padding_x, px(10.0));
+    assert_eq!(surfaces.entries.shape.item_padding_y, px(2.0));
+    assert_eq!(surfaces.entries.shape.item_gap, px(7.0));
+    assert_eq!(surfaces.entries.shape.padding_x, px(9.0));
+    assert_eq!(surfaces.entries.shape.padding_y, px(8.0));
+    assert_eq!(surfaces.entries.shape.min_height, px(44.0));
+    assert_eq!(surfaces.entries.shape.icon_width, px(18.0));
+
+    assert_eq!(surfaces.filter.bg, hex("#505050"));
+    assert_eq!(surfaces.filter.fg, hex("#515151"));
+    assert_eq!(surfaces.filter.hover_bg, hex("#525252"));
+    assert_eq!(surfaces.filter.border.color, hex("#535353"));
+    assert_eq!(surfaces.filter.border.focus_color, hex("#545454"));
+    assert_eq!(surfaces.filter.border.width, px(1.5));
+    assert_eq!(surfaces.filter.radius, px(5.0));
+    assert_eq!(surfaces.filter.font.size, 13.5);
+    assert_eq!(surfaces.filter.shape.padding_x, px(7.0));
+    assert_eq!(surfaces.filter.shape.padding_y, px(3.0));
+    assert_eq!(surfaces.filter.shape.gap, px(9.0));
+    assert_eq!(surfaces.filter.shape.item_gap, px(4.0));
+    assert_eq!(surfaces.filter.shape.option_padding_x, px(15.0));
+    assert_eq!(surfaces.filter.shape.option_padding_y, px(3.0));
+    assert_eq!(surfaces.filter.shape.option_gap, px(2.0));
+
+    assert_eq!(surfaces.choices.bg, hex("#606060"));
+    assert_eq!(surfaces.choices.fg, hex("#616161"));
+    assert_eq!(surfaces.choices.hover_bg, hex("#626262"));
+    assert_eq!(surfaces.choices.border.color, hex("#636363"));
+    assert_eq!(surfaces.choices.border.focus_color, hex("#646464"));
+    assert_eq!(surfaces.choices.border.width, px(1.5));
+    assert_eq!(surfaces.choices.radius, px(5.5));
+    assert_eq!(surfaces.choices.font.size, 13.75);
+    assert_eq!(surfaces.choices.shape.padding_x, px(7.5));
+    assert_eq!(surfaces.choices.shape.padding_y, px(3.5));
+    assert_eq!(surfaces.choices.shape.gap, px(9.5));
+    assert_eq!(surfaces.choices.shape.item_gap, px(4.5));
+    assert_eq!(surfaces.choices.shape.option_padding_x, px(16.0));
+    assert_eq!(surfaces.choices.shape.option_padding_y, px(3.0));
+    assert_eq!(surfaces.choices.shape.option_gap, px(2.0));
+
+    assert_eq!(surfaces.save.bg, hex("#707070"));
+    assert_eq!(surfaces.save.fg, hex("#717171"));
+    assert_eq!(surfaces.save.hover_bg, hex("#727272"));
+    assert_eq!(surfaces.save.border.color, hex("#737373"));
+    assert_eq!(surfaces.save.border.focus_color, hex("#747474"));
+    assert_eq!(surfaces.save.border.width, px(1.5));
+    assert_eq!(surfaces.save.radius, px(7.0));
+    assert_eq!(surfaces.save.font.size, 13.25);
+    assert_eq!(surfaces.save.caret.color, hex("#757575"));
+    assert_eq!(surfaces.save.caret.width, px(3.5));
+    assert_eq!(surfaces.save.caret.height, px(4.5));
+    assert_eq!(surfaces.save.shape.padding_x, px(8.0));
+    assert_eq!(surfaces.save.shape.padding_y, px(4.0));
+    assert_eq!(surfaces.save.shape.gap, px(9.0));
+    assert_eq!(surfaces.save.shape.control_padding_x, px(10.0));
+    assert_eq!(surfaces.save.shape.control_padding_y, px(5.0));
+
+    assert_eq!(surfaces.new_folder.bg, hex("#808080"));
+    assert_eq!(surfaces.new_folder.fg, hex("#818181"));
+    assert_eq!(surfaces.new_folder.hover_bg, hex("#828282"));
+    assert_eq!(surfaces.new_folder.border.color, hex("#838383"));
+    assert_eq!(surfaces.new_folder.border.focus_color, hex("#848484"));
+    assert_eq!(surfaces.new_folder.border.width, px(1.5));
+    assert_eq!(surfaces.new_folder.radius, px(9.0));
+    assert_eq!(surfaces.new_folder.font.size, 13.75);
+    assert_eq!(surfaces.new_folder.caret.color, hex("#858585"));
+    assert_eq!(surfaces.new_folder.caret.width, px(3.0));
+    assert_eq!(surfaces.new_folder.caret.height, px(4.0));
+    assert_eq!(surfaces.new_folder.shape.padding_x, px(8.5));
+    assert_eq!(surfaces.new_folder.shape.padding_y, px(4.5));
+    assert_eq!(surfaces.new_folder.shape.gap, px(9.5));
+    assert_eq!(surfaces.new_folder.shape.control_padding_x, px(10.5));
+    assert_eq!(surfaces.new_folder.shape.control_padding_y, px(1.5));
+    assert_eq!(surfaces.new_folder.shape.button_padding_x, px(11.5));
+    assert_eq!(surfaces.new_folder.shape.button_padding_y, px(3.5));
+
+    assert_eq!(surfaces.dialog.bg, hex("#909090"));
+    assert_eq!(surfaces.dialog.fg, hex("#919191"));
+    assert_eq!(surfaces.dialog.hover_bg, hex("#929292"));
+    assert_eq!(surfaces.dialog.border.color, hex("#939393"));
+    assert_eq!(surfaces.dialog.border.focus_color, hex("#949494"));
+    assert_eq!(surfaces.dialog.border.width, px(1.5));
+    assert_eq!(surfaces.dialog.radius, px(11.0));
+    assert_eq!(surfaces.dialog.font.size, 13.0);
+    assert_eq!(surfaces.dialog.shape.padding_x, px(14.0));
+    assert_eq!(surfaces.dialog.shape.padding_y, px(9.0));
+    assert_eq!(surfaces.dialog.shape.gap, px(10.0));
+    assert_eq!(surfaces.dialog.shape.button_padding_x, px(15.0));
+    assert_eq!(surfaces.dialog.shape.button_padding_y, px(6.0));
+
+    assert_eq!(surfaces.messages.bg, hex("#a0a0a0"));
+    assert_eq!(surfaces.messages.fg, hex("#a1a1a1"));
+    assert_eq!(surfaces.messages.hover_bg, hex("#a2a2a2"));
+    assert_eq!(surfaces.messages.border.color, hex("#a3a3a3"));
+    assert_eq!(surfaces.messages.border.focus_color, hex("#a4a4a4"));
+    assert_eq!(surfaces.messages.border.width, px(1.5));
+    assert_eq!(surfaces.messages.radius, px(12.0));
+    assert_eq!(surfaces.messages.font.size, 13.25);
+    assert_eq!(surfaces.messages.shape.padding_x, px(16.0));
+    assert_eq!(surfaces.messages.shape.padding_y, px(5.0));
+    assert_eq!(surfaces.messages.shape.item_padding_x, px(7.5));
+    assert_eq!(surfaces.messages.shape.item_padding_y, px(6.0));
+    assert_eq!(surfaces.messages.shape.gap, px(9.0));
+
+    for (hover, expected) in [
+        (PickerHover::Place(0), hex("#333333")),
+        (PickerHover::Breadcrumb(0), hex("#222222")),
+        (PickerHover::Path, hex("#222222")),
+        (PickerHover::Row(0), hex("#434343")),
+        (PickerHover::ListEmpty, hex("#434343")),
+        (PickerHover::Filter, hex("#525252")),
+        (PickerHover::FilterOption(0), hex("#525252")),
+        (PickerHover::Choice(0), hex("#626262")),
+        (
+            PickerHover::ChoiceOption {
+                choice: 0,
+                value: "one".to_string(),
+            },
+            hex("#626262"),
+        ),
+        (PickerHover::SaveName, hex("#727272")),
+        (PickerHover::NewFolderField, hex("#828282")),
+        (PickerHover::NewFolderButton, hex("#828282")),
+        (PickerHover::Cancel, hex("#929292")),
+        (PickerHover::Accept, hex("#929292")),
+        (PickerHover::Overwrite, hex("#a2a2a2")),
+        (PickerHover::ErrorLine, hex("#a2a2a2")),
+    ] {
+        view.hover = Some(hover.clone());
+        assert_eq!(view.hover_fill(&hover), Some(expected), "{hover:?}");
+    }
+
+    view.model.cursor = 0;
+    view.hover = Some(PickerHover::Row(1));
+    assert_eq!(view.row_fill(0, false), Some(hex("#444444")));
+    assert_eq!(view.row_fill(1, false), Some(hex("#434343")));
+    assert_eq!(view.row_fill(2, true), Some(hex("#454545")));
+    assert_eq!(view.row_fill(2, false), None);
+
+    view.model.place_cursor = 0;
+    view.hover = Some(PickerHover::Place(1));
+    assert_eq!(view.place_fill(0), Some(hex("#343434")));
+    assert_eq!(view.place_fill(1), Some(hex("#333333")));
+    assert_eq!(view.place_fill(2), None);
+    assert_eq!(view.marker_fill(true), hex("#474747"));
+    assert_eq!(
+        view.marker_fill(false),
+        token(&theme, "palette", "transparent")
+    );
+}
+
+#[test]
+fn a_picker_surface_override_changes_only_its_surface() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let (base_view, _outcomes, _delivered) = new_view_with_theme(
+        "isolation-base",
+        open_request(&at, false, false),
+        Arc::clone(&storage) as Arc<dyn Storage>,
+        vec![place("Home", &at.to_string())],
+        shipped_theme(),
+    );
+    let before = base_view.surfaces().clone();
+    let theme = theme_with(
+        r##"
+[surface.picker_entries]
+bg = "#112233"
+active_bg = "#445566"
+border.focus_color = "#778899"
+shape.row_height = 31.0
+"##,
+    );
+    let (mut view, _outcomes, _delivered) = new_view_with_theme(
+        "isolation",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+        theme,
+    );
+    let after = view.surfaces();
+    assert_ne!(after.entries, before.entries);
+    assert_eq!(after.entries.bg, hex("#112233"));
+    assert_eq!(after.entries.active_bg, hex("#445566"));
+    assert_eq!(after.entries.border.focus_color, hex("#778899"));
+    assert_eq!(after.entries.shape.row_height, px(31.0));
+    assert_eq!(after.window, before.window);
+    assert_eq!(after.path, before.path);
+    assert_eq!(after.places, before.places);
+    assert_eq!(after.filter, before.filter);
+    assert_eq!(after.choices, before.choices);
+    assert_eq!(after.save, before.save);
+    assert_eq!(after.new_folder, before.new_folder);
+    assert_eq!(after.dialog, before.dialog);
+    assert_eq!(after.messages, before.messages);
+
+    view.model.cursor = 0;
+    assert_eq!(view.row_fill(0, false), Some(hex("#445566")));
+    assert_eq!(view.marker_fill(true), hex("#778899"));
+    view.model.place_cursor = 0;
+    view.hover = Some(PickerHover::Place(0));
+    assert_eq!(view.place_fill(0), Some(before.places.active_bg));
+    assert_eq!(
+        view.hover_fill(&PickerHover::Place(0)),
+        Some(before.places.hover_bg)
+    );
+    view.hover = Some(PickerHover::Filter);
+    assert_eq!(
+        view.hover_fill(&PickerHover::Filter),
+        Some(before.filter.hover_bg)
+    );
+}
+
+#[test]
+fn picker_window_takes_a_shadow_only_when_its_surface_sets_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let mut theme = shipped_theme();
+    theme.shadow.color = "#00000080".to_string();
+    theme.shadow.offset_y = 2.0;
+    theme.shadow.blur = 4.0;
+    let (view, _outcomes, _delivered) = new_view_with_theme(
+        "shadow-global",
+        open_request(&at, false, false),
+        Arc::clone(&storage) as Arc<dyn Storage>,
+        vec![place("Home", &at.to_string())],
+        theme.clone(),
+    );
+    assert!(view.surfaces().window.shadow.boxes.is_empty());
+    assert!(view.surfaces().path.shadow.boxes.is_empty());
+    assert!(view.surfaces().dialog.shadow.boxes.is_empty());
+
+    let mut themed = theme_with(
+        r##"
+[surface.picker_window]
+shadow.blur = 6.0
+"##,
+    );
+    themed.shadow = theme.shadow;
+    let (view, _outcomes, _delivered) = new_view_with_theme(
+        "shadow-surface",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+        themed,
+    );
+    assert!(!view.surfaces().window.shadow.boxes.is_empty());
+    assert!(view.surfaces().dialog.shadow.boxes.is_empty());
 }
 
 #[gpui_kit::test]

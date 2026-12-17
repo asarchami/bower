@@ -55,7 +55,7 @@ Shared interfaces: `docs/theme-surfaces/design.md` sections Data and interfaces,
   - Done when: `cargo test -p bower-ui notification && cargo test -p bower-ui tasks` passes.
   - Watch: Keep click behavior and row text unchanged. Keep the combined 16/12 notice and task padding.
 
-- [ ] W4-T6 Theme every picker surface | files: crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/picker/tests.rs | test: `cargo test -p bower-ui picker` | commit: `feat(ui): theme picker surfaces`
+- [x] W4-T6 Theme every picker surface | files: crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/picker/tests.rs | test: `cargo test -p bower-ui picker` | commit: `feat(ui): theme picker surfaces`
   - Why: R-251 to R-263, N-52, N-53, A-131, D-251, D-254
   - Context: Read `picker/view.rs`, `picker/tests.rs`, and the `picker_*` rows of the Surface map.
   - Steps:
