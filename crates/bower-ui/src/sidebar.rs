@@ -8,11 +8,11 @@ use bower_config::Theme;
 use bower_core::{PlaceKind, SidebarState};
 use bower_shared::{IconId, Location, Scheme};
 
-use crate::colour::token;
+use crate::colour::{radius, token};
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    TestSupportExt, Window, div, px, transparent_black,
+    TestSupportExt, Window, div, px,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -213,6 +213,10 @@ impl SidebarView {
         let meta_colour = token(&self.theme, "row", "meta");
         let headings = self.headings();
         let accent = token(&self.theme, "palette", "accent");
+        let transparent = token(&self.theme, "palette", "transparent");
+        let focus_width = px(self.theme.border.focus_width);
+        let border_width = px(self.theme.border.width);
+        let row_radius = radius(&self.theme, "row");
         let mut column = div()
             .flex()
             .flex_col()
@@ -227,7 +231,7 @@ impl SidebarView {
                 let mut heading = div()
                     .mt(px(4.0))
                     .pt(px(6.0))
-                    .border_t_1()
+                    .border_t(border_width)
                     .border_color(border_colour)
                     .text_size(px(11.0))
                     .text_color(meta_colour)
@@ -251,12 +255,9 @@ impl SidebarView {
                 .gap(px(6.0))
                 .text_size(px(12.0))
                 .text_color(text_colour)
-                .border_l(px(2.0))
-                .border_color(if current {
-                    accent.into()
-                } else {
-                    transparent_black()
-                })
+                .border_l(focus_width)
+                .border_color(if current { accent.into() } else { transparent })
+                .rounded(row_radius)
                 .child(
                     div()
                         .flex_shrink_0()

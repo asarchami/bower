@@ -1,6 +1,6 @@
 # theme: tasks
 
-**Progress:** 9/12 tasks across 4 waves
+**Progress:** 10/12 tasks across 4 waves
 
 The waves build the schema first. Then the default text and helper API run in parallel. Then the view audit runs in parallel by file. The last wave adds the source scan and updates the README.
 

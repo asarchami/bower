@@ -66,7 +66,7 @@ Shared interfaces: `docs/theme/design.md` sections Data and interfaces, Border s
   - Done when: `status.rs` holds no fixed border width or local colour literal.
   - Watch: Do not edit shared test files in this task.
 
-- [ ] W3-T7 Theme sidebar and pane row markers | files: crates/bower-ui/src/sidebar.rs, crates/bower-ui/src/pane.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): theme row markers`
+- [x] W3-T7 Theme sidebar and pane row markers | files: crates/bower-ui/src/sidebar.rs, crates/bower-ui/src/pane.rs | test: `cargo test -p bower-ui` | commit: `feat(ui): theme row markers`
   - Why: R-242 to R-244, D-244
   - Context: Read the row and heading code in `crates/bower-ui/src/sidebar.rs` and `crates/bower-ui/src/pane.rs`.
   - Steps:
