@@ -1,6 +1,6 @@
 # theme-surfaces: requirements
 
-**Status:** planned
+**Status:** done
 **Builds on:** [theme](../theme/requirements.md)
 
 The theme styles groups, not surfaces. Every overlay shares one panel style. One font size serves each view. A panel cannot set its own colours, heading, font, geometry, border, radius, shadow, caret, or separator. This feature gives every named surface one complete style with local overrides.
