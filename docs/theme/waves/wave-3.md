@@ -14,7 +14,7 @@ Shared interfaces: `docs/theme/design.md` sections Data and interfaces, Border s
   - Done when: `shell.rs` holds no hex fallback and reads border width from the theme.
   - Watch: Do not add a radius or shadow to the window region.
 
-- [ ] W3-T2 Theme the root frame borders | files: crates/bower-ui/src/root/render.rs | test: `cargo test -p bower-ui root` | commit: `feat(ui): theme root frame borders`
+- [x] W3-T2 Theme the root frame borders | files: crates/bower-ui/src/root/render.rs | test: `cargo test -p bower-ui root` | commit: `feat(ui): theme root frame borders`
   - Why: R-242, R-243
   - Context: Read `set_hover_tokens`, `pane_box`, and `region` in `crates/bower-ui/src/root/render.rs`.
   - Steps:

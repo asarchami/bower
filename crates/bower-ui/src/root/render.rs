@@ -38,6 +38,7 @@ struct RegionSpec {
     share: f32,
     background: Rgba,
     border: Rgba,
+    border_width: Pixels,
     left_edge: bool,
 }
 
@@ -78,7 +79,9 @@ impl Root {
         if let Some(id) = pane_id
             && let Some(colour) = self.pane_body_colour(id)
         {
-            boxed = boxed.border_1().border_color(colour);
+            boxed = boxed
+                .border(px(self.theme.border.width))
+                .border_color(colour);
         }
         let body = self
             .add_pane_header(boxed, header.as_ref())
@@ -516,15 +519,9 @@ impl Root {
 
     /// Set the list hover and active tokens from the theme (D-57).
     fn set_hover_tokens(&mut self, cx: &mut Context<Self>) {
-        let colour = self
-            .theme
-            .color("row", "hover_bg")
-            .map_or_else(|| crate::colour::hex("#1b1e24"), crate::colour::hex);
+        let colour = token(&self.theme, "row", "hover_bg");
         let hsla: crate::gpui_prelude::Hsla = colour.into();
-        let cursor = self
-            .theme
-            .color("row", "cursor_bg")
-            .map_or_else(|| crate::colour::hex("#382f24"), crate::colour::hex);
+        let cursor = token(&self.theme, "row", "cursor_bg");
         let cursor: crate::gpui_prelude::Hsla = cursor.into();
         let theme = crate::gpui_prelude::component::Theme::global_mut(cx);
         theme.colors.list_hover = hsla;
@@ -593,6 +590,7 @@ impl Root {
         let surface = self.colour("region", "pane_bg");
         let sidebar_bg = self.colour("region", "sidebar_bg");
         let border = self.colour("region", "border");
+        let border_width = px(self.theme.border.width);
         let regions = div()
             .flex()
             .flex_row()
@@ -604,6 +602,7 @@ impl Root {
                     share: SIDEBAR_SHARE,
                     background: sidebar_bg,
                     border,
+                    border_width,
                     left_edge: false,
                 },
                 sidebar,
@@ -716,6 +715,7 @@ fn region(spec: RegionSpec, body: Div) -> Div {
         share,
         background,
         border,
+        border_width,
         left_edge,
     } = spec;
     let mut region = div()
@@ -725,7 +725,7 @@ fn region(spec: RegionSpec, body: Div) -> Div {
         .w(relative(share))
         .bg(background);
     if left_edge {
-        region = region.border_l_1().border_color(border);
+        region = region.border_l(border_width).border_color(border);
     }
     region.child(body)
 }
