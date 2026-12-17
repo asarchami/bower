@@ -7,11 +7,12 @@ use bower_config::Theme;
 use bower_core::Tab;
 use bower_shared::Scheme;
 
-use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    AnyElement, Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
+    AnyElement, Context, Div, FontWeight, IntoElement, ParentElement, Pixels, Render, Rgba, Styled,
+    Window, div, px,
 };
+use crate::surface::{self, ResolvedSurface};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// One drawn chip of the tab bar.
@@ -106,11 +107,17 @@ impl TabBar {
 
     /// The background colour of one chip: active, hover, or none (R-183).
     pub fn chip_background(&self, index: usize) -> Option<Rgba> {
+        let style = surface::resolve(&self.theme, "tabbar");
+        self.chip_background_with(&style, index)
+    }
+
+    /// The background colour of one chip from a resolved tab bar style.
+    fn chip_background_with(&self, style: &ResolvedSurface, index: usize) -> Option<Rgba> {
         let chip = self.chips.get(index)?;
         if chip.active {
-            Some(token(&self.theme, "row", "cursor_bg"))
+            Some(style.active_bg)
         } else if self.hover == Some(index) {
-            Some(token(&self.theme, "row", "hover_bg"))
+            Some(style.hover_bg)
         } else {
             None
         }
@@ -136,23 +143,51 @@ impl TabBar {
         mut on_chip: impl FnMut(usize, Div) -> AnyElement,
         on_bar: impl FnOnce(Div) -> AnyElement,
     ) -> AnyElement {
-        let text_colour = token(&self.theme, "row", "name");
-        let muted_colour = token(&self.theme, "row", "meta");
-        let mut row = div().flex().flex_row().gap(px(4.0)).px(px(8.0)).py(px(4.0));
+        let style = surface::resolve(&self.theme, "tabbar");
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .gap(style.shape.gap)
+            .px(style.shape.padding_x)
+            .py(style.shape.padding_y)
+            .rounded(style.radius)
+            .bg(style.bg)
+            .opacity(style.opacity)
+            .shadow(style.shadow.boxes.clone())
+            .text_size(px(style.font.size));
+        if let Some(family) = &style.font.family {
+            row = row.font_family(family.clone());
+        }
+        if let Some(weight) = style.font.weight {
+            row = row.font_weight(FontWeight::from(weight));
+        }
+        let border_set = self
+            .theme
+            .surface
+            .get("tabbar")
+            .is_some_and(|over| over.border.width.is_some() || over.border.color.is_some());
+        if border_set {
+            row = row
+                .border(style.border.width)
+                .border_color(style.border.color);
+        }
         for (index, chip) in self.chips.iter().enumerate() {
             let mut chip_row = div()
                 .flex()
                 .flex_row()
-                .px(px(8.0))
-                .py(px(2.0))
-                .text_size(px(12.0))
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .text_size(px(style.font.size))
                 .text_color(if chip.active {
-                    text_colour
+                    style.fg
                 } else {
-                    muted_colour
+                    style.muted_fg
                 })
                 .child(chip_text(chip));
-            if let Some(background) = self.chip_background(index) {
+            if style.shape.height != Pixels::default() {
+                chip_row = chip_row.h(style.shape.height);
+            }
+            if let Some(background) = self.chip_background_with(&style, index) {
                 chip_row = chip_row.bg(background);
             }
             row = row.child(on_chip(index, chip_row));
@@ -169,12 +204,39 @@ impl Render for TabBar {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
+    use bower_config::defaults;
     use bower_core::{AppState, Pane, rename};
     use bower_shared::{Listing, Location, PaneId, TabId};
 
     use super::*;
+    use crate::colour::{self, token};
+    use crate::gpui_prelude::StyleRefinement;
+
+    fn theme_with(text: &str) -> Theme {
+        Theme::from_text(Path::new("/tmp/theme-tabbar.toml"), text).expect("the theme text parses")
+    }
+
+    fn shipped() -> Theme {
+        theme_with(defaults::THEME_TEXT)
+    }
+
+    fn drawn(bar: &TabBar) -> (StyleRefinement, Vec<StyleRefinement>) {
+        let mut row_style = None;
+        let mut chip_styles = Vec::new();
+        let _ = bar.element_with(
+            |_, mut chip| {
+                chip_styles.push(chip.style().clone());
+                chip.into_any_element()
+            },
+            |mut row| {
+                row_style = Some(row.style().clone());
+                row.into_any_element()
+            },
+        );
+        (row_style.expect("the bar row draws"), chip_styles)
+    }
 
     fn tab(id: u64, path: &str) -> Tab {
         let pane = Pane::new(PaneId(id), Listing::empty(Location::new_local(path), 0));
@@ -323,5 +385,115 @@ mod tests {
         let after = chip_text(&chips(&state.tabs, 0, &[])[0]);
         assert_eq!(before, "1 work");
         assert_eq!(after, "1 Design");
+    }
+    #[test]
+    fn the_default_tab_bar_keeps_the_current_look_and_no_corner_radius() {
+        let theme = shipped();
+        let bar = TabBar::new(chips(&three_tabs(), 1, &[]), theme.clone());
+        let (row, chips) = drawn(&bar);
+
+        assert_eq!(row.padding.left, Some(px(8.0).into()));
+        assert_eq!(row.padding.right, Some(px(8.0).into()));
+        assert_eq!(row.padding.top, Some(px(4.0).into()));
+        assert_eq!(row.padding.bottom, Some(px(4.0).into()));
+        assert_eq!(row.gap.width, Some(px(4.0).into()));
+        assert_eq!(row.corner_radii.top_left, Some(px(0.0).into()));
+        assert_eq!(row.corner_radii.top_right, Some(px(0.0).into()));
+        assert_eq!(row.corner_radii.bottom_left, Some(px(0.0).into()));
+        assert_eq!(row.corner_radii.bottom_right, Some(px(0.0).into()));
+        assert_eq!(
+            row.background,
+            Some(token(&theme, "region", "pane_bg").into())
+        );
+        assert_eq!(row.text.font_family, None);
+        assert_eq!(row.text.font_weight, None);
+        assert_eq!(row.border_widths.top, None);
+        assert_eq!(row.border_widths.left, None);
+
+        assert_eq!(chips.len(), 3);
+        for chip in &chips {
+            assert_eq!(chip.padding.left, Some(px(8.0).into()));
+            assert_eq!(chip.padding.right, Some(px(8.0).into()));
+            assert_eq!(chip.padding.top, Some(px(2.0).into()));
+            assert_eq!(chip.padding.bottom, Some(px(2.0).into()));
+            assert_eq!(chip.text.font_size, Some(px(12.0).into()));
+        }
+        assert_eq!(
+            chips[1].text.color,
+            Some(token(&theme, "row", "name").into())
+        );
+        assert_eq!(
+            chips[0].text.color,
+            Some(token(&theme, "row", "meta").into())
+        );
+        assert_eq!(
+            chips[1].background,
+            Some(token(&theme, "row", "cursor_bg").into())
+        );
+        assert_eq!(chips[0].background, None);
+        assert_eq!(chips[2].background, None);
+    }
+
+    #[test]
+    fn a_tabbar_surface_override_reaches_the_bar_and_the_chips() {
+        let mut text = defaults::THEME_TEXT.to_string();
+        text.push_str(
+            "\n[surface.tabbar]\n\
+             bg = \"#101112\"\n\
+             fg = \"#202122\"\n\
+             muted_fg = \"#303132\"\n\
+             active_bg = \"#404142\"\n\
+             hover_bg = \"#505152\"\n\
+             font.family = \"Iosevka\"\n\
+             font.size = 15.0\n\
+             font.weight = 600.0\n\
+             border.color = \"#606162\"\n\
+             border.width = 2.0\n\
+             radius = 5.0\n\
+             opacity = 0.9\n\
+             shape.padding_x = 11.0\n\
+             shape.padding_y = 12.0\n\
+             shape.item_padding_x = 13.0\n\
+             shape.item_padding_y = 14.0\n\
+             shape.gap = 15.0\n\
+             shape.height = 24.0\n",
+        );
+        let theme = theme_with(&text);
+        let mut bar = TabBar::new(chips(&three_tabs(), 1, &[]), theme);
+        bar.hover = Some(2);
+        let (row, chips) = drawn(&bar);
+
+        assert_eq!(row.padding.left, Some(px(11.0).into()));
+        assert_eq!(row.padding.right, Some(px(11.0).into()));
+        assert_eq!(row.padding.top, Some(px(12.0).into()));
+        assert_eq!(row.padding.bottom, Some(px(12.0).into()));
+        assert_eq!(row.gap.width, Some(px(15.0).into()));
+        assert_eq!(row.corner_radii.top_left, Some(px(5.0).into()));
+        assert_eq!(row.corner_radii.top_right, Some(px(5.0).into()));
+        assert_eq!(row.corner_radii.bottom_left, Some(px(5.0).into()));
+        assert_eq!(row.corner_radii.bottom_right, Some(px(5.0).into()));
+        assert_eq!(row.background, Some(colour::hex("#101112").into()));
+        assert_eq!(row.opacity, Some(0.9));
+        assert_eq!(row.text.font_family.as_deref(), Some("Iosevka"));
+        assert_eq!(row.text.font_weight, Some(FontWeight::from(600.0)));
+        assert_eq!(row.text.font_size, Some(px(15.0).into()));
+        assert_eq!(row.border_widths.top, Some(px(2.0).into()));
+        assert_eq!(row.border_widths.right, Some(px(2.0).into()));
+        assert_eq!(row.border_widths.bottom, Some(px(2.0).into()));
+        assert_eq!(row.border_widths.left, Some(px(2.0).into()));
+        assert_eq!(row.border_color, Some(colour::hex("#606162").into()));
+
+        for chip in &chips {
+            assert_eq!(chip.padding.left, Some(px(13.0).into()));
+            assert_eq!(chip.padding.right, Some(px(13.0).into()));
+            assert_eq!(chip.padding.top, Some(px(14.0).into()));
+            assert_eq!(chip.padding.bottom, Some(px(14.0).into()));
+            assert_eq!(chip.text.font_size, Some(px(15.0).into()));
+            assert_eq!(chip.size.height, Some(px(24.0).into()));
+        }
+        assert_eq!(chips[1].text.color, Some(colour::hex("#202122").into()));
+        assert_eq!(chips[0].text.color, Some(colour::hex("#303132").into()));
+        assert_eq!(chips[1].background, Some(colour::hex("#404142").into()));
+        assert_eq!(chips[2].background, Some(colour::hex("#505152").into()));
     }
 }

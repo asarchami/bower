@@ -35,7 +35,7 @@ Shared interfaces: `docs/theme-surfaces/design.md` sections Data and interfaces,
   - Done when: `cargo test -p bower-ui pane && cargo test -p bower-ui root` passes and `pane.rs` holds no local style literal.
   - Watch: Each caller resolves the pane style once. Do not resolve per rendered row.
 
-- [ ] W4-T4 Theme tab bar and status surfaces | files: crates/bower-ui/src/tabbar.rs, crates/bower-ui/src/status.rs | test: `cargo test -p bower-ui tabbar && cargo test -p bower-ui status` | commit: `feat(ui): theme tab and status surfaces`
+- [x] W4-T4 Theme tab bar and status surfaces | files: crates/bower-ui/src/tabbar.rs, crates/bower-ui/src/status.rs | test: `cargo test -p bower-ui tabbar && cargo test -p bower-ui status` | commit: `feat(ui): theme tab and status surfaces`
   - Why: R-251 to R-263, N-52, N-53
   - Context: Read `tabbar.rs`, `status.rs`, and the `tabbar` and `status` rows of the Surface map.
   - Steps:
