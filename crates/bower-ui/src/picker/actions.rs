@@ -599,6 +599,9 @@ impl PickerModel {
     /// Move the focus to one stop when the current mode shows it.
     fn set_focus(&mut self, focus: PickerFocus) {
         if self.focus_order().contains(&focus) {
+            if self.focus == PickerFocus::Path && focus != PickerFocus::Path {
+                self.path_edit = None;
+            }
             self.focus = focus;
         }
     }

@@ -1168,6 +1168,60 @@ fn picker_view_focus_walk_matches_the_design_order(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn picker_vim_motion_and_panel_focus_keys(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let (view, _outcomes, _delivered) = new_view(
+        "vim",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+    );
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        assert_eq!(entity.read_with(cx, |view, _| view.model.cursor), 0);
+        window.press("j", cx);
+        assert_eq!(entity.read_with(cx, |view, _| view.model.cursor), 1);
+        window.press("k", cx);
+        assert_eq!(entity.read_with(cx, |view, _| view.model.cursor), 0);
+
+        window.press("ctrl-h", cx);
+        assert_eq!(
+            entity.read_with(cx, |view, _| view.model.focus),
+            PickerFocus::Places
+        );
+        window.press("ctrl-l", cx);
+        assert_eq!(
+            entity.read_with(cx, |view, _| view.model.focus),
+            PickerFocus::List
+        );
+        window.press("ctrl-l", cx);
+        assert_eq!(
+            entity.read_with(cx, |view, _| view.model.focus),
+            PickerFocus::Path
+        );
+        let before = entity.read_with(cx, |view, _| view.model.path_edit.clone());
+        window.press("j", cx);
+        let after = entity.read_with(cx, |view, _| view.model.path_edit.clone());
+        assert_eq!(after, Some(format!("{}j", before.unwrap())));
+        assert_eq!(entity.read_with(cx, |view, _| view.model.cursor), 0);
+        window.press("ctrl-l", cx);
+        assert_eq!(
+            entity.read_with(cx, |view, _| view.model.focus),
+            PickerFocus::List
+        );
+        assert_eq!(
+            entity.read_with(cx, |view, _| view.model.path_edit.clone()),
+            None
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn picker_row_pointer_paths_cover_click_double_right_wheel_and_drop(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let storage = fixture(&dir);

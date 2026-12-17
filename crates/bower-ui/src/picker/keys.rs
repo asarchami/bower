@@ -124,6 +124,9 @@ fn ctrl_action(model: &PickerModel, key: &str, shift: bool) -> Option<PickerActi
         return Some(PickerAction::MoveSection(-1));
     }
     if key.eq_ignore_ascii_case("l") {
+        if matches!(model.focus, PickerFocus::Places | PickerFocus::Path) {
+            return Some(PickerAction::Focus(PickerFocus::List));
+        }
         return Some(PickerAction::OpenPathEdit);
     }
     if (key == "N" || shift) && key.eq_ignore_ascii_case("n") && model.is_save_mode() {
@@ -135,8 +138,8 @@ fn ctrl_action(model: &PickerModel, key: &str, shift: bool) -> Option<PickerActi
 /// Map one key without a modifier.
 fn plain_action(key: &str) -> Option<PickerAction> {
     match key {
-        "Up" => Some(PickerAction::MoveCursor(-1)),
-        "Down" => Some(PickerAction::MoveCursor(1)),
+        "Up" | "k" => Some(PickerAction::MoveCursor(-1)),
+        "Down" | "j" => Some(PickerAction::MoveCursor(1)),
         "Home" => Some(PickerAction::Top),
         "End" => Some(PickerAction::Bottom),
         "PageUp" => Some(PickerAction::Page(-(PAGE_ROWS as i32))),
@@ -386,6 +389,13 @@ mod tests {
 
     fn request(mode: PickerMode) -> PickerRequest {
         let mut request = crate::picker::test_support::request(mode);
+        request.filters = vec![bower_core::Filter {
+            name: "Text".to_string(),
+            patterns: vec![bower_core::FilterPattern {
+                kind: bower_core::FilterKind::Glob,
+                pattern: "*.txt".to_string(),
+            }],
+        }];
         request.choices = vec![
             Choice {
                 id: "check".to_string(),
@@ -455,6 +465,8 @@ mod tests {
         let cases = [
             ("Up", false, false, false, PickerAction::MoveCursor(-1)),
             ("Down", false, false, false, PickerAction::MoveCursor(1)),
+            ("j", false, false, false, PickerAction::MoveCursor(1)),
+            ("k", false, false, false, PickerAction::MoveCursor(-1)),
             ("Home", false, false, false, PickerAction::Top),
             ("End", false, false, false, PickerAction::Bottom),
             (
@@ -556,6 +568,48 @@ mod tests {
             vec![PickerEffect::Outcome(PickerOutcome::Cancelled)]
         );
         assert!(model.is_closed());
+    }
+
+    #[test]
+    fn ctrl_l_moves_from_places_or_path_to_the_list() {
+        let mut model = open_model();
+        model.focus = PickerFocus::Places;
+        assert_eq!(
+            key_action(&model, KeyChord::new("l").ctrl()),
+            Some(PickerAction::Focus(PickerFocus::List))
+        );
+        model.focus = PickerFocus::Path;
+        assert_eq!(
+            key_action(&model, KeyChord::new("l").ctrl()),
+            Some(PickerAction::Focus(PickerFocus::List))
+        );
+        model.focus = PickerFocus::List;
+        assert_eq!(
+            key_action(&model, KeyChord::new("l").ctrl()),
+            Some(PickerAction::OpenPathEdit)
+        );
+    }
+
+    #[test]
+    fn a_minimal_request_hides_the_absent_focus_stops() {
+        let model = PickerModel::new(
+            crate::picker::test_support::request(PickerMode::Open {
+                multiple: false,
+                directory: false,
+            }),
+            Vec::new(),
+            bower_shared::Location::new_local("/home/ada"),
+        );
+        assert_eq!(
+            focus_order(&model),
+            vec![
+                PickerFocus::Places,
+                PickerFocus::List,
+                PickerFocus::Path,
+                PickerFocus::Cancel,
+                PickerFocus::Accept,
+            ]
+        );
     }
 
     #[test]
