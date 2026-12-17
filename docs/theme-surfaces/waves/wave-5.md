@@ -14,7 +14,7 @@ Shared interfaces: `docs/theme-surfaces/design.md` sections Risks, Testing, and 
   - Done when: `cargo test -p bower-ui --test theme` passes and the scan catches every style literal class.
   - Watch: Keep the scan able to skip `#[cfg(test)]` modules. Do not allow a literal in a view file.
 
-- [ ] W5-T2 Document one surface table in the README | files: README.md | test: `grep -q '\[surface\.' README.md && cargo test --workspace` | commit: `docs: document theme surface tables`
+- [x] W5-T2 Document one surface table in the README | files: README.md | test: `grep -q '\[surface\.' README.md && cargo test --workspace` | commit: `docs: document theme surface tables`
   - Why: R-251, R-262, D-265
   - Context: Read the `theme.toml` text under `## Config files` in `README.md` and the design Data and interfaces section.
   - Steps:

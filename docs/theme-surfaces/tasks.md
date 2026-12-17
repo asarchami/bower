@@ -1,6 +1,6 @@
 # theme-surfaces: tasks
 
-**Progress:** 0/12 tasks across 5 waves
+**Progress:** 12/12 tasks across 5 waves
 
 The waves build the surface schema first. Then the default text and built-in styles run in parallel. Then the resolver lands. The view updates run in parallel by file. The last wave updates the source scan and README.
 
@@ -8,7 +8,7 @@ The waves build the surface schema first. Then the default text and built-in sty
 - [x] W2 2/2 [wave-2.md](waves/wave-2.md) Default text and built-in surface styles
 - [x] W3 1/1 [wave-3.md](waves/wave-3.md) Shared surface resolver and shadow builder
 - [x] W4 6/6 [wave-4.md](waves/wave-4.md) View updates for every surface, including the picker
-- [ ] W5 1/2 [wave-5.md](waves/wave-5.md) Source scan and README update
+- [x] W5 2/2 [wave-5.md](waves/wave-5.md) Source scan and README update
 
 ## Manual checks
 
