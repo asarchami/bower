@@ -31,7 +31,8 @@ use bower_fs::{
     read_frame, wire_to_time,
 };
 use bower_shared::{
-    BowerError, ErrorKind, Listing, Location, PaneId, Result as FsResult, Scheme, TabId,
+    BowerError, CancelToken, ErrorKind, Listing, Location, PaneId, Result as FsResult, Scheme,
+    TabId,
 };
 use bower_ui::dispatch::Dispatcher;
 use bower_ui::gpui_prelude::{
@@ -923,7 +924,7 @@ fn spawn_copy<'scope, 'env>(
                 let _ = sender.send(Reply::Progress { done, total: None });
             }
         });
-        local.copy(&from, &to, progress)
+        local.copy(&from, &to, progress, &CancelToken::new())
     })
 }
 

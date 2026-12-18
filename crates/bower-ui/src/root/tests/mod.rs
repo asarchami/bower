@@ -15,7 +15,7 @@ use bower_fs::undo::{
 };
 use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
 use bower_shared::{
-    BowerError, Entry, ErrorKind, IconId, Listing, Location, PaneId, Scheme, TabId,
+    BowerError, CancelToken, Entry, ErrorKind, IconId, Listing, Location, PaneId, Scheme, TabId,
 };
 
 use crate::dispatch::Dispatcher;
@@ -299,7 +299,13 @@ impl Storage for TestStorage {
         self.inner.rename(from, to)
     }
 
-    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> bower_shared::Result<()> {
+    fn copy(
+        &self,
+        from: &Location,
+        to: &Location,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> bower_shared::Result<()> {
         let name = from
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -308,7 +314,7 @@ impl Storage for TestStorage {
             return Err(BowerError::new(ErrorKind::Denied, "the item is denied"));
         }
         lock_value(&self.copies).push(name);
-        self.inner.copy(from, to, watch)
+        self.inner.copy(from, to, watch, cancel)
     }
 
     fn symlink(&self, target: &Location, at: &Location) -> bower_shared::Result<()> {

@@ -17,7 +17,8 @@ fn root_mode_elevate_rejects_a_remote_pane() {
         &mut run.state,
         Location::from_parts(
             Scheme::Ssh {
-                alias: "host".to_string(),
+                destination: "host".to_string(),
+                session: bower_shared::UNBOUND,
             },
             PathBuf::from("/srv"),
         ),

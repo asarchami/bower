@@ -161,7 +161,12 @@ fn archive_fixtures_open_list_read_and_copy_out() {
         let to = Location::new_local(out.path().join("copy.txt"));
         let before = std::fs::read(&container).expect("read the container");
         Router::new()
-            .copy(&at, &to, Progress::none())
+            .copy(
+                &at,
+                &to,
+                Progress::none(),
+                &bower_shared::CancelToken::new(),
+            )
             .expect("copy the entry out");
         assert_eq!(
             std::fs::read(&to.path).expect("read the copy"),

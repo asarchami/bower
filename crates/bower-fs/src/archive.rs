@@ -13,7 +13,9 @@ use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use bower_shared::{BowerError, ErrorKind, Kind, Listing, Location, Perms, Result, Scheme};
+use bower_shared::{
+    BowerError, CancelToken, ErrorKind, Kind, Listing, Location, Perms, Result, Scheme,
+};
 
 use crate::storage::{BoxReader, Mount, Progress, Storage, WatchSink, WatcherHandle};
 use crate::{WalkOptions, walk};
@@ -468,7 +470,13 @@ impl Storage for ArchiveStorage {
         Err(unsupported(from, "an archive holds no rename call"))
     }
 
-    fn copy(&self, from: &Location, _to: &Location, _watch: Progress) -> Result<()> {
+    fn copy(
+        &self,
+        from: &Location,
+        _to: &Location,
+        _watch: Progress,
+        _cancel: &CancelToken,
+    ) -> Result<()> {
         Err(unsupported(from, "an archive holds no copy call"))
     }
 
@@ -1116,7 +1124,7 @@ mod tests {
         );
         assert_eq!(
             backend
-                .copy(&at, &local, Progress::none())
+                .copy(&at, &local, Progress::none(), &CancelToken::new())
                 .unwrap_err()
                 .kind,
             ErrorKind::NotSupported

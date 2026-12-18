@@ -1,10 +1,13 @@
 //! The storage seam that every backend implements (design section 3.2).
 
+use std::io::Read;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use bower_shared::{BowerError, Entry, ErrorKind, Listing, Location, Result};
+use bower_shared::{
+    BowerError, CancelToken, Entry, ErrorKind, Listing, Location, OwnerNames, Result, SshSession,
+};
 
 /// A reader for a byte range of one file.
 pub type BoxReader = Box<dyn std::io::Read + Send>;
@@ -151,8 +154,62 @@ pub trait Storage: Send + Sync {
     fn trash(&self, at: &Location) -> Result<()>;
     /// Rename or move one item to `to`.
     fn rename(&self, from: &Location, to: &Location) -> Result<()>;
-    /// Copy one item to `to` and report progress to `watch`.
-    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()>;
+    /// Copy one item to `to`, report progress to `watch`, and stop on `cancel`.
+    fn copy(
+        &self,
+        from: &Location,
+        to: &Location,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> Result<()>;
+    /// Write a byte stream into one file, report progress to `watch`, and stop
+    /// on `cancel`.
+    ///
+    /// `len` is an optional hint of the byte count. The default reads the
+    /// input in chunks, checks `cancel` before each chunk, and calls [`Storage::write`]
+    /// one time.
+    fn write_stream(
+        &self,
+        at: &Location,
+        reader: &mut dyn Read,
+        _len: Option<u64>,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        let mut buffer = vec![0u8; crate::copy_stream::CHUNK];
+        let mut bytes = Vec::new();
+        let mut done = 0u64;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(BowerError::new(
+                    ErrorKind::Cancelled,
+                    "the transfer stopped",
+                ));
+            }
+            let read = reader
+                .read(&mut buffer)
+                .map_err(|error| BowerError::at(ErrorKind::Io, error.to_string(), at.clone()))?;
+            if read == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buffer[..read]);
+            done += read as u64;
+            watch.send(ProgressMsg::Bytes(done));
+        }
+        self.write(at, &bytes)?;
+        watch.send(ProgressMsg::Done);
+        Ok(())
+    }
+    /// Resolve the user and group names of the ids at one location (R-12).
+    ///
+    /// The default answers empty maps, so the caller shows numeric ids.
+    fn lookup_ids(&self, _at: &Location, _uids: &[u32], _gids: &[u32]) -> Result<OwnerNames> {
+        Ok(OwnerNames::default())
+    }
+    /// Close the SSH connection of one tab session.
+    fn close_ssh(&self, _session: SshSession) {}
+    /// Replace the SSH connection of one tab session.
+    fn reconnect_ssh(&self, _session: SshSession) {}
     /// Run one batch operation and answer the item count (N-15).
     ///
     /// A backend with no batch call answers `NotSupported`.

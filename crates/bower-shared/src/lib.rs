@@ -16,10 +16,10 @@ pub mod time;
 pub mod uri;
 
 pub use cancel::CancelToken;
-pub use entry::{Entry, Kind, Perms};
+pub use entry::{Entry, Kind, OwnerNames, Perms};
 pub use error::{BowerError, ErrorKind, Result};
 pub use icon::IconId;
 pub use ids::{PaneId, TabId};
 pub use keys::{KeyParseError, PlatformKey};
 pub use listing::Listing;
-pub use location::{Location, Scheme};
+pub use location::{Location, Scheme, SshSession, UNBOUND};

@@ -1120,8 +1120,10 @@ fn batch_op(kind: PlanKind) -> Option<BatchOp> {
 /// Run one item through the storage seam.
 fn run_item(run: &TaskRun, step: &ItemStep, sink: Progress) -> Result<()> {
     match step.kind {
-        PlanKind::Copy => step.storage.copy(&step.item.from, &step.item.to, sink),
-        PlanKind::Move => move_item(step.storage, step.item, sink),
+        PlanKind::Copy => step
+            .storage
+            .copy(&step.item.from, &step.item.to, sink, run.token),
+        PlanKind::Move => move_item(step.storage, step.item, sink, run.token),
         PlanKind::Trash => step.storage.trash(&step.item.from),
         PlanKind::Delete => step.storage.remove(&step.item.from),
         PlanKind::Extract => {
@@ -1164,11 +1166,16 @@ fn report_archive(sink: Progress, count: usize) {
 ///
 /// A rename that fails with `ErrorKind::Io` reports a pair of devices. The
 /// fallback copies the bytes in chunks and then removes the source.
-fn move_item(storage: &dyn Storage, item: &PlanItem, sink: Progress) -> Result<()> {
+fn move_item(
+    storage: &dyn Storage,
+    item: &PlanItem,
+    sink: Progress,
+    cancel: &CancelToken,
+) -> Result<()> {
     match storage.rename(&item.from, &item.to) {
         Ok(()) => Ok(()),
         Err(error) if error.kind == ErrorKind::Io => {
-            storage.copy(&item.from, &item.to, sink)?;
+            storage.copy(&item.from, &item.to, sink, cancel)?;
             storage.remove(&item.from)
         }
         Err(error) => Err(error),
@@ -1721,7 +1728,13 @@ mod tests {
     impl Storage for RetryStorage {
         delegate_storage!(inner);
 
-        fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+        fn copy(
+            &self,
+            from: &Location,
+            to: &Location,
+            watch: Progress,
+            cancel: &CancelToken,
+        ) -> Result<()> {
             let name = from
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -1731,7 +1744,7 @@ mod tests {
             }
             *lock(&self.copy_calls) += 1;
             lock(&self.copies).push(name);
-            self.inner.copy(from, to, watch)
+            self.inner.copy(from, to, watch, cancel)
         }
 
         fn run_batch(&self, op: BatchOp, items: &[BatchItem], _watch: Progress) -> Result<u64> {
@@ -1748,7 +1761,8 @@ mod tests {
                         let to = item.to.as_ref().ok_or_else(|| {
                             BowerError::new(ErrorKind::Parse, "the batch copy needs a target")
                         })?;
-                        self.inner.copy(&item.from, to, Progress::none())?;
+                        self.inner
+                            .copy(&item.from, to, Progress::none(), &CancelToken::new())?;
                     }
                     BatchOp::Move => {
                         let to = item.to.as_ref().ok_or_else(|| {
@@ -2014,7 +2028,13 @@ mod tests {
     impl Storage for PanicStorage {
         delegate_storage!(inner);
 
-        fn copy(&self, _from: &Location, _to: &Location, _watch: Progress) -> Result<()> {
+        fn copy(
+            &self,
+            _from: &Location,
+            _to: &Location,
+            _watch: Progress,
+            _cancel: &CancelToken,
+        ) -> Result<()> {
             panic!("the test storage panics");
         }
     }

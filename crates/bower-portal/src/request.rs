@@ -1193,13 +1193,15 @@ mod tests {
             current_name: None,
             current_folder: Some(Location::from_parts(
                 Scheme::Ssh {
-                    alias: "host".to_string(),
+                    destination: "host".to_string(),
+                    session: bower_shared::UNBOUND,
                 },
                 PathBuf::from("/tmp"),
             )),
             current_file: Some(Location::from_parts(
                 Scheme::Ssh {
-                    alias: "host".to_string(),
+                    destination: "host".to_string(),
+                    session: bower_shared::UNBOUND,
                 },
                 PathBuf::from("/tmp/a.txt"),
             )),

@@ -17,7 +17,7 @@ Shared interfaces: `docs/ssh/design.md` sections Data and interfaces, Decisions 
   - Done when: The two test commands pass. Local and archive display strings stay unchanged.
   - Watch: Do not include the session id in `Display`, favorites text, or `canonical`.
 
-- [ ] W1-T2 Extend the storage contract for SSH. | files: crates/bower-shared/src/{entry,lib}.rs, crates/bower-fs/src/{storage,local,archive,elevated,router}.rs, crates/bower-core/src/{task,preview,commands/test_support}.rs, crates/bower-ui/src/{picker/actions,root/tests/mod}.rs, crates/bower-ui/tests/perf.rs | test: `cargo test -p bower-fs storage && cargo test --workspace --no-run` | commit: `feat(fs): extend storage contract for ssh`
+- [x] W1-T2 Extend the storage contract for SSH. | files: crates/bower-shared/src/{entry,lib}.rs, crates/bower-fs/src/{storage,local,archive,elevated,router}.rs, crates/bower-core/src/{task,preview,commands/test_support}.rs, crates/bower-ui/src/{picker/actions,root/tests/mod}.rs, crates/bower-ui/tests/perf.rs | test: `cargo test -p bower-fs storage && cargo test --workspace --no-run` | commit: `feat(fs): extend storage contract for ssh`
   - Why: R-5, R-9, R-12, N-1, N-2, D-4, D-7, D-13
   - Context: Read `Storage` in `crates/bower-fs/src/storage.rs`, every `impl Storage`, and `docs/ssh/design.md` Data and interfaces.
   - Steps:
@@ -41,3 +41,9 @@ Shared interfaces: `docs/ssh/design.md` sections Data and interfaces, Decisions 
     5. Add tests for empty, duplicate, remove, bad file, missing file, and atomic save failure.
   - Done when: The two test commands pass. No credential field exists in the schema.
   - Watch: Do not store a key, password, passphrase, or connection state.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W1-T2 | Updated stale `Scheme::Ssh` literals and copy call sites in portal, register, UI tests, and `main.rs` | The new session field and cancel parameter must compile across the workspace |

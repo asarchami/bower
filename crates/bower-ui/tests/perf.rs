@@ -20,7 +20,7 @@ use bower_fs::testing::fixture_dir;
 use bower_fs::{
     BoxReader, ElevatedRouter, Local, Mount, Progress, Router, Storage, WatchSink, WatcherHandle,
 };
-use bower_shared::{Entry, Listing, Location, PaneId, TabId};
+use bower_shared::{CancelToken, Entry, Listing, Location, PaneId, TabId};
 use bower_ui::pane::{self, ROW_HEIGHT, RowSource};
 use bower_ui::root;
 use bower_ui::shell::STATUS_HEIGHT;
@@ -137,8 +137,14 @@ impl Storage for FakeElevated {
         self.inner.rename(from, to)
     }
 
-    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> bower_fs::Result<()> {
-        self.inner.copy(from, to, watch)
+    fn copy(
+        &self,
+        from: &Location,
+        to: &Location,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> bower_fs::Result<()> {
+        self.inner.copy(from, to, watch, cancel)
     }
 
     fn symlink(&self, target: &Location, at: &Location) -> bower_fs::Result<()> {

@@ -472,7 +472,7 @@ mod tests {
     use std::sync::Arc;
 
     use bower_fs::{BoxReader, Local, Mount, Progress, Router, Storage, WatchSink, WatcherHandle};
-    use bower_shared::{Entry, Listing, Location, PaneId, TabId};
+    use bower_shared::{CancelToken, Entry, Listing, Location, PaneId, TabId};
 
     use super::test_support::{ArchiveLayout, PreviewRun, archive_fixture};
     use super::*;
@@ -1039,7 +1039,13 @@ mod tests {
             ))
         }
 
-        fn copy(&self, from: &Location, _to: &Location, _watch: Progress) -> Result<()> {
+        fn copy(
+            &self,
+            from: &Location,
+            _to: &Location,
+            _watch: Progress,
+            _cancel: &CancelToken,
+        ) -> Result<()> {
             Err(BowerError::at(
                 ErrorKind::NotSupported,
                 "test",

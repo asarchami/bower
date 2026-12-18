@@ -386,7 +386,8 @@ mod tests {
     fn register_uri_list_skips_a_remote_item() {
         let items = vec![Location::from_parts(
             Scheme::Ssh {
-                alias: "host".to_string(),
+                destination: "host".to_string(),
+                session: bower_shared::UNBOUND,
             },
             PathBuf::from("/home/a"),
         )];

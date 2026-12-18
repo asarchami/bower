@@ -16,7 +16,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bower_shared::{BowerError, Entry, ErrorKind, Kind, Listing, Location, Perms, Result, Scheme};
+use bower_shared::{
+    BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, Perms, Result, Scheme,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -760,7 +762,13 @@ impl Storage for ElevatedStorage {
         Ok(())
     }
 
-    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+    fn copy(
+        &self,
+        from: &Location,
+        to: &Location,
+        watch: Progress,
+        _cancel: &CancelToken,
+    ) -> Result<()> {
         let request = self.pair_request(ElevatedOp::Copy, from, to)?;
         self.exchange(&request, Some(&watch))?;
         watch.send(ProgressMsg::Done);

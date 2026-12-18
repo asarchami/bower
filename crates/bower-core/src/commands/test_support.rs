@@ -10,7 +10,8 @@ use bower_config::config::OpenerRule;
 use bower_fs::undo::{Journal, JournalItem, JournalKind, NewRecord, SchemeTag, WireLocation};
 use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
 use bower_shared::{
-    BowerError, Entry, ErrorKind, IconId, Listing, Location, PaneId, Result, Scheme, TabId,
+    BowerError, CancelToken, Entry, ErrorKind, IconId, Listing, Location, PaneId, Result, Scheme,
+    TabId,
 };
 
 use crate::Answer;
@@ -91,8 +92,14 @@ macro_rules! forward_storage_method {
         }
     };
     (copy) => {
-        fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
-            self.inner.copy(from, to, watch)
+        fn copy(
+            &self,
+            from: &Location,
+            to: &Location,
+            watch: Progress,
+            cancel: &CancelToken,
+        ) -> Result<()> {
+            self.inner.copy(from, to, watch, cancel)
         }
     };
     (symlink) => {
@@ -349,7 +356,13 @@ impl GateStorage {
 }
 
 impl Storage for GateStorage {
-    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+    fn copy(
+        &self,
+        from: &Location,
+        to: &Location,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> Result<()> {
         {
             let mut entered = self.entered.lock().expect("the entered lock");
             *entered = true;
@@ -360,7 +373,7 @@ impl Storage for GateStorage {
             release = self.release_wake.wait(release).expect("the release wait");
         }
         drop(release);
-        self.inner.copy(from, to, watch)
+        self.inner.copy(from, to, watch, cancel)
     }
 
     #[rustfmt::skip]
@@ -669,12 +682,18 @@ impl Storage for RecordStorage {
         self.inner.remove(at)
     }
 
-    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+    fn copy(
+        &self,
+        from: &Location,
+        to: &Location,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> Result<()> {
         self.copies
             .lock()
             .expect("the copies lock")
             .push((from.clone(), to.clone()));
-        self.inner.copy(from, to, watch)
+        self.inner.copy(from, to, watch, cancel)
     }
 
     fn restore_trash(&self, items: &[Location]) -> Result<usize> {

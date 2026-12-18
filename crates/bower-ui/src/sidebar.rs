@@ -693,7 +693,8 @@ mod tests {
         let mut state = state();
         state.places[0].at = Location::from_parts(
             Scheme::Ssh {
-                alias: "host".to_string(),
+                destination: "host".to_string(),
+                session: bower_shared::UNBOUND,
             },
             "/home/ada".into(),
         );

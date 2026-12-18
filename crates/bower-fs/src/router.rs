@@ -9,7 +9,9 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use bower_shared::{BowerError, Entry, ErrorKind, Kind, Listing, Location, Result, Scheme};
+use bower_shared::{
+    BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, Result, Scheme,
+};
 
 use crate::archive::ArchiveStorage;
 use crate::local::Local;
@@ -178,8 +180,25 @@ impl Storage for ElevatedRouter {
         self.base.rename(from, to)
     }
 
-    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
-        self.base.copy(from, to, watch)
+    fn copy(
+        &self,
+        from: &Location,
+        to: &Location,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        self.base.copy(from, to, watch, cancel)
+    }
+
+    fn write_stream(
+        &self,
+        at: &Location,
+        reader: &mut dyn Read,
+        len: Option<u64>,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        self.base.write_stream(at, reader, len, watch, cancel)
     }
 
     fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
@@ -268,15 +287,33 @@ impl Storage for Router {
         if from.scheme == to.scheme {
             return self.backend(&from.scheme)?.rename(from, to);
         }
-        self.copy(from, to, Progress::none())?;
+        self.copy(from, to, Progress::none(), &CancelToken::new())?;
         self.backend(&from.scheme)?.remove(from)
     }
 
-    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+    fn copy(
+        &self,
+        from: &Location,
+        to: &Location,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> Result<()> {
         if from.scheme == to.scheme {
-            return self.backend(&from.scheme)?.copy(from, to, watch);
+            return self.backend(&from.scheme)?.copy(from, to, watch, cancel);
         }
-        stream_copy(self, from, to, &watch)
+        stream_copy(self, from, to, &watch, cancel)
+    }
+
+    fn write_stream(
+        &self,
+        at: &Location,
+        reader: &mut dyn Read,
+        len: Option<u64>,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        self.backend(&at.scheme)?
+            .write_stream(at, reader, len, watch, cancel)
     }
 
     fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
@@ -323,6 +360,7 @@ struct CopyRoute<'a> {
     source: &'a Location,
     target: &'a Location,
     watch: &'a Progress,
+    cancel: &'a CancelToken,
 }
 
 /// The two backends of one cross-scheme copy and its route.
@@ -337,7 +375,14 @@ struct CopyEnds<'a> {
 /// A file goes through one `read` call and one `write` call. A folder walks
 /// its children through `read_dir` and makes each folder with `create_dir`.
 /// The copy does not follow a symlink and answers one message.
-fn stream_copy(router: &Router, from: &Location, to: &Location, watch: &Progress) -> Result<()> {
+fn stream_copy(
+    router: &Router,
+    from: &Location,
+    to: &Location,
+    watch: &Progress,
+    cancel: &CancelToken,
+) -> Result<()> {
+    check_cancel(cancel)?;
     let source = router.backend(&from.scheme)?;
     let entry = source.stat(from)?;
     if entry.kind == Kind::Symlink {
@@ -351,6 +396,7 @@ fn stream_copy(router: &Router, from: &Location, to: &Location, watch: &Progress
             source: from,
             target: to,
             watch,
+            cancel,
         },
     };
     if entry.kind == Kind::Dir {
@@ -374,6 +420,7 @@ fn copy_dir(ends: &CopyEnds) -> Result<()> {
     }
     ends.target.create_dir(ends.route.target)?;
     for entry in listing.entries.iter() {
+        check_cancel(ends.route.cancel)?;
         let child_from = ends.route.source.join(&entry.name);
         let child_to = ends.route.target.join(&entry.name);
         if entry.kind == Kind::Symlink {
@@ -386,6 +433,7 @@ fn copy_dir(ends: &CopyEnds) -> Result<()> {
                 source: &child_from,
                 target: &child_to,
                 watch: ends.route.watch,
+                cancel: ends.route.cancel,
             },
         };
         if entry.kind == Kind::Dir {
@@ -399,15 +447,28 @@ fn copy_dir(ends: &CopyEnds) -> Result<()> {
 
 /// Copy one file across two schemes through `read` and `write` (A-25).
 fn stream_file(ends: &CopyEnds, size: u64) -> Result<()> {
+    check_cancel(ends.route.cancel)?;
     let mut reader = ends.source.read(ends.route.source, 0..size)?;
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).map_err(|error| {
         BowerError::at(ErrorKind::Io, error.to_string(), ends.route.source.clone())
     })?;
+    check_cancel(ends.route.cancel)?;
     ends.target.write(ends.route.target, &bytes)?;
     ends.route
         .watch
         .send(ProgressMsg::Bytes(bytes.len() as u64));
+    Ok(())
+}
+
+/// Stop one copy when its token reads cancelled.
+fn check_cancel(cancel: &CancelToken) -> Result<()> {
+    if cancel.is_cancelled() {
+        return Err(BowerError::new(
+            ErrorKind::Cancelled,
+            "the transfer stopped",
+        ));
+    }
     Ok(())
 }
 
@@ -476,7 +537,9 @@ mod tests {
         let from = archive_at(&container, "/two.txt");
         let to = Location::new_local(dir.path().join("copy.txt"));
         let router = Router::new();
-        router.copy(&from, &to, Progress::none()).unwrap();
+        router
+            .copy(&from, &to, Progress::none(), &CancelToken::new())
+            .unwrap();
         assert_eq!(std::fs::read(&to.path).unwrap(), SECOND);
         assert_eq!(std::fs::read(&container).unwrap(), before);
     }
@@ -498,7 +561,9 @@ mod tests {
         let from = archive_at(&container, "/box");
         let to = Location::new_local(dir.path().join("copy"));
         let router = Router::new();
-        router.copy(&from, &to, Progress::none()).unwrap();
+        router
+            .copy(&from, &to, Progress::none(), &CancelToken::new())
+            .unwrap();
         assert!(to.path.is_dir(), "the folder arrives");
         assert_eq!(std::fs::read(to.path.join("one.txt")).unwrap(), FIRST);
         assert!(to.path.join("inner").is_dir(), "the nested folder arrives");
@@ -540,10 +605,46 @@ mod tests {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = std::sync::Arc::clone(&seen);
         let watch = Progress::new(move |message| log.lock().unwrap().push(message));
-        Router::new().copy(&from, &to, watch).unwrap();
+        Router::new()
+            .copy(&from, &to, watch, &CancelToken::new())
+            .unwrap();
         let seen = seen.lock().unwrap().clone();
         assert!(matches!(seen.last(), Some(ProgressMsg::Done)));
         assert!(seen.contains(&ProgressMsg::Bytes(FIRST.len() as u64)));
+    }
+
+    #[test]
+    fn a_storage_write_stream_through_router_reports_each_chunk() {
+        let dir = tempdir().unwrap();
+        let to = Location::new_local(dir.path().join("stream.bin"));
+        let bytes = vec![5u8; 3 * crate::CHUNK + 1];
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let watch = Progress::new(move |message| log.lock().unwrap().push(message));
+        let mut reader = std::io::Cursor::new(bytes.clone());
+
+        Router::new()
+            .write_stream(
+                &to,
+                &mut reader,
+                Some(bytes.len() as u64),
+                watch,
+                &CancelToken::new(),
+            )
+            .unwrap();
+
+        let seen = seen.lock().unwrap().clone();
+        let chunks: Vec<u64> = seen
+            .iter()
+            .filter_map(|message| match message {
+                ProgressMsg::Bytes(done) => Some(*done),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(chunks.len(), 4, "three full chunks and the tail");
+        assert_eq!(chunks.last(), Some(&(bytes.len() as u64)));
+        assert!(matches!(seen.last(), Some(ProgressMsg::Done)));
+        assert_eq!(std::fs::read(&to.path).unwrap(), bytes);
     }
 
     #[test]
@@ -551,7 +652,8 @@ mod tests {
         let router = Router::new();
         let at = Location::from_parts(
             Scheme::Ssh {
-                alias: "box".into(),
+                destination: "box".into(),
+                session: bower_shared::UNBOUND,
             },
             PathBuf::from("/x"),
         );
@@ -609,7 +711,13 @@ mod tests {
             Err(BowerError::new(ErrorKind::NotSupported, "test"))
         }
 
-        fn copy(&self, _from: &Location, _to: &Location, _watch: Progress) -> Result<()> {
+        fn copy(
+            &self,
+            _from: &Location,
+            _to: &Location,
+            _watch: Progress,
+            _cancel: &CancelToken,
+        ) -> Result<()> {
             Err(BowerError::new(ErrorKind::NotSupported, "test"))
         }
 

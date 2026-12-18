@@ -858,7 +858,8 @@ mod tests {
         let (id, _request) = fixture.receive_open();
         let remote = Location::from_parts(
             Scheme::Ssh {
-                alias: "host".to_string(),
+                destination: "host".to_string(),
+                session: bower_shared::UNBOUND,
             },
             PathBuf::from("/far"),
         );

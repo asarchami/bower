@@ -1356,7 +1356,9 @@ mod tests {
 
     use bower_core::{Choice, ChoiceKind, Filter, FilterKind, FilterPattern, PickerRequest};
     use bower_fs::{BoxReader, Mount, Progress, Storage, WatchSink, WatcherHandle};
-    use bower_shared::{BowerError, Entry, ErrorKind, Kind, Listing, Location, Result};
+    use bower_shared::{
+        BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, Result,
+    };
 
     use super::*;
     use crate::picker::model::{PickerEntry, PickerModel, PickerReply};
@@ -1494,7 +1496,13 @@ mod tests {
             Err(unsupported())
         }
 
-        fn copy(&self, _from: &Location, _to: &Location, _watch: Progress) -> Result<()> {
+        fn copy(
+            &self,
+            _from: &Location,
+            _to: &Location,
+            _watch: Progress,
+            _cancel: &CancelToken,
+        ) -> Result<()> {
             Err(unsupported())
         }
 

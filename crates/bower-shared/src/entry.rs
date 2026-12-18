@@ -1,5 +1,6 @@
 //! Directory entry values shared by the backends and the views.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::time::SystemTime;
 
@@ -74,6 +75,18 @@ impl std::fmt::Display for Perms {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.symbols())
     }
+}
+
+/// The user and group names of one backend (R-12).
+///
+/// A backend that knows account names maps each id to its name. A missing id
+/// shows its number.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnerNames {
+    /// The user names by user id.
+    pub users: HashMap<u32, String>,
+    /// The group names by group id.
+    pub groups: HashMap<u32, String>,
 }
 
 /// One directory entry.

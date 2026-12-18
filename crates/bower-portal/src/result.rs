@@ -242,7 +242,8 @@ mod tests {
     fn remote(path: &str) -> Location {
         Location::from_parts(
             Scheme::Ssh {
-                alias: "host".to_string(),
+                destination: "host".to_string(),
+                session: bower_shared::UNBOUND,
             },
             PathBuf::from(path),
         )

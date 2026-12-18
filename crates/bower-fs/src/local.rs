@@ -143,10 +143,30 @@ impl Storage for Local {
         fs::rename(&from.path, &to.path).map_err(|error| fail(from, error))
     }
 
-    fn copy(&self, from: &Location, to: &Location, watch: Progress) -> Result<()> {
+    fn copy(
+        &self,
+        from: &Location,
+        to: &Location,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> Result<()> {
         let mut source = fs::File::open(&from.path).map_err(|error| fail(from, error))?;
         let mut target = fs::File::create(&to.path).map_err(|error| fail(to, error))?;
-        crate::copy_stream::copy_chunked(&mut source, &mut target, &CancelToken::new(), &watch)?;
+        crate::copy_stream::copy_chunked(&mut source, &mut target, cancel, &watch)?;
+        Ok(())
+    }
+
+    fn write_stream(
+        &self,
+        at: &Location,
+        reader: &mut dyn Read,
+        _len: Option<u64>,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        let mut source = reader;
+        let mut target = fs::File::create(&at.path).map_err(|error| fail(at, error))?;
+        crate::copy_stream::copy_chunked(&mut source, &mut target, cancel, &watch)?;
         Ok(())
     }
 
@@ -361,10 +381,10 @@ mod tests {
     use std::os::unix::fs::MetadataExt;
     use std::time::{Duration, SystemTime};
 
-    use bower_shared::Location;
+    use bower_shared::{CancelToken, ErrorKind, Location};
 
     use super::Local;
-    use crate::storage::Storage;
+    use crate::storage::{Progress, ProgressMsg, Storage};
 
     /// A fixed time for the time tests (2001-09-09).
     fn when() -> SystemTime {
@@ -431,6 +451,32 @@ mod tests {
             + Duration::from_secs(u64::try_from(meta.ctime()).expect("a positive time"));
         assert_eq!(entry.atime, Some(atime), "the entry holds the access time");
         assert_eq!(entry.ctime, Some(ctime), "the entry holds the change time");
+    }
+
+    #[test]
+    fn a_cancelled_storage_copy_stops_the_local_transfer() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let from = Location::new_local(dir.path().join("source.bin"));
+        let to = Location::new_local(dir.path().join("target.bin"));
+        local
+            .write(&from, &vec![7u8; 3 * crate::CHUNK])
+            .expect("the source write succeeds");
+        let token = CancelToken::new();
+        let trigger = token.clone();
+        let watch = Progress::new(move |message| {
+            if matches!(message, ProgressMsg::Bytes(_)) {
+                trigger.cancel();
+            }
+        });
+
+        let error = local
+            .copy(&from, &to, watch, &token)
+            .expect_err("the cancel stops the copy");
+
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        let copied = fs::metadata(&to.path).expect("the target metadata").len();
+        assert_eq!(copied, crate::CHUNK as u64);
     }
 
     #[test]
