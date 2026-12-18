@@ -15,6 +15,7 @@ pub mod instance;
 pub mod persist;
 #[cfg(feature = "portal")]
 pub mod portal;
+pub mod servers;
 pub mod session;
 
 use std::path::{Path, PathBuf};

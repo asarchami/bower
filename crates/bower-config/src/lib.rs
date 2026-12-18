@@ -12,6 +12,7 @@ pub mod favorites;
 pub mod keymap;
 pub mod keymap_edit;
 pub mod reload;
+pub mod servers;
 pub mod theme;
 
 pub use config::{Config, ConfirmDelete, LineMode, SearchEngine, SortName};
@@ -21,6 +22,7 @@ pub use favorites::{
 };
 pub use keymap::Keymap;
 pub use keymap_edit::{BindingRow, read_bindings, write_bindings};
+pub use servers::{ServerRow, add_server, parse_servers, remove_server, servers_text};
 pub use theme::Theme;
 
 use std::path::Path;

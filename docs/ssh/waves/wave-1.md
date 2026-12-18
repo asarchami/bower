@@ -30,7 +30,7 @@ Shared interfaces: `docs/ssh/design.md` sections Data and interfaces, Decisions 
   - Done when: The test command passes and all storage implementations compile.
   - Watch: Keep archive read-only behavior and every test fake signature valid.
 
-- [ ] W1-T3 Add the saved server file format and atomic adapter. | files: crates/bower-config/src/{lib,servers}.rs, crates/bower/src/{lib,servers}.rs | test: `cargo test -p bower-config servers && cargo test -p bower servers` | commit: `feat(config): add ssh server store`
+- [x] W1-T3 Add the saved server file format and atomic adapter. | files: crates/bower-config/src/{lib,servers}.rs, crates/bower/src/{lib,servers}.rs | test: `cargo test -p bower-config servers && cargo test -p bower servers` | commit: `feat(config): add ssh server store`
   - Why: R-4, C-2, A-5, Q-2
   - Context: Read `crates/bower-config/src/favorites.rs`, `crates/bower/src/favorites.rs`, and `docs/ssh/design.md` Data and interfaces.
   - Steps:
