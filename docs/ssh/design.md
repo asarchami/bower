@@ -4,88 +4,94 @@ The feature adds one remote file backend, tab-owned SSH connections, and the com
 
 ## Current state
 
-- `crates/bower-shared/src/location.rs`: `Scheme::Ssh { alias }` exists as a placeholder. `Display` writes `ssh://<alias><path>`. No parser reads a saved remote path.
-- `crates/bower-fs/src/router.rs`: `Router::backend` rejects `Scheme::Ssh` with `NotSupported`. Cross-scheme `stream_copy` uses `read_to_end`, so one large file uses memory equal to its size.
-- `crates/bower-fs/src/storage.rs`: the synchronous `Storage` trait has directory, read, write, copy, rename, metadata, trash, mount, and watch calls. It has no streaming writer or connection close.
-- `crates/bower-core/src/layout.rs`: `Pane.at` holds a `Location`. `Tab::split` clones the focused location. `tabs::duplicate` builds a new tab at that location.
-- `crates/bower-core/src/command.rs`: `CmdCtx.storage` and `TaskEngine` use one app-wide storage handle. `Outcome::NeedsInput` already supplies one text prompt.
-- `crates/bower-core/src/sidebar.rs` and `bower-config/src/favorites.rs`: favorites store a name and a path string. The parser treats every path as local. `sidebar::drop_on` rejects non-local places. `Place` has no remote marker.
-- `crates/bower/src/session.rs`: the session stores text paths and restores every path as local.
-- `crates/bower-ui/src/root`: the window holds the one storage handle. Existing worker slots and generations handle slow reads. The palette and context menu use the same registry and availability rules.
+- `crates/bower-shared/src/location.rs`: `Scheme::Ssh { alias }` is a placeholder. `Display` writes `ssh://<alias><path>`. No parser reads a saved remote path.
+- `crates/bower-fs/src/router.rs`: `Router::backend` rejects `Scheme::Ssh`. Cross-scheme `stream_copy` uses `read_to_end` and buffers a whole file.
+- `crates/bower-fs/src/storage.rs`: the synchronous trait has no streaming writer, session close, or reconnect call.
+- `crates/bower-core/src/layout.rs`: `Tab::split` clones the focused location. `tabs::duplicate` builds a new tab at that location.
+- `crates/bower-core/src/command.rs`: `CmdCtx.storage` and `TaskEngine` use one app-wide handle. `Outcome::NeedsInput` supplies one text prompt.
+- `crates/bower-core/src/commands/metadata_cmds.rs` and `crates/bower-ui/src/properties.rs`: owner names come from the local account map. That map is wrong for a remote host.
+- `crates/bower-core/src/sidebar.rs`, `bower-config/src/favorites.rs`, and `bower/src/session.rs`: favorite and session paths stay local text. `Place` has no remote marker. `session` restores every path as local.
+- `crates/bower-ui/src/root`: worker slots and generations handle slow reads. The palette and context menu share registry and availability rules.
 
 ## Approach
 
-### 1. Add the destination command and saved list
+### 1. Add the command, saved list, and tab scope
 
-Add `ssh:add` to the command registry with `Outcome::NeedsInput` for one destination prompt. Validate one token in `bower-shared`: no empty text, no whitespace, no control byte, no leading `-`, and no second argument. Save the destination in `$XDG_DATA_HOME/bower/servers.toml` through a binary crate adapter, as each server is added. The sidebar gets a Remote servers section. A saved row connects the active tab to that destination. The `ssh:add` command is also a row in the sidebar context menu.
+Add `ssh:add` with `Outcome::NeedsInput` for one destination prompt. Validate one token in `bower-shared`: no empty text, no whitespace, no control byte, no leading `-`, and no second argument. Save it in `$XDG_DATA_HOME/bower/servers.toml` through a binary crate adapter. A duplicate destination reuses its row. The sidebar Remote servers menu offers Connect, Reconnect, Remove saved server, and Add SSH server.
 
-### 2. Scope one connection to one tab
+Add `SshSession(u64)` and `Scheme::Ssh { destination, session }`. `UNBOUND` is session 0 for saved favorites. A live pane holds a nonzero session. Each `Tab` owns a session map and can hold several destinations. `Tab::split` clones the location and shares the session. `tabs::duplicate` allocates a new session for a remote location.
 
-Add `SshSession(u64)` and change the scheme to `Scheme::Ssh { destination: String, session: SshSession }`. `SshSession(0)` is the unbound form of a saved favorite. A live pane always holds a nonzero session. Each `Tab` owns `ssh: SshSessions`, a map from session to destination and state. `Tab::split` clones the location, so both panes share the same session. `tabs::duplicate` allocates a new session for a remote location.
+Opening a saved row or favorite reuses the active tab session for that destination, or allocates one. `Display` and favorite storage omit the session id. `Location` equality includes it, so live locations cannot collide across tabs. A dropped connection sets Disconnected. `ssh:reconnect` starts a new child for the same session id, so marks and pane paths stay valid.
 
-A sidebar remote row or favorite checks the active tab map for the destination. It reuses or allocates one session. `Display` and favorite persistence omit the session id. `Location` equality still includes the session, so a live location cannot collide with another tab.
+### 2. Use system OpenSSH and its extensions
 
-### 3. Use system OpenSSH for each connection
+Add `bower-fs/src/ssh/` with `protocol.rs`, `extensions.rs`, `client.rs`, `backend.rs`, and `pool.rs`. Each live session starts one child:
 
-Add `bower-fs/src/ssh/` with `protocol.rs`, `client.rs`, `backend.rs`, and `pool.rs`. The pool starts one child for each live session: `ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -- <destination> -s sftp`. The destination is one argv item. No shell runs. The worker speaks SFTP version 3 over the child pipes and returns `realpath(".")` as the remote home.
+```text
+ssh -T -x -a -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
+  -o ClearAllForwardings=yes -o PermitLocalCommand=no -o ControlMaster=no \
+  -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+  -s <destination> sftp
+```
 
-Capture a bounded stderr tail for an error message. A failed child removes the worker, so a later call retries the connection. Closing a tab calls `Storage::close_ssh` for each session in that tab. Process drop also kills the child.
+The destination is one argv item before the `sftp` subsystem name. No shell runs. The flags disable TTY, X11, agent forwarding, port forwarding, local commands, and config connection sharing. The worker captures a bounded stderr tail for errors. Closing a tab calls `Storage::close_ssh` for each session. Process drop also kills the child.
 
-### 4. Implement the backend and optional extensions
+The worker reads the version packet and checks each extension version before use.
 
-`SshStorage` implements every `Storage` call for an SSH location. Listing uses `opendir`, `readdir`, and `lstat`. Reads use ranged SFTP reads. Writes stream through a remote file handle. Metadata uses `stat`, `lstat`, `readlink`, and `setstat`.
+| Extension | Use | Fallback |
+| --- | --- | --- |
+| `limits@openssh.com` | Cap packet, read, write, and open-handle counts | 32 KiB chunks and one handle per call |
+| `home-directory` | Find the remote home | `expand-path` of `~`, `realpath(".")`, then `/` |
+| `copy-data` | Copy a same-host file without network transfer | Chunked read and write through the client |
+| `fsync@openssh.com` | Flush a written file before success | Close the handle |
+| `lsetstat@openssh.com` | Set symlink mode, owner, and times | Refuse symlink metadata change |
+| `users-groups-by-id@openssh.com` | Show owner and group names | Show numeric IDs |
+| `posix-rename@openssh.com` | Rename with overwrite | Checked remove and rename |
+| `hardlink@openssh.com` | Create a hard link | Clear unsupported error |
+| `statvfs@openssh.com` | Report free space | Return `None` |
 
-Directory create and remove use SFTP calls. Rename uses `posix-rename@openssh.com` when present and a checked remove-and-rename fallback otherwise. Hard links use `hardlink@openssh.com`. Free space uses `statvfs@openssh.com` and gives `None` when absent.
+### 3. Implement the backend and bounded transfer
 
-`trash` returns a clear refusal. `mounts` is empty and refused for device actions. `watch` returns a handle with no events. Undo returns no record for an SSH location, as it does with the current placeholder.
+`SshStorage` implements every `Storage` call. Listing uses `opendir`, `readdir`, and `lstat`. Names use raw SFTP bytes, so Unix byte names round trip without UTF-8 conversion. Reads use ranged reads capped by negotiated limits. Writes use a handle and finish with `fsync` when offered.
 
-### 5. Keep network work off the window thread
+A file write success waits for that flush. Directory remove walks children first and does not follow symlinks.
 
-The SSH pool and every `SshStorage` call run on worker threads. A command that opens a server validates the destination, allocates the session, and marks the pane as connecting. It starts a worker through the existing slot and generation pattern. A successful reply sets the pane to the remote home and submits the first `read_dir`. A failed reply shows one notice and leaves the old pane.
+Remote chown accepts numeric `UID:GID` only. The server maps IDs to names for display, not names to IDs. A remote properties row uses names when available and numeric IDs otherwise.
 
-Directory changes and splits use the same worker path. A pane header shows the destination or a connecting state. No UI function calls an SSH method directly.
+All SSH calls run on workers. A command marks the pane Connecting and starts a worker through the existing slot and generation pattern. A successful reply sets the remote home and submits `read_dir`. A failed reply shows one notice and keeps the old pane. The pane header shows the destination, Connection lost, or Connecting. The lost state has a Retry button.
 
-### 6. Make transfer bounded
+Add `Storage::write_stream` with a fallback that reads the input and calls `write`. `Local` and `SshStorage` override it with a chunked writer. `Router::stream_copy` reads chunks and sends them to `write_stream`, reports progress, checks cancellation, and walks directories with `read_dir` and `create_dir`.
 
-Add `Storage::write_stream` with a default that reads the input and calls `write`, so existing test backends keep their behavior. `Local` and `SshStorage` override it with a chunked writer. `Router::stream_copy` reads 64 KiB chunks from `Storage::read` and sends them to `write_stream`.
+The worker pipelines requests and prioritizes navigation over bulk chunks. Same-host copy uses `copy-data` and same-host move uses rename. Cross-host and cross-scheme transfers stream. A failed item removes its new partial target.
 
-The copy reports progress, checks cancellation, and handles directories through `read_dir` and `create_dir`. This path serves remote-to-local, local-to-remote, and remote-to-remote transfers. Same-host remote copy also streams through handles. The existing plan conflict rules choose the target before the copy starts.
+### 4. Add remote delete and availability rules
 
-### 7. Add remote delete and availability rules
+Keep `file:trash` on `d` and `D` for local files. It refuses a remote entry and names the permanent Delete command. Add `file:delete` with no default chord. It is available on a remote pane, confirms with the host and the word "permanent", and submits `PlanKind::Delete`. Hide it from local and archive palettes. Non-empty folder delete uses recursive backend remove.
 
-Keep `file:trash` mapped to `d` and `D` for local files. It refuses a remote entry with a message that names the permanent Delete command. Add `file:delete` with no default chord. It is available on a remote pane, shows a confirmation with the host and the word "permanent", and submits `PlanKind::Delete`. Remove the row from local and archive palettes.
+Expand `PaletteContext` from an archive flag to a scheme class. Hide remote-inapplicable rows from the palette and context menu: trash, compress, extract, open-with, terminal, shell, root elevation, mount, and device actions.
 
-Expand `PaletteContext` from an archive flag to the focused scheme class. Hide remote-inapplicable rows from both palette and context menu: trash, compress, extract, open-with, terminal, shell, root elevation, mount, and device actions.
+### 5. Persist favorites and keep sessions local
 
-### 8. Persist remote favorites without connections
+Accept `ssh://<destination><path>` in favorite strings and parse it to an unbound `Location`. Store a live favorite in that form. The row keeps its icon and adds an SSH badge. Opening the row binds it to the active tab session. Existing local strings keep their format.
 
-Accept `ssh://<destination><path>` in the folder and file favorite strings. Parse it to an unbound `Location`. Store a live favorite with the unbound form. The sidebar row keeps its normal icon and adds a small SSH badge or label from the scheme.
+A favorite needs UTF-8 text. A non-UTF-8 remote name stays usable in panes and copies. Favorite add refuses it with a clear message. Saved servers use a separate file and do not enter favorites.
 
-Opening the row binds it to the active tab session before the read. Existing local strings keep their current expansion and format. Saved servers use a separate file and do not enter the favorites arrays.
-
-### 9. Keep sessions local
-
-`session::from_state` writes a remote pane as the local home fallback and records no session id. `session::to_state` never constructs an SSH location. The existing home fallback covers tabs and splits. Closing a tab cancels tasks whose plans hold that tab sessions before it calls `close_ssh`. Other tabs keep their own sessions.
+`session::from_state` writes a remote pane as local home and records no session id. `session::to_state` never constructs SSH. Closing a tab cancels tasks for its sessions before `close_ssh`. Other tabs keep their sessions.
 
 ## Components
 
 | Component | Responsibility | New / changed | Serves |
 | --- | --- | --- | --- |
-| `crates/bower-shared/src/location.rs` | Session id, SSH scheme, canonical parse and display | changed | R-5, R-9, R-11, R-14 |
-| `crates/bower-fs/src/ssh/` | OpenSSH child, SFTP v3 client, backend, pool | new | R-3, R-7 to R-9, R-13, N-1, N-2 |
-| `crates/bower-fs/src/storage.rs` | Streaming write and session close calls | changed | R-5, R-9, N-2 |
-| `crates/bower-fs/src/router.rs` | SSH routing and bounded cross-scheme copy | changed | R-8, R-9, N-2 |
-| `crates/bower-core/src/layout.rs` | Per-tab session map and split inheritance | changed | R-5, R-6 |
-| `crates/bower-core/src/ssh.rs` | Destination validation, session allocation, bind helper | new | R-1, R-4, R-5, R-12 |
-| `crates/bower-core/src/commands/ssh_cmds.rs` | Add, connect, delete, and remote availability commands | new | R-1, R-4, R-10, R-15 |
-| `crates/bower-core/src/sidebar.rs` | Remote favorites, saved server rows, canonical rows | changed | R-4, R-11, R-12 |
-| `crates/bower-config/src/favorites.rs` | Optional remote path strings and server file schema | changed | R-4, R-11, C-3 |
-| `crates/bower/src/favorites.rs` | Server list file load and save | changed | R-4, C-3 |
-| `crates/bower/src/session.rs` | Local fallback for remote panes | changed | R-14 |
-| `crates/bower-ui/src/sidebar.rs` | Remote badge, hover, and saved server rows | changed | R-4, R-11, R-15 |
-| `crates/bower-ui/src/root/` | Connect worker, status header, delete confirmation, palette context | changed | R-3, R-6, R-10, R-15, N-1 |
-| `crates/bower-ui/src/palette.rs`, `menu.rs` | Scheme-aware availability and Add SSH server row | changed | R-15 |
-| `crates/bower-ui/src/tabbar.rs` | Remote tab title and marker | changed | R-6, R-11 |
+| `crates/bower-shared/src/location.rs` | Session id, scheme, canonical parse and display | changed | R-5, R-9, R-11, R-2 |
+| `crates/bower-fs/src/ssh/` | OpenSSH child, SFTP client, extensions, backend, pool | new | R-1 to R-3, R-7 to R-11, R-15, N-1 to N-3 |
+| `crates/bower-fs/src/storage.rs`, `router.rs` | Streaming write, reconnect, SSH routing, bounded copy | changed | R-5, R-8, R-9, R-15, N-2 |
+| `crates/bower-core/src/layout.rs`, `ssh.rs` | Tab session map, validation, allocation, bind | changed / new | R-1, R-4 to R-6, R-11 |
+| `crates/bower-core/src/commands/ssh_cmds.rs`, `metadata_cmds.rs` | Add, reconnect, delete, availability, numeric owner | new / changed | R-1, R-10, R-12, R-14, R-15 |
+| `crates/bower-core/src/sidebar.rs` | Remote favorites, saved servers, reconnect, canonical rows | changed | R-4, R-11, R-15 |
+| `crates/bower-config/src/favorites.rs`, `bower/src/favorites.rs`, `session.rs` | Remote strings, server file, local session fallback | changed | R-4, R-5, R-11, C-2 |
+| `crates/bower-ui/src/sidebar.rs`, `properties.rs` | Remote badge, hover, saved rows, owner names | changed | R-4, R-11, R-12, R-14 |
+| `crates/bower-ui/src/root/` | Connect worker, lost state, Retry, reconnect, confirmation | changed | R-3, R-6, R-10, R-14, R-15, N-1 |
+| `crates/bower-ui/src/palette.rs`, `menu.rs`, `tabbar.rs` | Availability, Add, Reconnect, remote tab marker | changed | R-6, R-11, R-14, R-15 |
 
 ## Data and interfaces
 
@@ -93,122 +99,117 @@ Opening the row binds it to the active tab session before the read. Existing loc
 // bower-shared
 pub struct SshSession(pub u64);
 pub const UNBOUND: SshSession = SshSession(0);
-
 pub enum Scheme {
     Local,
     Ssh { destination: String, session: SshSession },
     Archive { container: PathBuf },
 }
-
 impl Location {
-    /// Stored form without a tab session id.
-    pub fn canonical(&self) -> String;
-    /// Parse ssh://<destination><path> as session UNBOUND.
-    pub fn parse_stored(text: &str) -> Self;
+    pub fn canonical(&self) -> Option<String>; // None for non-UTF-8
+    pub fn parse_stored(text: &str) -> Self; // session UNBOUND
 }
 
 // bower-fs
 pub trait Storage {
-    fn write_stream(
-        &self,
-        at: &Location,
-        reader: &mut dyn Read,
-        len: Option<u64>,
-        watch: Progress,
-    ) -> Result<()> { /* default read + write */ }
+    fn write_stream(&self, at: &Location, reader: &mut dyn Read,
+        len: Option<u64>, watch: Progress) -> Result<()> { /* default */ }
     fn close_ssh(&self, _session: SshSession) {}
+    fn reconnect_ssh(&self, _session: SshSession) {}
 }
 
 // bower-core
-pub struct SshEntry {
-    pub destination: String,
-    pub state: SshState, // Connecting | Ready | Failed
-}
+pub enum SshState { Connecting, Ready, Disconnected, Failed(String) }
 ```
 
-`servers.toml` holds `servers = [{ destination = "<user>@<host>" }]`. Favorites keep their existing TOML arrays. A remote row uses the same `name` and `path` fields with `path = "ssh://<destination>/<path>"`. No credential field exists. A saved server row starts at the remote home. Palette availability changes from `PaletteContext { in_archive }` to a scheme class: Local, Archive, or Ssh.
+`servers.toml` holds `servers = [{ destination = "<user>@<host>" }]`. Favorites keep the `name` and `path` fields. A remote path is `ssh://<destination>/<path>`. No credential field exists. A saved server starts at the remote home. Palette availability uses a scheme class: Local, Archive, or Ssh.
 
 ## Edge cases and errors
 
 | Case | Behaviour | Serves |
 | --- | --- | --- |
-| Empty, multi-token, or option-like destination | Reject before spawn with one input error. | R-1, AG-3 |
-| No `ssh` binary or SFTP start failure | Show one error. Keep the pane and tab state. Remove the failed worker. | R-3, N-4 |
-| Unknown host key | OpenSSH fails in batch mode. The notice names the destination and tells the user to verify it with `ssh` once. | R-13 |
-| Authentication failure | Show the stderr tail with the destination. Ask for no password. | R-13, N-4 |
-| Connection drops during a read or task | Pending calls fail. A later call starts a new child for the same session. | R-5, N-1 |
-| Tab closes during a transfer | Cancel that tab tasks, then close its sessions. Other tabs stay live. | R-5, AG-2 |
-| Split from a remote pane | Clone the destination, path, and session. Both panes share one child. | R-5, R-6 |
-| New tab from a remote pane | Allocate a new session and destination entry. Connect again. | R-5, R-12, A-6 |
-| Remote favorite from an inactive tab | Bind in the active tab only. A fresh tab gets a new session. | R-12, AG-2 |
-| Remote delete | Require the permanent confirmation. Submit `PlanKind::Delete`. | R-10 |
+| Empty, multi-token, or option-like destination | Reject before spawn with one input error. | R-1, AG-2 |
+| Duplicate saved destination | Select the existing row and connect it. | R-4 |
+| No `ssh` binary or SFTP start failure | Show one error. Keep pane and tab state. Remove the worker. | R-3, N-4 |
+| Unknown or changed host key | Batch OpenSSH fails. The notice gives the destination and verification step. | R-13 |
+| Authentication failure | Show the stderr tail with the destination. Ask for no password. | R-3, R-13, N-4 |
+| Connection drops during a read or task | Pending calls fail. Mark Disconnected. Reconnect keeps marks and paths. | R-15, N-1 |
+| Tab closes during a transfer | Cancel tab tasks, then close its sessions. Other tabs stay live. | R-5, AG-1 |
+| Split or new tab from remote | Split shares the session. New tab allocates a new session and reconnects. | R-5, R-6, R-11, A-6 |
+| Two hosts in one tab | Keep one map entry and one child for each destination. | R-5 |
+| Favorite from another tab | Bind in the active tab only. A fresh tab gets a new session. | R-11, AG-1 |
+| Lower packet or handle limits | Cap chunks and active handles at the reported values. | N-2 |
+| Missing optional extension | Use the fallback row in the extension table. | A-9 |
+| Non-empty folder delete | Walk children first. Delete files, symlinks, then folders. | R-10 |
+| Remote chown with a name | Reject with a numeric UID:GID requirement. | R-12 |
+| Non-UTF-8 name in a favorite | Refuse favorite add. Keep the entry usable in the pane. | R-8, R-11 |
+| Failed transfer or symlink copy | Remove the new partial target. Refuse a cross-scheme symlink. | R-9, N-2 |
 | Remote trash or undo | Refuse with a message. Keep the entry. | R-10, A-8 |
-| Missing SFTP extension | Return a clear unsupported error. Free space answers `None`. | A-9 |
-| Session save after remote navigation | Write the local home for that pane. Do not write a session id. | R-14 |
-| Closed or stale session in a task | Fail the item. Do not route it to another tab. | R-5, AG-2 |
+| Save after remote navigation, stale task | Write local home. Fail stale task items. Never reroute to another tab. | R-5, AG-1 |
 
 ## Decisions
 
 | ID | Decision | Why | Rejected | Serves |
 | --- | --- | --- | --- | --- |
-| D-1 | System OpenSSH child with SFTP v3 | It honors config, agent, and proxy settings without a parser. It fits the synchronous storage seam. | Pure Rust SSH client reads config or needs more prompts. Shell commands per operation risk quoting errors. | R-2, R-13 |
-| D-2 | Runtime session id in the SSH scheme | The unchanged storage and task seams can find the tab connection. Splits share equality. | Passing a tab context through every storage call changes many call sites. | R-5, R-6, AG-2 |
-| D-3 | Unbound stored SSH locations | Favorites and sessions never hold a live child id. | Storing a session id couples files to one process. | R-11, R-12, R-14 |
-| D-4 | `write_stream` plus chunked router copy | Large files stay bounded and progress stays observable. | `read_to_end` uses memory equal to file size. | R-9, N-2 |
-| D-5 | Separate `file:delete` command | Local `d` and `D` keep trash safety. Remote delete is explicit. | Reuse trash for permanent delete hides the semantic change. | R-10 |
-| D-6 | No remote poll | The feature needs no extra traffic. Operations and navigation refresh the pane. | A watch loop adds connections and wakeups for an unrequested behavior. | A-7 |
-| D-7 | Worker-owned connection | SFTP calls can block on network latency. | Direct calls freeze the window. | N-1, AG-4 |
+| D-1 | System OpenSSH child with SFTP v3 | It honors config, agent, and proxy without a parser and fits the synchronous seam. | Pure Rust reads config or needs prompts. Shell commands risk quoting errors. | R-2, R-13 |
+| D-2 | Runtime session id in the SSH scheme | Storage and task seams find the tab connection. Splits share equality. | A tab context through every storage call changes many call sites. | R-5, R-6, AG-1 |
+| D-3 | Unbound stored SSH locations | Favorites and sessions hold no live child id. | A stored session id couples files to one process. | R-11, R-5 |
+| D-4 | `write_stream` plus chunked copy | Large files stay bounded and progress stays observable. | `read_to_end` uses memory equal to file size. | R-9, N-2 |
+| D-5 | Separate `file:delete` command | Local `d` and `D` keep trash safety. Remote delete is explicit. | Reusing trash for permanent delete hides the change. | R-10 |
+| D-6 | No remote poll | No extra traffic. Operations and navigation refresh the pane. | A watch loop adds traffic for an unrequested behavior. | A-7 |
+| D-7 | Worker-owned connection | SFTP calls can block on network latency. | Direct calls freeze the window. | N-1, AG-3 |
+| D-8 | Security flags and no connection sharing | A file pane needs no TTY, forwardings, local command, or shared master. | Inherit every config option and allow side channels. | R-2, R-5, AG-1 |
+| D-9 | Use OpenSSH extensions when advertised | Limits, copy-data, fsync, and ID lookup match server capacity. | Fixed chunks and full-file copies ignore limits and waste bandwidth. | R-9, R-12, N-2, N-3 |
+| D-10 | Numeric remote chown | OpenSSH maps IDs to names, not names to IDs. | Local lookup gives wrong IDs on the remote host. | R-12 |
 
 ## Mouse support
 
 | Surface | Left | Right | Double | Wheel | Drag |
 | --- | --- | --- | --- | --- | --- |
-| Palette Add SSH server row | Run the command | No row menu. The palette has no context menu surface. | Same as left | Scroll palette rows | None |
-| Destination input row | Focus field or press OK/Cancel | Existing text context menu | Select field text | None | Select text only |
-| Sidebar Remote servers row | Open server in the focused pane | Menu: Connect, Remove saved server, Add SSH server | Same as left | Scroll sidebar | None. A server row is not a drop target. |
-| Remote favorite row | Open and bind to the tab session | Existing favorite menu rows | Same as left | Scroll sidebar | None. Copy uses the register and Paste command. |
+| Palette Add SSH server or Reconnect row | Run the command | No row menu in the palette | Same as left | Scroll rows | None |
+| Destination input row | Focus field or press OK/Cancel | Existing text menu | Select field text | None | Select text only |
+| Sidebar Remote servers row | Open in focused pane | Connect, Reconnect, Remove, Add SSH server | Same as left | Scroll sidebar | None. Not a drop target. |
+| Remote favorite row | Open and bind to the tab session | Existing favorite menu rows | Same as left | Scroll sidebar | None. Copy uses Paste. |
 | Sidebar Add SSH server menu row | Run the command | No nested menu | Same as left | Scroll menu | None |
-| Remote pane row | Select, open folder, or enter archive | Existing file menu plus permanent Delete for remote | Open folder or file | Scroll pane | None. Copy uses Copy and Paste. |
-| Remote pane header badge | No action | No action | No action | None | None |
+| Remote pane row | Select, open folder, or enter archive | File menu, permanent Delete, Reconnect when lost | Open folder or file | Scroll pane | None. Copy uses Paste. |
+| Lost pane Retry button | Reconnect the same session | No menu | Same as left | None | None |
 
-Each clickable row uses the existing hover tint and focus style. Pointer tests cover the palette row, saved server row, remote favorite row, and delete confirmation buttons.
+Each clickable row uses the existing hover tint and focus style. Pointer tests cover the palette rows, server row, favorite row, Retry button, and delete buttons.
 
 ## Manual checks
 
 | ID | Check |
 | --- | --- |
-| M-1 | Add a server through the palette with an entry from the local SSH config. It opens at the remote home. |
-| M-2 | Split the remote pane. Both panes browse the host without a second authentication event. |
-| M-3 | Copy a local file to the remote pane and back. Compare the content and progress. |
-| M-4 | Add a remote folder to favorites. Check the SSH badge, reopen it in the same tab, and open it in a new tab. |
-| M-5 | Point a test config at an unknown host key. Check the refusal and the verification message. |
-| M-6 | Use only the pointer for Add SSH server, saved server open, remote favorite open, and remote delete confirmation. Check each hover state. |
+| M-1 | Add a server through the palette with a local SSH config entry. It opens at the remote home. |
+| M-2 | Split the remote pane. Both panes browse without a second authentication event. |
+| M-3 | Copy a local file to the remote pane and back. Compare content and progress. |
+| M-4 | Add a remote folder to favorites. Check the badge, reopen in the same tab, and open in a new tab. |
+| M-5 | Point a test config at an unknown host key. Check the refusal and verification message. |
+| M-6 | Use only the pointer for Add, server open, favorite open, Retry, and delete. Check hover states. |
+| M-7 | Drop the connection, then reconnect from Retry. Check that remote marks and pane paths remain. |
+| M-8 | Open properties and change owner on a remote file. Check names or IDs and the numeric rule. |
 
 ## Testing
 
 | Requirement | How it is proven | Command or check |
 | --- | --- | --- |
-| R-1, R-4, R-15 | Command prompt, validation, persistence, sidebar and pointer unit tests | `cargo test -p bower-core -p bower-ui ssh` |
-| R-5, R-6, R-12 | Session id allocation, split reuse, duplicate isolation, favorite bind tests | `cargo test -p bower-core ssh_session` |
-| R-7, R-8 | A fake SFTP server fixture exercises every storage call and error mapping | `cargo test -p bower-fs ssh_backend` |
-| R-9, N-2 | Router transfer tests with local, archive, and fake SSH endpoints plus a chunk-count assertion | `cargo test -p bower-fs transfer` |
-| R-10 | Command confirmation and availability tests | `cargo test -p bower-core file_delete` |
-| R-11 | Favorite round-trip and sidebar badge tests | `cargo test -p bower-config -p bower-ui remote_favorite` |
-| R-13 | Spawn argument test for batch and strict host key options | `cargo test -p bower-fs ssh_args` |
-| R-14 | Session round-trip keeps no remote location or session id | `cargo test -p bower session_ssh` |
-| N-1 | UI worker test with a blocked fake backend shows the window state update path | `cargo test -p bower-ui ssh_connect` |
-| R-2, R-13 | Manual live OpenSSH check with a developer config entry | M-1, M-5 |
-| R-15 | Pointer tests and live window checks | `cargo test -p bower-ui ssh_pointer`, M-6 |
-| Live SSH path | Ignored integration test, enabled only by an environment destination. No value is stored in the repository. | `BOWER_SSH_TEST_DESTINATION=<test-destination> cargo test -p bower-fs -- --ignored live_ssh` |
+| R-1, R-4, R-14 | Prompt, validation, duplicate, remove, persistence, sidebar, pointer tests | `cargo test -p bower-core -p bower-ui ssh` |
+| R-2, R-13 | Spawn argument order, safety flags, host key refusal | `cargo test -p bower-fs ssh_args` |
+| R-3, R-12 | Home fallbacks, name lookup, numeric chown, properties tests | `cargo test -p bower-core -p bower-ui remote_meta` |
+| R-5, R-6, R-15 | Split reuse, duplicate isolation, multi-host, reconnect, session round trip | `cargo test -p bower-core ssh_session` |
+| R-7, R-8 | Fake SFTP server covers each call, extension fallback, recursive delete, raw names | `cargo test -p bower-fs ssh_backend` |
+| R-9, N-2, N-3 | Limits, copy-data fallback, fsync order, chunk count, partial cleanup | `cargo test -p bower-fs transfer` |
+| R-10 | Confirmation and availability tests | `cargo test -p bower-core file_delete` |
+| R-11 | Favorite round trip, SSH badge, session bind tests | `cargo test -p bower-config -p bower-ui remote_favorite` |
+| N-1 | Blocked backend and priority request during transfer | `cargo test -p bower-ui ssh_connect` |
+| Live and manual | Ignored live test uses an environment destination only. M-1 to M-8 use a live window. | `BOWER_SSH_TEST_DESTINATION=<test-destination> cargo test -p bower-fs -- --ignored live_ssh` |
 
 ## Risks
 
 | Risk | Mitigation |
 | --- | --- |
-| SFTP server lacks an extension | Probe once per connection. Return a clear error or `None` for optional data. |
-| Connection hangs on network or key prompt | Use `BatchMode`, `StrictHostKeyChecking=yes`, `ConnectTimeout`, no TTY, and child kill on drop. |
-| Tab close leaves a child or task alive | Cancel tab tasks, close all tab sessions, and test the close path with a blocked worker. |
-| Large copy uses excess memory | Stream 64 KiB chunks through `write_stream` and assert the chunk path in tests. |
-| Secrets enter logs or files | Store only the destination. Do not log command environment or key data. |
-| Remote string breaks old favorites | Keep local parsing unchanged and cover local, archive, and SSH round trips. |
-| Cross-tab routing leaks a connection | Include the session in location equality and test duplicate and favorite bind paths. |
+| Server omits an extension | Probe once. Use the fallback or clear error. |
+| Config enables forwarding or a remote command | Command-line flags override TTY, X11, agent, forwarding, local command, and sharing. |
+| Connection hangs on network or key prompt | Batch mode, strict host key, timeout, no TTY, keepalive, kill on drop. |
+| Close leaves a child or task alive | Cancel tab tasks, close tab sessions, test with a blocked worker. |
+| Memory use or blocked browsing during copy | Cap chunks by limits, pipeline requests, prioritize navigation. |
+| Partial target, secret leak, owner mismatch | Remove partial target, store only destination, use numeric chown. |
