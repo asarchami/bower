@@ -16,7 +16,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | file-picker | done | [requirements.md](file-picker/requirements.md) | [design.md](file-picker/design.md) | [tasks.md](file-picker/tasks.md) |
 | theme | done | [requirements.md](theme/requirements.md) | [design.md](theme/design.md) | [tasks.md](theme/tasks.md) |
 | theme-surfaces | done | [requirements.md](theme-surfaces/requirements.md) | [design.md](theme-surfaces/design.md) | [tasks.md](theme-surfaces/tasks.md) |
-| ssh | draft | [requirements.md](ssh/requirements.md) | [design.md](ssh/design.md) | — |
+| ssh | planned | [requirements.md](ssh/requirements.md) | [design.md](ssh/design.md) | [tasks.md](ssh/tasks.md) |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
@@ -63,10 +63,19 @@ Performance baselines live in `docs/benchmarks/`.
 | W27 | Theme surfaces: shared resolver | 1 | [wave-3.md](theme-surfaces/waves/wave-3.md) |
 | W28 | Theme surfaces: view surfaces | 6 | [wave-4.md](theme-surfaces/waves/wave-4.md) |
 | W29 | Theme surfaces: source scan and README | 2 | [wave-5.md](theme-surfaces/waves/wave-5.md) |
+| W30 | SSH: shared location, storage contract, server store | 3 | [wave-1.md](ssh/waves/wave-1.md) |
+| W31 | SSH: SFTP protocol and core session state | 2 | [wave-2.md](ssh/waves/wave-2.md) |
+| W32 | SSH: connection pool, sidebar, commands | 3 | [wave-3.md](ssh/waves/wave-3.md) |
+| W33 | SSH: read backend, tasks, cross-tab routing | 3 | [wave-4.md](ssh/waves/wave-4.md) |
+| W34 | SSH: write backend and window worker | 2 | [wave-5.md](ssh/waves/wave-5.md) |
+| W35 | SSH: router, surfaces, boot persistence | 3 | [wave-6.md](ssh/waves/wave-6.md) |
+| W36 | SSH: owner metadata and live verification | 2 | [wave-7.md](ssh/waves/wave-7.md) |
 
 86 tasks in `initial` and 25 in `overlays`. Every task carries `[x]`. The
 manual checks in `docs/overlays/design.md` and the manual checklist in
 `docs/initial/tasks.md` section 12 hold the items that need a live window.
+
 `file-picker` has 9 tasks across 4 waves and 5 manual checks.
 `theme` has 12 tasks across 4 waves and 2 manual checks.
 `theme-surfaces` has 12 tasks across 5 waves and 1 manual check.
+`ssh` has 18 tasks across 7 waves and 9 manual checks.

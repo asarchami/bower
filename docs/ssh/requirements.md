@@ -1,6 +1,6 @@
 # ssh: requirements
 
-**Status:** draft
+**Status:** planned
 
 The file manager shows local files and archive files today. A user needs to browse and change files on an SSH host in a pane. A tab owns each live SSH connection. Splits in that tab share the connection. Local and remote panes use the same file commands.
 
@@ -8,21 +8,21 @@ The file manager shows local files and archive files today. A user needs to brow
 
 | ID | Requirement |
 | --- | --- |
-| R-1 | The command palette has an Add SSH server command. It asks for one destination token, such as `<user>@<host>` or an OpenSSH config alias. |
-| R-2 | Bower passes the destination to system OpenSSH. Bower does not read, parse, or edit `~/.ssh/config`. Config options, agent keys, and ProxyJump apply unchanged. The connection uses only the SFTP subsystem. |
+| R-1 | The command palette has an Add SSH server command. It asks for one destination token, such as `<user>@<host>` or an OpenSSH config alias. The destination holds no slash. |
+| R-2 | Bower passes the destination to system OpenSSH. Bower does not read, parse, or edit `~/.ssh/config`. Host, port, user, identity, proxy, and agent settings apply unchanged. Security and connection options use fixed bower values. The connection uses only the SFTP subsystem. |
 | R-3 | A successful connection starts in the remote home directory. A failed connection keeps the active tab and pane unchanged. Bower asks for no password. |
-| R-4 | Bower saves each added destination in its own data file. A duplicate destination reuses its saved row. The sidebar lists saved servers, and the server menu removes a saved row. Bower stores no password, key, or passphrase. |
-| R-5 | A tab owns each live SSH connection and can hold several destinations. A split reuses the tab connection for its destination. A new tab opens a separate connection. The session file saves no live connection. |
+| R-4 | Bower saves each added destination in its own data file. A duplicate destination reuses its saved row. The sidebar lists saved servers, and the server menu removes a saved row without closing a live connection. Bower stores no password, key, or passphrase. |
+| R-5 | A tab owns each live SSH connection and can hold several destinations. A split reuses the tab connection for its destination. A new tab opens a separate connection. The session file saves no live connection. A restored tab starts at local home. |
 | R-6 | A split inherits the focused location. Each pane can move to a local folder or a remote place in the same tab. The connection stays live while the tab stays open. Listings, sorting, and filtering match local panes. |
 | R-7 | Remote folders and files have the same navigation and selection behavior as local folders. |
-| R-8 | Remote panes support create file, create folder, rename, copy, move, permissions, owner, times, symlink, hard link, properties, checksum, and folder size. Raw file name bytes are preserved. |
-| R-9 | Copy and move work between local and remote paths and between two SSH destinations. They use the normal paste flow, task list, progress, and conflict rules. |
-| R-10 | Remote delete is permanent and recursive for a non-empty folder. The confirmation names the remote host and states that undo is not available. The trash command refuses a remote entry. |
+| R-8 | Remote panes support create file, create folder, rename, copy, move, permissions, owner, times, symlink, hard link when advertised, properties, checksum, and folder size. Raw file name bytes are preserved. |
+| R-9 | Copy and move work between local and remote paths and between two SSH destinations. They use the normal paste flow, task list, progress, and conflict rules. A paste in another tab binds remote sources to the active tab connection. |
+| R-10 | Remote delete is permanent and recursive for a non-empty folder. The confirmation names the remote host and states that undo is not available. The trash command refuses a remote entry. Delete and trash refuse a mark set with mixed schemes. |
 | R-11 | A remote folder or file can be a favorite. The sidebar marks it with an SSH indicator. Opening the favorite binds it to the active tab connection, or connects one. A new tab does not inherit another tab connection. |
 | R-12 | Remote properties show server owner and group names when the server supplies them. Otherwise they show numeric IDs. Remote chown accepts numeric UID:GID only. |
 | R-13 | Bower refuses an unknown or changed SSH host key. The error tells the user to verify the host with OpenSSH once. Bower accepts no new key automatically. |
 | R-14 | Each new command, saved server row, and remote favorite has a pointer path and a hover state. The sidebar context menu includes Add SSH server. |
-| R-15 | A dropped connection has a visible disconnected state. A reconnect command restores that tab session and keeps remote marks and pane paths. |
+| R-15 | A dropped connection has a visible disconnected state. A reconnect command applies to a lost connection and restores that tab session. It keeps remote marks and pane paths. |
 
 ## Quality attributes
 
