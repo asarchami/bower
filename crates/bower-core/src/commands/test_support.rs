@@ -260,6 +260,7 @@ impl TestRun {
         let target = self.state.focus;
         let notify = Notifier::new();
         let preview_rules = preview::PreviewRules::default();
+        let io = crate::io::InlineSubmit::new();
         let mut cx = CmdCtx {
             state: &mut self.state,
             storage: &self.storage,
@@ -273,6 +274,7 @@ impl TestRun {
             favorite_prompt_dir: self.favorite_prompt_dir,
             favorite_prompt_file: self.favorite_prompt_file,
             answer: config.answer,
+            io: &io,
         };
         let value = step(&mut cx);
         (value, notify.snapshot())

@@ -221,6 +221,11 @@ pub struct AppState {
     pub checksums: Vec<ChecksumRow>,
     /// The folder sizes that folder-size tasks computed (R-126).
     pub dir_sizes: HashMap<Location, u64>,
+    /// The next SSH session id that [`crate::ssh::allocate_session`] hands out
+    /// (D-13).
+    ///
+    /// Zero stays reserved for `UNBOUND`.
+    pub next_ssh_session: u64,
 }
 
 impl Default for AppState {
@@ -258,6 +263,7 @@ impl Default for AppState {
             properties_rest: 0,
             checksums: Vec::new(),
             dir_sizes: HashMap::new(),
+            next_ssh_session: 1,
         }
     }
 }

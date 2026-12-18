@@ -3,13 +3,16 @@
 //! The first release allows one split per tab (R-15, D-9). The view rejects a
 //! second split with a notification.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use bower_fs::{Glob, SortKey};
-use bower_shared::{BowerError, Entry, ErrorKind, Listing, Location, PaneId, Result, TabId};
+use bower_shared::{
+    BowerError, Entry, ErrorKind, Listing, Location, PaneId, Result, SshSession, TabId,
+};
 
 use crate::DirHistory;
+use crate::ssh::SshSessionEntry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// The direction of one split.
@@ -290,6 +293,8 @@ pub struct Tab {
     pub panes: BTreeMap<PaneId, Pane>,
     pub focus: PaneId,
     pub title: String,
+    /// The SSH sessions that this tab owns, keyed by session id (R-5, D-13).
+    pub ssh_sessions: HashMap<SshSession, SshSessionEntry>,
 }
 
 impl Tab {
@@ -309,6 +314,7 @@ impl Tab {
             panes,
             focus,
             title,
+            ssh_sessions: HashMap::new(),
         }
     }
 

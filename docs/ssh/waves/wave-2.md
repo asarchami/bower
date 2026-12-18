@@ -16,7 +16,7 @@ Shared interfaces: `docs/ssh/design.md` sections 1, 2, and 3, Data and interface
   - Done when: The test command passes. The fake server uses no `sshd` or network.
   - Watch: Keep SFTP paths as byte strings. Do not decode names as UTF-8 on the wire.
 
-- [ ] W2-T2 Add the global session counter, tab map, and async command seam. | files: crates/bower-core/src/{state,layout,tabs,ssh,io,command}.rs | test: `cargo test -p bower-core ssh_session && cargo test -p bower-core io_submit` | commit: `feat(core): add ssh session state and io seam`
+- [x] W2-T2 Add the global session counter, tab map, and async command seam. | files: crates/bower-core/src/{state,layout,tabs,ssh,io,command}.rs | test: `cargo test -p bower-core ssh_session && cargo test -p bower-core io_submit` | commit: `feat(core): add ssh session state and io seam`
   - Why: R-1, R-4, R-5, R-6, R-9, R-11, R-12, R-15, N-1, A-6, Q-1, D-2, D-13, D-14
   - Context: Read `AppState`, `Tab`, `tabs::duplicate`, `CmdCtx`, and `docs/ssh/design.md` sections 1 and 3.
   - Steps:
@@ -28,3 +28,10 @@ Shared interfaces: `docs/ssh/design.md` sections 1, 2, and 3, Data and interface
     6. Test unique ids across tabs, reuse guard, split sharing, duplicate isolation, bind reuse, and stale drop.
   - Done when: The two test commands pass. Two tabs never share a nonzero session id.
   - Watch: Zero stays reserved for `UNBOUND`. Do not derive a session id from a tab or pane id.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W2-T2 | Updated constructors in core tests and UI dispatch for `CmdCtx.io` and session state | Earlier task files must compile with the new seam |
+| W2-T2 | Kept `IoReply` variants and added tab, pane, session, and generation tags to each | The stale drop gate must apply to listings, plans, and errors |

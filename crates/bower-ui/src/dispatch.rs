@@ -214,6 +214,7 @@ mod tests {
         tasks: TaskEngine,
         notify: Notifier,
         preview: bower_core::PreviewRules,
+        io: bower_core::InlineSubmit,
     }
 
     impl CtxFixture {
@@ -226,6 +227,7 @@ mod tests {
                 tasks,
                 notify: Notifier::new(),
                 preview: bower_core::PreviewRules::default(),
+                io: bower_core::InlineSubmit::new(),
             }
         }
 
@@ -243,6 +245,7 @@ mod tests {
                 favorite_prompt_dir: false,
                 favorite_prompt_file: false,
                 answer: None,
+                io: &self.io,
             }
         }
     }

@@ -8,6 +8,7 @@ pub mod drag;
 pub mod focus;
 pub mod history;
 pub mod i18n;
+pub mod io;
 pub mod keymap;
 pub mod layout;
 pub mod notifier;
@@ -20,6 +21,7 @@ pub mod register;
 pub mod registry;
 pub mod search;
 pub mod sidebar;
+pub mod ssh;
 pub mod state;
 pub mod tabs;
 pub mod task;
@@ -43,6 +45,7 @@ pub use drag::{DragAction, DragOrigin, DragSession, DropZone, START_PX, plan_of,
 pub use focus::FocusId;
 pub use history::DirHistory;
 pub use i18n::Bundle;
+pub use io::{InlineSubmit, IoJob, IoReply, IoSubmit};
 pub use keymap::{Bindings, KeymapError, Section, build as build_keymap};
 pub use layout::{Axis, Crossing, Node, Pane, Tab};
 pub use notifier::{Notice, NoticeKind, Notifier};
@@ -70,6 +73,7 @@ pub use sidebar::{
     remove_favorite, remove_favorite_file, rename_favorite, rename_favorite_file,
     set_favorite_files, sync_favorite_files,
 };
+pub use ssh::{SshSessionEntry, SshState, allocate_session, bind, bind_in_tab, rebind};
 pub use state::{AppState, MarkSet, Place, PlaceKind, SIDEBAR_FILE_ROWS, SidebarState};
 pub use tabs::{activate, close, duplicate, next, prev, rename, swap};
 pub use task::{Priority, TaskEngine, TaskId, TaskState, TaskView};

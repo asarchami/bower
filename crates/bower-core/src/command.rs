@@ -4,6 +4,7 @@ use std::sync::Arc;
 use bower_fs::Storage;
 
 use crate::FocusId;
+use crate::io::IoSubmit;
 use crate::notifier::Notifier;
 use crate::state::AppState;
 use crate::task::TaskEngine;
@@ -188,6 +189,8 @@ pub struct CmdCtx<'a> {
     pub favorite_prompt_file: bool,
     /// The answer to the last input row (R-70, D-61).
     pub answer: Option<&'a Answer>,
+    /// The seam that sends one SSH storage job to a worker (D-14).
+    pub io: &'a dyn IoSubmit,
 }
 
 impl CmdCtx<'_> {

@@ -162,6 +162,7 @@ fn a_wired_command_runs_in_place_of_its_stub() {
     let storage: Arc<dyn bower_fs::Storage> = Arc::new(bower_fs::Local::new());
     let tasks = TaskEngine::new(1, Arc::clone(&storage));
     let notify = Notifier::new();
+    let io = bower_core::io::InlineSubmit::new();
     let registry = full_registry();
     let mut app = state();
     for id in [
@@ -187,6 +188,7 @@ fn a_wired_command_runs_in_place_of_its_stub() {
             favorite_prompt_dir: false,
             favorite_prompt_file: false,
             answer: None,
+            io: &io,
         };
         let outcome = command.run(&mut cx);
         assert!(
@@ -205,6 +207,7 @@ fn the_find_commands_are_ready_in_the_full_registry() {
     let storage: Arc<dyn bower_fs::Storage> = Arc::new(bower_fs::Local::new());
     let tasks = TaskEngine::new(1, Arc::clone(&storage));
     let notify = Notifier::new();
+    let io = bower_core::io::InlineSubmit::new();
     let mut app = state();
     for (id, keys) in [
         ("find:current", &["/", "<leader>f"][..]),
@@ -236,6 +239,7 @@ fn the_find_commands_are_ready_in_the_full_registry() {
             favorite_prompt_dir: false,
             favorite_prompt_file: false,
             answer: None,
+            io: &io,
         };
         assert_eq!(command.run(&mut cx), Outcome::Handled, "{id}");
     }

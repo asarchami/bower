@@ -7,6 +7,7 @@
 use bower_shared::{Listing, PaneId, TabId};
 
 use crate::layout::{Pane, Tab};
+use crate::ssh::bind_in_tab;
 use crate::state::AppState;
 
 /// The next free tab id: one more than the highest id in the list.
@@ -32,9 +33,20 @@ fn next_pane_id(state: &AppState) -> PaneId {
 /// The new tab holds one pane and an empty listing at that directory. A state
 /// without a tab gives `None`.
 pub fn duplicate(state: &mut AppState, id: TabId) -> Option<usize> {
-    let at = state.active_tab()?.focused()?.at.clone();
-    let pane = Pane::new(next_pane_id(state), Listing::empty(at, 0));
-    state.tabs.push(Tab::new(id, pane));
+    let source = state.active_tab()?.focused()?.at.clone();
+    let pane_id = next_pane_id(state);
+    let pane = Pane::new(pane_id, Listing::empty(source.clone(), 0));
+    let mut tab = Tab::new(id, pane);
+    let bound = bind_in_tab(&mut tab, &mut state.next_ssh_session, &source);
+    if bound != source {
+        let pane = tab
+            .panes
+            .get_mut(&pane_id)
+            .expect("the new tab holds its pane");
+        pane.at = bound.clone();
+        pane.listing = Listing::empty(bound, 0);
+    }
+    state.tabs.push(tab);
     state.active = state.tabs.len() - 1;
     Some(state.active)
 }

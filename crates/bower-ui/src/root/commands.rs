@@ -2,13 +2,24 @@
 
 use std::sync::Arc;
 
-use bower_core::{Answer, CmdCtx, Notice, NoticeKind, Outcome, ProcessSpec, SpawnMode};
+use bower_core::{
+    Answer, CmdCtx, IoJob, IoSubmit, Notice, NoticeKind, Outcome, ProcessSpec, SpawnMode,
+};
 
 use crate::dispatch;
 
 use super::Root;
 use super::preview::PreviewChild;
 use super::root_mode::RETRY_COMMAND;
+
+/// The submit of a window without an SSH worker.
+///
+/// The SSH worker lands in W5. No command submits a job before that wave.
+struct IdleIo;
+
+impl IoSubmit for IdleIo {
+    fn submit(&self, _job: IoJob) {}
+}
 
 /// The name of the entry of one request: the last argument, or the folder.
 fn request_name(spec: &ProcessSpec) -> String {
@@ -174,6 +185,7 @@ impl Root {
             return outcome;
         }
         let target = self.state.focus;
+        let io = IdleIo;
         let mut cx = CmdCtx {
             state: &mut self.state,
             storage: &self.storage,
@@ -187,6 +199,7 @@ impl Root {
             favorite_prompt_dir: self.favorite_prompt_dir,
             favorite_prompt_file: self.favorite_prompt_file,
             answer,
+            io: &io,
         };
         dispatch::run(&self.dispatcher.registry, id, &mut cx)
     }

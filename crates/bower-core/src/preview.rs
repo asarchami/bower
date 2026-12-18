@@ -447,6 +447,7 @@ pub mod test_support {
         pub fn run(&mut self, command: &dyn Command) -> Outcome {
             let target = self.state.focus;
             let notify = Notifier::new();
+            let io = crate::io::InlineSubmit::new();
             let mut cx = CmdCtx {
                 state: &mut self.state,
                 storage: &self.storage,
@@ -460,6 +461,7 @@ pub mod test_support {
                 favorite_prompt_dir: false,
                 favorite_prompt_file: false,
                 answer: None,
+                io: &io,
             };
             command.run(&mut cx)
         }
@@ -947,6 +949,7 @@ mod tests {
         let answer = Answer::new("Shell command", "ls");
         let notify = Notifier::new();
         let target = app.state.focus;
+        let io = crate::io::InlineSubmit::new();
         let mut cx = CmdCtx {
             state: &mut app.state,
             storage: &app.storage,
@@ -960,6 +963,7 @@ mod tests {
             favorite_prompt_dir: false,
             favorite_prompt_file: false,
             answer: Some(&answer),
+            io: &io,
         };
         assert_eq!(commands::AppShell.run(&mut cx), Outcome::Handled);
         let request = cx.state.open_request.as_ref().expect("the shell request");
