@@ -168,7 +168,8 @@ mod tests {
 
         let ssh = Location::from_parts(
             Scheme::Ssh {
-                alias: "host".to_string(),
+                destination: "host".to_string(),
+                session: crate::location::SshSession(2),
             },
             PathBuf::from("/home/a"),
         );

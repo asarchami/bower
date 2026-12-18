@@ -4,7 +4,7 @@ Depends on: none
 Delivers: Shared SSH location and session types, storage cancel and async contracts, and the saved server file format.
 Shared interfaces: `docs/ssh/design.md` sections Data and interfaces, Decisions D-2, D-4, and D-13.
 
-- [ ] W1-T1 Add the SSH session location model and destination validation. | files: crates/bower-shared/src/{location,uri}.rs | test: `cargo test -p bower-shared location && cargo test -p bower-shared uri` | commit: `feat(shared): add ssh session location`
+- [x] W1-T1 Add the SSH session location model and destination validation. | files: crates/bower-shared/src/{location,uri}.rs | test: `cargo test -p bower-shared location && cargo test -p bower-shared uri` | commit: `feat(shared): add ssh session location`
   - Why: R-1, R-5, R-9, R-11, R-12, R-14, AG-2, D-2, D-13
   - Context: Read `docs/ssh/design.md` sections Data and interfaces, section 1 of Approach, and current `Location` tests.
   - Steps:
