@@ -16,6 +16,7 @@ pub mod local;
 pub mod router;
 pub mod size;
 pub mod sort;
+pub mod ssh;
 pub mod storage;
 #[cfg(feature = "stress")]
 pub mod testing;

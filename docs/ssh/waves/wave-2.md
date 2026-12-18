@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: SFTP v3 framing and extension probes with a fake server, plus tab-local session allocation and the async command seam.
 Shared interfaces: `docs/ssh/design.md` sections 1, 2, and 3, Data and interfaces, Decisions D-2, D-13, and D-14.
 
-- [ ] W2-T1 Build the SFTP v3 protocol, extension probe, and fake server. | files: crates/bower-fs/src/ssh/{mod,protocol,extensions}.rs, crates/bower-fs/src/lib.rs | test: `cargo test -p bower-fs ssh_protocol` | commit: `feat(fs): add sftp protocol and extension probe`
+- [x] W2-T1 Build the SFTP v3 protocol, extension probe, and fake server. | files: crates/bower-fs/src/ssh/{mod,protocol,extensions}.rs, crates/bower-fs/src/lib.rs | test: `cargo test -p bower-fs ssh_protocol` | commit: `feat(fs): add sftp protocol and extension probe`
   - Why: R-2, R-7, R-8, R-9, R-12, R-13, N-2, N-3, A-9, D-1, D-9
   - Context: Read the OpenSSH PROTOCOL extension list, `docs/ssh/design.md` section 2, and current `bower-fs` test fixtures.
   - Steps:
