@@ -164,6 +164,7 @@ impl PickerRunner {
                 title: Some(title.into()),
                 ..Default::default()
             }),
+            app_id: Some("org.bower.Bower.Picker".into()),
             ..Default::default()
         };
         let (window, _view) = open_window(options, cx, move |_window, cx| cx.new(|_| view))

@@ -18,7 +18,7 @@ Shared interfaces: W1 helpers (`parse_file_uri`, `program_on_path`, `is_writable
   - Done when: `cargo test -p bower-config -p bower-core -- terminal app` passes and `bower-core` introduces zero `std::fs` calls.
   - Watch: Do NOT pass `$TERMINAL` through `program_on_path` verbatim because users often set `$TERMINAL="kitty --single-instance"`; `process::spec_of` runs it via `sh -c`.
 
-- [ ] W2-T2 Compute portal `OpenFile` `"writable"` dynamically and add picker `app_id` + `WAYLAND_DISPLAY` guard | files: crates/bower-portal/src/result.rs, crates/bower-portal/src/service.rs, crates/bower-portal/src/boot.rs, crates/bower-ui/src/picker/run.rs | test: cargo test -p bower-portal -p bower-ui -- result service picker | commit: feat(portal): set picker app_id, Wayland display guard, and dynamic OpenFile writable
+- [x] W2-T2 Compute portal `OpenFile` `"writable"` dynamically and add picker `app_id` + `WAYLAND_DISPLAY` guard | files: crates/bower-portal/src/result.rs, crates/bower-portal/src/service.rs, crates/bower-portal/src/boot.rs, crates/bower-ui/src/picker/run.rs | test: cargo test -p bower-portal -p bower-ui -- result service picker | commit: feat(portal): set picker app_id, Wayland display guard, and dynamic OpenFile writable
   - Why: R-1, R-3, R-10, A-1, A-8, A-9, D-4
   - Context: Read `crates/bower-portal/src/result.rs` (L50-99, L298-346), `crates/bower-portal/src/service.rs` (L785-815), `crates/bower-portal/src/boot.rs`, and `crates/bower-ui/src/picker/run.rs` (L156-169, L247-279). `bower_fs::is_writable` is exported from W1-T1.
   - Steps:

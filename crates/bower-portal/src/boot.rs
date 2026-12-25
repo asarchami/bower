@@ -24,6 +24,8 @@ pub enum BootError {
     Bus(zbus::Error),
     /// A worker thread does not start.
     Thread(std::io::Error),
+    /// The Wayland display variable is missing (R-3, A-8, D-4).
+    NoWaylandDisplay,
 }
 
 impl fmt::Display for BootError {
@@ -31,6 +33,10 @@ impl fmt::Display for BootError {
         match self {
             Self::Bus(error) => write!(f, "the session bus does not open: {error}"),
             Self::Thread(error) => write!(f, "a portal worker does not start: {error}"),
+            Self::NoWaylandDisplay => write!(
+                f,
+                "WAYLAND_DISPLAY is not set; the portal picker needs a Wayland display"
+            ),
         }
     }
 }
@@ -93,6 +99,12 @@ pub fn run(config: PickerRunConfig) -> Result<(), BootError> {
     spawn("bower-portal-outcomes", move || {
         forward_outcomes(ui_outcomes_rx, outcomes);
     })?;
+    if std::env::var_os("WAYLAND_DISPLAY")
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        return Err(BootError::NoWaylandDisplay);
+    }
     bower_ui::picker::run::run(ui_requests_rx, ui_outcomes_tx, config);
     Ok(())
 }
