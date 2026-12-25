@@ -183,20 +183,85 @@ fn archive_open_temp_stays_until_the_next_start() {
     );
 }
 
-#[test]
-fn archive_start_clears_the_runtime_temp_folder() {
-    let storage = bower_fs::Local::new();
-    let folder = Location::new_local(bower_core::preview::runtime_dir());
-    if storage.stat(&folder).is_err() {
-        storage.create_dir(&folder).unwrap();
+/// The preview runtime root folder, created when it does not exist yet.
+fn runtime_root(storage: &dyn Storage) -> std::io::Result<Location> {
+    let root = Location::new_local(bower_core::preview::runtime_root_dir());
+    for _ in 0..100 {
+        if storage.stat(&root).is_ok() || storage.create_dir(&root).is_ok() {
+            return Ok(root);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    let marker = folder.join("archive-start-marker.txt");
-    storage.write(&marker, b"open temp").unwrap();
+    Err(std::io::Error::other(
+        "the test creates the preview runtime root",
+    ))
+}
+
+/// Write one marker in `folder`, with retries when a parallel root start
+/// removes the folder first (R-12).
+fn write_runtime_marker(
+    storage: &dyn Storage,
+    folder: &Location,
+    name: &str,
+) -> std::io::Result<Location> {
+    let marker = folder.join(name);
+    for _ in 0..100 {
+        if storage.stat(folder).is_err() {
+            let _ = storage.create_dir(folder);
+        }
+        if storage.write(&marker, b"open temp").is_ok() {
+            return Ok(marker);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    Err(std::io::Error::other("the test writes the runtime marker"))
+}
+
+#[test]
+fn root_start_removes_a_dead_pid_preview_folder() -> Result<(), Box<dyn std::error::Error>> {
+    let storage = bower_fs::Local::new();
+    let root = runtime_root(&storage)?;
+    let dead_pid = u32::MAX.to_string();
+    let dead = root.join(&dead_pid);
+    write_runtime_marker(&storage, &dead, "dead-preview-temp.txt")?;
     let _root = Root::new(state(), Theme::default(), handles());
     assert!(
-        storage.stat(&marker).is_err(),
-        "the start clears the runtime temp folder"
+        storage.stat(&dead).is_err(),
+        "the start removes the folder of a dead process"
     );
+    Ok(())
+}
+
+#[test]
+fn root_start_preserves_a_live_pid_preview_folder() -> Result<(), Box<dyn std::error::Error>> {
+    let storage = bower_fs::Local::new();
+    let root = runtime_root(&storage)?;
+    let live_pid = std::os::unix::process::parent_id().to_string();
+    let live = root.join(&live_pid);
+    let marker = write_runtime_marker(&storage, &live, "live-preview-temp.txt")?;
+    let _root = Root::new(state(), Theme::default(), handles());
+    assert!(
+        storage.stat(&marker).is_ok(),
+        "the start keeps the folder of a live process"
+    );
+    let _ = storage.remove(&live);
+    Ok(())
+}
+
+#[test]
+fn dropping_the_root_removes_the_current_pid_preview_folder()
+-> Result<(), Box<dyn std::error::Error>> {
+    let storage = bower_fs::Local::new();
+    let _root_folder = runtime_root(&storage)?;
+    let folder = Location::new_local(bower_core::preview::runtime_dir());
+    write_runtime_marker(&storage, &folder, "current-preview-temp.txt")?;
+    let root = Root::new(state(), Theme::default(), handles());
+    drop(root);
+    assert!(
+        storage.stat(&folder).is_err(),
+        "the drop removes the current process folder"
+    );
+    Ok(())
 }
 
 #[test]

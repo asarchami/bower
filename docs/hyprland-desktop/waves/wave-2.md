@@ -46,7 +46,7 @@ Shared interfaces: W1 helpers (`parse_file_uri`, `program_on_path`, `is_writable
   - Done when: `cargo test -p bower --lib` passes with new tests for `--new-window`, `%U` `file://` decoding, `parse_user_dirs`, and `Instance::spawn_acceptor`.
   - Watch: MUST call `self.listener.set_nonblocking(false)` before `self.listener.incoming()` in `spawn_acceptor`; `bind_name` sets `set_nonblocking(true)`, which would otherwise cause a 100% CPU `WouldBlock` spin loop. Also remember `user-dirs.dirs` is in `$XDG_CONFIG_HOME/user-dirs.dirs`, NOT `bower::config_dir()` (which appends `/bower`).
 
-- [ ] W2-T4 Implement stale-PID startup cleanup and exit cleanup for preview runtime in `bower-ui` | files: crates/bower-ui/src/root/preview.rs, crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/tests/preview.rs | test: cargo test -p bower-ui -- preview | commit: fix(ui): clean only dead-PID preview dirs on start and current PID on exit
+- [x] W2-T4 Implement stale-PID startup cleanup and exit cleanup for preview runtime in `bower-ui` | files: crates/bower-ui/src/root/preview.rs, crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/tests/preview.rs | test: cargo test -p bower-ui -- preview | commit: fix(ui): clean only dead-PID preview dirs on start and current PID on exit
   - Why: R-12, AG-3, C-3, D-5
   - Context: Read `crates/bower-ui/src/root/preview.rs` (L84-88 `PreviewChild::drop`, L137-147 `clear_preview_runtime`), `crates/bower-ui/src/root/mod.rs` (L324-330 `Root::new`, L475-479 `Drop for Root`), and `crates/bower-ui/src/root/tests/preview.rs` (L189-203). W1-T5 added `bower_core::preview::runtime_root_dir()` and PID-scoped `runtime_dir()`.
   - Steps:

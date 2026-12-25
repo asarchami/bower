@@ -52,7 +52,7 @@ use crate::tasks::TaskPanel;
 use crate::undo::HistoryPanel;
 
 use model::{palette_context_of, row_count};
-use preview::PreviewChild;
+use preview::{PreviewChild, remove_current_preview_runtime};
 use root_mode::{RootProbe, RootRead};
 use search::PrewarmWatch;
 use search_worker::OpenReply;
@@ -475,7 +475,12 @@ impl Root {
 
 impl Drop for Root {
     /// Save the session on drop when no earlier save ran (R-152, D-149).
+    ///
+    /// The preview child exits before this process removes its runtime
+    /// folder (R-12, AG-3, D-5).
     fn drop(&mut self) {
+        self.preview_child = None;
         self.save_session();
+        remove_current_preview_runtime(self.storage.as_ref());
     }
 }
