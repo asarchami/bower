@@ -51,7 +51,7 @@ Shared interfaces: `design.md` Data and interfaces (`parse_file_uri`, `program_o
   - Done when: `cargo test -p bower-portal -- check`, `cargo test -p bower --test portal_install`, and `bash -n scripts/install-file-picker.sh` all pass.
   - Watch: Do not forget `run_uninstall` (`L660-665`) in `scripts/install-file-picker.sh` — it constructs `${DESKTOP_LOWER}-portals.conf` separately from the install path.
 
-- [ ] W1-T5 Scope preview runtime temp directory to `$XDG_RUNTIME_DIR/bower/<pid>/` in `bower-core` | files: crates/bower-core/src/preview.rs | test: cargo test -p bower-core -- preview | commit: fix(core): scope preview runtime temp dir per process PID
+- [x] W1-T5 Scope preview runtime temp directory to `$XDG_RUNTIME_DIR/bower/<pid>/` in `bower-core` | files: crates/bower-core/src/preview.rs | test: cargo test -p bower-core -- preview | commit: fix(core): scope preview runtime temp dir per process PID
   - Why: R-12, AG-3, D-5
   - Context: Read `crates/bower-core/src/preview.rs` (L99-165). `Local::create_dir` (`crates/bower-fs/src/local.rs:88-90`) calls `std::fs::create_dir` (non-recursive), so creating `$XDG_RUNTIME_DIR/bower/<pid>` requires ensuring `$XDG_RUNTIME_DIR/bower` exists first.
   - Steps:
