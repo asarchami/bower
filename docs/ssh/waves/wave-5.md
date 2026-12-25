@@ -18,7 +18,7 @@ Shared interfaces: `docs/ssh/design.md` sections 3 and 4, Data and interfaces, D
   - Done when: The test command passes against the fake server. A failed write leaves no partial target.
   - Watch: Refuse overwrite when `posix-rename` is absent. KeepBoth and Skip still work.
 
-- [ ] W5-T2 Add the window SSH worker, lost state, Retry, and confirmations. | files: crates/bower-ui/src/root/ | test: `cargo test -p bower-ui ssh_connect` | commit: `feat(ui): add ssh worker and connection state`
+- [x] W5-T2 Add the window SSH worker, lost state, Retry, and confirmations. | files: crates/bower-ui/src/root/ | test: `cargo test -p bower-ui ssh_connect` | commit: `feat(ui): add ssh worker and connection state`
   - Why: R-3, R-6, R-10, R-14, R-15, N-1, C-1, AG-3, D-14
   - Context: Read `root/mod.rs`, `root/root_mode.rs`, `root/commands.rs`, `root/overlay.rs`, and `root/tick.rs`.
   - Steps:
@@ -37,3 +37,5 @@ Shared interfaces: `docs/ssh/design.md` sections 3 and 4, Data and interfaces, D
 | Task | Decision | Why |
 | --- | --- | --- |
 | W5-T1 | Kept owner names out of the backend and accepted numeric IDs only | Command parsing rejects remote owner names in W7-T1, and the backend only applies numeric IDs |
+| W5-T2 | Implemented the root SSH worker in `root/ssh.rs` with generation and identity checks, plus Retry and confirmation UI | Remote reads and plans must stay off the UI thread and stale replies must not apply |
+| W5-T2 | Updated root palette context from the focused scheme class after commands and kept the old pane on failed connect | Palette availability and failed connections must reflect the focused pane state |

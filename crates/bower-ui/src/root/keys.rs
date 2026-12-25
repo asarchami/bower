@@ -735,6 +735,7 @@ impl Root {
         self.retry_task = None;
         self.input_text.clear();
         self.input_cursor = 0;
+        self.input_hover = None;
         self.overlay = self.derive_overlay();
         if origin
             .as_ref()
@@ -777,6 +778,7 @@ impl Root {
         };
         self.input_text.clear();
         self.input_cursor = 0;
+        self.input_hover = None;
         self.overlay = self.derive_overlay();
         if id.as_str() == super::drag::DRAG_DROP_COMMAND {
             self.submit_drag_conflict(&text);

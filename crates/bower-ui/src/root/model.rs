@@ -2,13 +2,22 @@
 
 use bower_config::LineMode;
 use bower_core::command::PaletteContext;
-use bower_core::{AppState, Axis, Node, Pane, Tab};
+use bower_core::{AppState, Axis, Node, Pane, SshState, Tab};
 use bower_shared::{Location, PaneId, Scheme};
 
 use crate::pane::{ClipFlag, RowInput, RowSource};
 
 /// The marker text in the header of a root-mode pane (R-103).
 pub const ROOT_MARKER: &str = "root";
+
+/// The status text of an SSH session that starts (R-3, R-15).
+pub const CONNECTING_LABEL: &str = "Connecting";
+
+/// The status text of an SSH session that closed (R-15).
+pub const CONNECTION_LOST_LABEL: &str = "Connection lost";
+
+/// The label of the Retry button of a lost SSH pane (R-15).
+pub const RETRY_LABEL: &str = "Retry";
 
 /// Build the row source of one pane (R-4, R-9, R-126).
 ///
@@ -134,11 +143,11 @@ pub(super) fn row_count(state: &AppState) -> usize {
 /// The header text of one pane (R-125).
 ///
 /// An archive pane shows the display form of the pane location, so the header
-/// holds the archive name and the path inside the archive. A local pane has no
-/// archive header.
+/// holds the archive name and the path inside the archive. A remote pane shows
+/// its destination and path. A local pane has no header.
 pub fn pane_header(at: &Location) -> Option<String> {
     match at.scheme {
-        Scheme::Archive { .. } => Some(at.to_string()),
+        Scheme::Archive { .. } | Scheme::Ssh { .. } => Some(at.to_string()),
         _ => None,
     }
 }
@@ -153,6 +162,30 @@ pub fn pane_header_text(at: Option<&Location>, root: bool) -> Option<String> {
         (Some(text), false) => Some(text),
         (None, true) => Some(ROOT_MARKER.to_string()),
         (None, false) => None,
+    }
+}
+
+/// The status text of one SSH session state (R-15).
+pub fn ssh_state_label(state: &SshState) -> Option<&'static str> {
+    match state {
+        SshState::Connecting => Some(CONNECTING_LABEL),
+        SshState::Disconnected | SshState::Failed(_) => Some(CONNECTION_LOST_LABEL),
+        SshState::Ready => None,
+    }
+}
+
+/// True when the SSH state shows the lost pane and its Retry button (R-15).
+pub fn ssh_retry_state(state: &SshState) -> bool {
+    matches!(state, SshState::Disconnected | SshState::Failed(_))
+}
+
+/// The pane header line with an optional root marker and SSH state (R-15,
+/// R-103, R-125).
+pub fn pane_header_line(at: &Location, root: bool, ssh: Option<&SshState>) -> Option<String> {
+    let base = pane_header_text(Some(at), root)?;
+    match ssh.and_then(ssh_state_label) {
+        Some(label) => Some(format!("{base}  {label}")),
+        None => Some(base),
     }
 }
 

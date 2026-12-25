@@ -12,8 +12,8 @@ use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{
     AnyElement, ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, Rgba, ScrollEvent, ScrollStrategy, StatefulInteractiveElement, Styled, Window, div, px,
-    relative,
+    Render, Rgba, Role, ScrollEvent, ScrollStrategy, StatefulInteractiveElement, Styled,
+    TestSupportExt, Window, div, px, relative,
 };
 use crate::notification::{self, NotificationArea};
 use crate::pane::{PaneDelegate, PaneView};
@@ -23,7 +23,7 @@ use crate::surface;
 use super::Root;
 use super::drag::walk_drag;
 use super::keys::{KeyPress, key_of_event, walk_hint};
-use super::model::{focus_pane, pane_header_text, split_plan};
+use super::model::{RETRY_LABEL, focus_pane, split_plan};
 use super::overlay::{apply_font, border_override_set};
 use super::root_mode::walk_root_mode;
 use super::search::walk_search;
@@ -34,9 +34,8 @@ const SIDEBAR_SHARE: f32 = 0.18;
 /// The time between two task poll ticks (R-102, R-126).
 const TASK_POLL: Duration = Duration::from_millis(100);
 
-/// Build one pane header row from the resolved `pane_header` surface
-/// (R-125, R-103).
-fn pane_header_element(theme: &Theme, text: String) -> Div {
+/// Build the styled pane header row without its text (R-125, R-103).
+fn pane_header_shell(theme: &Theme) -> (Div, crate::surface::ResolvedSurface) {
     let style = surface::resolve(theme, "pane_header");
     let mut header = div()
         .flex()
@@ -53,7 +52,14 @@ fn pane_header_element(theme: &Theme, text: String) -> Div {
             .border(style.border.width)
             .border_color(style.border.color);
     }
-    apply_font(header, &style).child(text)
+    (apply_font(header, &style), style)
+}
+
+/// Build one pane header row from the resolved `pane_header` surface
+/// (R-125, R-103).
+fn pane_header_element(theme: &Theme, text: String) -> Div {
+    let (header, _) = pane_header_shell(theme);
+    header.child(text)
 }
 
 /// Build the empty pane column from the resolved `pane_empty` surface
@@ -113,16 +119,54 @@ struct RegionSpec {
 }
 
 impl Root {
-    /// Add the archive or root header row to one pane box (R-125, R-103).
-    fn add_pane_header(&self, boxed: Div, pane: Option<&(Location, bool)>) -> Div {
-        let (at, root) = match pane {
-            Some((at, root)) => (Some(at), *root),
-            None => (None, false),
+    /// Add the archive, root, or remote header row to one pane box (R-125,
+    /// R-103, R-15).
+    fn add_pane_header(&self, boxed: Div, pane_id: Option<PaneId>, cx: &mut Context<Self>) -> Div {
+        let Some(pane_id) = pane_id else {
+            return boxed;
         };
-        match pane_header_text(at, root) {
-            Some(text) => boxed.child(pane_header_element(&self.theme, text)),
-            None => boxed,
+        let Some(tab) = self.state.active_tab() else {
+            return boxed;
+        };
+        let Some(pane) = tab.panes.get(&pane_id) else {
+            return boxed;
+        };
+        let Some((text, retry)) = self.ssh_header_state(tab, pane) else {
+            return boxed;
+        };
+        if !retry {
+            return boxed.child(pane_header_element(&self.theme, text));
         }
+        let (header, style) = pane_header_shell(&self.theme);
+        let header = header.child(text);
+        let hovered = self.retry_hovered(pane_id);
+        let button = div()
+            .px(style.shape.control_padding_x)
+            .py(style.shape.control_padding_y)
+            .bg(if hovered {
+                style.hover_bg
+            } else {
+                style.active_bg
+            })
+            .text_color(style.fg)
+            .child(RETRY_LABEL)
+            .id(("pane-retry", pane_id.0))
+            .role(Role::Button)
+            .aria_label(RETRY_LABEL)
+            .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                root.click_pane_retry(pane_id);
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }))
+            .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                root.hover_pane_retry(pane_id, *hovered);
+                cx.notify();
+            }))
+            .test_support();
+        boxed.child(header.child(button))
     }
 
     /// Add one pane list below its header row (R-125, R-11, R-176, R-177).
@@ -134,7 +178,6 @@ impl Root {
         list: &Entity<ListState<PaneDelegate>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let header = pane.as_ref().map(|(_, at, root)| (at.clone(), *root));
         let pane_id = pane.as_ref().map(|(id, _, _)| *id);
         let mut boxed = boxed;
         if let Some(id) = pane_id
@@ -143,7 +186,7 @@ impl Root {
             boxed = boxed.border(width).border_color(colour);
         }
         let body = self
-            .add_pane_header(boxed, header.as_ref())
+            .add_pane_header(boxed, pane_id, cx)
             .child(PaneView::element(list));
         let Some(pane_id) = pane_id else {
             return body.into_any_element();

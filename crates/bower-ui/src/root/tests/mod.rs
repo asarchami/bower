@@ -40,6 +40,7 @@ mod persistence;
 mod preview;
 mod root_mode;
 mod search;
+mod ssh_connect;
 mod tasks;
 
 /// One persistence hook that writes nothing.

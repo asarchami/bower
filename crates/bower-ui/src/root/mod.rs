@@ -18,11 +18,14 @@ mod render;
 mod root_mode;
 mod search;
 mod search_worker;
+mod ssh;
 #[cfg(test)]
 mod tests;
 mod tick;
 
 use std::collections::HashSet;
+use std::ffi::OsString;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -30,7 +33,7 @@ use bower_config::Theme;
 use bower_core::command::PaletteContext;
 use bower_core::{AppState, FocusId, Notifier, TaskEngine, TaskId};
 use bower_fs::{ElevatedStorage, Storage};
-use bower_shared::{Location, PaneId};
+use bower_shared::{Location, PaneId, SshSession, TabId};
 
 use crate::colour::token;
 use crate::dispatch::Dispatcher;
@@ -55,7 +58,10 @@ use search::PrewarmWatch;
 use search_worker::OpenReply;
 
 pub use keys::key_name;
-pub use model::{ROOT_MARKER, boot_rows, pane_header, pane_header_text, revision_of};
+pub use model::{
+    CONNECTING_LABEL, CONNECTION_LOST_LABEL, RETRY_LABEL, ROOT_MARKER, boot_rows, pane_header,
+    pane_header_line, pane_header_text, revision_of, ssh_retry_state, ssh_state_label,
+};
 pub use overlay::Overlay;
 pub use preview::clear_preview_runtime;
 pub use search::{
@@ -256,6 +262,25 @@ pub struct Root {
     open_generation: u64,
     /// The generation of the open read that still writes its reply.
     open_pending: Option<u64>,
+    /// The result slot of the one running SSH IO job (D-14).
+    io_slot: Arc<Mutex<Option<ssh::IoSlotEntry>>>,
+    /// True while the last SSH IO job waits for its worker (D-14).
+    io_pending: bool,
+    /// The generation of the last SSH IO job, so a stale result drops.
+    io_generation: u64,
+    /// The identity of the last SSH IO job: tab, pane, session, and listing
+    /// generation (R-15, N-1).
+    io_tag: Option<(TabId, PaneId, SshSession, u64)>,
+    /// The panes with an SSH read on a worker, so a second open waits.
+    io_in_flight: Arc<Mutex<HashSet<(TabId, PaneId)>>>,
+    /// True when a worker dropped a stale SSH reply (R-15, N-1).
+    io_stale: Arc<AtomicBool>,
+    /// The file that goes under the cursor after a remote favorite opens.
+    io_select: Option<(PaneId, OsString)>,
+    /// The input button under the pointer (R-70).
+    input_hover: Option<&'static str>,
+    /// The Retry button under the pointer (R-15).
+    pane_retry_hover: Option<PaneId>,
     /// The range anchor of the pane row marks (R-198, D-193).
     pub mark_anchor: Option<Location>,
     /// The surface that owns the open context menu (R-181, R-182).
@@ -375,6 +400,15 @@ impl Root {
             open_slot: Arc::new(Mutex::new(None)),
             open_generation: 0,
             open_pending: None,
+            io_slot: Arc::new(Mutex::new(None)),
+            io_pending: false,
+            io_generation: 0,
+            io_tag: None,
+            io_in_flight: Arc::new(Mutex::new(HashSet::new())),
+            io_stale: Arc::new(AtomicBool::new(false)),
+            io_select: None,
+            input_hover: None,
+            pane_retry_hover: None,
             mark_anchor: None,
             menu_target: MenuTarget::PaneEmpty,
             menu_anchor: None,

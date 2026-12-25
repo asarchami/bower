@@ -59,7 +59,7 @@ enum RootNav {
 impl Root {
     /// True while a probe or a root-mode read waits on a worker (N-16).
     pub(super) fn background_pending(&self) -> bool {
-        self.probe_pending || self.read_pending
+        self.probe_pending || self.read_pending || self.io_pending
     }
 
     /// Send one `Probe` request on a worker (R-103, D-112, N-16).
@@ -189,6 +189,7 @@ impl Root {
             self.read_pending = false;
             self.apply_root_read(done);
         }
+        self.poll_ssh_io();
         self.prompt_retry_row();
         self.overlay = self.derive_overlay();
     }

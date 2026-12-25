@@ -34,6 +34,7 @@ const OK_LABEL: &str = "OK";
 const SEARCH_BAR_TOP: Pixels = px(8.0);
 
 /// One clickable button of an input row (R-70).
+#[derive(Clone, Copy)]
 struct InputButton {
     label: &'static str,
     id: &'static str,
@@ -607,9 +608,17 @@ impl Root {
         };
         let style = surface::resolve(&self.theme, "input");
         let text = style.fg;
+        let delete = self
+            .input_origin
+            .is_some_and(|id| id.as_str() == "file:delete")
+            || self
+                .input
+                .as_ref()
+                .is_some_and(|spec| spec.prompt.starts_with("Permanently delete"));
+        let yes_label = if delete { OK_LABEL } else { YES_LABEL };
         let yes = self.input_button(
             InputButton {
-                label: YES_LABEL,
+                label: yes_label,
                 id: "confirm-yes",
                 key: "y",
                 accent: true,
@@ -695,16 +704,38 @@ impl Root {
         } else {
             style.fg
         };
+        let hovered = self.input_hover == Some(button.id);
+        let background = if hovered {
+            style.hover_bg
+        } else {
+            style.active_bg
+        };
         div()
             .px(style.shape.button_padding_x)
             .py(style.shape.button_padding_y)
-            .bg(style.active_bg)
+            .bg(background)
             .text_color(colour)
             .child(button.label)
             .id(button.id)
+            .role(Role::Button)
+            .aria_label(button.label)
             .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
                 root.input_button_key(button.key, window, cx);
             }))
+            .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                root.hover_input_button(button.id, *hovered);
+                cx.notify();
+            }))
+            .test_support()
+    }
+
+    /// Set the input button under the pointer (R-70).
+    pub(super) fn hover_input_button(&mut self, id: &'static str, hovered: bool) {
+        if hovered {
+            self.input_hover = Some(id);
+        } else if self.input_hover == Some(id) {
+            self.input_hover = None;
+        }
     }
 
     /// Run one input button key and apply the rebuild (R-70).

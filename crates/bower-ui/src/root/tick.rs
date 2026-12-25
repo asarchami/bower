@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bower_core::TaskState;
+use bower_shared::Scheme;
 
 use super::Root;
 
@@ -36,6 +37,7 @@ impl Root {
     /// Run one task poll tick and refresh the overlays and status fields
     /// (R-102, R-126, R-129).
     pub fn tick_tasks(&mut self) {
+        self.poll_ssh_io();
         self.step_undo_walk();
         self.reload_done_panes();
         self.tick_search();
@@ -67,19 +69,37 @@ impl Root {
     /// A task that writes can change the rows of a directory. The read
     /// replaces the listing and clamps the cursor to the new rows.
     pub(super) fn reload_panes(&mut self) {
-        let Some(tab) = self.state.active_tab_mut() else {
-            return;
-        };
+        let storage = Arc::clone(&self.storage);
+        let mut remote = Vec::new();
         let mut changed = false;
-        for pane in tab.panes.values_mut() {
-            let Ok(listing) = self.storage.read_dir(&pane.at) else {
-                continue;
-            };
-            pane.full = Arc::clone(&listing.entries);
-            pane.listing = listing;
-            pane.resort();
-            pane.clamp_cursor();
-            changed = true;
+        if let Some(tab) = self.state.active_tab_mut() {
+            let tab_id = tab.id;
+            for pane in tab.panes.values_mut() {
+                match &pane.at.scheme {
+                    Scheme::Ssh { session, .. } => remote.push((
+                        tab_id,
+                        pane.id,
+                        *session,
+                        pane.at.clone(),
+                        pane.listing.generation,
+                    )),
+                    _ => {
+                        let Ok(listing) = storage.read_dir(&pane.at) else {
+                            continue;
+                        };
+                        pane.full = Arc::clone(&listing.entries);
+                        pane.listing = listing;
+                        pane.resort();
+                        pane.clamp_cursor();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (tab_id, pane_id, session, at, generation) in remote {
+            if self.submit_remote_listing_job(tab_id, pane_id, session, generation, at, None) {
+                changed = true;
+            }
         }
         if changed {
             self.stale = true;

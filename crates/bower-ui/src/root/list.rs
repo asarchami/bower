@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use bower_config::{LineMode, Theme};
 use bower_core::{AppState, CommandId, FocusId, NameQuery, Pane, PlaceKind};
-use bower_shared::{Entry, Kind, Location, PaneId};
+use bower_shared::{Entry, Kind, Location, PaneId, Scheme};
 
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
@@ -531,6 +531,10 @@ impl Root {
             self.start_root_read(to, None);
             return;
         }
+        if matches!(to.scheme, Scheme::Ssh { .. }) {
+            let _ = self.submit_remote_open(&to, None);
+            return;
+        }
         let listing = match self.storage.read_dir(&to) {
             Ok(listing) => listing,
             Err(error) => {
@@ -573,6 +577,10 @@ impl Root {
             return;
         };
         let name = at.file_name().map(|name| name.to_os_string());
+        if matches!(parent.scheme, Scheme::Ssh { .. }) {
+            let _ = self.submit_remote_open(&parent, name);
+            return;
+        }
         let listing = match self.storage.read_dir(&parent) {
             Ok(listing) => listing,
             Err(error) => {

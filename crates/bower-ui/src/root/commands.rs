@@ -2,24 +2,14 @@
 
 use std::sync::Arc;
 
-use bower_core::{
-    Answer, CmdCtx, IoJob, IoSubmit, Notice, NoticeKind, Outcome, ProcessSpec, SpawnMode,
-};
+use bower_core::{Answer, CmdCtx, Notice, NoticeKind, Outcome, ProcessSpec, SpawnMode};
 
 use crate::dispatch;
 
 use super::Root;
+use super::model::palette_context_of;
 use super::preview::PreviewChild;
 use super::root_mode::RETRY_COMMAND;
-
-/// The submit of a window without an SSH worker.
-///
-/// The SSH worker lands in W5. No command submits a job before that wave.
-struct IdleIo;
-
-impl IoSubmit for IdleIo {
-    fn submit(&self, _job: IoJob) {}
-}
 
 /// The name of the entry of one request: the last argument, or the folder.
 fn request_name(spec: &ProcessSpec) -> String {
@@ -59,7 +49,9 @@ impl Root {
         if std::env::var_os("BOWER_KEY_LOG").is_some() {
             eprintln!("bower outcome: {outcome:?}");
         }
-        self.apply_outcome(id, outcome)
+        let took = self.apply_outcome(id, outcome);
+        self.palette_context = palette_context_of(&self.state);
+        took
     }
 
     /// Draw the result of one command run and answer true when it took the key
@@ -123,6 +115,7 @@ impl Root {
                 // (R-70, docs/overlays/design.md).
                 self.input_text = spec.initial.clone();
                 self.input_cursor = spec.initial.chars().count();
+                self.input_hover = None;
                 self.input = Some(spec);
                 self.input_origin = Some(id);
                 self.overlay = self.derive_overlay();
@@ -184,24 +177,31 @@ impl Root {
         if let Some(outcome) = self.root_mode_navigation(id) {
             return outcome;
         }
+        if id.as_str() == "ssh:reconnect" {
+            self.cancel_reconnect_tasks();
+        }
         let target = self.state.focus;
-        let io = IdleIo;
-        let mut cx = CmdCtx {
-            state: &mut self.state,
-            storage: &self.storage,
-            tasks: &self.tasks,
-            notify: &self.notifier,
-            target,
-            shell_template: &self.shell_template,
-            terminal_template: &self.terminal_template,
-            opener_rules: &self.opener_rules,
-            preview: &self.preview,
-            favorite_prompt_dir: self.favorite_prompt_dir,
-            favorite_prompt_file: self.favorite_prompt_file,
-            answer,
-            io: &io,
+        let io = self.io_adapter();
+        let outcome = {
+            let mut cx = CmdCtx {
+                state: &mut self.state,
+                storage: &self.storage,
+                tasks: &self.tasks,
+                notify: &self.notifier,
+                target,
+                shell_template: &self.shell_template,
+                terminal_template: &self.terminal_template,
+                opener_rules: &self.opener_rules,
+                preview: &self.preview,
+                favorite_prompt_dir: self.favorite_prompt_dir,
+                favorite_prompt_file: self.favorite_prompt_file,
+                answer,
+                io: &io,
+            };
+            dispatch::run(&self.dispatcher.registry, id, &mut cx)
         };
-        dispatch::run(&self.dispatcher.registry, id, &mut cx)
+        self.absorb_io(&io);
+        outcome
     }
 
     /// Run one command with the text of a `:` line (R-70, R-84).
