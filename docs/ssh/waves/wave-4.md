@@ -30,7 +30,7 @@ Shared interfaces: `docs/ssh/design.md` sections 3 and 5, Data and interfaces, D
   - Done when: The test command passes. A remote replace leaves no local backup and no orphan record.
   - Watch: Keep local backup and undo behavior unchanged.
 
-- [ ] W4-T3 Rebind cross-tab paste and route remote plans through workers. | files: crates/bower-core/src/{register.rs,commands/{file_cmds,common,nav_cmds}}.rs | test: `cargo test -p bower-core ssh_route` | commit: `feat(core): route remote paste and navigation`
+- [x] W4-T3 Rebind cross-tab paste and route remote plans through workers. | files: crates/bower-core/src/{register.rs,commands/{file_cmds,common,nav_cmds}}.rs | test: `cargo test -p bower-core ssh_route` | commit: `feat(core): route remote paste and navigation`
   - Why: R-6, R-9, R-11, N-1, AG-1, AG-3, D-12, D-14
   - Context: Read `register::item_list`, paste and rename planning, `move_pane`, `read_pane`, and `IoSubmit`.
   - Steps:
@@ -48,3 +48,5 @@ Shared interfaces: `docs/ssh/design.md` sections 3 and 5, Data and interfaces, D
 | --- | --- | --- |
 | W4-T1 | Made the test-only `pool::attach_io` cursor helper `pub(crate)` | Backend tests live in a sibling module and need the fake server seam |
 | W4-T2 | Added `PlanItem::touches_ssh`, `Plan::ssh_sessions`, and session task cancellation in the task engine | Remote plans need task tracking and cancel ordering before connection close |
+| W4-T3 | Added `rebind_items` and `rebind_register` helpers and routed remote paste, move, rename, and navigation through `IoSubmit` | Cross-tab inputs must bind to the active tab session before planning |
+| W4-T3 | Added the SSH route test module and translated the affected tests | The routing tests must cover bind, no foreign session use, stale replies, and local fallbacks |

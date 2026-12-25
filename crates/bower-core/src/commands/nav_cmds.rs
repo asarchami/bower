@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use bower_shared::{Kind, Location, Scheme};
+use bower_shared::{Kind, Location, PaneId, Scheme};
 
 use crate::FocusId;
 use crate::layout::{Axis, Crossing, Tab};
@@ -139,6 +139,9 @@ pub(crate) fn cursor_entry(state: &AppState) -> Option<(Location, Kind)> {
 
 /// Read one place through the storage seam and move the focused pane to it.
 pub(crate) fn move_pane(cx: &mut CmdCtx, to: Location) -> Outcome {
+    if is_remote_scheme(&to) {
+        return move_pane_remote(cx, to);
+    }
     let listing = match cx.storage.read_dir(&to) {
         Ok(listing) => listing,
         Err(error) => return Outcome::rejected(error.to_string()),
@@ -150,12 +153,36 @@ pub(crate) fn move_pane(cx: &mut CmdCtx, to: Location) -> Outcome {
     Outcome::Handled
 }
 
+/// Submit one remote directory read for the focused pane (D-14).
+fn move_pane_remote(cx: &mut CmdCtx, to: Location) -> Outcome {
+    let Some(pane_id) = cx.state.focused_pane() else {
+        return Outcome::rejected("the pane is gone");
+    };
+    let Some((tab_id, generation)) = cx.state.active_tab().and_then(|tab| {
+        tab.panes
+            .get(&pane_id)
+            .map(|pane| (tab.id, pane.listing.generation))
+    }) else {
+        return Outcome::rejected("the pane is gone");
+    };
+    let bound = crate::ssh::rebind(cx.state, &to);
+    let Scheme::Ssh { session, .. } = &bound.scheme else {
+        return Outcome::rejected("the destination is not a remote place");
+    };
+    let session = *session;
+    submit_remote_listing(cx, tab_id, pane_id, session, generation, bound);
+    Outcome::Handled
+}
+
 /// Move the focused pane to a place that the history answers (R-10).
 ///
 /// `Pane::move_to` records the place that the pane leaves and clears the
 /// forward stack. The history step already moves both stacks, so this call
 /// gives them back after the move.
 fn history_move(cx: &mut CmdCtx, to: Location) -> Outcome {
+    if is_remote_scheme(&to) {
+        return move_pane_remote(cx, to);
+    }
     let listing = match cx.storage.read_dir(&to) {
         Ok(listing) => listing,
         Err(error) => return Outcome::rejected(error.to_string()),
@@ -632,7 +659,7 @@ fn step_sidebar_section(cx: &mut CmdCtx, step: i32) -> Outcome {
 ///
 /// A new pane or a new tab starts with an empty listing, so it draws no rows
 /// until this call (R-11, R-95).
-pub(super) fn read_pane(cx: &mut CmdCtx, id: bower_shared::PaneId) {
+pub(super) fn read_pane(cx: &mut CmdCtx, id: PaneId) {
     let Some(at) = cx
         .state
         .active_tab()
@@ -641,6 +668,10 @@ pub(super) fn read_pane(cx: &mut CmdCtx, id: bower_shared::PaneId) {
     else {
         return;
     };
+    if is_remote_scheme(&at) {
+        read_pane_remote(cx, id);
+        return;
+    }
     let Ok(listing) = cx.storage.read_dir(&at) else {
         return;
     };
@@ -653,6 +684,32 @@ pub(super) fn read_pane(cx: &mut CmdCtx, id: bower_shared::PaneId) {
         pane.listing = listing;
         pane.resort();
     }
+}
+
+/// Submit one remote directory read for a tab pane (D-14).
+fn read_pane_remote(cx: &mut CmdCtx, id: PaneId) {
+    let Some((tab_id, at, generation)) = cx.state.active_tab().and_then(|tab| {
+        tab.panes
+            .get(&id)
+            .map(|pane| (tab.id, pane.at.clone(), pane.listing.generation))
+    }) else {
+        return;
+    };
+    let bound = crate::ssh::rebind(cx.state, &at);
+    let Scheme::Ssh { session, .. } = &bound.scheme else {
+        return;
+    };
+    let session = *session;
+    if bound != at
+        && let Some(pane) = cx
+            .state
+            .active_tab_mut()
+            .and_then(|tab| tab.panes.get_mut(&id))
+    {
+        pane.at = bound.clone();
+        pane.listing.at = bound.clone();
+    }
+    submit_remote_listing(cx, tab_id, id, session, generation, bound);
 }
 
 /// Split the focused pane on one axis (R-11, R-15).

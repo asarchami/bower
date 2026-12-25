@@ -1,15 +1,17 @@
 //! Guards and shared helpers for the command modules.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bower_fs::Storage;
-use bower_shared::{Kind, Location, Scheme};
+use bower_shared::{Kind, Location, PaneId, Scheme, SshSession, TabId, UNBOUND};
 
 use crate::FocusId;
 use crate::command::SchemeClass;
+use crate::io::{IoJob, IoReply};
 use crate::layout::{Pane, Tab};
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan};
-use crate::register::item_list;
+use crate::register::{item_list, rebind_items};
 use crate::state::AppState;
 use crate::task::{Priority, TaskId};
 use crate::{CmdCtx, Outcome};
@@ -97,17 +99,137 @@ pub(super) fn mixed_scheme(items: &[Location]) -> bool {
     let Some(first) = items.first().map(scheme_class_of) else {
         return false;
     };
-    items
-        .iter()
-        .any(|item| scheme_class_of(item) != first)
+    items.iter().any(|item| scheme_class_of(item) != first)
 }
 
 /// True when every item of the list holds the scheme class `class`.
 pub(super) fn all_scheme(items: &[Location], class: SchemeClass) -> bool {
-    !items.is_empty()
-        && items
-            .iter()
-            .all(|item| scheme_class_of(item) == class)
+    !items.is_empty() && items.iter().all(|item| scheme_class_of(item) == class)
+}
+
+/// True when one location uses the SSH scheme.
+pub(super) fn is_remote_scheme(at: &Location) -> bool {
+    matches!(at.scheme, Scheme::Ssh { .. })
+}
+
+/// Reject one command that has no path for a remote scheme (design section 4).
+pub(super) fn reject_remote_scheme(items: &[Location]) -> Option<Outcome> {
+    items
+        .iter()
+        .any(is_remote_scheme)
+        .then(|| Outcome::rejected("the command refuses a remote scheme"))
+}
+
+/// The first SSH session of a non-empty remote item list.
+pub(super) fn first_remote_session(items: &[Location]) -> Option<SshSession> {
+    items.iter().find_map(|item| match &item.scheme {
+        Scheme::Ssh { session, .. } => Some(*session),
+        Scheme::Local | Scheme::Archive { .. } => None,
+    })
+}
+
+/// The active tab, its focused pane, and the listing generation.
+///
+/// The call answers the pane held by the tab focus when the app focus sits on
+/// another region.
+pub(super) fn active_tab_target(
+    state: &AppState,
+) -> std::result::Result<(TabId, PaneId, u64), Outcome> {
+    let tab = state
+        .active_tab()
+        .ok_or_else(|| Outcome::rejected("the tab is gone"))?;
+    let pane_id = state.focused_pane().unwrap_or(tab.focus);
+    let pane = tab
+        .panes
+        .get(&pane_id)
+        .ok_or_else(|| Outcome::rejected("the pane is gone"))?;
+    Ok((tab.id, pane_id, pane.listing.generation))
+}
+
+/// Submit one remote directory read through the IO seam (D-14).
+pub(super) fn submit_remote_listing(
+    cx: &CmdCtx,
+    tab: TabId,
+    pane: PaneId,
+    session: SshSession,
+    generation: u64,
+    at: Location,
+) {
+    let storage = Arc::clone(cx.storage);
+    let read_at = at.clone();
+    let work = Box::new(move || match storage.read_dir(&read_at) {
+        Ok(listing) => IoReply::Listing {
+            tab,
+            pane,
+            session,
+            at: read_at,
+            listing,
+            generation,
+        },
+        Err(error) => IoReply::Error {
+            tab,
+            pane,
+            session,
+            message: error.message,
+            generation,
+        },
+    });
+    cx.io.submit(IoJob {
+        tab,
+        pane,
+        session,
+        generation,
+        work,
+    });
+}
+
+/// Submit one remote plan build through the IO seam (D-14).
+///
+/// The call rejects a remote location without an active tab session before
+/// any storage call.
+pub(super) fn submit_remote_plan(
+    cx: &CmdCtx,
+    tab: TabId,
+    pane: PaneId,
+    session: SshSession,
+    generation: u64,
+    build: impl FnOnce(&dyn Storage) -> std::result::Result<Plan, Outcome> + Send + 'static,
+) -> Outcome {
+    if session == UNBOUND {
+        return Outcome::rejected("the remote location holds no tab session");
+    }
+    let storage = Arc::clone(cx.storage);
+    let work = Box::new(move || match build(&*storage) {
+        Ok(plan) => IoReply::Plan {
+            tab,
+            pane,
+            session,
+            plan,
+            generation,
+        },
+        Err(Outcome::Rejected(message)) => IoReply::Error {
+            tab,
+            pane,
+            session,
+            message,
+            generation,
+        },
+        Err(other) => IoReply::Error {
+            tab,
+            pane,
+            session,
+            message: other.to_string(),
+            generation,
+        },
+    });
+    cx.io.submit(IoJob {
+        tab,
+        pane,
+        session,
+        generation,
+        work,
+    });
+    Outcome::Handled
 }
 
 /// Submit one metadata worker and answer at once (R-137).
@@ -175,10 +297,11 @@ pub(super) fn conflict_policy_of(answer: &str) -> Option<ConflictPolicy> {
 /// The call asks once for the whole plan when the target holds a name (R-27,
 /// DR-9).
 pub(super) fn submit_plan(cx: &mut CmdCtx, kind: PlanKind, other_target: bool) -> Outcome {
-    let sources = item_list(cx.state);
+    let mut sources = item_list(cx.state);
     if sources.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
+    rebind_items(cx.state, &mut sources);
     // A trash or a delete reads no target name, so it asks no conflict
     // question (R-130). The item itself is the only path.
     if matches!(kind, PlanKind::Trash | PlanKind::Delete) {
@@ -201,15 +324,17 @@ pub(super) fn submit_plan(cx: &mut CmdCtx, kind: PlanKind, other_target: bool) -
     let Some(target) = target_dir(cx.state, other_target) else {
         return Outcome::rejected("the tab holds no second pane");
     };
-    let plan = match paste_plan(
-        cx,
-        PasteCall {
-            kind,
-            sources: &sources,
-            target: &target,
-            policy: paste_policy(kind),
-        },
-    ) {
+    let target = crate::ssh::rebind(cx.state, &target);
+    let call = PasteCall {
+        kind,
+        sources: &sources,
+        target: &target,
+        policy: paste_policy(kind),
+    };
+    if plan_touches_remote(&call) {
+        return submit_remote_paste(cx, call);
+    }
+    let plan = match paste_plan(cx, call) {
         Ok(plan) => plan,
         Err(outcome) => return outcome,
     };
@@ -234,6 +359,50 @@ pub(super) struct PasteCall<'a> {
     pub(super) sources: &'a [Location],
     pub(super) target: &'a Location,
     pub(super) policy: ConflictPolicy,
+}
+
+/// True when a call uses an SSH source or target.
+pub(super) fn plan_touches_remote(call: &PasteCall<'_>) -> bool {
+    call.sources.iter().any(is_remote_scheme) || is_remote_scheme(call.target)
+}
+
+/// The SSH session that one remote call waits on.
+///
+/// A remote target names the waiting pane session. A local target uses the
+/// first remote source session.
+fn remote_call_session(call: &PasteCall<'_>) -> Option<SshSession> {
+    match &call.target.scheme {
+        Scheme::Ssh { session, .. } => Some(*session),
+        Scheme::Local | Scheme::Archive { .. } => first_remote_session(call.sources),
+    }
+}
+
+/// Submit one remote paste or other plan call through the IO seam (R-9, D-14).
+pub(super) fn submit_remote_paste(cx: &CmdCtx, call: PasteCall<'_>) -> Outcome {
+    if !matches!(call.kind, PlanKind::Copy | PlanKind::Move) {
+        return Outcome::rejected("the plan kind is not supported on a remote scheme");
+    }
+    let (tab, pane, generation) = match active_tab_target(cx.state) {
+        Ok(target) => target,
+        Err(outcome) => return outcome,
+    };
+    let Some(session) = remote_call_session(&call) else {
+        return Outcome::rejected("the remote location holds no tab session");
+    };
+    let kind = call.kind;
+    let policy = call.policy;
+    let sources = call.sources.to_vec();
+    let target = call.target.clone();
+    submit_remote_plan(cx, tab, pane, session, generation, move |storage| {
+        let request = PlanRequest {
+            kind,
+            sources,
+            target,
+            policy,
+            storage,
+        };
+        build_plan(&request).map_err(|error| Outcome::rejected(error.to_string()))
+    })
 }
 
 /// Build one plan for the call (R-27, R-110).

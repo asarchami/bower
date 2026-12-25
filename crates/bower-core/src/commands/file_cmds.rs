@@ -10,7 +10,9 @@ use crate::command::SchemeClass;
 use crate::notifier::{Notice, NoticeKind};
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan};
 use crate::preview;
-use crate::register::{Clipboard, WaylandClipboard, item_list, system_paste, uri_list};
+use crate::register::{
+    Clipboard, WaylandClipboard, item_list, rebind_items, rebind_register, system_paste, uri_list,
+};
 use crate::task::Priority;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
@@ -58,10 +60,11 @@ impl Command for FileCut {
 /// `text/uri-list` of the list when the desktop holds `wl-copy` (R-111). A
 /// write that fails answers the message and keeps the register.
 pub(crate) fn fill_register(cx: &mut CmdCtx, cut: bool, clipboard: &dyn Clipboard) -> Outcome {
-    let items = item_list(cx.state);
+    let mut items = item_list(cx.state);
     if items.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
+    rebind_items(cx.state, &mut items);
     let written = write_uri_list(&items, clipboard);
     if cut {
         cx.state.register.set_cut(items);
@@ -173,10 +176,11 @@ impl Command for FileRename {
 
 /// Rename the item list under the cursor or the single mark (R-29).
 fn rename_entry(cx: &mut CmdCtx) -> Outcome {
-    let items = item_list(cx.state);
+    let mut items = item_list(cx.state);
     if items.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
+    rebind_items(cx.state, &mut items);
     let Some(first_name) = items[0]
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -191,6 +195,33 @@ fn rename_entry(cx: &mut CmdCtx) -> Outcome {
     let new_name = value.trim();
     if !valid_rename_name(new_name) {
         return Outcome::rejected("the new name must be one path part");
+    }
+    if items.len() == 1
+        && items[0]
+            .parent()
+            .is_some_and(|parent| parent.join(new_name) == items[0])
+    {
+        return Outcome::Handled;
+    }
+    if items.iter().any(is_remote_scheme) {
+        let (tab, pane, generation) = match active_tab_target(cx.state) {
+            Ok(target) => target,
+            Err(outcome) => return outcome,
+        };
+        let Some(session) = first_remote_session(&items) else {
+            return Outcome::rejected("the remote location holds no tab session");
+        };
+        let owned = items.clone();
+        let name = new_name.to_string();
+        cx.state.marks.clear();
+        return submit_remote_plan(cx, tab, pane, session, generation, move |storage| {
+            let plan_items = rename_plan_items(storage, &owned, &name)?;
+            Ok(Plan {
+                kind: PlanKind::Move,
+                items: plan_items,
+                total_bytes: None,
+            })
+        });
     }
     let plan_items = match rename_plan_items(cx.storage.as_ref(), &items, new_name) {
         Ok(items) => items,
@@ -365,6 +396,9 @@ impl Command for TrashRestore {
         if items.is_empty() {
             return Outcome::rejected("the pane holds no trash item to restore");
         }
+        if let Some(outcome) = reject_remote_scheme(&items) {
+            return outcome;
+        }
         let plan = item_plan(PlanKind::RestoreTrash, items);
         cx.tasks.submit(plan, Priority::User);
         Outcome::Handled
@@ -479,6 +513,12 @@ fn compress_items(cx: &mut CmdCtx) -> Outcome {
     if sources.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
+    if let Some(outcome) = reject_remote_scheme(&[folder.clone()]) {
+        return outcome;
+    }
+    if let Some(outcome) = reject_remote_scheme(&sources) {
+        return outcome;
+    }
     let default = compress_default_name(&sources, &folder);
     let value = match cx.ask("Archive name", &default) {
         Ok(value) => value,
@@ -551,6 +591,7 @@ pub(crate) fn paste(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
     let Some(target) = target_dir(cx.state, false) else {
         return Outcome::rejected("the tab holds no focused pane");
     };
+    rebind_register(cx.state);
     if cx.state.register.is_empty() {
         return paste_system(cx, clipboard, target);
     }
@@ -587,17 +628,20 @@ fn paste_system(cx: &mut CmdCtx, clipboard: &dyn Clipboard, target: Location) ->
 ///
 /// A cut register builds a move. Its items stay until the task reports done,
 /// so `AppState::finish_paste` clears the register (R-110).
-fn submit_paste(cx: &mut CmdCtx, items: Vec<Location>, cut: bool, target: Location) -> Outcome {
+fn submit_paste(cx: &mut CmdCtx, mut items: Vec<Location>, cut: bool, target: Location) -> Outcome {
+    rebind_items(cx.state, &mut items);
+    let target = crate::ssh::rebind(cx.state, &target);
     let kind = if cut { PlanKind::Move } else { PlanKind::Copy };
-    let plan = match paste_plan(
-        cx,
-        PasteCall {
-            kind,
-            sources: &items,
-            target: &target,
-            policy: paste_policy(kind),
-        },
-    ) {
+    let call = PasteCall {
+        kind,
+        sources: &items,
+        target: &target,
+        policy: paste_policy(kind),
+    };
+    if plan_touches_remote(&call) {
+        return submit_remote_paste(cx, call);
+    }
+    let plan = match paste_plan(cx, call) {
         Ok(plan) => plan,
         Err(outcome) => return outcome,
     };
@@ -663,10 +707,37 @@ impl Command for FileDuplicate {
 /// Each copy takes the first free name, so a duplicate of `notes.txt` gives
 /// `notes (1).txt`. An item at the root of its scheme gives no copy.
 fn duplicate(cx: &mut CmdCtx) -> Outcome {
-    let sources = item_list(cx.state);
+    let mut sources = item_list(cx.state);
     if sources.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
+    rebind_items(cx.state, &mut sources);
+    if sources.iter().any(is_remote_scheme) {
+        let (tab, pane, generation) = match active_tab_target(cx.state) {
+            Ok(target) => target,
+            Err(outcome) => return outcome,
+        };
+        let Some(session) = first_remote_session(&sources) else {
+            return Outcome::rejected("the remote location holds no tab session");
+        };
+        let owned = sources.clone();
+        return submit_remote_plan(cx, tab, pane, session, generation, move |storage| {
+            duplicate_plan(storage, &owned)
+        });
+    }
+    let plan = match duplicate_plan(cx.storage.as_ref(), &sources) {
+        Ok(plan) => plan,
+        Err(outcome) => return outcome,
+    };
+    cx.tasks.submit(plan, Priority::User);
+    Outcome::Handled
+}
+
+/// Build the copy plan that duplicates each source beside itself (R-112).
+fn duplicate_plan(
+    storage: &dyn Storage,
+    sources: &[Location],
+) -> std::result::Result<Plan, Outcome> {
     let mut items = Vec::new();
     for from in sources {
         let Some(parent) = from.parent() else {
@@ -674,26 +745,24 @@ fn duplicate(cx: &mut CmdCtx) -> Outcome {
         };
         let request = PlanRequest {
             kind: PlanKind::Copy,
-            sources: vec![from],
+            sources: vec![from.clone()],
             target: parent,
             policy: ConflictPolicy::KeepBoth,
-            storage: &**cx.storage,
+            storage,
         };
         match build_plan(&request) {
             Ok(plan) => items.extend(plan.items),
-            Err(error) => return Outcome::rejected(error.to_string()),
+            Err(error) => return Err(Outcome::rejected(error.to_string())),
         }
     }
     if items.is_empty() {
-        return Outcome::rejected("the list holds no entry with a name");
+        return Err(Outcome::rejected("the list holds no entry with a name"));
     }
-    let plan = Plan {
+    Ok(Plan {
         kind: PlanKind::Copy,
         items,
         total_bytes: None,
-    };
-    cx.tasks.submit(plan, Priority::User);
-    Outcome::Handled
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default)]

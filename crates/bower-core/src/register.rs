@@ -14,7 +14,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use bower_shared::uri::{file_uri, percent_decode};
-use bower_shared::{BowerError, ErrorKind, Location, Result};
+use bower_shared::{BowerError, ErrorKind, Location, Result, Scheme};
 
 use crate::process;
 use crate::state::AppState;
@@ -76,6 +76,28 @@ impl Register {
         self.clear();
         true
     }
+}
+
+/// Rebind every remote location in `items` to the active tab session (R-9,
+/// D-12).
+///
+/// A local or archive location stays unchanged. A remote location drops the
+/// session id of another tab and binds its destination in the active tab.
+pub fn rebind_items(state: &mut AppState, items: &mut [Location]) {
+    for item in items {
+        if matches!(item.scheme, Scheme::Ssh { .. }) {
+            let bound = crate::ssh::rebind(state, item);
+            *item = bound;
+        }
+    }
+}
+
+/// Rebind the remote items of the register to the active tab session (R-9,
+/// D-12).
+pub fn rebind_register(state: &mut AppState) {
+    let mut items = std::mem::take(&mut state.register.items);
+    rebind_items(state, &mut items);
+    state.register.items = items;
 }
 
 /// The items that one file command acts on (R-133, A-30).

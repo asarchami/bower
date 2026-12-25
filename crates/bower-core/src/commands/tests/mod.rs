@@ -39,6 +39,7 @@ mod root_mode;
 mod select;
 mod sidebar_cmds;
 mod ssh_command;
+mod ssh_route;
 mod tab;
 mod task;
 mod undo;
