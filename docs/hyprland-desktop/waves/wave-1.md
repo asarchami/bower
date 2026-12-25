@@ -29,7 +29,7 @@ Shared interfaces: `design.md` Data and interfaces (`parse_file_uri`, `program_o
   - Done when: `cargo test -p bower-core -p bower-ui` compiles cleanly and all new clipboard MIME and external-cut tests pass.
   - Watch: Keep existing `uri_list()` returning `\n`-terminated lines so existing tests in `register.rs` and `file.rs` do not break unexpectedly; use `uri_list_crlf()` for `WaylandClipboard::copy_files`.
 
-- [ ] W1-T3 Capture `pkexec` stderr on elevated helper failures | files: crates/bower-fs/src/elevated.rs | test: cargo test -p bower-fs -- elevated | commit: fix(fs): capture pkexec stderr on elevated helper failure
+- [x] W1-T3 Capture `pkexec` stderr on elevated helper failures | files: crates/bower-fs/src/elevated.rs | test: cargo test -p bower-fs -- elevated | commit: fix(fs): capture pkexec stderr on elevated helper failure
   - Why: R-11
   - Context: Read `crates/bower-fs/src/elevated.rs` (L440-485 `exchange`/`spawn_helper`, L533-546 `pump_frames`, L654-685 `finish_exchange`, L1195-1245 tests).
   - Steps:

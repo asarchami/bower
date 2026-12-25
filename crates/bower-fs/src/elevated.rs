@@ -10,8 +10,8 @@ use std::io::{Read, Write};
 use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -44,6 +44,12 @@ type TimeValue = Option<SystemTime>;
 
 /// The poll step of a child wait.
 const POLL: Duration = Duration::from_millis(10);
+
+/// The maximum byte count of captured helper stderr.
+const STDERR_LIMIT: u64 = 4096;
+
+/// The wait limit for the helper stderr reader.
+const STDERR_WAIT: Duration = Duration::from_millis(100);
 
 /// One request to the helper (D-84).
 ///
@@ -439,37 +445,34 @@ impl ElevatedStorage {
     /// is a worker (N-16). A helper error reply gives the mapped error.
     fn exchange(&self, request: &Request, watch: Option<&Progress>) -> Result<Vec<Reply>> {
         let framed = frame(&encode(request)?);
-        let (mut child, io) = self.spawn_helper(framed)?;
+        let (mut child, io, stderr) = self.spawn_helper(framed)?;
         let deadline = Deadline::start(self.timeout);
         let (sender, receiver) = mpsc::channel::<Result<Reply>>();
         std::thread::scope(|scope| {
             pump_frames(scope, io, sender);
             let collected = collect_replies(&receiver, deadline, watch);
-            finish_exchange(&mut child, deadline, collected)
+            finish_exchange(FinishState {
+                child: &mut child,
+                deadline,
+                exchange: collected,
+                stderr,
+            })
         })
     }
 
-    /// Start one helper with piped stdin and stdout.
-    fn spawn_helper(&self, framed: Vec<u8>) -> Result<(Child, HelperIo)> {
+    /// Start one helper with piped stdin, stdout, and stderr.
+    fn spawn_helper(&self, framed: Vec<u8>) -> Result<(Child, HelperIo, mpsc::Receiver<String>)> {
         let mut command = Command::new(&self.program);
         command
             .arg(&self.exe)
             .arg(ELEVATED_ARG)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = command.spawn().map_err(|error| {
-            let kind = match error.kind() {
-                std::io::ErrorKind::NotFound => ErrorKind::NotFound,
-                std::io::ErrorKind::PermissionDenied => ErrorKind::Denied,
-                _ => ErrorKind::Io,
-            };
-            BowerError::new(
-                kind,
-                format!("{} starts no helper: {error}", self.program.display()),
-            )
-        })?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            .stderr(Stdio::piped());
+        let mut child = spawn_piped(&mut command, &self.program)?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(BowerError::new(ErrorKind::Io, "the helper holds no pipes"));
@@ -481,8 +484,42 @@ impl ElevatedStorage {
                 stdin,
                 stdout,
             },
+            capture_stderr(stderr),
         ))
     }
+}
+
+/// Start one command with piped standard streams.
+fn spawn_piped(command: &mut Command, program: &Path) -> Result<Child> {
+    command.spawn().map_err(|error| {
+        let kind = spawn_error_kind(&error);
+        BowerError::new(
+            kind,
+            format!("{} starts no helper: {error}", program.display()),
+        )
+    })
+}
+
+/// Map one spawn error to the Bower error kind.
+fn spawn_error_kind(error: &std::io::Error) -> ErrorKind {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => ErrorKind::NotFound,
+        std::io::ErrorKind::PermissionDenied => ErrorKind::Denied,
+        _ => ErrorKind::Io,
+    }
+}
+
+/// Drain the helper stderr on a detached thread with a byte cap.
+fn capture_stderr(stderr: ChildStderr) -> mpsc::Receiver<String> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut reader = stderr.take(STDERR_LIMIT);
+        let _ = reader.read_to_end(&mut bytes);
+        let text = String::from_utf8_lossy(&bytes).trim().to_string();
+        let _ = sender.send(text);
+    });
+    receiver
 }
 
 /// The request frame and pipes of one started helper.
@@ -650,12 +687,22 @@ fn handle_reply(
     }
 }
 
-/// Wait for the child and apply the exchange error precedence.
-fn finish_exchange(
-    child: &mut Child,
+/// The state of one helper exchange at completion.
+struct FinishState<'a> {
+    child: &'a mut Child,
     deadline: Deadline,
-    mut exchange: Exchange,
-) -> Result<Vec<Reply>> {
+    exchange: Exchange,
+    stderr: mpsc::Receiver<String>,
+}
+
+/// Wait for the child and apply the exchange error precedence.
+fn finish_exchange(state: FinishState<'_>) -> Result<Vec<Reply>> {
+    let FinishState {
+        child,
+        deadline,
+        mut exchange,
+        stderr,
+    } = state;
     match wait_child(child, deadline) {
         Some(exit) => exchange.status = Some(exit),
         None => {
@@ -665,10 +712,13 @@ fn finish_exchange(
         }
     }
     if let Some(error) = exchange.failure {
-        return Err(error);
+        return Err(append_stderr(error, &stderr));
     }
     if exchange.timed_out {
-        return Err(BowerError::new(ErrorKind::Io, "the helper wait timed out"));
+        return Err(append_stderr(
+            BowerError::new(ErrorKind::Io, "the helper wait timed out"),
+            &stderr,
+        ));
     }
     let Some(status) = exchange.status else {
         return Err(BowerError::new(
@@ -677,12 +727,22 @@ fn finish_exchange(
         ));
     };
     if !status.success() {
-        return Err(BowerError::new(
-            ErrorKind::Denied,
-            format!("the helper exits with {status}"),
+        return Err(append_stderr(
+            BowerError::new(ErrorKind::Denied, format!("the helper exits with {status}")),
+            &stderr,
         ));
     }
     Ok(exchange.replies)
+}
+
+/// Append the captured helper stderr text to one error message.
+fn append_stderr(mut error: BowerError, receiver: &mpsc::Receiver<String>) -> BowerError {
+    if let Ok(text) = receiver.recv_timeout(STDERR_WAIT) {
+        if !text.is_empty() {
+            error.message = format!("{}: {text}", error.message);
+        }
+    }
+    error
 }
 
 impl Default for ElevatedStorage {
@@ -1220,6 +1280,26 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_helper_captures_stderr_in_the_error() {
+        let _guard = lock_scripts();
+        let dir = tempdir().unwrap();
+        let body = "printf '%s\\n' 'pkexec: the helper is denied' >&2\nexit 127";
+        let program = script(dir.path(), "pkexec-stderr", body);
+        let storage = ElevatedStorage::with_pkexec(
+            program,
+            PathBuf::from("/bin/bower"),
+            Some(Duration::from_secs(5)),
+        );
+        let error = storage.probe().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Denied);
+        assert!(
+            error.message.contains("pkexec: the helper is denied"),
+            "unexpected message: {}",
+            error.message
+        );
+    }
+
+    #[test]
     fn a_refused_operation_returns_denied() {
         let _guard = lock_scripts();
         let dir = tempdir().unwrap();
@@ -1251,8 +1331,14 @@ mod tests {
             PathBuf::from("/bin/bower"),
             Some(Duration::from_secs(1)),
         );
+        let started = Instant::now();
         let error = storage.probe().unwrap_err();
+        let waited = started.elapsed();
         assert_eq!(error.kind, ErrorKind::Io);
+        assert!(
+            waited < Duration::from_secs(2),
+            "the timeout returns within 2 s: {waited:?}"
+        );
         let text = fs::read_to_string(&pid_path).expect("the pid file writes");
         let pid = text.trim().to_string();
         assert!(!pid.is_empty());
