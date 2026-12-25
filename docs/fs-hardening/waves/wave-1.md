@@ -28,7 +28,7 @@ Shared interfaces: `design.md` Data and interfaces (`ErrorKind::CrossDevice`, `A
   - Done when: All new and existing archive tests pass and `collect` no longer uses `WalkOptions::default()`.
   - Watch: Do not delete a pre-existing target directory on extract error; only remove files/directories created by the failed extraction (or the newly created archive file on failed compress).
 
-- [ ] W1-T3 Add bounded timeout and child kill to `process::run_feed` and `run_read` | files: crates/bower-core/src/process.rs | test: cargo test -p bower-core -- process | commit: fix(core): enforce timeout and child kill on clipboard process calls
+- [x] W1-T3 Add bounded timeout and child kill to `process::run_feed` and `run_read` | files: crates/bower-core/src/process.rs | test: cargo test -p bower-core -- process | commit: fix(core): enforce timeout and child kill on clipboard process calls
   - Why: R-12, N-3, A-4, D-5, C-2
   - Context: Read `crates/bower-core/src/process.rs` (L55-158) and `crates/bower-core/src/register.rs` (L205-235). `run_feed` and `run_read` are called on the UI thread for `wl-copy`/`wl-paste`.
   - Steps:
