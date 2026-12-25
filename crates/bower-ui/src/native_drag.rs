@@ -7,17 +7,22 @@
 //! `NativeDrag` holds the payload and the cancel state, and `drag:cancel` ends
 //! the drag with no task (R-65).
 //!
-//! The gpui drag hook is a W9 step. The gpui-kit pin holds no native drag
-//! call, so this module holds the data that the hook reads. A test reads the
-//! payload as text and needs no window.
+//! `gpui-pre` exposes the native drag hook. `external_drag_payload` builds the
+//! `ExternalDragPayload::Files` value for that hook. A test reads the payload
+//! as text and needs no window.
 
 use std::path::PathBuf;
 
 use bower_shared::uri::{file_uri, percent_decode};
 use bower_shared::{Location, Scheme};
 
+use crate::gpui_prelude::{ExternalDragPayload, FileDragPaths};
+
 /// The one message of a native drag that starts in an archive (R-122, D-133).
 pub const ARCHIVE_NATIVE_DRAG_MESSAGE: &str = "a native drag out of an archive is rejected";
+
+/// The one message of a native drag that starts in an ssh pane (R-5).
+pub const SSH_NATIVE_DRAG_MESSAGE: &str = "a native drag out of an ssh pane is rejected";
 
 /// The `text/uri-list` payload of one native drag out (R-66).
 ///
@@ -54,6 +59,20 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     Some(path_from_bytes(percent_decode(rest)?))
 }
 
+/// The native drag payload for one list of entries.
+///
+/// An empty list gives `None`. An entry of a non-local scheme gives `None`.
+/// A local entry gives its path and its directory flag (R-5, D-1).
+pub fn external_drag_payload(entries: &[(Location, bool)]) -> Option<ExternalDragPayload> {
+    if entries.is_empty() || entries.iter().any(|(at, _)| at.scheme != Scheme::Local) {
+        return None;
+    }
+    let paths = entries
+        .iter()
+        .map(|(at, is_dir)| (at.path.clone(), *is_dir));
+    Some(ExternalDragPayload::Files(FileDragPaths::new(paths)))
+}
+
 /// Build one path from a decoded byte list.
 fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
     #[cfg(unix)]
@@ -80,13 +99,17 @@ pub struct NativeDrag {
 impl NativeDrag {
     /// Start the drag with the entry list.
     ///
-    /// A drag with an archive entry is rejected with one message, because the
-    /// entry has no real path (R-122, D-133).
+    /// A drag with an archive entry or an ssh entry is rejected with one
+    /// message, because the entry has no local path (R-122, R-5, D-133).
     pub fn start(entries: Vec<Location>) -> Self {
         let message = entries
             .iter()
-            .any(|entry| matches!(entry.scheme, Scheme::Archive { .. }))
-            .then(|| ARCHIVE_NATIVE_DRAG_MESSAGE.to_string());
+            .find_map(|entry| match &entry.scheme {
+                Scheme::Archive { .. } => Some(ARCHIVE_NATIVE_DRAG_MESSAGE),
+                Scheme::Ssh { .. } => Some(SSH_NATIVE_DRAG_MESSAGE),
+                Scheme::Local => None,
+            })
+            .map(str::to_string);
         Self {
             entries,
             cancelled: false,
@@ -138,6 +161,16 @@ mod tests {
         Location::new_local("/src").join(name)
     }
 
+    fn ssh_entry(destination: &str, name: &str) -> Location {
+        Location::from_parts(
+            Scheme::Ssh {
+                destination: destination.to_string(),
+                session: bower_shared::UNBOUND,
+            },
+            PathBuf::from("/remote").join(name),
+        )
+    }
+
     #[test]
     fn two_entries_give_two_file_lines_that_end_with_crlf() {
         let list = uri_list(&[entry("a.txt"), entry("b.txt")]);
@@ -166,6 +199,46 @@ mod tests {
         assert_eq!(drag.message(), Some(ARCHIVE_NATIVE_DRAG_MESSAGE));
         assert!(drag.message().is_some_and(|text| text.contains("archive")));
         assert_eq!(drag.payload(), None);
+    }
+
+    #[test]
+    fn ssh_native_drag_out_of_an_ssh_pane_is_rejected_with_one_message() {
+        let drag = NativeDrag::start(vec![entry("a.txt"), ssh_entry("host", "a.txt")]);
+        assert_eq!(drag.message(), Some(SSH_NATIVE_DRAG_MESSAGE));
+        assert!(drag.message().is_some_and(|text| text.contains("ssh")));
+        assert_eq!(drag.payload(), None);
+    }
+
+    #[test]
+    fn external_drag_payload_holds_local_files_and_dirs() {
+        let entries = [
+            (Location::new_local("/src/a.txt"), false),
+            (Location::new_local("/src/dir"), true),
+        ];
+        assert_eq!(
+            external_drag_payload(&entries),
+            Some(ExternalDragPayload::Files(FileDragPaths::new([
+                (PathBuf::from("/src/a.txt"), false),
+                (PathBuf::from("/src/dir"), true),
+            ])))
+        );
+    }
+
+    #[test]
+    fn external_drag_payload_refuses_empty_and_non_local_lists() {
+        assert_eq!(external_drag_payload(&[]), None);
+
+        let archive = Location::from_parts(
+            Scheme::Archive {
+                container: "/tmp/a.zip".into(),
+            },
+            "/inner/a.txt".into(),
+        );
+        let ssh = ssh_entry("host", "a.txt");
+        let local = Location::new_local("/src/a.txt");
+        assert_eq!(external_drag_payload(&[(archive.clone(), false)]), None);
+        assert_eq!(external_drag_payload(&[(ssh.clone(), false)]), None);
+        assert_eq!(external_drag_payload(&[(local, false), (ssh, false)]), None);
     }
 
     #[test]

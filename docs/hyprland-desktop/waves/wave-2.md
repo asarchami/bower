@@ -60,7 +60,7 @@ Shared interfaces: W1 helpers (`parse_file_uri`, `program_on_path`, `is_writable
   - Done when: `cargo test -p bower-ui -- preview` passes and `bower-ui` adds zero `std::fs` calls.
   - Watch: In `Drop for Root`, `self.preview_child = None;` MUST run before `remove_current_preview_runtime` so the child process does not race against directory removal.
 
-- [ ] W2-T5 Update `native_drag.rs` for `gpui-pre` external drag (SSH rejection + `FileDragPaths` builder + docs) | files: crates/bower-ui/src/native_drag.rs | test: cargo test -p bower-ui -- native_drag | commit: feat(ui): prepare native_drag for gpui-pre external drag and reject SSH rows
+- [x] W2-T5 Update `native_drag.rs` for `gpui-pre` external drag (SSH rejection + `FileDragPaths` builder + docs) | files: crates/bower-ui/src/native_drag.rs | test: cargo test -p bower-ui -- native_drag | commit: feat(ui): prepare native_drag for gpui-pre external drag and reject SSH rows
   - Why: R-5, C-2, D-1
   - Context: Read `crates/bower-ui/src/native_drag.rs` (L1-197). `gpui-pre 0.3.15` exposes `ExternalDragPayload::Files(FileDragPaths::new(entries: impl IntoIterator<Item = (PathBuf, bool)>))` via `bower_ui::gpui_prelude::*`.
   - Steps:
