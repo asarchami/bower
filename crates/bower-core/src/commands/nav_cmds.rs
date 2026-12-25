@@ -215,6 +215,11 @@ fn shell_path(path: &str) -> String {
     }
 }
 
+/// True when MIME detection can run the local `xdg-mime` fallback (R-9).
+pub(super) fn mime_fallback_allowed(at: &Location) -> bool {
+    matches!(at.scheme, Scheme::Local)
+}
+
 /// Ask the view to open one file (R-36, D-43).
 ///
 /// The call reads the `[opener]` rules. A matching rule gives the command
@@ -227,7 +232,7 @@ fn open_entry(cx: &mut CmdCtx, at: &Location, temp: bool) -> Outcome {
     let suffix = at.path.extension().and_then(|extension| extension.to_str());
     let has_mime_rules = cx.opener_rules.iter().any(|rule| rule.mime.is_some());
     let mime = if has_mime_rules {
-        bower_fs::mime::detect_mime(&at.path, true)
+        bower_fs::mime::detect_mime(&at.path, mime_fallback_allowed(at))
     } else {
         None
     };

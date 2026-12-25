@@ -131,3 +131,6 @@ Run on a live Hyprland desktop session after W6-T1 passes:
 | W6-T1 | Recorded `smells.parameter-count` on `append_extra_tabs` in `crates/bower/src/main.rs:890`. | The helper keeps the existing signature or wave contract. |
 | W6-T1 | Recorded `smells.parameter-count` on `to_state_with_defaults` in `crates/bower/src/session.rs:168`. | The helper keeps the existing signature or wave contract. |
 | W6-T1 | Recorded `rust.panic` on `session_restore_applies_the_pane_defaults` in `crates/bower/src/session.rs:379`. | Test-only panic-shaped call that matches the repository test style. |
+
+| Review fix | Recorded `rust.panic` on `tabs::duplicate` and the new pane-default tests in `tabs.rs` and `commands/tests/nav.rs`. | These are test-only or existing panic-shaped calls that match the repository test style. |
+| Review fix | Recorded `duplication.block` on the new `events_open_paths_inherits_pane_defaults` test. | The test reuses the nearby OpenPaths setup block. |

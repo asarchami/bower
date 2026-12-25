@@ -209,7 +209,15 @@ fn xdg_mime(path: &Path) -> Option<String> {
         }
     }
     let output = child.wait_with_output().ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
+    mime_from_output(output.status.success(), &output.stdout)
+}
+
+/// Decode the stdout of one `xdg-mime` call when the call succeeded (R-9).
+fn mime_from_output(success: bool, stdout: &[u8]) -> Option<String> {
+    if !success {
+        return None;
+    }
+    let text = std::str::from_utf8(stdout).ok()?;
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
@@ -253,6 +261,16 @@ mod tests {
     fn parse_globs2_ignores_comments_blank_lines_and_bad_rows() {
         let table = parse_globs2("# comment\n\nnot-a-row\nx:text/plain:*.txt\n");
         assert_eq!(table.lookup("notes.txt"), None);
+    }
+
+    #[test]
+    fn a_failed_xdg_mime_exit_returns_none() {
+        assert_eq!(mime_from_output(false, b"text/plain\n"), None);
+        assert_eq!(
+            mime_from_output(true, b"text/plain\n"),
+            Some("text/plain".to_string())
+        );
+        assert_eq!(mime_from_output(true, b"  \n"), None);
     }
 
     #[test]

@@ -91,11 +91,15 @@ fn refresh_places_with_mounts(base: &[Place], mounts: &[Mount]) -> Vec<Place> {
         })
         .cloned()
         .collect();
+    let additions: Vec<Place> = bower_core::sidebar::mount_places(mounts)
+        .into_iter()
+        .filter(|mount| !places.iter().any(|place| place.at == mount.at))
+        .collect();
     let insert = places
         .iter()
         .position(|place| place.kind != PlaceKind::Fixed)
         .unwrap_or(places.len());
-    places.splice(insert..insert, bower_core::sidebar::mount_places(mounts));
+    places.splice(insert..insert, additions);
     places
 }
 
@@ -155,14 +159,18 @@ pub fn run(config: impl Into<PickerBoot>) -> Result<(), BootError> {
     let (outcomes, outcomes_receiver) = outcome_channel();
     let (ui_requests_tx, ui_requests_rx) = mpsc::channel::<PickerRequestMessage>();
     let (ui_outcomes_tx, ui_outcomes_rx) = mpsc::channel::<PickerOutcomeMessage>();
-    let mount_requests = ui_requests_tx.clone();
+    let mount_requests = Arc::new(Mutex::new(Some(ui_requests_tx.clone())));
+    let dbus_mount_requests = Arc::clone(&mount_requests);
+    let forward_mount_requests = Arc::clone(&mount_requests);
     spawn("bower-portal-dbus", move || {
         if let Err(error) = serve(connection, requests, outcomes_receiver) {
             eprintln!("the portal service stops: {error}");
         }
+        drop_mount_sender(&dbus_mount_requests);
     })?;
     spawn("bower-portal-requests", move || {
         forward_requests(request_receiver, ui_requests_tx);
+        drop_mount_sender(&forward_mount_requests);
     })?;
     spawn("bower-portal-outcomes", move || {
         forward_outcomes(ui_outcomes_rx, outcomes);
@@ -178,12 +186,13 @@ pub fn run(config: impl Into<PickerBoot>) -> Result<(), BootError> {
 /// mount list of the boot.
 fn start_mount_watch(
     refresh_places: Arc<dyn Fn() -> Vec<Place> + Send + Sync>,
-    sender: mpsc::Sender<PickerRequestMessage>,
+    sender: Arc<Mutex<Option<mpsc::Sender<PickerRequestMessage>>>>,
 ) -> Option<WatcherHandle> {
-    let sender = Mutex::new(sender);
     match device::watch_mounts(move || {
         let places = refresh_places();
-        if let Ok(sender) = sender.lock() {
+        if let Ok(slot) = sender.lock()
+            && let Some(sender) = slot.as_ref()
+        {
             let _ = sender.send(PickerRequestMessage::RefreshPlaces(places));
         }
     }) {
@@ -192,6 +201,13 @@ fn start_mount_watch(
             eprintln!("the mount watch does not start: {error}");
             None
         }
+    }
+}
+
+/// Drop the mount watch copy of the picker request sender (R-2, N-2).
+fn drop_mount_sender(slot: &Mutex<Option<mpsc::Sender<PickerRequestMessage>>>) {
+    if let Ok(mut slot) = slot.lock() {
+        *slot = None;
     }
 }
 
@@ -204,4 +220,69 @@ fn spawn(
         .name(name.to_string())
         .spawn(work)
         .map_err(BootError::Thread)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use bower_shared::{IconId, Location};
+
+    fn place(name: &str, path: &str, kind: PlaceKind) -> Place {
+        let icon = if kind == PlaceKind::Fixed && name == "Root" {
+            "mount"
+        } else if kind == PlaceKind::Fixed {
+            "home"
+        } else {
+            "folder"
+        };
+        Place {
+            name: name.to_string(),
+            icon: IconId::new(icon),
+            at: Location::new_local(path),
+            kind,
+        }
+    }
+
+    #[test]
+    fn refreshing_mounts_does_not_duplicate_the_root_row() {
+        let base = vec![
+            place("Home", "/home/ada", PlaceKind::Fixed),
+            place("Root", "/", PlaceKind::Fixed),
+            place("Work", "/work", PlaceKind::Favorite),
+        ];
+        let mounts = vec![
+            Mount {
+                at: Location::new_local("/"),
+                name: "/".to_string(),
+                free: None,
+            },
+            Mount {
+                at: Location::new_local("/media/usb"),
+                name: "USB".to_string(),
+                free: None,
+            },
+        ];
+        let places = refresh_places_with_mounts(&base, &mounts);
+        assert_eq!(
+            places
+                .iter()
+                .filter(|place| place.at == Location::new_local("/"))
+                .count(),
+            1
+        );
+        let names: Vec<&str> = places.iter().map(|place| place.name.as_str()).collect();
+        assert_eq!(names, ["Home", "Root", "USB", "Work"]);
+    }
+
+    #[test]
+    fn clearing_the_mount_sender_closes_the_request_channel() {
+        let (sender, receiver) = mpsc::channel();
+        let slot = Arc::new(Mutex::new(Some(sender)));
+        drop_mount_sender(&slot);
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
 }

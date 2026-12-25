@@ -372,6 +372,49 @@ fn a_mime_rule_opens_a_pdf_with_the_custom_opener() {
 }
 
 #[test]
+fn an_ssh_entry_does_not_use_the_local_mime_fallback() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let local_at = dir.path().join("remote");
+    let local = Location::new_local(&local_at);
+    assert!(crate::commands::nav_cmds::mime_fallback_allowed(&local));
+    let ssh = Location::from_parts(
+        Scheme::Ssh {
+            destination: "box".to_string(),
+            session: bower_shared::SshSession(1),
+        },
+        dir.path().to_path_buf(),
+    )
+    .join("remote");
+    assert!(!crate::commands::nav_cmds::mime_fallback_allowed(&ssh));
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    storage
+        .write(&local, b"plain text")
+        .expect("write the local file");
+    let ssh_at = Location::from_parts(
+        Scheme::Ssh {
+            destination: "box".to_string(),
+            session: bower_shared::SshSession(1),
+        },
+        dir.path().to_path_buf(),
+    );
+    let mut listing = Listing::empty(ssh_at, 1);
+    listing.entries = Arc::from(vec![bower_shared::Entry::file("remote")]);
+    let pane = Pane::new(PaneId(1), listing);
+    let mut state = AppState::new(Tab::new(TabId(1), pane));
+    state.focus = FocusId::Pane(PaneId(1));
+    let mut run = TestRun::with_storage(state, storage);
+    let rules = [OpenerRule {
+        mime: Some("text/plain".to_string()),
+        suffix: None,
+        open: "mimeview {path}".to_string(),
+    }];
+    assert_eq!(run.with_rules(&PaneEnter, &rules), Outcome::Handled);
+    let text = open_text(&run.state);
+    assert!(text.contains("xdg-open"));
+    assert!(!text.contains("mimeview"));
+}
+
+#[test]
 fn a_suffix_rule_builds_the_command_text() {
     let dir = tempfile::tempdir().expect("the pane directory");
     let mut run = TestRun::new(pane_state(dir.path(), &["a.txt"]));

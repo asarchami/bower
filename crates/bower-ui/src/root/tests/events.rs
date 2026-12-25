@@ -98,6 +98,37 @@ fn events_open_paths_opens_a_directory_and_focuses_a_file_cursor(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn events_open_paths_inherits_pane_defaults(cx: &mut TestAppContext) {
+    let start = checked!(tempfile::tempdir());
+    let target = checked!(tempfile::tempdir());
+    let storage = bower_fs::Local::new();
+    let target_at = Location::new_local(target.path());
+    checked!(storage.write(&target_at.join("notes.txt"), b"hello"));
+    let mut root = checked!(root_elsewhere(&start));
+    root.state.config.pane_defaults = bower_core::PaneDefaults {
+        show_hidden: true,
+        sort: bower_fs::SortKey::Size,
+        reverse: true,
+    };
+    let (window, view) = live_window(root, cx);
+    checked!(cx.update_window(window, |_, window, cx| {
+        view.update(cx, |root, cx| {
+            root.handle_external_event(
+                ExternalEvent::OpenPaths(vec![target.path().to_path_buf()]),
+                window,
+                cx,
+            );
+        });
+        view.read_with(cx, |root, _| {
+            let pane = root.state.active_tab().and_then(Tab::focused);
+            assert!(pane.is_some_and(|pane| pane.show_hidden));
+            assert_eq!(pane.map(|pane| pane.sort), Some(bower_fs::SortKey::Size));
+            assert!(pane.is_some_and(|pane| pane.reverse));
+        });
+    }));
+}
+
+#[gpui_kit::test]
 fn events_show_properties_loads_an_unvisited_parent(cx: &mut TestAppContext) {
     let start = checked!(tempfile::tempdir());
     let (_target, file, target_at) = checked!(properties_target());
