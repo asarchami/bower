@@ -30,6 +30,7 @@ use super::preview::lock_value;
 use super::*;
 
 mod drag;
+mod events;
 mod favorite_files;
 mod history;
 mod keys;
@@ -94,9 +95,9 @@ fn handles() -> WindowHandles {
         std::path::Path::new("keymap.toml"),
         bower_config::defaults::KEYMAP_TEXT,
     )
-    .unwrap();
+    .unwrap_or_default();
     let registry = bower_core::full_registry();
-    let bindings = bower_core::build_keymap(&keymap, &registry, "\\").unwrap();
+    let bindings = bower_core::build_keymap(&keymap, &registry, "\\").unwrap_or_default();
     let storage: Arc<dyn Storage> = Arc::new(bower_fs::Local::new());
     WindowHandles {
         dispatcher: Dispatcher::new(bindings, registry),
@@ -116,6 +117,7 @@ fn handles() -> WindowHandles {
         search_max_depth: 8,
         search_prewarm: true,
         search_prewarm_root: false,
+        events: None,
     }
 }
 

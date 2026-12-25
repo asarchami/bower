@@ -34,8 +34,8 @@ pub use elevated::{
     error_kind_from_u8, error_kind_to_u8, frame, kind_from_u8, kind_to_u8, read_frame,
 };
 pub use filter::Glob;
-pub use find::{Engine, FileListJob, RowStream, ScanCancel, choose, from_setting};
-pub use local::Local;
+pub use find::{Engine, FileListJob, RowStream, ScanCancel, choose, from_setting, program_on_path};
+pub use local::{Local, is_writable};
 pub use router::{ElevatedRouter, Router};
 pub use size::folder_size;
 pub use sort::{SortKey, sort_entries};

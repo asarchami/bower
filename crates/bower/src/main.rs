@@ -35,6 +35,7 @@ use bower_shared::{
     BowerError, CancelToken, ErrorKind, Listing, Location, PaneId, Result as FsResult, Scheme,
     TabId,
 };
+use bower_ui::ExternalEvent;
 use bower_ui::dispatch::Dispatcher;
 use bower_ui::gpui_prelude::{
     AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, application, init,
@@ -51,67 +52,111 @@ fn empty_bindings() -> Bindings {
     build_keymap(&Keymap::default(), &Registry::new(), "").expect("the empty keymap builds")
 }
 
+enum Entry {
+    Window(cli::Args),
+    Exit(ExitCode),
+}
+
 fn main() -> ExitCode {
+    match entry() {
+        Entry::Window(args) => run_desktop(args),
+        Entry::Exit(code) => code,
+    }
+}
+
+fn entry() -> Entry {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     if cli::elevated_mode(&arguments) {
         // The helper takes the hidden argument only and no other value (R-105,
         // N-17). This route runs before the parse, the socket, and the UI.
-        return elevated_exit(&arguments);
+        return Entry::Exit(elevated_exit(&arguments));
     }
     if cli::portal_mode(&arguments) {
         // The portal backend runs before the parse, the socket, and the main
         // window (R-225, C-47, D-220).
-        return portal_exit(&arguments);
+        return Entry::Exit(portal_exit(&arguments));
     }
     if cli::portal_check_mode(&arguments) {
         // The diagnostic changes no state and runs before the parse, the
         // socket, and the main window (R-232, C-47, D-233).
         println!("{}", bower_portal::check::report());
-        return ExitCode::SUCCESS;
+        return Entry::Exit(ExitCode::SUCCESS);
     }
     let args = match cli::parse(arguments) {
         Ok(args) => args,
         Err(error) => {
             eprintln!("{error}\n\n{}", cli::USAGE);
-            return ExitCode::from(2);
+            return Entry::Exit(ExitCode::from(2));
         }
     };
     if args.help {
         println!("{}", cli::USAGE);
-        return ExitCode::SUCCESS;
+        return Entry::Exit(ExitCode::SUCCESS);
     }
     if args.version {
         // Two lines let a reader check the linked binary against the commit
         // time (D-53).
         print_meta(true);
-        return ExitCode::SUCCESS;
+        return Entry::Exit(ExitCode::SUCCESS);
     }
+    if let Err(code) = wayland_display_exit() {
+        return Entry::Exit(code);
+    }
+    Entry::Window(args)
+}
+
+fn run_desktop(args: cli::Args) -> ExitCode {
     let Ok(cwd) = std::env::current_dir() else {
         eprintln!("cannot read the current directory");
         return ExitCode::from(1);
     };
-    let paths = BootPaths::resolve();
-    let (at, cli_cursor) = cli::first_tab(args.path.as_deref(), &cwd, |path| {
-        std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
-    });
-    let (storage, listing) = boot_storage(&at);
-    // The bound socket stays in scope until the exit, because the drop closes
-    // it. The window loop calls `instance.accept_one()` in W9 and adds one tab
-    // for every path that arrives.
-    let _bound = match bind_or_forward(args.path.as_deref(), &cwd) {
-        Ok(bound) => bound,
-        Err(code) => return code,
-    };
-    // The desktop calls `ShowItems` and `ShowItemProperties` (R-55). The
-    // channel carries each request to the window loop of W9.
-    let _received = start_service(file_manager::serve, "file manager");
+    let (event_tx, event_rx) = mpsc::channel();
+    if let Err(code) = start_event_sources(&args, &cwd, &event_tx) {
+        return code;
+    }
+    drop(event_tx);
+    run_desktop_window(args, cwd, event_rx)
+}
+
+fn start_event_sources(
+    args: &cli::Args,
+    cwd: &Path,
+    event_tx: &mpsc::Sender<ExternalEvent>,
+) -> Result<(), ExitCode> {
+    if !args.new_window {
+        let bound = bind_or_forward(&args.paths, cwd)?;
+        if let Some(bound) = bound {
+            spawn_instance_acceptor(bound, event_tx.clone());
+        }
+    }
+    // The desktop calls `ShowItems` and `ShowItemProperties` (R-55).
+    start_event_service(
+        file_manager::serve,
+        "file manager",
+        event_tx.clone(),
+        file_manager_event,
+    );
     // The desktop starts the app through `org.freedesktop.Application` (R-53).
-    // The channel carries each request to the window loop of W9. The receiver
-    // stays in scope until the exit, because the drop closes the channel.
     #[cfg(feature = "portal")]
-    let _portal_received = start_service(portal::serve, "desktop");
-    // One line names the binary that this process runs, so a stale build is
-    // easy to spot beside the commit time (D-53).
+    start_event_service(portal::serve, "desktop", event_tx.clone(), portal_event);
+    Ok(())
+}
+
+fn run_desktop_window(
+    args: cli::Args,
+    cwd: PathBuf,
+    event_rx: mpsc::Receiver<ExternalEvent>,
+) -> ExitCode {
+    let paths = BootPaths::resolve();
+    let is_dir = |path: &Path| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir());
+    let (at, cli_cursor) = cli::first_tab(args.path.as_deref(), &cwd, is_dir);
+    let extra_tabs = args
+        .paths
+        .iter()
+        .skip(1)
+        .map(|path| cli::first_tab(Some(path), &cwd, is_dir))
+        .collect();
+    let (storage, listing) = boot_storage(&at);
     print_meta(false);
     let dir = config_dir();
     if let Err(error) = bower_config::write_defaults(&dir) {
@@ -124,19 +169,22 @@ fn main() -> ExitCode {
     let favorite_rows =
         favorites::load_or_migrate(&paths.favorites_path, &settings.config.favorites.items);
     let server_rows = servers::load_servers(&paths.servers_path);
-    let (state, handles) = build_state(
-        &storage,
+    let boot = Boot {
+        paths,
+        restored,
+        favorite_rows,
+        server_rows,
+        cli_path: args.path.is_some(),
+        cli_cursor,
+        extra_tabs,
+    };
+    let request = BuildRequest {
         listing,
         settings,
-        Boot {
-            paths,
-            restored,
-            favorite_rows,
-            server_rows,
-            cli_path: args.path.is_some(),
-            cli_cursor,
-        },
-    );
+        boot,
+        events: Some(event_rx),
+    };
+    let (state, handles) = build_state(&storage, request);
     // The window runs the event loop until the user closes it.
     run_window(state, theme, handles);
     ExitCode::SUCCESS
@@ -204,20 +252,40 @@ fn boot_storage(at: &Location) -> (Arc<dyn Storage>, Listing) {
     (storage, listing)
 }
 
-/// Bind the single instance socket or forward the path to the running window.
+/// True when one display variable value names a Wayland display (R-3).
+fn wayland_display_ok(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|value| !value.is_empty())
+}
+
+/// Check that the window has a Wayland display (R-3, A-8, D-4).
+fn require_wayland_display() -> Result<(), &'static str> {
+    let value = std::env::var_os("WAYLAND_DISPLAY");
+    if wayland_display_ok(value.as_deref()) {
+        Ok(())
+    } else {
+        Err("WAYLAND_DISPLAY is not set; bower needs a Wayland display")
+    }
+}
+
+/// Write the missing display error and give the failure code (R-3).
+fn wayland_display_exit() -> Result<(), ExitCode> {
+    require_wayland_display().map_err(|message| {
+        eprintln!("{message}");
+        ExitCode::FAILURE
+    })
+}
+
+/// Bind the single instance socket or forward the paths to the running window.
 ///
 /// The caller keeps the bound socket in scope until the exit. A forwarded path
 /// gives the success exit code, so this process starts no window.
-fn bind_or_forward(
-    path: Option<&Path>,
-    cwd: &Path,
-) -> Result<Option<instance::Instance>, ExitCode> {
+fn bind_or_forward(paths: &[PathBuf], cwd: &Path) -> Result<Option<instance::Instance>, ExitCode> {
     match instance::Instance::bind() {
         Ok(bound) => Ok(Some(bound)),
         Err(error) => {
-            let target = path.map_or_else(|| cwd.to_path_buf(), |path| cwd.join(path));
+            let targets = forward_targets(paths, cwd);
             let name = instance::socket_name();
-            if instance::Instance::send(&name, &target.to_string_lossy()).is_ok() {
+            if instance::Instance::send_paths(&name, &targets).is_ok() {
                 // A stale window keeps the socket, so the caller must know that
                 // this process reached it and started no window (D-51).
                 println!("the path went to the running window");
@@ -227,6 +295,74 @@ fn bind_or_forward(
             Ok(None)
         }
     }
+}
+
+/// Resolve the command line paths for the running window.
+///
+/// No path sends the current directory, as the first tab rule does.
+fn forward_targets(paths: &[PathBuf], cwd: &Path) -> Vec<PathBuf> {
+    if paths.is_empty() {
+        return vec![cwd.to_path_buf()];
+    }
+    paths.iter().map(|path| cwd.join(path)).collect()
+}
+
+/// Send every accepted socket path group to the event channel.
+fn spawn_instance_acceptor(bound: instance::Instance, events: mpsc::Sender<ExternalEvent>) {
+    let (paths_tx, paths_rx) = mpsc::channel();
+    if let Err(error) = bound.spawn_acceptor(paths_tx) {
+        eprintln!("the single instance acceptor does not start: {error}");
+        return;
+    }
+    std::thread::spawn(move || forward_socket_paths(paths_rx, events));
+}
+
+/// Forward each accepted path group from the socket thread.
+fn forward_socket_paths(
+    paths_rx: mpsc::Receiver<Vec<PathBuf>>,
+    events: mpsc::Sender<ExternalEvent>,
+) {
+    while let Ok(paths) = paths_rx.recv() {
+        if events.send(ExternalEvent::OpenPaths(paths)).is_err() {
+            break;
+        }
+    }
+}
+
+/// Map one file manager request to an external event (R-55).
+fn file_manager_event(request: file_manager::FileManagerRequest) -> ExternalEvent {
+    if request.properties {
+        ExternalEvent::ShowProperties(request.paths)
+    } else {
+        ExternalEvent::OpenPaths(request.paths)
+    }
+}
+
+/// Map one application request to an external event (R-53).
+#[cfg(feature = "portal")]
+fn portal_event(request: portal::PortalRequest) -> ExternalEvent {
+    if request.paths.is_empty() {
+        ExternalEvent::Activate
+    } else {
+        ExternalEvent::OpenPaths(request.paths)
+    }
+}
+
+/// Start one desktop service with a forwarder thread into the event channel.
+fn start_event_service<Request: Send + 'static>(
+    serve: fn(mpsc::Sender<Request>) -> zbus::Result<zbus::blocking::Connection>,
+    name: &str,
+    events: mpsc::Sender<ExternalEvent>,
+    map: fn(Request) -> ExternalEvent,
+) {
+    let received = start_service(serve, name);
+    std::thread::spawn(move || {
+        while let Ok(request) = received.recv() {
+            if events.send(map(request)).is_err() {
+                break;
+            }
+        }
+    });
 }
 
 /// Start one desktop service and report its start result.
@@ -268,6 +404,7 @@ struct Boot {
     server_rows: Vec<ServerRow>,
     cli_path: bool,
     cli_cursor: Option<String>,
+    extra_tabs: Vec<(Location, Option<String>)>,
 }
 
 /// The home and file paths that one boot resolves once.
@@ -353,6 +490,24 @@ fn cli_tab(listing: Listing, cursor_name: Option<&str>) -> Tab {
     let mut pane = Pane::new(PaneId(1), listing);
     pane.cursor = cursor_of_name(&pane.listing, cursor_name);
     Tab::new(TabId(1), pane)
+}
+
+/// Append one tab for one more CLI path (A-6).
+fn append_cli_tab(state: &mut AppState, listing: Listing, cursor_name: Option<&str>) {
+    let tab_id = TabId(state.tabs.iter().map(|tab| tab.id.0).max().unwrap_or(0) + 1);
+    let pane_id = PaneId(
+        state
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.panes.keys())
+            .map(|id| id.0)
+            .max()
+            .unwrap_or(0)
+            + 1,
+    );
+    let mut pane = Pane::new(pane_id, listing);
+    pane.cursor = cursor_of_name(&pane.listing, cursor_name);
+    state.tabs.push(Tab::new(tab_id, pane));
 }
 
 /// Replace the first tab with one pane at the CLI path and keep the rest
@@ -477,13 +632,22 @@ fn search_engine(engine: SearchEngine) -> Engine {
     }
 }
 
-/// Build the window handles and the initial app state.
-fn build_state(
-    storage: &Arc<dyn Storage>,
+/// The input of one window state build.
+struct BuildRequest {
     listing: Listing,
     settings: Settings,
     boot: Boot,
-) -> (AppState, WindowHandles) {
+    events: Option<mpsc::Receiver<ExternalEvent>>,
+}
+
+/// Build the window handles and the initial app state.
+fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, WindowHandles) {
+    let BuildRequest {
+        listing,
+        settings,
+        boot,
+        events,
+    } = request;
     let Boot {
         paths,
         restored,
@@ -491,7 +655,52 @@ fn build_state(
         server_rows,
         cli_path,
         cli_cursor,
+        extra_tabs,
     } = boot;
+    let handles = build_handles(
+        storage,
+        HandleParts {
+            settings,
+            paths: &paths,
+            events,
+        },
+    );
+    let places = build_places(storage, &paths, server_rows);
+    let mut state = match restored {
+        Some(session) => {
+            let exists_path = |path: &Path| path.is_dir();
+            let mut state = session::to_state(&session, exists_path, &paths.home);
+            hydrate_restored(&mut state, storage);
+            if cli_path {
+                replace_first_tab(&mut state, listing, cli_cursor.as_deref());
+            }
+            state
+        }
+        None => AppState::new(cli_tab(listing, cli_cursor.as_deref())),
+    };
+    append_extra_tabs(&mut state, extra_tabs, storage);
+    state.sidebar.places = places;
+    set_boot_favorites(&mut state.sidebar, &favorite_rows, &paths.home.path);
+    if let Err(error) = state.load_undo(None) {
+        eprintln!("the undo journal does not load: {error}");
+    }
+    (state, handles)
+}
+
+/// The settings and paths of one handle build.
+struct HandleParts<'a> {
+    settings: Settings,
+    paths: &'a BootPaths,
+    events: Option<mpsc::Receiver<ExternalEvent>>,
+}
+
+/// Build the window handles from one loaded settings tree.
+fn build_handles(storage: &Arc<dyn Storage>, parts: HandleParts<'_>) -> WindowHandles {
+    let HandleParts {
+        settings,
+        paths,
+        events,
+    } = parts;
     let restore = settings.config.session.restore;
     let disk = persist::DiskPersist {
         session_path: paths.session_path.clone(),
@@ -499,7 +708,7 @@ fn build_state(
         servers_path: paths.servers_path.clone(),
         home: paths.home.path.clone(),
     };
-    let handles = WindowHandles {
+    WindowHandles {
         dispatcher: Dispatcher::new(settings.bindings, settings.registry),
         tasks: settings.tasks,
         notifier: Notifier::new(),
@@ -517,10 +726,17 @@ fn build_state(
         search_max_depth: settings.config.search.max_depth,
         search_prewarm: settings.config.search.prewarm,
         search_prewarm_root: settings.config.search.prewarm_root,
-    };
-    // The sidebar holds the fixed places, the mounts, and the favorites at boot
-    // (R-6, R-154, R-157).
-    let mounts = handles.storage.mounts().unwrap_or_default();
+        events,
+    }
+}
+
+/// Build the sidebar places at boot (R-6, R-154, R-157).
+fn build_places(
+    storage: &Arc<dyn Storage>,
+    paths: &BootPaths,
+    server_rows: Vec<ServerRow>,
+) -> Vec<bower_core::Place> {
+    let mounts = storage.mounts().unwrap_or_default();
     let exists_location = |at: &Location| std::fs::metadata(&at.path).is_ok();
     let mut places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
         home: &paths.home,
@@ -530,24 +746,25 @@ fn build_state(
         exists: &exists_location,
     });
     append_server_places(&mut places, &server_rows);
-    let mut state = match restored {
-        Some(session) => {
-            let exists_path = |path: &Path| path.is_dir();
-            let mut state = session::to_state(&session, exists_path, &paths.home);
-            hydrate_restored(&mut state, storage);
-            if cli_path {
-                replace_first_tab(&mut state, listing, cli_cursor.as_deref());
+    places
+}
+
+/// Append one tab for each extra command line path (A-6).
+fn append_extra_tabs(
+    state: &mut AppState,
+    extra_tabs: Vec<(Location, Option<String>)>,
+    storage: &Arc<dyn Storage>,
+) {
+    for (dir, cursor) in extra_tabs {
+        let listing = match storage.read_dir(&dir) {
+            Ok(listing) => listing,
+            Err(error) => {
+                eprintln!("cannot read {dir}: {error}");
+                Listing::unreadable(dir.clone(), 0)
             }
-            state
-        }
-        None => AppState::new(cli_tab(listing, cli_cursor.as_deref())),
-    };
-    state.sidebar.places = places;
-    set_boot_favorites(&mut state.sidebar, &favorite_rows, &paths.home.path);
-    if let Err(error) = state.load_undo(None) {
-        eprintln!("the undo journal does not load: {error}");
+        };
+        append_cli_tab(state, listing, cursor.as_deref());
     }
-    (state, handles)
 }
 
 /// Run the window event loop until the user closes it.
@@ -565,14 +782,16 @@ fn run_window(state: AppState, theme: Theme, handles: WindowHandles) {
                     title: Some("bower".into()),
                     ..Default::default()
                 }),
+                app_id: Some("org.bower.Bower".into()),
                 ..Default::default()
             };
-            open_window(options, cx, move |_window, cx| {
+            if let Err(error) = open_window(options, cx, move |_window, cx| {
                 // The root builds the pane list on the first render (R-4).
                 let root = Root::new(state, theme, handles);
                 cx.new(|_| root)
-            })
-            .expect("the window opens");
+            }) {
+                eprintln!("the window does not open: {error}");
+            }
         });
 }
 
@@ -1336,6 +1555,22 @@ fn build_stamp() -> String {
         .and_then(|path| std::fs::metadata(path).ok())
         .and_then(|meta| meta.modified().ok());
     bower_shared::format::stamp_label(stamp)
+}
+
+#[cfg(test)]
+mod headless_display_tests {
+    use super::*;
+
+    #[test]
+    fn wayland_display_accepts_a_nonempty_name() {
+        assert!(wayland_display_ok(Some(OsStr::new("wayland-0"))));
+    }
+
+    #[test]
+    fn wayland_display_rejects_missing_and_empty_values() {
+        assert!(!wayland_display_ok(None));
+        assert!(!wayland_display_ok(Some(OsStr::new(""))));
+    }
 }
 
 #[cfg(test)]

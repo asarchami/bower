@@ -132,19 +132,40 @@ fn remove_temp(storage: &dyn Storage, path: Option<&Path>) {
     }
 }
 
-/// Clear the preview runtime folder at app start (R-124, D-118).
+/// Clear the dead preview runtime folders at app start (R-12, AG-3, D-5).
 ///
-/// The call removes each entry of `preview::runtime_dir()`. A missing folder
-/// changes nothing. An open temp stays until the next start (D-118).
+/// The call scans `preview::runtime_root_dir()`. It skips the folder of the
+/// current process, removes each other numeric `<pid>` folder when
+/// `/proc/<pid>` does not exist, and leaves live folders and non-PID entries
+/// untouched. A missing root folder changes nothing.
 pub fn clear_preview_runtime(storage: &dyn Storage) {
-    let folder = Location::new_local(bower_core::preview::runtime_dir());
-    let Ok(listing) = storage.read_dir(&folder) else {
+    let root = Location::new_local(bower_core::preview::runtime_root_dir());
+    let Ok(listing) = storage.read_dir(&root) else {
         return;
     };
+    let own_pid = std::process::id().to_string();
     for entry in listing.entries.iter() {
-        let at = folder.join(&entry.name);
-        let _ = storage.remove(&at);
+        let name = entry.name_lossy();
+        if !entry.kind.is_dir() || name == own_pid || !is_pid_name(&name) {
+            continue;
+        }
+        let proc_entry = Location::new_local(format!("/proc/{name}"));
+        if storage.stat(&proc_entry).is_ok() {
+            continue;
+        }
+        let _ = storage.remove(&root.join(&entry.name));
     }
+}
+
+/// True when `name` holds decimal digits only, as a process id does.
+fn is_pid_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Remove the preview runtime folder of the current process at exit
+/// (R-12, AG-3, D-5).
+pub(super) fn remove_current_preview_runtime(storage: &dyn Storage) {
+    let _ = storage.remove(&Location::new_local(bower_core::preview::runtime_dir()));
 }
 
 /// Lock the preview slot. A poisoned lock gives its inner value.

@@ -254,19 +254,14 @@ impl Default for Session {
 }
 
 /// The `[terminal]` table (R-37).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Terminal {
     /// The command that `app:terminal` starts.
+    ///
+    /// An empty value or `"auto"` resolves `$TERMINAL` and then a known
+    /// Wayland terminal on `PATH` (R-8).
     pub command: String,
-}
-
-impl Default for Terminal {
-    fn default() -> Self {
-        Self {
-            command: "foot".to_string(),
-        }
-    }
 }
 
 /// The `[shell]` table (R-37).

@@ -13,7 +13,7 @@ use crate::plan::{
 };
 use crate::preview;
 use crate::register::{
-    Clipboard, WaylandClipboard, item_list, rebind_items, rebind_register, system_paste, uri_list,
+    Clipboard, WaylandClipboard, item_list, rebind_items, rebind_register, uri_list,
 };
 use crate::task::Priority;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
@@ -70,7 +70,7 @@ pub(crate) fn fill_register(cx: &mut CmdCtx, cut: bool, clipboard: &dyn Clipboar
         return Outcome::rejected("the pane holds no entry to act on");
     }
     rebind_items(cx.state, &mut items);
-    let written = write_uri_list(&items, clipboard);
+    let written = write_uri_list(&items, cut, clipboard);
     if cut {
         cx.state.register.set_cut(items);
     } else {
@@ -79,17 +79,16 @@ pub(crate) fn fill_register(cx: &mut CmdCtx, cut: bool, clipboard: &dyn Clipboar
     written
 }
 
-/// Write the `text/uri-list` of one item list (R-111).
+/// Write one item list through the clipboard (R-111, D-2).
 ///
 /// An item list with no local item gives no URI, so the call writes nothing.
 /// `Ok(None)` from the adapter means that the desktop holds no `wl-copy`, and
 /// the register stays the only source.
-fn write_uri_list(items: &[Location], clipboard: &dyn Clipboard) -> Outcome {
-    let text = uri_list(items);
-    if text.is_empty() {
+fn write_uri_list(items: &[Location], cut: bool, clipboard: &dyn Clipboard) -> Outcome {
+    if uri_list(items).is_empty() {
         return Outcome::Handled;
     }
-    match clipboard.copy(&text) {
+    match clipboard.copy_files(items, cut) {
         Ok(_) => Outcome::Handled,
         Err(error) => Outcome::rejected(error.to_string()),
     }
@@ -790,23 +789,22 @@ pub(crate) fn paste(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome {
 /// A URI that names no local file gives one notice, and the other items still
 /// paste. A desktop with no `wl-paste` gives a message and no plan.
 fn paste_system(cx: &mut CmdCtx, clipboard: &dyn Clipboard, target: Location) -> Outcome {
-    let listed = match system_paste(clipboard) {
-        Ok(Some(listed)) => listed,
+    let files = match clipboard.paste_files() {
+        Ok(Some(files)) => files,
         Ok(None) => return Outcome::rejected("the desktop holds no wl-paste program"),
         Err(error) => return Outcome::rejected(error.to_string()),
     };
-    let (items, messages) = listed;
-    for text in messages {
+    for text in files.skipped {
         cx.notify.push(Notice {
             kind: NoticeKind::Info,
             text,
             action: None,
         });
     }
-    if items.is_empty() {
+    if files.items.is_empty() {
         return Outcome::rejected("the system clipboard holds no local file");
     }
-    submit_paste(cx, items, false, target)
+    submit_paste(cx, files.items, files.cut, target)
 }
 
 /// Build the paste plan and submit it (R-110).

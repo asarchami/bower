@@ -24,6 +24,8 @@ pub enum BootError {
     Bus(zbus::Error),
     /// A worker thread does not start.
     Thread(std::io::Error),
+    /// The Wayland display variable is missing (R-3, A-8, D-4).
+    NoWaylandDisplay,
 }
 
 impl fmt::Display for BootError {
@@ -31,6 +33,10 @@ impl fmt::Display for BootError {
         match self {
             Self::Bus(error) => write!(f, "the session bus does not open: {error}"),
             Self::Thread(error) => write!(f, "a portal worker does not start: {error}"),
+            Self::NoWaylandDisplay => write!(
+                f,
+                "WAYLAND_DISPLAY is not set; the portal picker needs a Wayland display"
+            ),
         }
     }
 }
@@ -78,6 +84,12 @@ pub fn forward_outcomes(receiver: mpsc::Receiver<PickerOutcomeMessage>, sender: 
 /// request id. Each outcome answers the pending method call.
 pub fn run(config: PickerRunConfig) -> Result<(), BootError> {
     let connection = zbus::block_on(Connection::session()).map_err(BootError::Bus)?;
+    if std::env::var_os("WAYLAND_DISPLAY")
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        return Err(BootError::NoWaylandDisplay);
+    }
     let (requests, request_receiver) = request_channel();
     let (outcomes, outcomes_receiver) = outcome_channel();
     let (ui_requests_tx, ui_requests_rx) = mpsc::channel::<PickerRequestMessage>();

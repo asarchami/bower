@@ -95,15 +95,22 @@ pub fn archive_root(at: &Location) -> Location {
     )
 }
 
-/// The runtime folder that holds the archive temps (R-124, C-21, C-23).
+/// The runtime root folder that holds one folder for each process (R-12, AG-3, D-5).
 ///
 /// The call reads `$XDG_RUNTIME_DIR`. An unset or empty value falls back to
 /// the system temp folder.
-pub fn runtime_dir() -> PathBuf {
+pub fn runtime_root_dir() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR").filter(|base| !base.is_empty()) {
         Some(base) => PathBuf::from(base).join("bower"),
         None => std::env::temp_dir().join("bower"),
     }
+}
+
+/// The runtime folder that holds the archive temps of this process (R-124, C-21, C-23, R-12).
+///
+/// The folder is below `runtime_root_dir()` and carries the process id.
+pub fn runtime_dir() -> PathBuf {
+    runtime_root_dir().join(std::process::id().to_string())
 }
 
 /// True when `path` names a file below the runtime folder (R-124, D-118).
@@ -118,6 +125,30 @@ pub fn is_runtime_temp(path: &Path) -> bool {
 /// bytes, because an archive header can understate the size (D-122). An entry
 /// above the cap gives an error and writes no file.
 pub fn extract_temp(storage: &dyn Storage, at: &Location, cap: u64) -> Result<Location> {
+    let root = runtime_root_dir();
+    extract_temp_in(
+        storage,
+        PreviewTarget {
+            at,
+            cap,
+            root: &root,
+        },
+    )
+}
+
+/// The input of one archive temp extraction.
+struct PreviewTarget<'a> {
+    at: &'a Location,
+    cap: u64,
+    root: &'a Path,
+}
+
+/// Write one archive entry below `target.root` and give its local place.
+///
+/// The call makes sure `root` exists before the process folder below it,
+/// because `Local::create_dir` is not recursive.
+fn extract_temp_in(storage: &dyn Storage, target: PreviewTarget<'_>) -> Result<Location> {
+    let PreviewTarget { at, cap, root } = target;
     let bytes = storage.read_prefix(at, cap.saturating_add(1))?;
     if bytes.len() as u64 > cap {
         return Err(BowerError::at(
@@ -126,11 +157,16 @@ pub fn extract_temp(storage: &dyn Storage, at: &Location, cap: u64) -> Result<Lo
             at.clone(),
         ));
     }
-    let folder = Location::new_local(runtime_dir());
-    if storage.stat(&folder).is_err() {
-        storage.create_dir(&folder)?;
+    let root_folder = Location::new_local(root);
+    if storage.stat(&root_folder).is_err() {
+        storage.create_dir(&root_folder)?;
     }
-    let temp = temp_path(at);
+    let folder = root.join(std::process::id().to_string());
+    let folder_at = Location::new_local(&folder);
+    if storage.stat(&folder_at).is_err() {
+        storage.create_dir(&folder_at)?;
+    }
+    let temp = temp_path(at, &folder);
     storage.write(&temp, &bytes)?;
     Ok(temp)
 }
@@ -140,7 +176,7 @@ pub fn extract_temp(storage: &dyn Storage, at: &Location, cap: u64) -> Result<Lo
 /// The name holds the process id and a counter, so two entries of one name
 /// never share a file. The entry name keeps safe characters only, so the
 /// opener template reads the path without a quote.
-fn temp_path(at: &Location) -> Location {
+fn temp_path(at: &Location, folder: &Path) -> Location {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let counter = NEXT.fetch_add(1, Ordering::Relaxed);
     let name: String = at
@@ -162,7 +198,7 @@ fn temp_path(at: &Location) -> Location {
         name
     };
     let file = format!("{}-{counter}-{name}", std::process::id());
-    Location::new_local(runtime_dir().join(file))
+    Location::new_local(folder.join(file))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -834,6 +870,64 @@ mod tests {
         let root = archive_root(&archive);
         assert_handled(&mut app, &commands::PaneParent);
         assert_eq!(app.pane().at, root);
+    }
+
+    #[test]
+    fn runtime_dir_ends_with_the_current_pid_under_the_runtime_root() {
+        let pid = std::process::id().to_string();
+        assert_eq!(
+            runtime_dir(),
+            runtime_root_dir().join(std::process::id().to_string())
+        );
+        assert_eq!(
+            runtime_dir().file_name(),
+            Some(std::ffi::OsStr::new(pid.as_str()))
+        );
+    }
+
+    #[test]
+    fn extract_temp_creates_the_runtime_root_and_pid_dirs() {
+        let dir = tempfile::tempdir().expect("the test folder");
+        let root = dir.path().join("bower");
+        let pid_dir = root.join(std::process::id().to_string());
+        assert!(
+            storage_stat(&root).is_none(),
+            "the runtime root exists before the call"
+        );
+        assert!(
+            storage_stat(&pid_dir).is_none(),
+            "the runtime pid folder exists before the call"
+        );
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let entry = Location::new_local(dir.path().join("entry.txt"));
+        storage
+            .write(&entry, b"the entry")
+            .expect("write the entry");
+        let temp = extract_temp_in(
+            storage.as_ref(),
+            PreviewTarget {
+                at: &entry,
+                cap: 64,
+                root: &root,
+            },
+        )
+        .expect("the temp file extracts below a missing runtime root");
+        assert_eq!(temp.path.parent(), Some(pid_dir.as_path()));
+        assert!(
+            storage_stat(&root).is_some(),
+            "the call creates the runtime root"
+        );
+        assert_eq!(
+            storage.read_prefix(&temp, 64).expect("the temp bytes"),
+            b"the entry"
+        );
+        storage.remove(&temp).expect("remove the temp");
+    }
+
+    /// The entry metadata of `path` on the local storage, or none.
+    fn storage_stat(path: &std::path::Path) -> Option<Entry> {
+        let storage = Local::new();
+        storage.stat(&Location::new_local(path)).ok()
     }
 
     #[test]

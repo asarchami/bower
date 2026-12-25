@@ -125,7 +125,7 @@ type ChordKey = Vec<Chord>;
 /// The rows of a keymap, keyed by section and then by chord.
 type SectionRows = BTreeMap<Section, BTreeMap<ChordKey, CommandId>>;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 /// The bindings of every section, with the warnings of the merge (R-47).
 pub struct Bindings {
     sections: BTreeMap<Section, Trie>,

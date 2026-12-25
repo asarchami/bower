@@ -1,6 +1,7 @@
 //! Command tests.
 
 use super::*;
+use crate::register::gnome_copied_files;
 
 /// Wait for the one copy task and assert that it ends `Done`.
 fn wait_copy_done(run: &TestRun) -> TaskView {
@@ -13,6 +14,11 @@ fn wait_copy_done(run: &TestRun) -> TaskView {
         .expect("the copy task ends");
     assert_eq!(view.state, TaskState::Done);
     view
+}
+
+/// True when the local storage holds one path.
+fn local_exists(storage: &dyn Storage, path: &std::path::Path) -> bool {
+    storage.stat(&Location::new_local(path)).is_ok()
 }
 
 /// Answer the compress conflict prompt with `skip` and check no task runs.
@@ -111,16 +117,8 @@ fn a_two_mark_yank_and_paste_build_two_items_and_keep_the_marks() {
     assert_eq!(outcome, Outcome::Handled);
     let view = wait_copy_done(&run);
     assert_eq!(view.total, Some(8));
-    assert!(
-        run.storage
-            .stat(&Location::new_local(target.path().join("a.txt")))
-            .is_ok()
-    );
-    assert!(
-        run.storage
-            .stat(&Location::new_local(target.path().join("b.txt")))
-            .is_ok()
-    );
+    assert!(local_exists(&*run.storage, &target.path().join("a.txt")));
+    assert!(local_exists(&*run.storage, &target.path().join("b.txt")));
     let copies = record.copies();
     assert_eq!(copies.len(), 2);
     assert_eq!(
@@ -337,6 +335,64 @@ fn a_paste_with_an_empty_register_reads_the_system_clipboard() {
             .stat(&Location::new_local(target.path().join("a.txt")))
             .is_ok()
     );
+}
+
+#[test]
+fn a_cut_writes_the_gnome_copied_files_mime_text() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let mut run = TestRun::new(pane_state(dir.path(), &["a.txt", "b.txt"]));
+    let clipboard = StubClipboard::default();
+    let source = Location::new_local(dir.path().join("a.txt"));
+
+    let (outcome, _) = run.with_clipboard(&clipboard, |cx, clip| fill_register(cx, true, clip));
+    assert_eq!(outcome, Outcome::Handled);
+    assert_eq!(
+        clipboard.written(),
+        vec![gnome_copied_files(&[source], true)]
+    );
+}
+
+#[test]
+fn a_system_clipboard_cut_paste_builds_a_move() {
+    let sources = tempfile::tempdir().expect("the source directory");
+    let target = tempfile::tempdir().expect("the target directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let state = pane_state(target.path(), &[]);
+    let source = write_file(&*storage, sources.path(), "a.txt", 3);
+    let clipboard = StubClipboard::with_files(vec![source], true);
+    let mut run = TestRun::with_storage(state, storage);
+
+    let (outcome, notices) = run.with_clipboard(&clipboard, |cx, clip| paste(cx, clip));
+    assert_eq!(outcome, Outcome::Handled);
+    assert!(notices.is_empty());
+    assert!(run.state.register.is_empty());
+    let views = run.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Move);
+    let view = run
+        .tasks
+        .wait(views[0].id, TIMEOUT)
+        .expect("the move task ends");
+    assert_eq!(view.state, TaskState::Done);
+    assert!(local_exists(&*run.storage, &target.path().join("a.txt")));
+    assert!(!local_exists(&*run.storage, &sources.path().join("a.txt")));
+}
+
+#[test]
+fn a_system_clipboard_empty_file_paste_rejects_with_no_local_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut run = TestRun::new(pane_state(dir.path(), &[]));
+    let clipboard = StubClipboard::with_files(Vec::new(), false);
+
+    let (outcome, _) = run.with_clipboard(&clipboard, |cx, clip| paste(cx, clip));
+    assert!(matches!(outcome, Outcome::Rejected(_)));
+    let Outcome::Rejected(reason) = outcome else {
+        return Ok(());
+    };
+    assert!(reason.contains("the system clipboard holds no local file"));
+    assert!(run.tasks.snapshot().is_empty());
+    Ok(())
 }
 
 #[test]

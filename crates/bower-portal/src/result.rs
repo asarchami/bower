@@ -24,7 +24,8 @@ use crate::request::RequestError;
 /// An accepted result fills the map for the selected mode:
 ///
 /// - `Open` returns `uris`, `choices`, the selected `current_filter` when it
-///   is present, and `writable=false`.
+///   is present, and `writable` from the write permission of every accepted
+///   path.
 /// - `Save` returns exactly one URI, `choices`, and the selected
 ///   `current_filter` when it is present.
 /// - `SaveFiles` expects exactly one selected folder in the accepted paths. It
@@ -64,39 +65,80 @@ fn accepted_map(
         .into_iter()
         .filter(|at| file_uri(at).is_some())
         .collect();
-    let mut map = HashMap::new();
     match mode {
-        PickerMode::Open { .. } => {
-            let uris = open_uris(&locals)?;
-            map.insert("uris".to_string(), owned(Value::from(uris))?);
-            map.insert("choices".to_string(), choices_owned(choices)?);
-            if let Some(filter) = current_filter {
-                map.insert("current_filter".to_string(), filter_owned(&filter)?);
-            }
-            map.insert("writable".to_string(), OwnedValue::from(false));
-        }
-        PickerMode::Save { .. } => {
-            let uris = save_uri(&locals)?;
-            map.insert("uris".to_string(), owned(Value::from(uris))?);
-            map.insert("choices".to_string(), choices_owned(choices)?);
-            if let Some(filter) = current_filter {
-                map.insert("current_filter".to_string(), filter_owned(&filter)?);
-            }
-        }
-        PickerMode::SaveFiles { files } => {
-            validate_result_files(files)?;
-            if locals.is_empty() {
-                return Err(RequestError::new("the accepted result holds no local URI"));
-            }
-            if locals.len() != 1 {
-                return Err(RequestError::new("SaveFiles expects one selected folder"));
-            }
-            let uris = save_files_uris(&locals[0], files)?;
-            map.insert("uris".to_string(), owned(Value::from(uris))?);
-            map.insert("choices".to_string(), choices_owned(choices)?);
-        }
+        PickerMode::Open { .. } => open_map(&locals, choices, current_filter),
+        PickerMode::Save { .. } => save_map(&locals, choices, current_filter),
+        PickerMode::SaveFiles { files } => save_files_map(&locals, choices, files),
     }
+}
+
+/// Build the map of one accepted `Open` selection.
+fn open_map(
+    locals: &[Location],
+    choices: Vec<(String, String)>,
+    current_filter: Option<Filter>,
+) -> Result<HashMap<String, OwnedValue>, RequestError> {
+    let uris = open_uris(locals)?;
+    let mut map = HashMap::new();
+    insert_uris_and_choices(&mut map, uris, choices)?;
+    insert_current_filter(&mut map, current_filter)?;
+    let writable = locals.iter().all(|at| bower_fs::is_writable(&at.path));
+    map.insert("writable".to_string(), OwnedValue::from(writable));
     Ok(map)
+}
+
+/// Build the map of one accepted `Save` selection.
+fn save_map(
+    locals: &[Location],
+    choices: Vec<(String, String)>,
+    current_filter: Option<Filter>,
+) -> Result<HashMap<String, OwnedValue>, RequestError> {
+    let uris = save_uri(locals)?;
+    let mut map = HashMap::new();
+    insert_uris_and_choices(&mut map, uris, choices)?;
+    insert_current_filter(&mut map, current_filter)?;
+    Ok(map)
+}
+
+/// Build the map of one accepted `SaveFiles` selection.
+fn save_files_map(
+    locals: &[Location],
+    choices: Vec<(String, String)>,
+    files: &[OsString],
+) -> Result<HashMap<String, OwnedValue>, RequestError> {
+    validate_result_files(files)?;
+    if locals.is_empty() {
+        return Err(RequestError::new("the accepted result holds no local URI"));
+    }
+    if locals.len() != 1 {
+        return Err(RequestError::new("SaveFiles expects one selected folder"));
+    }
+    let uris = save_files_uris(&locals[0], files)?;
+    let mut map = HashMap::new();
+    insert_uris_and_choices(&mut map, uris, choices)?;
+    Ok(map)
+}
+
+/// Insert the `uris` and `choices` result keys.
+fn insert_uris_and_choices(
+    map: &mut HashMap<String, OwnedValue>,
+    uris: Vec<String>,
+    choices: Vec<(String, String)>,
+) -> Result<(), RequestError> {
+    map.insert("uris".to_string(), owned(Value::from(uris))?);
+    map.insert("choices".to_string(), choices_owned(choices)?);
+    Ok(())
+}
+
+/// Insert the `current_filter` result key when one filter is selected.
+fn insert_current_filter(
+    map: &mut HashMap<String, OwnedValue>,
+    current_filter: Option<Filter>,
+) -> Result<(), RequestError> {
+    if let Some(filter) = current_filter {
+        map.insert("current_filter".to_string(), filter_owned(&filter)?);
+    }
+    Ok(())
 }
 
 /// The URIs of an accepted `OpenFile` result.
@@ -219,7 +261,8 @@ fn check_result_text(field: &str, text: &str) -> Result<(), RequestError> {
 mod tests {
     use std::ffi::OsString;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    use std::path::PathBuf;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use bower_core::FilterPattern;
@@ -294,27 +337,49 @@ mod tests {
         }
     }
 
+    /// Build the map of one accepted `Open` result for one local path.
+    fn open_result(
+        path: &Path,
+        directory: bool,
+    ) -> Result<HashMap<String, OwnedValue>, RequestError> {
+        let mode = PickerMode::Open {
+            multiple: false,
+            directory,
+        };
+        result_map(
+            accepted(vec![Location::new_local(path)], Vec::new(), None),
+            &mode,
+        )
+    }
+
     #[test]
-    fn open_result_has_uris_choices_filter_and_writable_false() {
+    fn open_result_has_uris_choices_filter_and_writable() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp = TestDir::new("open");
+        let first = temp.path.join("a.txt");
+        let second = temp.path.join("b c.txt");
+        std::fs::write(&first, b"a")?;
+        std::fs::write(&second, b"b")?;
         let mode = PickerMode::Open {
             multiple: true,
             directory: false,
         };
         let filter = filter_of("Text", "*.txt");
         let outcome = accepted(
-            vec![
-                Location::new_local("/tmp/a.txt"),
-                Location::new_local("/tmp/b c.txt"),
-            ],
+            vec![Location::new_local(&first), Location::new_local(&second)],
             vec![("format".to_string(), "pdf".to_string())],
             Some(filter),
         );
-        let mut map = result_map(outcome, &mode).unwrap();
+        let base = temp.encoded();
+        let mut map = result_map(outcome, &mode)?;
         assert_eq!(
             take::<Vec<String>>(&mut map, "uris"),
-            vec!["file:///tmp/a.txt", "file:///tmp/b%20c.txt"]
+            vec![
+                format!("file://{base}/a.txt"),
+                format!("file://{base}/b%20c.txt"),
+            ]
         );
-        assert!(!take::<bool>(&mut map, "writable"));
+        assert!(take::<bool>(&mut map, "writable"));
         assert_eq!(
             take::<Vec<(String, String)>>(&mut map, "choices"),
             vec![("format".to_string(), "pdf".to_string())]
@@ -324,24 +389,25 @@ mod tests {
             ("Text".to_string(), vec![(0u32, "*.txt".to_string())])
         );
         assert!(map.is_empty());
+        Ok(())
     }
 
     #[test]
-    fn open_result_omits_an_absent_current_filter() {
-        let mode = PickerMode::Open {
-            multiple: false,
-            directory: false,
-        };
-        let outcome = accepted(vec![Location::new_local("/tmp/a.txt")], Vec::new(), None);
-        let mut map = result_map(outcome, &mode).unwrap();
+    fn open_result_omits_an_absent_current_filter() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = TestDir::new("filter");
+        let file = temp.path.join("a.txt");
+        std::fs::write(&file, b"a")?;
+        let base = temp.encoded();
+        let mut map = open_result(&file, false)?;
         assert_eq!(
             take::<Vec<String>>(&mut map, "uris"),
-            vec!["file:///tmp/a.txt"]
+            vec![format!("file://{base}/a.txt")]
         );
         assert!(take::<Vec<(String, String)>>(&mut map, "choices").is_empty());
         assert!(!map.contains_key("current_filter"));
-        assert!(!take::<bool>(&mut map, "writable"));
+        assert!(take::<bool>(&mut map, "writable"));
         assert!(map.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -377,6 +443,62 @@ mod tests {
             take::<Vec<String>>(&mut map, "uris"),
             vec!["file:///tmp/%FFa"]
         );
+    }
+
+    fn effective_uid_is_root() -> bool {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status.lines().find_map(|line| {
+                    let rest = line.strip_prefix("Uid:")?;
+                    rest.split_whitespace()
+                        .nth(1)
+                        .map(|effective| effective == "0")
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn open_result_sets_writable_true_for_a_writable_temp_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = TestDir::new("writable");
+        let file = temp.path.join("file.txt");
+        std::fs::write(&file, b"data")?;
+        let base = temp.encoded();
+        let mut map = open_result(&file, false)?;
+        assert_eq!(
+            take::<Vec<String>>(&mut map, "uris"),
+            vec![format!("file://{base}/file.txt")]
+        );
+        assert!(take::<bool>(&mut map, "writable"));
+        assert!(take::<Vec<(String, String)>>(&mut map, "choices").is_empty());
+        assert!(map.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn open_result_sets_writable_false_for_a_read_only_file_or_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = TestDir::new("readonly");
+        let file = temp.path.join("readonly.txt");
+        std::fs::write(&file, b"data")?;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444))?;
+        let mut map = open_result(&file, false)?;
+        let writable = take::<bool>(&mut map, "writable");
+        if !effective_uid_is_root() {
+            assert!(!writable, "a read-only file gives writable false");
+        }
+        let directory = temp.path.join("readonly");
+        std::fs::create_dir(&directory)?;
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555))?;
+        let mut map = open_result(&directory, true)?;
+        let writable = take::<bool>(&mut map, "writable");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755))?;
+        if !effective_uid_is_root() {
+            assert!(!writable, "a read-only directory gives writable false");
+        }
+        Ok(())
     }
 
     #[test]

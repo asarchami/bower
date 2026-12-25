@@ -22,7 +22,15 @@ usage() {
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 DESKTOP="${XDG_CURRENT_DESKTOP:-}"
-DESKTOP_LOWER="${DESKTOP,,}"
+DESKTOP_TOKENS=()
+IFS=':' read -ra DESKTOP_PARTS <<< "$DESKTOP"
+for desktop_part in "${DESKTOP_PARTS[@]}"; do
+    desktop_token="${desktop_part#"${desktop_part%%[![:space:]]*}"}"
+    desktop_token="${desktop_token%"${desktop_token##*[![:space:]]}"}"
+    if [[ -n "$desktop_token" ]]; then
+        DESKTOP_TOKENS+=("${desktop_token,,}")
+    fi
+done
 
 PORTAL_FILE="$DATA_HOME/xdg-desktop-portal/portals/bower.portal"
 DBUS_FILE="$DATA_HOME/dbus-1/services/org.freedesktop.impl.portal.desktop.bower.service"
@@ -31,11 +39,13 @@ CONFIG_DIR="$CONFIG_HOME/xdg-desktop-portal"
 PORTALS_CONF="$CONFIG_DIR/portals.conf"
 MIMEAPPS_FILE="$CONFIG_HOME/mimeapps.list"
 TOOLKIT_ENV_FILE="$CONFIG_HOME/environment.d/bower-portals.conf"
-if [[ -n "$DESKTOP_LOWER" && -f "$CONFIG_DIR/${DESKTOP_LOWER}-portals.conf" ]]; then
-    ACTIVE_CONF="$CONFIG_DIR/${DESKTOP_LOWER}-portals.conf"
-else
-    ACTIVE_CONF="$PORTALS_CONF"
-fi
+ACTIVE_CONF="$PORTALS_CONF"
+for desktop_token in "${DESKTOP_TOKENS[@]}"; do
+    if [[ -f "$CONFIG_DIR/${desktop_token}-portals.conf" ]]; then
+        ACTIVE_CONF="$CONFIG_DIR/${desktop_token}-portals.conf"
+        break
+    fi
+done
 
 action=''
 no_restart=0
@@ -161,6 +171,8 @@ print_systemd_unit() {
     printf '%s\n' \
         '[Unit]' \
         'Description=Bower file chooser portal backend' \
+        'PartOf=graphical-session.target' \
+        'After=graphical-session.target' \
         '[Service]' \
         'Type=dbus' \
         'BusName=org.freedesktop.impl.portal.desktop.bower' \
@@ -667,36 +679,67 @@ uninstall_entry() {
     [[ $DID_CHANGE -eq 1 ]]
 }
 
+UNINSTALL_CONFIGS=()
+
+collect_uninstall_configs() {
+    UNINSTALL_CONFIGS=("$PORTALS_CONF")
+    local desktop_token conf target exists
+    for desktop_token in "${DESKTOP_TOKENS[@]}"; do
+        conf="$CONFIG_DIR/${desktop_token}-portals.conf"
+        exists=0
+        for target in "${UNINSTALL_CONFIGS[@]}"; do
+            if [[ "$target" == "$conf" ]]; then
+                exists=1
+            fi
+        done
+        if [[ $exists -eq 0 ]]; then
+            UNINSTALL_CONFIGS+=("$conf")
+        fi
+    done
+}
+
+uninstall_core_entries() {
+    local changed=0 target
+    for target in "$PORTAL_FILE" "$DBUS_FILE" "$UNIT_FILE"; do
+        if uninstall_entry file "$target" ""; then
+            changed=1
+        fi
+    done
+    for target in "${UNINSTALL_CONFIGS[@]}"; do
+        if uninstall_entry config "$target" print_portal_config; then
+            changed=1
+        fi
+    done
+    [[ $changed -eq 1 ]]
+}
+
+uninstall_helper_entries() {
+    local changed=0
+    if uninstall_entry config "$TOOLKIT_ENV_FILE" print_toolkit_env; then
+        changed=1
+    fi
+    if uninstall_entry config "$MIMEAPPS_FILE" print_mimeapps_file; then
+        changed=1
+    fi
+    if [[ -n "$firefox_profile" ]]; then
+        if uninstall_entry config "$firefox_profile/user.js" print_firefox_user_js; then
+            changed=1
+        fi
+    fi
+    [[ $changed -eq 1 ]]
+}
+
 run_uninstall() {
     local core_changed=0
     local helper_changed=0
-    local target
-    local conf
-    local -a configs=("$PORTALS_CONF")
-    if [[ -n "$DESKTOP_LOWER" ]]; then
-        configs+=("$CONFIG_DIR/${DESKTOP_LOWER}-portals.conf")
-    fi
+    collect_uninstall_configs
     if [[ $no_restart -eq 0 && -e "$UNIT_FILE" ]]; then
         systemctl --user disable --now bower-portal.service >/dev/null 2>&1 || true
     fi
-    for target in "$PORTAL_FILE" "$DBUS_FILE" "$UNIT_FILE"; do
-        if uninstall_entry file "$target" ""; then
-            core_changed=1
-        fi
-    done
-    for conf in "${configs[@]}"; do
-        if uninstall_entry config "$conf" print_portal_config; then
-            core_changed=1
-        fi
-    done
-    if uninstall_entry config "$TOOLKIT_ENV_FILE" print_toolkit_env; then
-        helper_changed=1
+    if uninstall_core_entries; then
+        core_changed=1
     fi
-    if uninstall_entry config "$MIMEAPPS_FILE" print_mimeapps_file; then
-        helper_changed=1
-    fi
-    if [[ -n "$firefox_profile" ]] \
-        && uninstall_entry config "$firefox_profile/user.js" print_firefox_user_js; then
+    if uninstall_helper_entries; then
         helper_changed=1
     fi
     if [[ $core_changed -eq 0 && $helper_changed -eq 0 ]]; then

@@ -461,6 +461,7 @@ mod tests {
     use std::collections::HashMap;
     use std::ffi::OsString;
     use std::io::{BufRead, BufReader};
+    use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
     use std::sync::mpsc::{self, Receiver};
@@ -468,6 +469,7 @@ mod tests {
     use std::time::Duration;
 
     use bower_core::{PickerMode, PickerOutcome, PickerRequest};
+    use bower_shared::uri::percent_encode_path;
     use bower_shared::{Location, Scheme};
     use zbus::blocking::Connection as BlockingConnection;
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
@@ -765,7 +767,8 @@ mod tests {
     }
 
     #[test]
-    fn service_accept_exports_request_emits_created_and_replies() {
+    fn service_accept_exports_request_emits_created_and_replies()
+    -> Result<(), Box<dyn std::error::Error>> {
         let fixture = Fixture::start();
         let frontend = fixture.frontend();
         let handle = handle_path("open1");
@@ -781,26 +784,34 @@ mod tests {
                 directory: false,
             }
         );
-        created
-            .recv_timeout(Duration::from_secs(10))
-            .expect("Created arrives");
-        let xml =
-            introspect(&frontend, &handle).expect("the Request object exists while the call waits");
+        created.recv_timeout(Duration::from_secs(10))?;
+        let xml = introspect(&frontend, &handle)?;
         assert!(xml.contains(REQUEST_INTERFACE));
         assert!(xml.contains("name=\"Close\""));
         assert!(xml.contains("name=\"Created\""));
-        assert!(fixture.outcomes.send(&id, accepted("/tmp/a.txt")));
-        let (response, mut results) = calling.join().expect("the call thread finishes");
+        let path = std::env::temp_dir().join(format!(
+            "bower-portal-service-open-{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"data")?;
+        let path_text = path.to_string_lossy().into_owned();
+        assert!(fixture.outcomes.send(&id, accepted(&path_text)));
+        let (response, mut results) = calling
+            .join()
+            .map_err(|_| std::io::Error::other("the call thread fails"))?;
         assert_eq!(response, 0);
+        let base = percent_encode_path(path.as_os_str().as_bytes());
         assert_eq!(
             take::<Vec<String>>(&mut results, "uris"),
-            vec!["file:///tmp/a.txt"]
+            vec![format!("file://{base}")]
         );
-        assert!(!take::<bool>(&mut results, "writable"));
+        assert!(take::<bool>(&mut results, "writable"));
         assert!(take::<Vec<(String, String)>>(&mut results, "choices").is_empty());
         assert!(results.is_empty());
         assert!(introspect(&frontend, &handle).is_err());
         assert!(!fixture.outcomes.send(&id, PickerOutcome::Cancelled));
+        std::fs::remove_file(&path)?;
+        Ok(())
     }
 
     #[test]

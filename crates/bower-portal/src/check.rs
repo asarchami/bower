@@ -68,16 +68,14 @@ impl PortalPaths {
     /// (D-224).
     pub fn resolve_with(data_home: &Path, config_home: &Path, desktop: &str) -> Self {
         let config_dir = config_home.join("xdg-desktop-portal");
-        let desktop_lower = desktop.to_lowercase();
-        let desktop_config = if desktop_lower.is_empty() {
-            None
-        } else {
-            Some(config_dir.join(format!("{desktop_lower}-portals.conf")))
-        };
-        let active_config = match desktop_config {
-            Some(path) if path.is_file() => path,
-            _ => config_dir.join("portals.conf"),
-        };
+        let desktop_config = desktop
+            .split(':')
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_lowercase)
+            .map(|token| config_dir.join(format!("{token}-portals.conf")))
+            .find(|path| path.is_file());
+        let active_config = desktop_config.unwrap_or_else(|| config_dir.join("portals.conf"));
         Self {
             active_config,
             portal_file: data_home.join("xdg-desktop-portal/portals/bower.portal"),
@@ -340,7 +338,76 @@ fn one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+
+    /// One temporary configuration tree with a drop cleanup.
+    struct TestConfig {
+        root: PathBuf,
+    }
+
+    impl TestConfig {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "bower-portal-check-{label}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ));
+            std::fs::create_dir_all(root.join("xdg-desktop-portal")).unwrap();
+            Self { root }
+        }
+
+        fn config_home(&self) -> &Path {
+            &self.root
+        }
+
+        fn config(&self, name: &str) -> PathBuf {
+            self.root.join("xdg-desktop-portal").join(name)
+        }
+
+        fn write(&self, name: &str) {
+            std::fs::write(self.config(name), "[preferred]\n").unwrap();
+        }
+    }
+
+    impl Drop for TestConfig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn portal_check_resolves_first_existing_colon_desktop_config() {
+        let dir = TestConfig::new("colon-order");
+        dir.write("hyprland-portals.conf");
+        dir.write("wlroots-portals.conf");
+        dir.write("portals.conf");
+        let paths =
+            PortalPaths::resolve_with(Path::new("/data"), dir.config_home(), "Hyprland:wlroots");
+        assert_eq!(paths.active_config, dir.config("hyprland-portals.conf"));
+    }
+
+    #[test]
+    fn portal_check_ignores_empty_colon_tokens() {
+        let dir = TestConfig::new("colon-empty");
+        dir.write("wlroots-portals.conf");
+        let paths = PortalPaths::resolve_with(Path::new("/data"), dir.config_home(), ":wlroots:");
+        assert_eq!(paths.active_config, dir.config("wlroots-portals.conf"));
+        let padded =
+            PortalPaths::resolve_with(Path::new("/data"), dir.config_home(), " :WLROOTS: ");
+        assert_eq!(padded.active_config, dir.config("wlroots-portals.conf"));
+    }
+
+    #[test]
+    fn portal_check_falls_back_to_portals_conf_when_tokens_have_no_config() {
+        let dir = TestConfig::new("colon-fallback");
+        dir.write("portals.conf");
+        let paths =
+            PortalPaths::resolve_with(Path::new("/data"), dir.config_home(), "Hyprland:wlroots");
+        assert_eq!(paths.active_config, dir.config("portals.conf"));
+    }
 
     #[test]
     fn portal_check_reads_the_file_chooser_backend_of_preferred() {

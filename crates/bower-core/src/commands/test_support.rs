@@ -21,7 +21,7 @@ use crate::layout::{Axis, Pane, Tab};
 use crate::notifier::{Notice, Notifier};
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
 use crate::preview::{self};
-use crate::register::Clipboard;
+use crate::register::{Clipboard, ClipboardFiles, gnome_copied_files, parse_uri_list, uri_list};
 use crate::state::{AppState, Place, PlaceKind};
 use crate::task::{TaskEngine, TaskState, TaskView};
 use crate::{CmdCtx, Command, Outcome};
@@ -498,9 +498,11 @@ pub(super) fn marks_after_one_run(cut: bool) -> usize {
 }
 
 #[derive(Default)]
-/// One clipboard stub with a fixed text and no child process (R-111).
+/// One clipboard stub with a fixed text or file paste and no child process
+/// (R-111, D-2).
 pub(super) struct StubClipboard {
     text: Option<String>,
+    files: Option<ClipboardFiles>,
     written: Mutex<Vec<String>>,
 }
 
@@ -509,7 +511,19 @@ impl StubClipboard {
     pub(super) fn with_text(text: &str) -> Self {
         Self {
             text: Some(text.to_string()),
-            written: Mutex::new(Vec::new()),
+            ..Self::default()
+        }
+    }
+
+    /// One clipboard that answers one file paste with a cut flag (D-2).
+    pub(super) fn with_files(items: Vec<Location>, cut: bool) -> Self {
+        Self {
+            files: Some(ClipboardFiles {
+                items,
+                skipped: Vec::new(),
+                cut,
+            }),
+            ..Self::default()
         }
     }
 
@@ -530,6 +544,30 @@ impl Clipboard for StubClipboard {
 
     fn paste(&self) -> Result<Option<String>> {
         Ok(self.text.clone())
+    }
+
+    fn copy_files(&self, items: &[Location], cut: bool) -> Result<Option<()>> {
+        let text = if cut {
+            gnome_copied_files(items, true)
+        } else {
+            uri_list(items)
+        };
+        self.copy(&text)
+    }
+
+    fn paste_files(&self) -> Result<Option<ClipboardFiles>> {
+        if let Some(files) = &self.files {
+            return Ok(Some(files.clone()));
+        }
+        let Some(text) = self.paste()? else {
+            return Ok(None);
+        };
+        let (items, skipped) = parse_uri_list(&text);
+        Ok(Some(ClipboardFiles {
+            items,
+            skipped,
+            cut: false,
+        }))
     }
 }
 

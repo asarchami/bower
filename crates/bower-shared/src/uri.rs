@@ -2,7 +2,10 @@
 //!
 //! The helpers hold no file system call.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
 
 use crate::location::{Location, Scheme};
 
@@ -38,6 +41,50 @@ pub fn file_uri(at: &Location) -> Option<String> {
     let mut uri = String::from("file://");
     uri.push_str(&percent_encode_path(&path_bytes(&at.path)));
     Some(uri)
+}
+
+/// Decode one `file://` URI into a local path (R-4, R-6).
+///
+/// The authority is empty or `localhost`. A non-`file://` text and a URI with
+/// another host give `Ok(None)`. A missing leading `/` and a bad `%XX` escape
+/// give `Err`. On Unix, a decoded byte keeps its raw value in the path.
+pub fn parse_file_uri(text: &str) -> std::result::Result<Option<PathBuf>, String> {
+    let Some(rest) = text.strip_prefix("file://") else {
+        return Ok(None);
+    };
+    let (authority, path) = split_authority(rest);
+    if !authority.is_empty() && authority != "localhost" {
+        return Ok(None);
+    }
+    if !path.starts_with('/') {
+        return Err(format!("the file URI has no absolute path: {text}"));
+    }
+    let bytes = percent_decode(path)
+        .ok_or_else(|| format!("the file URI holds a bad percent escape: {text}"))?;
+    Ok(Some(path_from_bytes(bytes)))
+}
+
+/// Split the authority and the path of one URI after `file://`.
+///
+/// `rest` of `/home/a` gives an empty authority and `/home/a`. A value of
+/// `localhost/home/a` gives `localhost` and `/home/a`.
+fn split_authority(rest: &str) -> (&str, &str) {
+    match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, ""),
+    }
+}
+
+/// Build one path from a decoded byte list.
+fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
+    #[cfg(unix)]
+    {
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+    }
 }
 
 /// True for a byte of the unreserved set of RFC 3986.
@@ -160,6 +207,59 @@ mod tests {
         let path = PathBuf::from(OsString::from_vec(b"/tmp/\xffa".to_vec()));
         let at = Location::new_local(&path);
         assert_eq!(file_uri(&at), Some("file:///tmp/%FFa".to_string()));
+    }
+
+    #[test]
+    fn parse_file_uri_decodes_encoded_spaces() {
+        assert_eq!(
+            parse_file_uri("file:///tmp/a%20file%231.txt"),
+            Ok(Some(PathBuf::from("/tmp/a file#1.txt")))
+        );
+    }
+
+    #[test]
+    fn parse_file_uri_accepts_the_localhost_authority() {
+        assert_eq!(
+            parse_file_uri("file://localhost/tmp/a%20file.txt"),
+            Ok(Some(PathBuf::from("/tmp/a file.txt")))
+        );
+        assert_eq!(
+            parse_file_uri("file://localhost/"),
+            Ok(Some(PathBuf::from("/")))
+        );
+    }
+
+    #[test]
+    fn parse_file_uri_gives_none_for_another_host() {
+        assert_eq!(parse_file_uri("file://example.com/tmp/a"), Ok(None));
+    }
+
+    #[test]
+    fn parse_file_uri_rejects_a_bad_percent_escape() {
+        assert!(parse_file_uri("file:///tmp/%ZZ").is_err());
+    }
+
+    #[test]
+    fn parse_file_uri_rejects_a_missing_leading_slash() {
+        assert!(parse_file_uri("file://localhost").is_err());
+        assert!(parse_file_uri("file://").is_err());
+    }
+
+    #[test]
+    fn parse_file_uri_gives_none_for_non_file_schemes() {
+        assert_eq!(parse_file_uri("https://example.com/a"), Ok(None));
+        assert_eq!(parse_file_uri("sftp://host/a"), Ok(None));
+        assert_eq!(parse_file_uri("/tmp/a"), Ok(None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_file_uri_keeps_a_non_utf8_byte() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let expected = PathBuf::from(OsString::from_vec(b"/tmp/\xffa".to_vec()));
+        assert_eq!(parse_file_uri("file:///tmp/%FFa"), Ok(Some(expected)));
     }
 
     #[test]

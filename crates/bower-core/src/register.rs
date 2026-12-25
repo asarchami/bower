@@ -31,6 +31,12 @@ const FILE_PREFIX: &str = "file://";
 /// The authority of one local URI (R-111).
 const LOCAL_AUTHORITY: &str = "localhost";
 
+/// The GNOME copied-files clipboard MIME type (D-2).
+const GNOME_COPIED_FILES_MIME: &str = "x-special/gnome-copied-files";
+
+/// The RFC 2483 URI-list clipboard MIME type (D-2).
+const URI_LIST_MIME: &str = "text/uri-list";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 /// The items of one paste and a copy or cut flag (R-109, D-83).
 ///
@@ -138,14 +144,36 @@ pub fn uri_list(items: &[Location]) -> String {
     out
 }
 
+/// The RFC 2483 `text/uri-list` text of one item list (D-2).
+///
+/// The text is [`uri_list`] with CRLF line endings.
+pub fn uri_list_crlf(items: &[Location]) -> String {
+    uri_list(items).replace('\n', "\r\n")
+}
+
+/// The `x-special/gnome-copied-files` text of one item list (D-2).
+///
+/// The first line is `cut` or `copy`. Each local item then gives one
+/// `file://` URI line. An item of a remote or archive scheme gives no line.
+pub fn gnome_copied_files(items: &[Location], cut: bool) -> String {
+    let mut out = String::from(if cut { "cut\n" } else { "copy\n" });
+    out.push_str(&uri_list(items));
+    out
+}
+
 /// The items and the messages of one `text/uri-list` text (R-111, R-136).
 ///
 /// A comment line and an empty line give no item and no message. A URI that
 /// names no local path, and a line that is no URI, give one message each.
 pub fn parse_uri_list(text: &str) -> (Vec<Location>, Vec<String>) {
+    parse_uri_lines(text.lines())
+}
+
+/// The items and the messages of one URI line iterator (R-111, R-136).
+fn parse_uri_lines<'a>(lines: impl Iterator<Item = &'a str>) -> (Vec<Location>, Vec<String>) {
     let mut items = Vec::new();
     let mut messages = Vec::new();
-    for line in text.lines() {
+    for line in lines {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -159,6 +187,21 @@ pub fn parse_uri_list(text: &str) -> (Vec<Location>, Vec<String>) {
         }
     }
     (items, messages)
+}
+
+/// The cut flag, items, and skipped messages of one GNOME copied-files text
+/// (D-2).
+///
+/// The first line is `cut` or `copy`. Another first line gives `None`.
+pub fn parse_gnome_copied_files(text: &str) -> Option<(bool, Vec<Location>, Vec<String>)> {
+    let mut lines = text.lines();
+    let cut = match lines.next()?.trim() {
+        "cut" => true,
+        "copy" => false,
+        _ => return None,
+    };
+    let (items, skipped) = parse_uri_lines(lines);
+    Some((cut, items, skipped))
 }
 
 /// The local path of one URI line.
@@ -200,6 +243,27 @@ fn split_authority(rest: &str) -> (&str, &str) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// The items of one file paste from the system clipboard (R-111, R-136).
+///
+/// `skipped` holds one message per URI line that names no local path. `cut`
+/// marks a move from `x-special/gnome-copied-files` (D-2).
+pub struct ClipboardFiles {
+    pub items: Vec<Location>,
+    pub skipped: Vec<String>,
+    pub cut: bool,
+}
+
+/// The file paste of one plain `text/uri-list` text.
+fn files_from_text(text: &str) -> ClipboardFiles {
+    let (items, skipped) = parse_uri_list(text);
+    ClipboardFiles {
+        items,
+        skipped,
+        cut: false,
+    }
+}
+
 /// The system clipboard of the desktop (D-93).
 ///
 /// The trait lets a test use a stub, so no test starts a child.
@@ -208,6 +272,195 @@ pub trait Clipboard {
     fn copy(&self, text: &str) -> Result<Option<()>>;
     /// Read the text of the system clipboard. `Ok(None)` means no program.
     fn paste(&self) -> Result<Option<String>>;
+
+    /// Put the local items of one item list on the system clipboard (D-2).
+    ///
+    /// `cut` marks a move. The default writes a plain `text/uri-list` and
+    /// ignores the flag, so a clipboard without MIME support keeps working.
+    fn copy_files(&self, items: &[Location], cut: bool) -> Result<Option<()>> {
+        default_copy_files(self, items, cut)
+    }
+
+    /// Read the local items of the system clipboard (D-2, R-136).
+    ///
+    /// `Ok(None)` means no program. The default reads plain text and parses
+    /// it as a `text/uri-list` without a cut flag.
+    fn paste_files(&self) -> Result<Option<ClipboardFiles>> {
+        default_paste_files(self)
+    }
+}
+
+/// Write one item list through the plain-text clipboard method.
+fn default_copy_files<C: Clipboard + ?Sized>(
+    clipboard: &C,
+    items: &[Location],
+    cut: bool,
+) -> Result<Option<()>> {
+    let _ = cut;
+    clipboard.copy(&uri_list(items))
+}
+
+/// Read one file paste through the plain-text clipboard method.
+fn default_paste_files<C: Clipboard + ?Sized>(clipboard: &C) -> Result<Option<ClipboardFiles>> {
+    let Some(text) = clipboard.paste()? else {
+        return Ok(None);
+    };
+    Ok(Some(files_from_text(&text)))
+}
+
+/// True when `wl-paste --list-types` exits with status 1 (D-2).
+///
+/// The command exits with status 1 when the clipboard is empty.
+fn is_empty_clipboard_exit(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::Other && error.to_string().contains(" exits with ")
+}
+
+/// True when a clipboard program is absent or the clipboard is empty (D-2).
+fn is_absent_or_empty_clipboard(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound || is_empty_clipboard_exit(error)
+}
+
+/// True when one `--list-types` text holds a text MIME type.
+fn has_text_type(types: &str) -> bool {
+    types.lines().any(|line| {
+        let name = line.trim().split(';').next().unwrap_or("").trim();
+        name.to_ascii_lowercase().starts_with("text/")
+    })
+}
+
+/// The probe answer of one `wl-paste --list-types` call.
+enum ClipboardProbe {
+    /// The clipboard holds these MIME types.
+    Types(String),
+    /// The clipboard is empty.
+    Empty,
+}
+
+/// True when one `--list-types` text holds the wanted MIME type.
+fn has_mime_type(types: &str, wanted: &str) -> bool {
+    types.lines().any(|line| {
+        let name = line.trim().split(';').next().unwrap_or("").trim();
+        name.eq_ignore_ascii_case(wanted)
+    })
+}
+
+/// Write one file item list through `feed` (D-2).
+///
+/// A list with no local item writes nothing. A cut list writes the
+/// `x-special/gnome-copied-files` MIME type. A copy list writes the RFC 2483
+/// `text/uri-list` MIME type with CRLF line endings. `Ok(None)` means that
+/// `wl-copy` is absent.
+fn copy_files_with(
+    feed: impl FnOnce(&str, &[u8]) -> std::io::Result<()>,
+    items: &[Location],
+    cut: bool,
+) -> Result<Option<()>> {
+    if !items.iter().any(|item| file_uri(item).is_some()) {
+        return Ok(Some(()));
+    }
+    let (mime, text) = if cut {
+        (GNOME_COPIED_FILES_MIME, gnome_copied_files(items, true))
+    } else {
+        (URI_LIST_MIME, uri_list_crlf(items))
+    };
+    match feed(mime, text.as_bytes()) {
+        Ok(()) => Ok(Some(())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(BowerError::new(
+            ErrorKind::Io,
+            format!("{COPY_PROGRAM} fails: {error}"),
+        )),
+    }
+}
+
+/// Read one MIME type from the system clipboard.
+fn read_clipboard_type(
+    read_type: &mut impl FnMut(&str) -> std::io::Result<Vec<u8>>,
+    mime: &str,
+) -> Result<Option<String>> {
+    match read_type(mime) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(error) if is_absent_or_empty_clipboard(&error) => Ok(None),
+        Err(error) => Err(BowerError::new(
+            ErrorKind::Io,
+            format!("{PASTE_PROGRAM} fails: {error}"),
+        )),
+    }
+}
+
+/// Read one file paste from the system clipboard (D-2, R-136).
+///
+/// `probe` lists the offered MIME types. `read_type` reads one MIME type.
+/// `fallback` reads the plain text clipboard. The result is `None` when
+/// `wl-paste` is absent. An empty clipboard gives an empty file paste.
+fn paste_files_with(
+    probe: impl FnOnce() -> std::io::Result<Vec<u8>>,
+    mut read_type: impl FnMut(&str) -> std::io::Result<Vec<u8>>,
+    fallback: impl FnOnce() -> Result<Option<String>>,
+) -> Result<Option<ClipboardFiles>> {
+    let Some(probe) = probe_clipboard_types(probe)? else {
+        return Ok(None);
+    };
+    let ClipboardProbe::Types(types) = probe else {
+        return Ok(Some(files_from_text("")));
+    };
+    if has_mime_type(&types, GNOME_COPIED_FILES_MIME) {
+        return read_gnome_files(&mut read_type);
+    }
+    if has_mime_type(&types, URI_LIST_MIME) {
+        return read_uri_list_files(&mut read_type);
+    }
+    if !has_text_type(&types) {
+        return Ok(Some(files_from_text("")));
+    }
+    let Some(text) = fallback()? else {
+        return Ok(None);
+    };
+    Ok(Some(files_from_text(&text)))
+}
+
+/// List the clipboard MIME types, or `None` for a missing program.
+fn probe_clipboard_types(
+    probe: impl FnOnce() -> std::io::Result<Vec<u8>>,
+) -> Result<Option<ClipboardProbe>> {
+    match probe() {
+        Ok(bytes) => Ok(Some(ClipboardProbe::Types(
+            String::from_utf8_lossy(&bytes).into_owned(),
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if is_empty_clipboard_exit(&error) => Ok(Some(ClipboardProbe::Empty)),
+        Err(error) => Err(BowerError::new(
+            ErrorKind::Io,
+            format!("{PASTE_PROGRAM} fails: {error}"),
+        )),
+    }
+}
+
+/// Read one GNOME copied-files MIME payload.
+fn read_gnome_files(
+    read_type: &mut impl FnMut(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<Option<ClipboardFiles>> {
+    let Some(text) = read_clipboard_type(read_type, GNOME_COPIED_FILES_MIME)? else {
+        return Ok(None);
+    };
+    Ok(Some(match parse_gnome_copied_files(&text) {
+        Some((cut, items, skipped)) => ClipboardFiles {
+            items,
+            skipped,
+            cut,
+        },
+        None => files_from_text(&text),
+    }))
+}
+
+/// Read one URI-list MIME payload without a cut flag.
+fn read_uri_list_files(
+    read_type: &mut impl FnMut(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<Option<ClipboardFiles>> {
+    let Some(text) = read_clipboard_type(read_type, URI_LIST_MIME)? else {
+        return Ok(None);
+    };
+    Ok(Some(files_from_text(&text)))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -216,25 +469,51 @@ pub struct WaylandClipboard;
 
 impl Clipboard for WaylandClipboard {
     fn copy(&self, text: &str) -> Result<Option<()>> {
-        match process::run_feed(COPY_PROGRAM, &[], text.as_bytes()) {
-            Ok(()) => Ok(Some(())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(BowerError::new(
-                ErrorKind::Io,
-                format!("{COPY_PROGRAM} fails: {error}"),
-            )),
-        }
+        wayland_copy(text)
     }
 
     fn paste(&self) -> Result<Option<String>> {
-        match process::run_read(PASTE_PROGRAM, &[]) {
-            Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(BowerError::new(
-                ErrorKind::Io,
-                format!("{PASTE_PROGRAM} fails: {error}"),
-            )),
-        }
+        wayland_paste()
+    }
+
+    fn copy_files(&self, items: &[Location], cut: bool) -> Result<Option<()>> {
+        copy_files_with(
+            |mime, input| process::run_feed(COPY_PROGRAM, &["--type", mime], input),
+            items,
+            cut,
+        )
+    }
+
+    fn paste_files(&self) -> Result<Option<ClipboardFiles>> {
+        paste_files_with(
+            || process::run_read(PASTE_PROGRAM, &["--list-types"]),
+            |mime| process::run_read(PASTE_PROGRAM, &["--type", mime]),
+            || self.paste(),
+        )
+    }
+}
+
+/// Write one text through `wl-copy`.
+fn wayland_copy(text: &str) -> Result<Option<()>> {
+    match process::run_feed(COPY_PROGRAM, &[], text.as_bytes()) {
+        Ok(()) => Ok(Some(())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(BowerError::new(
+            ErrorKind::Io,
+            format!("{COPY_PROGRAM} fails: {error}"),
+        )),
+    }
+}
+
+/// Read one text through `wl-paste`.
+fn wayland_paste() -> Result<Option<String>> {
+    match process::run_read(PASTE_PROGRAM, &[]) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(BowerError::new(
+            ErrorKind::Io,
+            format!("{PASTE_PROGRAM} fails: {error}"),
+        )),
     }
 }
 
@@ -259,11 +538,10 @@ pub fn wl_paste() -> Result<Option<String>> {
 /// `Ok(None)` means that the desktop holds no `wl-paste` program, so the
 /// caller shows one message and builds no plan.
 pub fn system_paste(clipboard: &dyn Clipboard) -> Result<Option<(Vec<Location>, Vec<String>)>> {
-    let Some(text) = clipboard.paste()? else {
+    let Some(files) = clipboard.paste_files()? else {
         return Ok(None);
     };
-    let (items, messages) = parse_uri_list(&text);
-    Ok(Some((items, messages)))
+    Ok(Some((files.items, files.skipped)))
 }
 
 #[cfg(test)]
@@ -466,5 +744,272 @@ mod tests {
         assert_eq!(clipboard.copy(&text).expect("the write"), Some(()));
         let written = clipboard.written();
         assert_eq!(written, vec!["file:///tmp/a%20file.txt\n".to_string()]);
+    }
+
+    #[test]
+    fn register_gnome_copied_files_formats_copy_and_cut() {
+        let items = vec![
+            Location::new_local("/tmp/a file.txt"),
+            Location::new_local("/tmp/b.txt"),
+        ];
+        assert_eq!(
+            gnome_copied_files(&items, false),
+            "copy\nfile:///tmp/a%20file.txt\nfile:///tmp/b.txt\n"
+        );
+        assert_eq!(
+            gnome_copied_files(&items, true),
+            "cut\nfile:///tmp/a%20file.txt\nfile:///tmp/b.txt\n"
+        );
+    }
+
+    #[test]
+    fn register_parse_gnome_copied_files_reads_copy_and_cut() {
+        let copy = parse_gnome_copied_files(
+            "copy\r\nfile:///tmp/a%20file.txt\r\nhttps://example.com/a\r\n",
+        )
+        .expect("one gnome copy");
+        assert!(!copy.0);
+        assert_eq!(copy.1, vec![Location::new_local("/tmp/a file.txt")]);
+        assert_eq!(copy.2.len(), 1);
+        assert!(copy.2[0].contains("not local"));
+
+        let cut = parse_gnome_copied_files("cut\nfile:///tmp/b.txt\n").expect("one gnome cut");
+        assert!(cut.0);
+        assert_eq!(cut.1, vec![Location::new_local("/tmp/b.txt")]);
+        assert!(cut.2.is_empty());
+        assert!(parse_gnome_copied_files("file:///tmp/b.txt\n").is_none());
+    }
+
+    #[test]
+    fn register_uri_list_crlf_uses_crlf_line_endings() {
+        let items = vec![
+            Location::new_local("/tmp/a file.txt"),
+            Location::new_local("/tmp/b.txt"),
+        ];
+        assert_eq!(
+            uri_list_crlf(&items),
+            "file:///tmp/a%20file.txt\r\nfile:///tmp/b.txt\r\n"
+        );
+    }
+
+    /// Run one copy call and record each MIME type and payload.
+    fn record_copy_files(
+        items: &[Location],
+        cut: bool,
+    ) -> (Result<Option<()>>, Vec<(String, String)>) {
+        let mut calls = Vec::new();
+        let result = copy_files_with(
+            |mime, input| {
+                calls.push((
+                    mime.to_string(),
+                    String::from_utf8(input.to_vec()).expect("utf8"),
+                ));
+                Ok(())
+            },
+            items,
+            cut,
+        );
+        (result, calls)
+    }
+
+    /// A plain-text fallback that must never run.
+    fn no_plain_fallback() -> Result<Option<String>> {
+        panic!("the plain fallback must not run")
+    }
+
+    /// Unwrap one successful file paste result.
+    fn one_file_paste(result: Result<Option<ClipboardFiles>>) -> ClipboardFiles {
+        result.expect("the paste").expect("one file paste")
+    }
+
+    #[test]
+    fn register_copy_files_uses_the_mime_type_of_the_cut_flag() {
+        let items = vec![Location::new_local("/tmp/a file.txt")];
+        let (result, calls) = record_copy_files(&items, true);
+        assert_eq!(result.expect("the cut write"), Some(()));
+        assert_eq!(
+            calls,
+            vec![(
+                GNOME_COPIED_FILES_MIME.to_string(),
+                "cut\nfile:///tmp/a%20file.txt\n".to_string()
+            )]
+        );
+
+        let (result, calls) = record_copy_files(&items, false);
+        assert_eq!(result.expect("the copy write"), Some(()));
+        assert_eq!(
+            calls,
+            vec![(
+                URI_LIST_MIME.to_string(),
+                "file:///tmp/a%20file.txt\r\n".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn register_copy_files_skips_a_list_with_no_local_item() {
+        let items = vec![Location::from_parts(
+            Scheme::Ssh {
+                destination: "host".to_string(),
+                session: bower_shared::UNBOUND,
+            },
+            PathBuf::from("/home/a"),
+        )];
+        let mut called = false;
+        let result = copy_files_with(
+            |_, _| {
+                called = true;
+                Ok(())
+            },
+            &items,
+            true,
+        )
+        .expect("the skipped write");
+        assert_eq!(result, Some(()));
+        assert!(!called);
+    }
+
+    #[test]
+    fn register_copy_files_maps_a_missing_program_to_none() {
+        let items = vec![Location::new_local("/tmp/a.txt")];
+        let result = copy_files_with(
+            |_, _| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing")),
+            &items,
+            false,
+        )
+        .expect("the missing program");
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn register_paste_files_prefers_gnome_over_uri_list() {
+        let result = one_file_paste(paste_files_with(
+            || Ok(b"text/uri-list\nx-special/gnome-copied-files\n".to_vec()),
+            |mime| {
+                assert_eq!(mime, GNOME_COPIED_FILES_MIME);
+                Ok(b"cut\nfile:///tmp/a%20file.txt\n".to_vec())
+            },
+            no_plain_fallback,
+        ));
+        assert_eq!(
+            result,
+            ClipboardFiles {
+                items: vec![Location::new_local("/tmp/a file.txt")],
+                skipped: Vec::new(),
+                cut: true,
+            }
+        );
+    }
+
+    #[test]
+    fn register_paste_files_reads_a_uri_list_without_cut() {
+        let items = vec![Location::new_local("/tmp/a file.txt")];
+        let result = one_file_paste(paste_files_with(
+            || Ok(b"text/plain\ntext/uri-list\n".to_vec()),
+            |mime| {
+                assert_eq!(mime, URI_LIST_MIME);
+                Ok(uri_list_crlf(&items).into_bytes())
+            },
+            no_plain_fallback,
+        ));
+        assert_eq!(
+            result,
+            ClipboardFiles {
+                items,
+                skipped: Vec::new(),
+                cut: false,
+            }
+        );
+    }
+
+    #[test]
+    fn register_paste_files_falls_back_to_plain_text() {
+        let result = paste_files_with(
+            || Ok(b"text/plain;charset=utf-8\n".to_vec()),
+            |_| -> std::io::Result<Vec<u8>> { panic!("no MIME type read") },
+            || Ok(Some("file:///tmp/plain.txt\n".to_string())),
+        )
+        .expect("the paste")
+        .expect("one file paste");
+        assert_eq!(
+            result,
+            ClipboardFiles {
+                items: vec![Location::new_local("/tmp/plain.txt")],
+                skipped: Vec::new(),
+                cut: false,
+            }
+        );
+    }
+
+    /// Assert one empty file paste answer.
+    fn assert_empty_file_paste(result: Option<ClipboardFiles>) {
+        let shape = result
+            .as_ref()
+            .map(|files| (files.items.len(), files.skipped.len(), files.cut));
+        assert_eq!(shape, Some((0, 0, false)));
+    }
+
+    #[test]
+    fn register_paste_files_returns_empty_for_non_text_mime()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let result = paste_files_with(
+            || Ok(b"image/png\n".to_vec()),
+            |_| -> std::io::Result<Vec<u8>> { Ok(Vec::new()) },
+            || Ok(Some("file:///tmp/should-not-run\n".to_string())),
+        )?;
+        assert_empty_file_paste(result);
+        Ok(())
+    }
+
+    #[test]
+    fn register_paste_files_treats_a_missing_program_as_none() {
+        let result = paste_files_with(
+            || Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing")),
+            |_| -> std::io::Result<Vec<u8>> { panic!("no MIME type read") },
+            no_plain_fallback,
+        )
+        .expect("the missing program");
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn register_paste_files_treats_exit_status_one_as_an_empty_clipboard()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let result = paste_files_with(
+            || {
+                crate::process::run_read_timeout(
+                    "sh",
+                    &["-c", "exit 1"],
+                    std::time::Duration::from_secs(1),
+                )
+            },
+            |_| -> std::io::Result<Vec<u8>> { Ok(Vec::new()) },
+            no_plain_fallback,
+        )?;
+        assert_empty_file_paste(result);
+        Ok(())
+    }
+
+    #[test]
+    fn register_default_file_clipboard_uses_the_uri_list() {
+        let clipboard = StubClipboard::with_text("file:///tmp/a.txt\n");
+        let items = vec![Location::new_local("/tmp/a.txt")];
+        assert_eq!(
+            clipboard.copy_files(&items, false).expect("the write"),
+            Some(())
+        );
+        let files = clipboard
+            .paste_files()
+            .expect("the paste")
+            .expect("one file paste");
+        assert_eq!(
+            files,
+            ClipboardFiles {
+                items,
+                skipped: Vec::new(),
+                cut: false,
+            }
+        );
+        assert_eq!(clipboard.written(), vec!["file:///tmp/a.txt\n".to_string()]);
     }
 }
