@@ -871,7 +871,7 @@ fn batch_request(local: &Local, request: &Request, output: &mut impl Write) -> F
 fn copy_request(local: &Local, request: &Request, output: &mut impl Write) -> FsResult<u64> {
     let from = one_source(request)?;
     let to = target_path(request)?;
-    let created = prepare_target(local, request, &to)?;
+    let created = prepare_target(request, &to)?;
     let count = copy_with_progress(output, local, &from, &to)?;
     chown_if_created(local, &to, request.owner, created)?;
     Ok(count)
@@ -881,16 +881,39 @@ fn copy_request(local: &Local, request: &Request, output: &mut impl Write) -> Fs
 /// (D-125).
 ///
 /// The answer is true when the target is absent, so the next call creates it.
-fn prepare_target(local: &Local, request: &Request, target: &Location) -> FsResult<bool> {
+fn prepare_target(request: &Request, target: &Location) -> FsResult<bool> {
     let present = std::fs::symlink_metadata(&target.path).is_ok();
     if let Some(bytes) = &request.backup
         && present
     {
         let backup = absolute_path(bytes)?;
-        local.rename(target, &backup)?;
+        move_local_exdev(target, &backup)?;
         return Ok(true);
     }
     Ok(!present)
+}
+
+/// Move one local entry and copy it when the move crosses a file system (R-5).
+fn move_local_exdev(from: &Location, to: &Location) -> FsResult<()> {
+    let local = Local::new();
+    move_local_with(from, to, |from, to| local.rename(from, to))
+}
+
+/// Run one local move and use the copy fallback on a cross-device error.
+fn move_local_with(
+    from: &Location,
+    to: &Location,
+    rename: impl FnOnce(&Location, &Location) -> FsResult<()>,
+) -> FsResult<()> {
+    let local = Local::new();
+    match rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind == ErrorKind::CrossDevice => {
+            local.copy(from, to, Progress::none(), &CancelToken::new())?;
+            local.remove(from)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Give one created entry the owner of the request (D-128).
@@ -988,7 +1011,7 @@ fn join_copy(
 fn move_request(local: &Local, request: &Request) -> FsResult<u64> {
     let from = one_source(request)?;
     let to = target_path(request)?;
-    let _created = prepare_target(local, request, &to)?;
+    let _created = prepare_target(request, &to)?;
     local.rename(&from, &to)?;
     Ok(1)
 }
@@ -1020,7 +1043,8 @@ fn trash_one(root: &Path, at: &Location, owner: Option<(u32, u32)>) -> FsResult<
     })?;
     let name = free_trash_name(&files, name);
     let dest = files.join(&name);
-    std::fs::rename(&at.path, &dest).map_err(|error| io_error_at(at, error))?;
+    let dest_at = Location::new_local(&dest);
+    move_local_exdev(at, &dest_at)?;
     let record_path = info.join(record_name(&name));
     let record = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
@@ -1028,9 +1052,11 @@ fn trash_one(root: &Path, at: &Location, owner: Option<(u32, u32)>) -> FsResult<
         deletion_stamp()
     );
     if let Err(error) = std::fs::write(&record_path, record) {
-        let _ = std::fs::rename(&dest, &at.path);
+        let _ = std::fs::remove_file(&record_path);
+        let _ = move_local_exdev(&dest_at, at);
         return Err(io_error_at(&Location::new_local(&record_path), error));
     }
+    chown_new_path(&dest, owner)?;
     chown_new_path(&record_path, owner)
 }
 
@@ -1157,7 +1183,7 @@ fn write_request(local: &Local, request: &Request) -> FsResult<u64> {
         .data
         .as_deref()
         .ok_or_else(|| BowerError::parse("the write request holds no data"))?;
-    let created = prepare_target(local, request, &at)?;
+    let created = prepare_target(request, &at)?;
     local.write(&at, data)?;
     chown_if_created(local, &at, request.owner, created)?;
     Ok(data.len() as u64)
@@ -1296,6 +1322,8 @@ fn io_error_at(at: &Location, error: std::io::Error) -> BowerError {
     let kind = match error.kind() {
         std::io::ErrorKind::NotFound => ErrorKind::NotFound,
         std::io::ErrorKind::PermissionDenied => ErrorKind::Denied,
+        std::io::ErrorKind::CrossesDevices => ErrorKind::CrossDevice,
+        _ if error.raw_os_error() == Some(18) => ErrorKind::CrossDevice,
         _ => ErrorKind::Io,
     };
     BowerError::at(kind, error.to_string(), at.clone())
@@ -1479,6 +1507,58 @@ mod elevated_tests {
             .expect("the trash record");
         assert!(record.contains("[Trash Info]"));
         assert!(record.contains("old%20file.txt"));
+    }
+
+    #[test]
+    fn an_io_error_maps_a_cross_device_failure() {
+        let at = Location::new_local("/tmp/item");
+        let from_kind = std::io::Error::from(std::io::ErrorKind::CrossesDevices);
+        assert_eq!(io_error_at(&at, from_kind).kind, ErrorKind::CrossDevice);
+        let raw = std::io::Error::from_raw_os_error(18);
+        assert_eq!(io_error_at(&at, raw).kind, ErrorKind::CrossDevice);
+    }
+
+    #[test]
+    fn move_local_exdev_moves_an_entry_on_one_file_system() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let from = Location::new_local(dir.path().join("from.txt"));
+        let to = Location::new_local(dir.path().join("to.txt"));
+        std::fs::write(&from.path, b"data").expect("the test file");
+        move_local_exdev(&from, &to).expect("the move");
+        assert!(!from.path.exists(), "the source leaves its path");
+        assert_eq!(std::fs::read(&to.path).expect("the moved file"), b"data");
+    }
+
+    #[test]
+    fn move_local_exdev_copies_and_removes_after_a_cross_device_move() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let from = Location::new_local(dir.path().join("from.txt"));
+        let to = Location::new_local(dir.path().join("to.txt"));
+        std::fs::write(&from.path, b"data").expect("the test file");
+        move_local_with(&from, &to, |from, _| {
+            Err(BowerError::at(
+                ErrorKind::CrossDevice,
+                "the move crosses two file systems",
+                from.clone(),
+            ))
+        })
+        .expect("the copy fallback");
+        assert!(!from.path.exists(), "the source leaves its path");
+        assert_eq!(std::fs::read(&to.path).expect("the copy"), b"data");
+    }
+
+    #[test]
+    fn an_elevated_trash_returns_the_entry_when_the_record_write_fails() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let root = dir.path().join("Trash");
+        let item = dir.path().join("old.txt");
+        std::fs::write(&item, b"data").expect("the test file");
+        std::fs::create_dir_all(root.join("info").join("old.txt.trashinfo"))
+            .expect("the blocking directory");
+        let result = trash_one(&root, &Location::new_local(&item), None);
+        assert!(result.is_err(), "the failed record write gives an error");
+        assert_eq!(std::fs::read(&item).expect("the returned file"), b"data");
+        assert!(!root.join("files").join("old.txt").exists());
     }
 }
 

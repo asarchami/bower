@@ -32,7 +32,7 @@ Shared interfaces: `ErrorKind::CrossDevice` and `archive::extract_with`/`compres
   - Done when: `cargo test -p bower-core` passes with all new plan and task tests.
   - Watch: Preserve journal recording for `PlanKind::Compress` (record the created archive target once) and verify `task.rs` undo/redo tests still pass.
 
-- [ ] W2-T3 Add `EXDEV` mapping and fallback in elevated helper `prepare_target` and `trash_one` | files: crates/bower/src/main.rs | test: cargo test -p bower | commit: fix(bower): handle EXDEV in elevated backup and trash helpers
+- [x] W2-T3 Add `EXDEV` mapping and fallback in elevated helper `prepare_target` and `trash_one` | files: crates/bower/src/main.rs | test: cargo test -p bower | commit: fix(bower): handle EXDEV in elevated backup and trash helpers
   - Why: R-5, D-1
   - Context: Read `crates/bower/src/main.rs` around `prepare_target` (L875-905), `trash_one` (L1005-1045), `bower_fs::extract`/`compress` calls (L1245-1292), and `io_error_at` (L1295-1305).
   - Steps:
