@@ -606,7 +606,6 @@ mod tests {
         let not_ready = [
             "app:keymap-editor",
             "app:open-config",
-            "drag:cancel",
             "file:keymap-reset",
             "file:keymap-reset-all",
             "sidebar:toggle",
@@ -615,6 +614,7 @@ mod tests {
         for id in not_ready {
             assert!(!ids.contains(&id), "{id} holds a row");
         }
+        assert!(ids.contains(&"drag:cancel"), "drag:cancel holds no row");
         assert!(ids.contains(&"tab:new"), "tab:new holds no row");
         assert!(
             ids.contains(&"file:create-dir"),
@@ -663,7 +663,8 @@ mod tests {
         //
         // The file favorite add row joins the file group (R-161). The two
         // find rows join the palette in Navigate (R-216, D-201). The Add SSH
-        // server row joins the file group (R-1).
+        // server row joins the file group (R-1). `drag:cancel` joins the file
+        // group in ux-ergonomics wave 2 (R-13).
         let add_favorites: Vec<&str> = palette
             .rows
             .iter()
@@ -671,7 +672,7 @@ mod tests {
             .map(|row| row.id)
             .collect();
         assert_eq!(add_favorites, vec!["file:favorite-add"]);
-        assert_eq!(palette.rows.len(), 83);
+        assert_eq!(palette.rows.len(), 84);
     }
 
     #[test]
@@ -797,7 +798,7 @@ mod tests {
         assert!(ssh.contains(&"ssh:reconnect"));
         assert!(ssh.contains(&"file:delete"));
         assert!(!ssh.contains(&"file:trash"));
-        assert!(!ssh.contains(&"find:current"));
+        assert!(ssh.contains(&"find:current"));
         assert!(!ssh.contains(&"find:recursive"));
         assert!(!ssh.contains(&"archive:browse"));
         assert!(!ssh.contains(&"ssh:remove"));

@@ -18,7 +18,7 @@ Shared interfaces: `design.md` Data and interfaces (`ConflictPrompt`, `ConflictC
   - Done when: `cargo test -p bower-core -- layout state frecency editor_rename ssh_command file_delete` and `cargo test -p bower-core --test registry` pass cleanly.
   - Watch: Keep `RuntimeConfig::default()` equal to `RuntimeConfig::from_config(&Config::default())` (`state.rs:588`).
 
-- [ ] W2-T2 Fix broken symlink icon, add `RenameForm` regex/template/counter transforms, and update `palette`/`menu` tests | files: crates/bower-ui/src/icons.rs, crates/bower-ui/src/rename.rs, crates/bower-ui/src/palette.rs, crates/bower-ui/src/menu.rs | test: cargo test -p bower-ui -- icons rename palette menu | commit: feat(ui): fix broken symlink icon, add RenameForm transforms, and update menu/palette
+- [x] W2-T2 Fix broken symlink icon, add `RenameForm` regex/template/counter transforms, and update `palette`/`menu` tests | files: crates/bower-ui/src/icons.rs, crates/bower-ui/src/rename.rs, crates/bower-ui/src/palette.rs, crates/bower-ui/src/menu.rs | test: cargo test -p bower-ui -- icons rename palette menu | commit: feat(ui): fix broken symlink icon, add RenameForm transforms, and update menu/palette
   - Why: R-3, R-4, R-7, R-8, R-10, R-13
   - Context: Read `crates/bower-ui/src/icons.rs` (L28-55), `crates/bower-ui/src/rename.rs` (L15-130), `crates/bower-ui/src/palette.rs` (L605-617, L783-805), and `crates/bower-ui/src/menu.rs` (L1780-1814). Remember `tests/theme.rs` bans raw style literals in `crates/bower-ui/src/*.rs`.
   - Steps:
@@ -64,3 +64,17 @@ Shared interfaces: `design.md` Data and interfaces (`ConflictPrompt`, `ConflictC
 | W2-T1 | Recorded `rust.panic` on `drag_cancel_is_registered_and_ready_in_the_full_registry` in `crates/bower-core/tests/registry.rs:275`. | Existing test or implementation style extended by this task. |
 | W2-T1 | Recorded `smells.function-length` on `apply_outcome` in `crates/bower-ui/src/root/commands.rs:93`. | Existing test or implementation style extended by this task. |
 | W2-T1 | Recorded `rust.panic` on `session_restore_applies_the_pane_defaults` in `crates/bower/src/session.rs:379`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Added the three sort toggles to `PaneEmpty` only. | `PaneFile` has no Sort section, and `docs/mouse/design.md` assigns Sort to `PaneEmpty`. |
+| W2-T2 | Recorded `complexity.cyclomatic` on `ids_for_target` in `crates/bower-ui/src/menu.rs:300`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `smells.function-length` on `ids_for_target` in `crates/bower-ui/src/menu.rs:300`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:500`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `smells.function-length` on `every_target_builds_the_expected_entries` in `crates/bower-ui/src/menu.rs:1106`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:1173`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `smells.parameter-count` on `template_key` in `crates/bower-ui/src/rename.rs:216`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `smells.parameter-count` on `match_tokens` in `crates/bower-ui/src/rename.rs:397`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `smells.parameter-count` on `match_token` in `crates/bower-ui/src/rename.rs:414`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `smells.parameter-count` on `match_atom` in `crates/bower-ui/src/rename.rs:445`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `smells.parameter-count` on `match_group` in `crates/bower-ui/src/rename.rs:495`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `complexity.cyclomatic` on `expand_replacement` in `crates/bower-ui/src/rename.rs:513`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `smells.parameter-count` on `expand_replacement` in `crates/bower-ui/src/rename.rs:513`. | Existing test or implementation style extended by this task. |
+| W2-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/rename.rs:715`. | Existing test or implementation style extended by this task. |

@@ -502,6 +502,9 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "view:sort-mtime",
                     "view:sort-ext",
                     "view:sort-reverse",
+                    "view:toggle-dirs-first",
+                    "view:toggle-natural-sort",
+                    "view:toggle-case-insensitive",
                 ],
             },
             MenuSection {
@@ -1172,6 +1175,9 @@ mod tests {
             "view:sort-mtime",
             "view:sort-ext",
             "view:sort-reverse",
+            "view:toggle-dirs-first",
+            "view:toggle-natural-sort",
+            "view:toggle-case-insensitive",
         ];
         let pane_two: &[&'static str] = &["pane:swap", "pane:close", "app:terminal", "app:shell"];
         let history: &[&'static str] = &["file:undo", "file:redo", "undo:history"];
@@ -1790,7 +1796,13 @@ mod tests {
             &PaletteContext::ssh(),
         );
         let ids = entry_ids(&entries);
-        for allowed in ["pane:enter", "ssh:reconnect", "file:delete", "file:rename"] {
+        for allowed in [
+            "pane:enter",
+            "ssh:reconnect",
+            "file:delete",
+            "file:rename",
+            "find:current",
+        ] {
             assert!(ids.contains(&allowed), "{allowed} stays in the remote menu");
         }
         for hidden in [
@@ -1800,7 +1812,6 @@ mod tests {
             "file:open-with",
             "preview:open",
             "archive:browse",
-            "find:current",
             "find:recursive",
             "app:terminal",
             "app:shell",

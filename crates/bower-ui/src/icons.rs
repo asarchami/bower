@@ -24,9 +24,12 @@ pub fn place_icon(icon: &IconId) -> IconName {
 }
 
 /// The icon of one kind, with the suffix of a file (R-58).
+///
+/// A symlink with no target takes the broken icon, matching `kind_icon` (R-4).
 pub fn entry_icon(entry: &Entry) -> IconName {
     match entry.kind {
         Kind::Dir => IconName::Folder,
+        Kind::Symlink if entry.link_to.is_none() => IconName::FileX,
         Kind::Symlink => IconName::Link,
         Kind::Fifo | Kind::Socket | Kind::Char | Kind::Block => IconName::Cpu,
         Kind::File => suffix_icon(&suffix_of(entry)),
@@ -48,7 +51,8 @@ fn suffix_icon(suffix: &str) -> IconName {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" => IconName::FileImage,
         "mp3" | "flac" | "ogg" | "wav" | "m4a" => IconName::FileMusic,
         "mp4" | "mkv" | "webm" | "avi" | "mov" => IconName::Clapperboard,
-        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" => IconName::FileArchive,
+        "zip" | "tar" | "gz" | "tgz" | "zst" | "tzst" | "xz" | "txz" | "bz2" | "tbz2" | "7z"
+        | "rar" => IconName::FileArchive,
         "txt" | "log" | "conf" | "ini" => IconName::FileText,
         _ => IconName::File,
     }
@@ -122,6 +126,32 @@ mod tests {
         }
         assert_eq!(file_name_icon("notes.txt"), IconName::FileText);
         assert_eq!(file_name_icon("Cargo.toml"), IconName::FileCode);
+    }
+
+    #[test]
+    fn a_broken_symlink_takes_the_broken_icon_and_a_live_symlink_takes_the_link() {
+        let mut broken = entry("dangling");
+        broken.kind = Kind::Symlink;
+        assert_eq!(entry_icon(&broken), IconName::FileX);
+        let mut live = entry("link");
+        live.kind = Kind::Symlink;
+        live.link_to = Some(bower_shared::Location::new_local("/tmp/target"));
+        assert_eq!(entry_icon(&live), IconName::Link);
+    }
+
+    #[test]
+    fn the_new_archive_suffixes_take_the_archive_icon() {
+        for name in [
+            "bundle.tar.zst",
+            "bundle.tzst",
+            "bundle.tar.xz",
+            "bundle.txz",
+            "bundle.tar.bz2",
+            "bundle.tbz2",
+            "bundle.7z",
+        ] {
+            assert_eq!(entry_icon(&entry(name)), IconName::FileArchive, "{name}");
+        }
     }
 
     #[test]
