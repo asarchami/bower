@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use bower_fs::Storage;
 use bower_fs::undo::{JournalItem, JournalKind, NewRecord, OldMeta};
-use bower_fs::{ElevatedStorage, Storage};
 use bower_shared::{BowerError, Entry, ErrorKind, Location};
 use nix::unistd::{Gid, Group as UnixGroup, Uid, User};
 
@@ -13,6 +13,7 @@ use crate::task::{TaskEngine, mtime_ns, wire_of};
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::*;
+use super::nav_cmds::{ELEVATION_DISABLED, elevated_from_config};
 
 /// The accepted forms of a chmod value (R-113, D-92).
 pub(crate) const MODE_FORMS: &str = "the mode is not octal or symbolic (use 755 or u+x,go-w)";
@@ -430,16 +431,19 @@ impl Command for FileChmod {
     }
 }
 
-/// The storage of one metadata command (R-139).
+/// The storage of one metadata command (R-139, R-6).
 ///
 /// A root-mode pane stats and writes through the elevated storage, so it can
 /// act on an entry that the user cannot reach. A normal pane uses the user
-/// storage.
-fn metadata_storage(cx: &CmdCtx) -> Arc<dyn Storage> {
+/// storage. A root-mode pane rejects when the config disables elevation.
+fn metadata_storage(cx: &CmdCtx) -> std::result::Result<Arc<dyn Storage>, Outcome> {
     if root_mode_pane(cx.state) {
-        Arc::new(ElevatedStorage::new())
+        if !cx.state.config.elevation_enabled {
+            return Err(Outcome::rejected(ELEVATION_DISABLED));
+        }
+        Ok(Arc::new(elevated_from_config(&cx.state.config)))
     } else {
-        Arc::clone(cx.storage)
+        Ok(Arc::clone(cx.storage))
     }
 }
 
@@ -457,7 +461,10 @@ fn change_mode(cx: &mut CmdCtx) -> Outcome {
     if parse_mode(&text, 0).is_none() {
         return Outcome::rejected(MODE_FORMS);
     }
-    let storage = metadata_storage(cx);
+    let storage = match metadata_storage(cx) {
+        Ok(storage) => storage,
+        Err(outcome) => return outcome,
+    };
     let elevated = root_mode_pane(cx.state);
     let tasks = cx.tasks.clone();
     write_metadata(cx, "file:chmod", move || {
@@ -525,7 +532,10 @@ fn change_owner(cx: &mut CmdCtx) -> Outcome {
             None => return Outcome::rejected(OWNER_FORMS),
         }
     };
-    let storage = metadata_storage(cx);
+    let storage = match metadata_storage(cx) {
+        Ok(storage) => storage,
+        Err(outcome) => return outcome,
+    };
     let elevated = root_mode_pane(cx.state);
     let tasks = cx.tasks.clone();
     write_metadata(cx, "file:chown", move || {
@@ -585,7 +595,10 @@ fn touch_times(cx: &mut CmdCtx) -> Outcome {
         return Outcome::rejected(TIME_FORMS);
     };
     let when_ns = time_ns(when);
-    let storage = metadata_storage(cx);
+    let storage = match metadata_storage(cx) {
+        Ok(storage) => storage,
+        Err(outcome) => return outcome,
+    };
     let elevated = root_mode_pane(cx.state);
     let tasks = cx.tasks.clone();
     write_metadata(cx, "file:touch", move || {

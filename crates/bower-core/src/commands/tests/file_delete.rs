@@ -49,6 +49,46 @@ fn remote_file(dir: &Path, destination: &str, session: SshSession, name: &str) -
     at.join(name)
 }
 
+/// Set the cached byte size of one listed remote entry.
+fn set_cached_size(state: &mut AppState, name: &str, size: u64) {
+    let pane = state
+        .active_tab_mut()
+        .expect("the active tab")
+        .focused_mut()
+        .expect("the focused pane");
+    let entries: Vec<bower_shared::Entry> = pane
+        .listing
+        .entries
+        .iter()
+        .cloned()
+        .map(|mut entry| {
+            if entry.name_lossy() == name {
+                entry.size = size;
+            }
+            entry
+        })
+        .collect();
+    pane.listing.entries = Arc::from(entries.clone());
+    pane.full = Arc::from(entries);
+}
+
+/// One remote delete run with one cached entry and one confirm rule.
+fn sized_remote_run(
+    dir: &Path,
+    name: &str,
+    size: u64,
+    rule: bower_config::ConfirmDelete,
+) -> (TestRun, Location) {
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let file = remote_file(dir, "box", SshSession(2), name);
+    storage.write(&file, b"x").expect("write the remote file");
+    let mut state = remote_state(dir, "box", SshSession(2), &[name]);
+    state.config.confirm_delete = rule;
+    set_cached_size(&mut state, name, size);
+    let run = TestRun::with_storage(state, storage);
+    (run, file)
+}
+
 #[test]
 fn file_delete_confirm_names_the_count_host_and_no_undo() {
     let dir = tempfile::tempdir().expect("the remote folder");
@@ -89,6 +129,71 @@ fn file_delete_confirm_names_the_count_host_and_no_undo() {
     assert!(run.storage.stat(&first).is_err());
     assert!(run.storage.stat(&second).is_err());
     assert!(run.state.marks.is_empty());
+}
+
+#[test]
+fn file_delete_confirm_follows_the_confirm_delete_rule() {
+    let dir = tempfile::tempdir().expect("the remote folder");
+    let big = 100 * 1024 * 1024;
+    let prompt = "Permanently delete 1 item on box? Undo is not available.";
+
+    let (mut always, _) = sized_remote_run(
+        dir.path(),
+        "always.txt",
+        1,
+        bower_config::ConfirmDelete::Always,
+    );
+    assert_eq!(
+        always.run(&FileDelete),
+        Outcome::NeedsInput(InputSpec::confirm(prompt, false))
+    );
+    assert!(always.tasks.snapshot().is_empty());
+
+    let (mut never, never_file) = sized_remote_run(
+        dir.path(),
+        "never.txt",
+        big,
+        bower_config::ConfirmDelete::Never,
+    );
+    assert_eq!(never.run(&FileDelete), Outcome::Handled);
+    let views = never.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Delete);
+    let view = never
+        .tasks
+        .wait(views[0].id, TIMEOUT)
+        .expect("the delete task ends");
+    assert_eq!(view.state, TaskState::Done);
+    assert!(never.storage.stat(&never_file).is_err());
+
+    let (mut big_small, big_small_file) = sized_remote_run(
+        dir.path(),
+        "small.txt",
+        big - 1,
+        bower_config::ConfirmDelete::Big,
+    );
+    assert_eq!(big_small.run(&FileDelete), Outcome::Handled);
+    let views = big_small.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Delete);
+    let view = big_small
+        .tasks
+        .wait(views[0].id, TIMEOUT)
+        .expect("the delete task ends");
+    assert_eq!(view.state, TaskState::Done);
+    assert!(big_small.storage.stat(&big_small_file).is_err());
+
+    let (mut big_large, _) = sized_remote_run(
+        dir.path(),
+        "large.txt",
+        big,
+        bower_config::ConfirmDelete::Big,
+    );
+    assert_eq!(
+        big_large.run(&FileDelete),
+        Outcome::NeedsInput(InputSpec::confirm(prompt, false))
+    );
+    assert!(big_large.tasks.snapshot().is_empty());
 }
 
 #[test]

@@ -14,6 +14,7 @@ use crate::state::{AppState, PlaceKind};
 use crate::{CmdCtx, Command, CommandId, FocusId, Group, Outcome};
 
 use super::common::*;
+use super::file_cmds::needs_delete_confirm;
 
 /// The question of the one SSH destination input row (R-1).
 pub const SSH_DESTINATION_PROMPT: &str = "SSH destination";
@@ -329,15 +330,17 @@ impl Command for FileDelete {
         if !all_scheme(&items, crate::command::SchemeClass::Ssh) {
             return Outcome::rejected(REMOTE_DELETE_ONLY);
         }
-        let count = items.len();
-        let host = delete_hosts(&items);
-        let prompt = delete_prompt(count, &host);
-        let answer = match cx.confirm(&prompt, false) {
-            Ok(answer) => answer,
-            Err(outcome) => return outcome,
-        };
-        if !answer {
-            return Outcome::Handled;
+        if needs_delete_confirm(cx.state, &items) {
+            let count = items.len();
+            let host = delete_hosts(&items);
+            let prompt = delete_prompt(count, &host);
+            let answer = match cx.confirm(&prompt, false) {
+                Ok(answer) => answer,
+                Err(outcome) => return outcome,
+            };
+            if !answer {
+                return Outcome::Handled;
+            }
         }
         submit_plan(cx, PlanKind::Delete, false)
     }
