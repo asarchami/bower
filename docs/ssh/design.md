@@ -17,7 +17,7 @@ The feature adds one remote file backend, tab-owned SSH connections, and the com
 
 ### 1. Add the command, saved list, and tab scope
 
-Add `ssh:add` with `Outcome::NeedsInput` for one destination prompt. Validate one token in `bower-shared`: no empty text, no whitespace, no control byte, no leading `-`, no slash, and no second argument. Save it in `$XDG_DATA_HOME/bower/servers.toml` through a binary crate adapter. The boot loads the saved rows into the sidebar. A duplicate destination reuses its row. The sidebar Remote servers menu offers Connect, Reconnect, Remove saved server, and Add SSH server.
+Add `ssh:add` with `Outcome::NeedsInput` for one destination prompt. Validate one token in `bower-shared`: no empty text, no whitespace, no control byte, no leading `-`, no slash, and no second argument. Save it in `$XDG_DATA_HOME/bower/servers.toml` through a binary crate adapter. The boot loads the saved rows into the sidebar. A duplicate destination reuses its row. Saved server rows form a separate `SSH` section with one heading before the favorites. The sidebar Remote servers menu offers Connect, Reconnect, Remove saved server, and Add SSH server.
 
 Remove drops only the saved row. It keeps live connections and favorites.
 
@@ -72,6 +72,8 @@ SSH calls from commands run on workers through `IoSubmit` in `bower-core/src/io.
 
 A command marks the pane Connecting before submit. A successful reply sets the remote home and submits `read_dir`. A failed reply shows one notice and keeps the old pane. The pane header shows the destination, Connection lost, or Connecting. The lost state has a Retry button.
 
+`SshStorage` checks the pool before the first call of a session. A session with no child starts `ssh` through `pool.connect`. On a fresh connection whose request path is `/`, the backend probes the remote home through `probe_home`, lists that home, and returns the listing at the home location. Every listing reply carries `listing.at`, so the view moves the pane to the remote home. Other operations connect the missing session before their request. A failed connection returns one error and installs no session.
+
 Add `Storage::write_stream` with a fallback that reads the input and calls `write`. `Local`, `SshStorage`, `Router`, and `ElevatedRouter` override or dispatch it with a chunked writer. `Router::stream_copy` reads chunks and sends them to `write_stream`. It reports progress, checks `CancelToken` for each chunk, and walks directories with `read_dir` and `create_dir`.
 
 One owner I/O thread per session holds a priority queue and routes responses by request id. It yields between chunks so navigation runs first. A same-session copy uses chunked `copy-data`. The same destination in another session streams between the two tab connections. A same-session move uses rename.
@@ -86,6 +88,8 @@ The confirmation names the count and host and says: `Permanently delete? Undo is
 
 Expand `PaletteContext` from an archive flag to a scheme class. Hide remote-inapplicable rows from the palette and context menu: trash, compress, extract, open-with, terminal, shell, search, preview, root elevation, mount, and device actions.
 
+Error notices draw their text with `SelectableText`. A drag selects the text and Ctrl+C copies it. A mouse click that moves more than two pixels keeps the row, so a selection does not dismiss the notice. A plain click still dismisses the notice. `Notifier::push` writes each error notice to stderr as `bower error: <text>`. Info and task notices write no terminal line.
+
 ### 5. Persist favorites and keep sessions local
 
 Accept `ssh://<destination><path>` in favorite strings and parse it to an unbound `Location`. Stored sidebar rows stay unbound. Dedupe compares canonical destination and path. The row keeps its icon and adds an SSH badge.
@@ -94,7 +98,7 @@ Accept `ssh://<destination><path>` in favorite strings and parse it to an unboun
 
 A remote favorite needs UTF-8 text. A non-UTF-8 remote name stays usable in panes and copies. Favorite add refuses it with a clear message. Local favorite strings keep their current lossy behavior. Saved servers use a separate file and do not enter favorites.
 
-Extend the `Persist` hook with saved server rows. `main.rs` loads the server file at boot. The sidebar uses a `PlaceKind::Server` row before favorites and keeps section stepping intact.
+Extend the `Persist` hook with saved server rows. `main.rs` loads the server file at boot. The sidebar uses a `PlaceKind::Server` row before favorites and keeps section stepping intact. The sidebar draws an `SSH` heading before the first server row and keeps the SSH section in the section step order. The SSH heading takes no favorite drop.
 
 `session::from_state` writes a remote pane as local home and records no session id. `session::to_state` never constructs SSH. Closing a tab cancels tasks for its sessions before `close_ssh`. Other tabs keep their sessions.
 
@@ -112,6 +116,9 @@ Extend the `Persist` hook with saved server rows. `main.rs` loads the server fil
 | `crates/bower-ui/src/sidebar.rs`, `properties.rs` | Remote badge, hover, saved rows, owner names | changed | R-4, R-11, R-12, R-14 |
 | `crates/bower-ui/src/root/` | `IoSubmit` adapter, stale reply gate, lost state, Retry, reconnect, confirmation | changed | R-3, R-6, R-10, R-14, R-15, N-1 |
 | `crates/bower-ui/src/palette.rs`, `menu.rs`, `tabbar.rs` | Availability, Add, Reconnect, remote tab marker | changed | R-6, R-11, R-14, R-15 |
+| `crates/bower-core/src/notifier.rs` | Error terminal line | changed | R-16, N-4 |
+| `crates/bower-ui/src/notification.rs` | Selectable error rows and drag-safe dismiss | changed | R-16 |
+| `crates/bower-ui/src/sidebar.rs` | SSH section heading | changed | R-4 |
 
 ## Data and interfaces
 
@@ -215,6 +222,7 @@ Saved server rows use `PlaceKind::Server` before favorites. Palette availability
 | Surface | Left | Right | Double | Wheel | Drag |
 | --- | --- | --- | --- | --- | --- |
 | Palette Add SSH server or Reconnect row | Run the command | No row menu in the palette | Same as left | Scroll rows | None |
+| Error notice row | Plain click dismisses. Drag selects text | No row menu | Select word | Scroll the window | Select error text and keep the row |
 | Palette permanent Delete row | Run the command | No row menu | Same as left | Scroll rows | None |
 | Destination input row | Focus field or press OK/Cancel | Existing text menu | Select field text | None | Select text only |
 | Sidebar Remote servers row | Open in focused pane | Connect, Reconnect, Remove, Add SSH server | Same as left | Scroll sidebar | None. Not a drop target. |
@@ -239,6 +247,8 @@ Each clickable row uses the existing hover tint and focus style. Pointer tests c
 | M-7 | Drop the connection, then reconnect from Retry. Check that remote marks and pane paths remain. |
 | M-8 | Open properties and change owner on a remote file. Check names or IDs and the numeric rule. |
 | M-9 | Copy a remote file in one tab, switch tabs, and paste. Check that the active tab opens a separate connection. |
+| M-10 | Open a saved server from the sidebar SSH section. Check the heading, the remote home, and no missing-session error. |
+| M-11 | Cause an SSH error. Drag over the notice, press Ctrl+C, and paste. Check the terminal shows one `bower error:` line. |
 
 ## Testing
 
@@ -252,8 +262,9 @@ Each clickable row uses the existing hover tint and focus style. Pointer tests c
 | R-9, N-2, N-3 | Limits, copy-data, fsync order, chunk count, cancel, partial cleanup, two-tab stream | `cargo test -p bower-fs transfer` |
 | R-10 | Prompt text, availability, mixed marks, recursive delete | `cargo test -p bower-core file_delete` |
 | R-11, D-12 | Favorite round trip, canonical duplicate, cross-tab register bind, SSH badge | `cargo test -p bower-config -p bower-core -p bower-ui remote_bind` |
+| R-4, R-16, A-11, A-12 | SSH heading, error copy, drag-safe dismiss, terminal line | `cargo test -p bower-core notifier` and `cargo test -p bower-ui notification` |
 | N-1 | Failed connect, stale reply, idle drop, blocked backend, priority request during transfer | `cargo test -p bower-ui ssh_connect` |
-| Live and manual | Ignored live test uses an environment destination only. M-1 to M-9 use a live window. | `BOWER_SSH_TEST_DESTINATION=<test-destination> cargo test -p bower-fs -- --ignored live_ssh` |
+| Live and manual | Ignored live test uses an environment destination only. M-1 to M-11 use a live window. | `BOWER_SSH_TEST_DESTINATION=<test-destination> cargo test -p bower-fs -- --ignored live_ssh` |
 
 ## Risks
 

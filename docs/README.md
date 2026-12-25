@@ -70,6 +70,7 @@ Performance baselines live in `docs/benchmarks/`.
 | W34 | SSH: write backend and window worker | 2 | [wave-5.md](ssh/waves/wave-5.md) |
 | W35 | SSH: router, surfaces, boot persistence | 3 | [wave-6.md](ssh/waves/wave-6.md) |
 | W36 | SSH: owner metadata and live verification | 2 | [wave-7.md](ssh/waves/wave-7.md) |
+| W37 | SSH: sidebar section, session connect, error copy | 3 | [wave-8.md](ssh/waves/wave-8.md) |
 
 86 tasks in `initial` and 25 in `overlays`. Every task carries `[x]`. The
 manual checks in `docs/overlays/design.md` and the manual checklist in
@@ -78,4 +79,4 @@ manual checks in `docs/overlays/design.md` and the manual checklist in
 `file-picker` has 9 tasks across 4 waves and 5 manual checks.
 `theme` has 12 tasks across 4 waves and 2 manual checks.
 `theme-surfaces` has 12 tasks across 5 waves and 1 manual check.
-`ssh` has 18 tasks across 7 waves and 9 manual checks.
+`ssh` has 21 tasks across 8 waves and 11 manual checks.

@@ -11,7 +11,7 @@ The file manager shows local files and archive files today. A user needs to brow
 | R-1 | The command palette has an Add SSH server command. It asks for one destination token, such as `<user>@<host>` or an OpenSSH config alias. The destination holds no slash. |
 | R-2 | Bower passes the destination to system OpenSSH. Bower does not read, parse, or edit `~/.ssh/config`. Host, port, user, identity, proxy, and agent settings apply unchanged. Security and connection options use fixed bower values. The connection uses only the SFTP subsystem. |
 | R-3 | A successful connection starts in the remote home directory. A failed connection keeps the active tab and pane unchanged. Bower asks for no password. |
-| R-4 | Bower saves each added destination in its own data file. A duplicate destination reuses its saved row. The sidebar lists saved servers, and the server menu removes a saved row without closing a live connection. Bower stores no password, key, or passphrase. |
+| R-4 | Bower saves each added destination in its own data file. A duplicate destination reuses its saved row. The sidebar lists saved servers in a separate SSH section, and the server menu removes a saved row without closing a live connection. Bower stores no password, key, or passphrase. |
 | R-5 | A tab owns each live SSH connection and can hold several destinations. A split reuses the tab connection for its destination. A new tab opens a separate connection. The session file saves no live connection. A restored tab starts at local home. |
 | R-6 | A split inherits the focused location. Each pane can move to a local folder or a remote place in the same tab. The connection stays live while the tab stays open. Listings, sorting, and filtering match local panes. |
 | R-7 | Remote folders and files have the same navigation and selection behavior as local folders. |
@@ -23,6 +23,7 @@ The file manager shows local files and archive files today. A user needs to brow
 | R-13 | Bower refuses an unknown or changed SSH host key. The error tells the user to verify the host with OpenSSH once. Bower accepts no new key automatically. |
 | R-14 | Each new command, saved server row, and remote favorite has a pointer path and a hover state. The sidebar context menu includes Add SSH server. |
 | R-15 | A dropped connection has a visible disconnected state. A reconnect command applies to a lost connection and restores that tab session. It keeps remote marks and pane paths. |
+| R-16 | A user can select and copy an error notice in the notification area. A plain click still dismisses the notice. Each error notice also writes one line to stderr. |
 
 ## Quality attributes
 
@@ -71,3 +72,6 @@ Override any row by telling me the ID and what you want instead.
 | A-7 | Remote change notification | No background poll. Refresh after operations and navigation. | SFTP has no watch service. |
 | A-8 | Remote undo | Disabled. The journal keeps no SSH destination. | A later undo must not reconnect without the tab. |
 | A-9 | Optional server extensions | Use an extension when advertised. Give a clear error or a fallback. | Servers differ in extension support. |
+| A-10 | Sidebar SSH heading | `SSH` before the saved server rows | Saved servers form one section that is separate from the fixed folders and favorites. |
+| A-11 | Copy an error notice | Drag selects text and Ctrl+C copies it | The window uses the shared selectable text layer. A plain click still dismisses the notice. |
+| A-12 | Terminal error line | `bower error: <text>` on stderr | A terminal run shows each error once. A file holds no log line. |
