@@ -134,6 +134,8 @@ pub struct TrashItem {
     pub path: Location,
     /// The path of the item before the trash call.
     pub original: Option<Location>,
+    /// The deletion time that the trash record holds.
+    pub deleted_at: Option<SystemTime>,
 }
 
 /// The failure of an optional call that a backend does not hold.

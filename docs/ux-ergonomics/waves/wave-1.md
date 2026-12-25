@@ -28,7 +28,7 @@ Shared interfaces: `design.md` Data and interfaces (`SortOptions`, `TrashItem.de
   - Done when: `cargo test -p bower-fs -- archive` and `cargo deny check` pass cleanly.
   - Watch: Maintain every security guard from `fs-hardening` (`max_bytes` zip-bomb cap, no `..` traversal, no pre-existing intermediate symlink escape, partial cleanup on cancel/error) on all 4 new formats.
 
-- [ ] W1-T3 Parse `DeletionDate=` from `.trashinfo` and discover per-mount `.Trash-$uid` entries | files: crates/bower-fs/src/storage.rs, crates/bower-fs/src/trash.rs, crates/bower-fs/src/local.rs | test: cargo test -p bower-fs -- trash local | commit: feat(fs): parse .trashinfo DeletionDate and discover per-mount Trash directories
+- [x] W1-T3 Parse `DeletionDate=` from `.trashinfo` and discover per-mount `.Trash-$uid` entries | files: crates/bower-fs/src/storage.rs, crates/bower-fs/src/trash.rs, crates/bower-fs/src/local.rs | test: cargo test -p bower-fs -- trash local | commit: feat(fs): parse .trashinfo DeletionDate and discover per-mount Trash directories
   - Why: R-9
   - Context: Read `crates/bower-fs/src/storage.rs` (L131-138 `TrashItem`), `crates/bower-fs/src/trash.rs` (L84-125, L213-245), and `crates/bower-fs/src/local.rs` (L149-174, L597-628 `visible_trash_item`). `TrashItem` has only 2 struct literals (`local.rs:607`, `trash.rs:106`).
   - Steps:
@@ -102,3 +102,7 @@ Shared interfaces: `design.md` Data and interfaces (`SortOptions`, `TrashItem.de
 | W1-T2 | Recorded `rust.panic` on `archive_round_trips_compress_list_and_extract_every_format` in `crates/bower-fs/tests/archive.rs:299`. | Existing test or implementation style extended by this task. |
 | W1-T2 | Recorded `rust.panic` on `archive_damaged_container_gives_a_parse_error` in `crates/bower-fs/tests/archive.rs:361`. | Existing test or implementation style extended by this task. |
 | W1-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-fs/tests/archive.rs:363`. | Existing test or implementation style extended by this task. |
+| W1-T3 | Recorded `duplication.block` on `duplicate` in `crates/bower-fs/src/local.rs:619`. | Existing test or implementation style extended by this task. |
+| W1-T3 | Recorded `complexity.cyclomatic` on `parse_time` in `crates/bower-fs/src/trash.rs:371`. | Existing test or implementation style extended by this task. |
+| W1-T3 | Recorded `rust.panic` on `list_at_reads_the_deletion_date_of_each_item` in `crates/bower-fs/src/trash.rs:830`. | Existing test or implementation style extended by this task. |
+| W1-T3 | Recorded `rust.panic` on `trash_roots_discovers_per_mount_folders` in `crates/bower-fs/src/trash.rs:844`. | Existing test or implementation style extended by this task. |
