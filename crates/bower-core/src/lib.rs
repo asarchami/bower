@@ -59,8 +59,9 @@ pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan
 pub use preview::{PreviewOpen, PreviewRules, preview_spec};
 pub use process::{ProcessSpec, SpawnMode, run_feed, run_read, spawn, spec_of};
 pub use register::{
-    Clipboard, Register, WaylandClipboard, item_list, parse_uri_list, system_paste, uri_list,
-    wl_copy, wl_paste,
+    Clipboard, ClipboardFiles, Register, WaylandClipboard, gnome_copied_files, item_list,
+    parse_gnome_copied_files, parse_uri_list, system_paste, uri_list, uri_list_crlf, wl_copy,
+    wl_paste,
 };
 pub use registry::Registry;
 pub use search::{
