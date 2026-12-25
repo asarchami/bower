@@ -21,7 +21,7 @@ const NAME_CHARS: usize = 32;
 const SEPARATOR: &str = " · ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// The eight fields of the bar (R-135).
+/// The fields of the bar (R-135, R-4, R-7).
 pub struct StatusFields {
     /// The name of the cursor entry.
     pub name: String,
@@ -41,6 +41,10 @@ pub struct StatusFields {
     pub items: String,
     /// The path of the cursor entry.
     pub path: String,
+    /// The free and total bytes of the pane file system (R-4).
+    pub disk_space: Option<String>,
+    /// The badge of a listing that stopped at its row cap (R-7).
+    pub truncated: Option<String>,
 }
 
 impl StatusFields {
@@ -58,6 +62,8 @@ impl StatusFields {
             marks: marked_label(0),
             items: item_label(0),
             path: UNKNOWN.to_string(),
+            disk_space: None,
+            truncated: None,
         }
     }
 
@@ -79,12 +85,17 @@ impl StatusFields {
             marks: marked_label(info.marks),
             items: item_label(info.items),
             path: info.path.to_string(),
+            disk_space: disk_space_label(info.free_space, info.total_space),
+            truncated: info.truncated.then(|| "truncated (100k+)".to_string()),
         }
     }
 
     /// The one text line of the bar, from the name to the path.
+    ///
+    /// The disk space and the truncation badge follow the path only when
+    /// they are present (R-4, R-7).
     pub fn line(&self) -> String {
-        [
+        let mut parts = vec![
             self.name.as_str(),
             self.kind.as_str(),
             self.size.as_str(),
@@ -94,8 +105,14 @@ impl StatusFields {
             self.marks.as_str(),
             self.items.as_str(),
             self.path.as_str(),
-        ]
-        .join(SEPARATOR)
+        ];
+        if let Some(disk_space) = self.disk_space.as_deref() {
+            parts.push(disk_space);
+        }
+        if let Some(truncated) = self.truncated.as_deref() {
+            parts.push(truncated);
+        }
+        parts.join(SEPARATOR)
     }
 }
 
@@ -160,6 +177,19 @@ impl StatusView {
             bar = bar.font_weight(FontWeight::from(weight));
         }
         bar.child(self.text())
+    }
+}
+
+/// The disk space field of the bar (R-4).
+///
+/// A file system that reports only the free bytes shows those bytes alone.
+fn disk_space_label(free_space: Option<u64>, total_space: Option<u64>) -> Option<String> {
+    match (free_space, total_space) {
+        (Some(free), Some(total)) => {
+            Some(format!("{} / {} free", size_label(free), size_label(total)))
+        }
+        (Some(free), None) => Some(format!("{} free", size_label(free))),
+        _ => None,
     }
 }
 
@@ -238,6 +268,100 @@ mod tests {
         assert_eq!(view.fields.path, "/tmp/one");
         assert_eq!(view.text().split(SEPARATOR).count(), 9);
         assert!(view.text().contains("alpha.txt"));
+    }
+
+    #[test]
+    fn the_bar_keeps_nine_fields_without_disk_space_or_truncated() {
+        let view = StatusView::new(state().status());
+        assert_eq!(view.fields.disk_space, None);
+        assert_eq!(view.fields.truncated, None);
+        assert_eq!(view.text().split(SEPARATOR).count(), 9);
+    }
+
+    #[test]
+    fn the_bar_shows_free_and_total_disk_space() {
+        let mut state = state();
+        state.disk_space.insert(
+            PaneId(1),
+            bower_fs::DiskSpace {
+                free: 1024 * 1024,
+                total: 4 * 1024 * 1024,
+            },
+        );
+        let view = StatusView::new(state.status());
+        assert_eq!(
+            view.fields.disk_space.as_deref(),
+            Some("1.0 MiB / 4.0 MiB free")
+        );
+        assert_eq!(view.text().split(SEPARATOR).count(), 10);
+        assert!(view.text().contains("1.0 MiB / 4.0 MiB free"));
+    }
+
+    #[test]
+    fn the_bar_shows_free_space_when_the_total_is_absent() {
+        let mut state = state();
+        state.disk_space.insert(
+            PaneId(1),
+            bower_fs::DiskSpace {
+                free: 2048,
+                total: 0,
+            },
+        );
+        let mut info = state
+            .status()
+            .unwrap_or_else(|| panic!("the pane holds a row"));
+        info.total_space = None;
+        let view = StatusView::new(Some(info));
+        assert_eq!(view.fields.disk_space.as_deref(), Some("2.0 KiB free"));
+        assert!(view.text().contains("2.0 KiB free"));
+        assert!(!view.text().contains(" / "));
+    }
+
+    #[test]
+    fn a_truncated_listing_shows_the_truncated_badge() {
+        let at = Location::new_local("/tmp/one");
+        let listing = Listing {
+            at,
+            entries: Arc::from(vec![Entry::file("alpha.txt")]),
+            generation: 0,
+            readable: true,
+            truncated: true,
+        };
+        let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        let view = StatusView::new(state.status());
+        assert_eq!(view.fields.truncated.as_deref(), Some("truncated (100k+)"));
+        assert_eq!(view.text().split(SEPARATOR).count(), 10);
+        assert!(view.text().contains("truncated (100k+)"));
+    }
+
+    #[test]
+    fn the_bar_shows_the_truncated_badge_after_the_disk_space() {
+        let at = Location::new_local("/tmp/one");
+        let listing = Listing {
+            at,
+            entries: Arc::from(vec![Entry::file("alpha.txt")]),
+            generation: 0,
+            readable: true,
+            truncated: true,
+        };
+        let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        state.disk_space.insert(
+            PaneId(1),
+            bower_fs::DiskSpace {
+                free: 4096,
+                total: 16384,
+            },
+        );
+        let view = StatusView::new(state.status());
+        assert_eq!(view.text().split(SEPARATOR).count(), 11);
+        let text = view.text();
+        let space_at = text
+            .find("4.0 KiB / 16.0 KiB free")
+            .unwrap_or_else(|| panic!("the disk space shows"));
+        let trunc_at = text
+            .find("truncated (100k+)")
+            .unwrap_or_else(|| panic!("the badge shows"));
+        assert!(space_at < trunc_at);
     }
 
     #[test]

@@ -18,7 +18,7 @@ Shared interfaces: W1 (`ElevatedStorage::with_timeout`, `device::watch_mounts`),
   - Done when: `cargo test -p bower-core -- commands` passes with all new tests green and zero `std::fs` calls in `bower-core`.
   - Watch: Keep `TestRun` defaulting to `AppState::new` (`RuntimeConfig::default()`, i.e. `ConfirmDelete::Always`, `extract_beside: true`, `elevation_enabled: true`) so all existing tests stay green.
 
-- [ ] W3-T2 Display free/total disk space and `Listing.truncated` badge in `StatusView` | files: crates/bower-ui/src/status.rs | test: cargo test -p bower-ui -- status | commit: feat(ui): show disk free/total space and truncated badge in StatusView
+- [x] W3-T2 Display free/total disk space and `Listing.truncated` badge in `StatusView` | files: crates/bower-ui/src/status.rs | test: cargo test -p bower-ui -- status | commit: feat(ui): show disk free/total space and truncated badge in StatusView
   - Why: R-4, R-7, A-1
   - Context: Read `crates/bower-ui/src/status.rs` (L14-175, L212-227). Existing test `the_bar_names_the_eight_fields_of_the_cursor_entry` asserts `view.text().split(SEPARATOR).count() == 9` when `free_space`, `total_space`, and `truncated` are absent/false.
   - Steps:
@@ -38,3 +38,9 @@ Shared interfaces: W1 (`ElevatedStorage::with_timeout`, `device::watch_mounts`),
     2. In `crates/bower-portal/src/boot.rs` (`boot::run`), after `WAYLAND_DISPLAY` check and before `bower_ui::picker::run::run(...)`, start `bower_fs::device::watch_mounts` (ignoring `Err` if UDisks2 is unavailable so minimal setups still run); on each signal, rebuild places off the UI thread and send `PickerRequestMessage::RefreshPlaces(places)` into `ui_requests_tx`. Keep the `WatcherHandle` alive until `picker::run::run` returns.
     3. Add unit test in `crates/bower/src/lib.rs` verifying recomputing picker places with an updated mount list preserves `"Root"`, `user_dirs`, and favorites while adding/removing the mount.
   - Done when: `cargo test -p bower-portal -p bower --lib` and `cargo test -p bower --test portal_picker` pass cleanly.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W3-T2 | Recorded `rust.panic` and `duplication.block` on the new status tests. | The tests reuse nearby listing setup and use the repository expect style. |
