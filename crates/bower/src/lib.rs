@@ -18,10 +18,12 @@ pub mod portal;
 pub mod servers;
 pub mod session;
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bower_config::{Config, Theme, defaults};
+use bower_core::sidebar::USER_FOLDERS;
 use bower_core::{Place, PlaceKind};
 use bower_fs::elevated::ElevatedStorage;
 use bower_fs::{Router, Storage};
@@ -45,12 +47,33 @@ pub fn config_dir() -> PathBuf {
     }
 }
 
-/// The folder rows of the sidebar, from `xdg-user-dir` (R-6).
+/// The folder rows of the sidebar, from `user-dirs.dirs` (R-6, R-13).
 ///
-/// A failed call or an empty answer drops that row.
+/// The call reads `$XDG_CONFIG_HOME/user-dirs.dirs` when the file exists. It
+/// spawns `xdg-user-dir` only when the file does not exist. A failed call or
+/// an empty answer drops that row.
 pub fn user_dirs() -> Vec<(&'static str, PathBuf)> {
+    let home = home_dir();
+    let path = user_dirs_path(std::env::var_os("XDG_CONFIG_HOME").as_deref(), &home);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse_user_dirs(&text, &home),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => user_dirs_from_tool(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The path of the XDG user directories file for one config home.
+fn user_dirs_path(config_home: Option<&OsStr>, home: &Path) -> PathBuf {
+    match config_home {
+        Some(value) if !value.is_empty() => Path::new(value).join("user-dirs.dirs"),
+        _ => home.join(".config").join("user-dirs.dirs"),
+    }
+}
+
+/// Read the folder rows from the `xdg-user-dir` tool.
+fn user_dirs_from_tool() -> Vec<(&'static str, PathBuf)> {
     let mut dirs = Vec::new();
-    for (name, token) in bower_core::sidebar::USER_FOLDERS {
+    for (name, token) in USER_FOLDERS {
         let Ok(output) = std::process::Command::new("xdg-user-dir")
             .arg(token)
             .output()
@@ -67,6 +90,95 @@ pub fn user_dirs() -> Vec<(&'static str, PathBuf)> {
         dirs.push((name, PathBuf::from(path)));
     }
     dirs
+}
+
+/// Parse the text of one `user-dirs.dirs` file (R-13).
+///
+/// The parser reads the `XDG_<KEY>_DIR` lines of `USER_FOLDERS`. It expands
+/// `$HOME` and `${HOME}` against `home`. A relative path joins `home`. A line
+/// that names `$HOME` or `$HOME/` disables that folder. The parser ignores
+/// comments and malformed lines.
+pub fn parse_user_dirs(text: &str, home: &Path) -> Vec<(&'static str, PathBuf)> {
+    let mut rows: [Option<PathBuf>; USER_FOLDERS.len()] = Default::default();
+    for line in text.lines() {
+        let line = strip_comment(line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let Some(index) = user_folder_index(key.trim()) else {
+            continue;
+        };
+        let Some(path) = parse_user_dir_value(value.trim(), home) else {
+            continue;
+        };
+        rows[index] = Some(path);
+    }
+    USER_FOLDERS
+        .iter()
+        .zip(rows)
+        .filter_map(|((name, _), path)| path.map(|path| (*name, path)))
+        .collect()
+}
+
+/// Remove a `#` comment from one line, outside quotes.
+fn strip_comment(line: &str) -> &str {
+    let mut quote = None;
+    for (index, character) in line.char_indices() {
+        match (quote, character) {
+            (None, '"' | '\'') => quote = Some(character),
+            (Some(open), character) if character == open => quote = None,
+            (None, '#') => return &line[..index],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// The index of one `XDG_<KEY>_DIR` key in `USER_FOLDERS`.
+fn user_folder_index(key: &str) -> Option<usize> {
+    let token = key.strip_prefix("XDG_")?.strip_suffix("_DIR")?;
+    USER_FOLDERS.iter().position(|(_, folder)| *folder == token)
+}
+
+/// Turn one `user-dirs.dirs` value into a local path.
+fn parse_user_dir_value(value: &str, home: &Path) -> Option<PathBuf> {
+    let value = unquote(value.trim());
+    if value.is_empty() || matches!(value, "$HOME" | "$HOME/" | "${HOME}" | "${HOME}/") {
+        return None;
+    }
+    if let Some(rest) = value
+        .strip_prefix("${HOME}/")
+        .or_else(|| value.strip_prefix("$HOME/"))
+        .or_else(|| value.strip_prefix("~/"))
+    {
+        let rest = rest.trim_start_matches('/');
+        if rest.is_empty() {
+            return None;
+        }
+        return Some(home.join(rest));
+    }
+    let path = Path::new(value);
+    if path.is_absolute() {
+        Some(path.to_path_buf())
+    } else {
+        Some(home.join(path))
+    }
+}
+
+/// Remove one pair of matching quotes from a value.
+fn unquote(value: &str) -> &str {
+    for quote in ['"', '\''] {
+        if let Some(inner) = value
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return inner;
+        }
+    }
+    value
 }
 
 /// The binary-side adapter for the portal picker inputs (D-235).
@@ -222,5 +334,78 @@ mod tests {
         assert_eq!(rows[3].kind, PlaceKind::Favorite);
         assert_eq!(rows[4].kind, PlaceKind::FavoriteFile);
         assert!(rows.iter().all(|place| place.name != "Trash"));
+    }
+
+    #[test]
+    fn parse_user_dirs_reads_the_standard_entries_in_folder_order() {
+        let home = Path::new("/home/ada");
+        let text = "\
+# written by xdg-user-dirs-update
+XDG_PICTURES_DIR=\"Pictures\"
+XDG_DESKTOP_DIR=\"$HOME/Desktop\"
+XDG_DOWNLOAD_DIR=\"${HOME}/Downloads\"
+XDG_DOCUMENTS_DIR=\"/srv/Documents\"
+XDG_MUSIC_DIR=\"$HOME/Music\"
+";
+        assert_eq!(
+            parse_user_dirs(text, home),
+            vec![
+                ("Desktop", PathBuf::from("/home/ada/Desktop")),
+                ("Downloads", PathBuf::from("/home/ada/Downloads")),
+                ("Documents", PathBuf::from("/srv/Documents")),
+                ("Pictures", PathBuf::from("/home/ada/Pictures")),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_user_dirs_ignores_disabled_and_malformed_lines() {
+        let home = Path::new("/home/ada");
+        let text = "\
+XDG_DESKTOP_DIR=\"$HOME/\"
+XDG_DOWNLOAD_DIR=\"$HOME\"
+XDG_DOCUMENTS_DIR=\"${HOME}/\"
+XDG_PICTURES_DIR=\"$HOME/Docs #1\" # inline comment
+XDG_BOGUS_DIR=\"/nope\"
+not an assignment
+";
+        assert_eq!(
+            parse_user_dirs(text, home),
+            vec![("Pictures", PathBuf::from("/home/ada/Docs #1"))]
+        );
+    }
+
+    #[test]
+    fn parse_user_dirs_handles_quoted_and_comment_lines() {
+        let home = Path::new("/home/ada");
+        let text = "\
+# XDG_DESKTOP_DIR=\"$HOME/Hidden\"
+XDG_DESKTOP_DIR='Documents'
+XDG_DOWNLOAD_DIR=$HOME/Downloads # trailing comment
+";
+        assert_eq!(
+            parse_user_dirs(text, home),
+            vec![
+                ("Desktop", PathBuf::from("/home/ada/Documents")),
+                ("Downloads", PathBuf::from("/home/ada/Downloads")),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_user_dirs_path_uses_the_xdg_config_home_without_the_app_folder() {
+        let home = Path::new("/home/ada");
+        assert_eq!(
+            user_dirs_path(Some(OsStr::new("/tmp/config")), home),
+            PathBuf::from("/tmp/config/user-dirs.dirs")
+        );
+        assert_eq!(
+            user_dirs_path(None, home),
+            PathBuf::from("/home/ada/.config/user-dirs.dirs")
+        );
+        assert_eq!(
+            user_dirs_path(Some(OsStr::new("")), home),
+            PathBuf::from("/home/ada/.config/user-dirs.dirs")
+        );
     }
 }

@@ -5,10 +5,14 @@
 //! second window and says so. The socket lives in the abstract name space, so
 //! it leaves no file in the file system.
 
+use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::linux::net::SocketAddrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// The time that `accept_one` waits for one connection.
@@ -65,6 +69,20 @@ impl Instance {
         stream.flush()
     }
 
+    /// Send several paths to the running window (R-2, R-4).
+    ///
+    /// The call writes each path on its own line and flushes. A socket with
+    /// no listener gives the error of the connect.
+    pub fn send_paths(name: &str, paths: &[PathBuf]) -> io::Result<()> {
+        let address = SocketAddr::from_abstract_name(name)?;
+        let mut stream = UnixStream::connect_addr(&address)?;
+        for path in paths {
+            stream.write_all(path.as_os_str().as_bytes())?;
+            stream.write_all(b"\n")?;
+        }
+        stream.flush()
+    }
+
     /// Accept one connection and answer the path line (design section 12).
     ///
     /// The call waits `ACCEPT_TIMEOUT` for a connection. No connection gives
@@ -90,6 +108,34 @@ impl Instance {
     pub fn path(&self) -> &str {
         &self.path
     }
+
+    /// Accept connections on a background thread (R-2, N-2, D-3).
+    ///
+    /// The call sets the listener to blocking mode and starts one thread.
+    /// Each connection gives its non-empty path lines to `tx`.
+    pub fn spawn_acceptor(
+        self,
+        tx: mpsc::Sender<Vec<PathBuf>>,
+    ) -> io::Result<std::thread::JoinHandle<()>> {
+        let Self { listener, .. } = self;
+        listener.set_nonblocking(false)?;
+        Ok(std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    continue;
+                };
+                let Ok(paths) = read_paths(stream) else {
+                    continue;
+                };
+                if paths.is_empty() {
+                    continue;
+                }
+                if tx.send(paths).is_err() {
+                    break;
+                }
+            }
+        }))
+    }
 }
 
 /// Read one path line from a connection.
@@ -99,6 +145,30 @@ fn read_path(stream: UnixStream) -> io::Result<String> {
     let mut line = String::new();
     reader.read_line(&mut line)?;
     Ok(line.trim_end_matches(['\n', '\r']).to_string())
+}
+
+/// Read all non-empty path lines from a connection.
+fn read_paths(stream: UnixStream) -> io::Result<Vec<PathBuf>> {
+    stream.set_read_timeout(Some(ACCEPT_TIMEOUT))?;
+    let mut reader = BufReader::new(stream);
+    let mut paths = Vec::new();
+    loop {
+        let mut line = Vec::new();
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(paths);
+        }
+        while line
+            .last()
+            .is_some_and(|byte| matches!(*byte, b'\n' | b'\r'))
+        {
+            line.pop();
+        }
+        if line.is_empty() {
+            continue;
+        }
+        paths.push(PathBuf::from(OsString::from_vec(line)));
+    }
 }
 
 #[cfg(test)]
@@ -150,5 +220,22 @@ mod tests {
         let name = test_name("missing");
         let error = Instance::send(&name, "/tmp").expect_err("the connect");
         assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+    }
+
+    #[test]
+    fn send_paths_delivers_every_path_to_the_acceptor() -> Result<(), Box<dyn std::error::Error>> {
+        let name = test_name("send-paths");
+        let instance = Instance::bind_name(&name)?;
+        let (tx, rx) = mpsc::channel();
+        let handle = instance.spawn_acceptor(tx)?;
+        let paths = vec![
+            PathBuf::from("/home/user/notes.txt"),
+            PathBuf::from("/home/user/a b/c.txt"),
+        ];
+        Instance::send_paths(&name, &paths)?;
+        let received = rx.recv_timeout(Duration::from_secs(5))?;
+        assert_eq!(received, paths);
+        assert!(!handle.is_finished());
+        Ok(())
     }
 }

@@ -1,7 +1,7 @@
-//! The command line: one optional path (R-77, R-52, design section 12).
+//! The command line: paths and flags (R-77, R-52, R-4, design section 12).
 //!
-//! The rule is small. The app reads one path, the help flag, and the version
-//! flag. A second path is an error.
+//! The app reads paths, the help flag, the version flag, the new-window flag,
+//! and the portal diagnostic flag. A `file://` URI becomes a local path.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use bower_shared::Location;
 
 /// The help text of the app.
-pub const USAGE: &str = "bower [PATH]\n\n  PATH  a directory, or a file to put the cursor on\n\n  -h, --help       show this help\n  -V, --version    show the version\n  --portal-check   show the portal diagnostic";
+pub const USAGE: &str = "bower [OPTIONS] [PATH]...\n\n  PATH  a directory, or a file to put the cursor on\n\n  -h, --help       show this help\n  -V, --version    show the version\n  --new-window     open an independent window\n  --portal-check   show the portal diagnostic";
 
 /// The hidden argument that selects the helper mode (R-105, D-86).
 pub use bower_fs::elevated::ELEVATED_ARG;
@@ -51,35 +51,42 @@ pub fn portal_check_mode(arguments: &[OsString]) -> bool {
 /// The arguments of one app start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Args {
-    /// The one path of the command line. A `None` value reads the current
-    /// directory.
+    /// The first path of the command line. A `None` value reads the current
+    /// directory. The value is always `paths.first().cloned()`.
     pub path: Option<PathBuf>,
+    /// Every path of the command line, in argument order (R-4, A-6).
+    pub paths: Vec<PathBuf>,
     /// True when the user asks for the help text.
     pub help: bool,
     /// True when the user asks for the version.
     pub version: bool,
+    /// True when the user asks for an independent window (R-4).
+    pub new_window: bool,
 }
 
 /// A command line that the app cannot use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CliError {
-    /// A second path, or an unknown flag, that holds the argument text.
-    TooManyPaths(String),
+    /// An unknown flag that holds the argument text.
+    UnknownFlag(String),
+    /// A `file://` URI that does not decode to one local path.
+    MalformedUri(String),
 }
 
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooManyPaths(argument) => write!(f, "unexpected argument: {argument}"),
+            Self::UnknownFlag(argument) => write!(f, "unknown flag: {argument}"),
+            Self::MalformedUri(argument) => write!(f, "invalid file URI: {argument}"),
         }
     }
 }
 
 /// Read the command line arguments (design section 12).
 ///
-/// The app reads one optional path. `-h` and `--help` set `help`. `-V` and
-/// `--version` set `version`. An argument that starts with `-` is a path only
-/// when it holds a separator, so a mistyped flag stops the start.
+/// `-h` and `--help` set `help`. `-V` and `--version` set `version`.
+/// `--new-window` sets `new_window`. Each path argument decodes onto `paths`.
+/// An argument that starts with `-` is a path only when it holds a separator.
 pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Args, CliError> {
     let mut args = Args::default();
     for argument in arguments {
@@ -92,17 +99,38 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Args, CliE
                 args.version = true;
                 continue;
             }
+            Some("--new-window") => {
+                args.new_window = true;
+                continue;
+            }
             _ => {}
         }
-        let unknown = argument.to_string_lossy().starts_with('-') && !holds_separator(&argument);
-        if unknown || args.path.is_some() {
-            return Err(CliError::TooManyPaths(
+        if argument.to_string_lossy().starts_with('-') && !holds_separator(&argument) {
+            return Err(CliError::UnknownFlag(
                 argument.to_string_lossy().into_owned(),
             ));
         }
-        args.path = Some(PathBuf::from(argument));
+        args.paths.push(decode_path(argument)?);
     }
+    args.path = args.paths.first().cloned();
     Ok(args)
+}
+
+/// Decode one path argument (R-4).
+///
+/// A `file://` URI decodes through the shared parser. Other text stays a local
+/// path. A malformed URI or a URI for another host gives `MalformedUri`.
+fn decode_path(argument: OsString) -> Result<PathBuf, CliError> {
+    let Some(text) = argument.to_str() else {
+        return Ok(PathBuf::from(argument));
+    };
+    if !text.starts_with("file://") {
+        return Ok(PathBuf::from(argument));
+    }
+    match bower_shared::uri::parse_file_uri(text) {
+        Ok(Some(path)) => Ok(path),
+        Ok(None) | Err(_) => Err(CliError::MalformedUri(text.to_string())),
+    }
 }
 
 /// True when the argument holds a path separator, that is a second component.
@@ -200,19 +228,24 @@ mod tests {
     }
 
     #[test]
-    fn the_parse_reads_one_path() {
-        let args = parse_text(&["/home/user"]).expect("one path");
+    fn the_parse_reads_one_path() -> Result<(), CliError> {
+        let args = parse_text(&["/home/user"])?;
         assert_eq!(args.path, Some(PathBuf::from("/home/user")));
+        assert_eq!(args.paths, vec![PathBuf::from("/home/user")]);
         assert!(!args.help);
         assert!(!args.version);
+        assert!(!args.new_window);
+        Ok(())
     }
 
     #[test]
-    fn the_parse_reads_both_flags() {
-        let args = parse_text(&["--help", "--version"]).expect("both flags");
+    fn the_parse_reads_both_flags() -> Result<(), CliError> {
+        let args = parse_text(&["--help", "--version"])?;
         assert!(args.help);
         assert!(args.version);
         assert_eq!(args.path, None);
+        assert!(args.paths.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -222,22 +255,68 @@ mod tests {
     }
 
     #[test]
-    fn a_second_path_gives_an_error() {
-        let error = parse_text(&["/a", "/b"]).expect_err("the second path");
-        assert_eq!(error, CliError::TooManyPaths("/b".to_string()));
-        assert!(error.to_string().contains("/b"));
+    fn the_parse_reads_many_paths() -> Result<(), CliError> {
+        let args = parse_text(&["/a", "/b", "/c"])?;
+        assert_eq!(args.path, Some(PathBuf::from("/a")));
+        assert_eq!(
+            args.paths,
+            vec![
+                PathBuf::from("/a"),
+                PathBuf::from("/b"),
+                PathBuf::from("/c"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_parse_reads_new_window() -> Result<(), CliError> {
+        let args = parse_text(&["--new-window", "/home/user"])?;
+        assert!(args.new_window);
+        assert_eq!(args.paths, vec![PathBuf::from("/home/user")]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_parse_decodes_file_uris() -> Result<(), CliError> {
+        let args = parse_text(&["file:///tmp/a%20b", "file:///home/user/notes.txt"])?;
+        assert_eq!(args.path, Some(PathBuf::from("/tmp/a b")));
+        assert_eq!(
+            args.paths,
+            vec![
+                PathBuf::from("/tmp/a b"),
+                PathBuf::from("/home/user/notes.txt"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_malformed_file_uri_gives_an_error() {
+        let error = parse_text(&["file:///tmp/%ZZ"]).expect_err("the bad URI");
+        assert_eq!(error, CliError::MalformedUri("file:///tmp/%ZZ".to_string()));
+        assert!(error.to_string().contains("file:///tmp/%ZZ"));
+
+        let remote = parse_text(&["file://example.com/tmp"]).expect_err("the remote URI");
+        assert_eq!(
+            remote,
+            CliError::MalformedUri("file://example.com/tmp".to_string())
+        );
     }
 
     #[test]
     fn an_unknown_flag_gives_an_error() {
         let error = parse_text(&["-x"]).expect_err("the unknown flag");
-        assert_eq!(error, CliError::TooManyPaths("-x".to_string()));
+        assert_eq!(error, CliError::UnknownFlag("-x".to_string()));
+        assert!(error.to_string().contains("-x"));
     }
 
     #[test]
-    fn a_dashed_path_with_a_separator_is_a_path() {
-        let args = parse_text(&["-odd/dir"]).expect("the dashed path");
+    fn a_dashed_path_with_a_separator_is_a_path() -> Result<(), CliError> {
+        let args = parse_text(&["-odd/dir"])?;
         assert_eq!(args.path, Some(PathBuf::from("-odd/dir")));
+        assert_eq!(args.paths, vec![PathBuf::from("-odd/dir")]);
+        Ok(())
     }
 
     #[test]
