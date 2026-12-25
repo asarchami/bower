@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use bower_core::register::Clipboard;
 use bower_core::state::{AppState, PROPERTIES_CAP};
 use bower_shared::format::{size_label, stamp_label};
-use bower_shared::{Entry, Location, Result};
+use bower_shared::{Entry, Location, OwnerNames, Result, Scheme, SshSession};
 
 use crate::status::UNKNOWN;
 
@@ -47,6 +47,12 @@ pub struct PropertyNames {
 }
 
 impl PropertyNames {
+    /// Take the owner names of one lookup reply (R-12, D-9).
+    pub fn merge(&mut self, names: OwnerNames) {
+        self.users.extend(names.users);
+        self.groups.extend(names.groups);
+    }
+
     /// The owner text of one uid (R-114).
     pub fn owner(&self, uid: u32) -> String {
         self.users
@@ -62,6 +68,59 @@ impl PropertyNames {
             .cloned()
             .unwrap_or_else(|| gid.to_string())
     }
+}
+
+impl From<OwnerNames> for PropertyNames {
+    fn from(names: OwnerNames) -> Self {
+        Self {
+            users: names.users,
+            groups: names.groups,
+        }
+    }
+}
+
+/// The SSH session of the entries in the properties overlay (R-12).
+///
+/// The view picks the first remote item of the list.
+pub fn properties_session(state: &AppState) -> Option<SshSession> {
+    state.properties.iter().find_map(|at| match &at.scheme {
+        Scheme::Ssh { session, .. } => Some(*session),
+        Scheme::Local | Scheme::Archive { .. } => None,
+    })
+}
+
+/// The remote location and owner ids of the properties entries (R-12).
+///
+/// The call reads the cached listings only. A list with no remote entry, or
+/// with no cached owner ids, gives `None`.
+pub fn remote_owner_ids(
+    state: &AppState,
+    items: &[Location],
+) -> Option<(Location, Vec<u32>, Vec<u32>)> {
+    let at = items
+        .iter()
+        .find(|at| matches!(at.scheme, Scheme::Ssh { .. }))?
+        .clone();
+    let mut uids = Vec::new();
+    let mut gids = Vec::new();
+    for item in items
+        .iter()
+        .filter(|item| matches!(item.scheme, Scheme::Ssh { .. }))
+    {
+        let Some(entry) = cached_entry(state, item) else {
+            continue;
+        };
+        if !uids.contains(&entry.uid) {
+            uids.push(entry.uid);
+        }
+        if !gids.contains(&entry.gid) {
+            gids.push(entry.gid);
+        }
+    }
+    if uids.is_empty() && gids.is_empty() {
+        return None;
+    }
+    Some((at, uids, gids))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,6 +390,46 @@ mod tests {
         let mut state = state_with(vec![entry]);
         state.properties = vec![Location::new_local("/tmp/one/notes.txt")];
         state
+    }
+
+    #[test]
+    fn remote_owner_names_show_and_fall_back_to_numeric_ids() {
+        let at = Location::from_parts(
+            Scheme::Ssh {
+                destination: "box".to_string(),
+                session: SshSession(7),
+            },
+            std::path::PathBuf::from("/tmp/one"),
+        );
+        let mut entry = Entry::file("notes.txt");
+        entry.kind = Kind::File;
+        entry.uid = 1000;
+        entry.gid = 1001;
+        let listing = Listing {
+            at: at.clone(),
+            entries: Arc::from(vec![entry]),
+            generation: 1,
+            readable: true,
+            truncated: false,
+        };
+        let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        state.properties = vec![at.join("notes.txt")];
+        let numeric = PropertiesPanel::new(&state);
+        assert_eq!(numeric.rows[0].owner, "1000");
+        assert_eq!(numeric.rows[0].group, "1001");
+        let names = PropertyNames::from(OwnerNames {
+            users: HashMap::from([(1000, "alice".to_string())]),
+            groups: HashMap::from([(1001, "staff".to_string())]),
+        });
+        let named = PropertiesPanel::with_names(&state, &names);
+        assert_eq!(named.rows[0].owner, "alice");
+        assert_eq!(named.rows[0].group, "staff");
+        let (owner_at, uids, gids) =
+            remote_owner_ids(&state, &state.properties).expect("the remote ids");
+        assert_eq!(owner_at, at.join("notes.txt"));
+        assert_eq!(properties_session(&state), Some(SshSession(7)));
+        assert_eq!(uids, vec![1000]);
+        assert_eq!(gids, vec![1001]);
     }
 
     #[test]

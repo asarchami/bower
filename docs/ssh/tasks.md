@@ -1,6 +1,6 @@
 # ssh: tasks
 
-**Progress:** 16/18 tasks across 7 waves
+**Progress:** 17/18 tasks across 7 waves
 
 The waves build contracts first, then the SFTP transport, connection pool, backend, and window worker. The last waves add routing, surfaces, persistence, owner names, and verification.
 
@@ -10,7 +10,7 @@ The waves build contracts first, then the SFTP transport, connection pool, backe
 - [x] W4 3/3 [wave-4.md](waves/wave-4.md) SSH read backend, task rules, and cross-tab routing
 - [x] W5 2/2 [wave-5.md](waves/wave-5.md) SSH write backend and window worker
 - [x] W6 3/3 [wave-6.md](waves/wave-6.md) Router transfers, pointer surfaces, and boot persistence
-- [ ] W7 0/2 [wave-7.md](waves/wave-7.md) Owner metadata and live verification
+- [x] W7 1/2 [wave-7.md](waves/wave-7.md) Owner metadata and live verification
 
 ## Manual checks
 

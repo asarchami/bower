@@ -6,7 +6,7 @@
 
 use std::sync::Mutex;
 
-use bower_shared::{Listing, Location, PaneId, SshSession, TabId};
+use bower_shared::{Listing, Location, OwnerNames, PaneId, SshSession, TabId};
 
 use crate::plan::Plan;
 
@@ -58,6 +58,14 @@ pub enum IoReply {
         message: String,
         generation: u64,
     },
+    /// One owner name lookup reply (R-12, D-9).
+    Owners {
+        tab: TabId,
+        pane: PaneId,
+        session: SshSession,
+        names: OwnerNames,
+        generation: u64,
+    },
 }
 
 impl IoReply {
@@ -79,6 +87,13 @@ impl IoReply {
                 ..
             }
             | IoReply::Error {
+                tab,
+                pane,
+                session,
+                generation,
+                ..
+            }
+            | IoReply::Owners {
                 tab,
                 pane,
                 session,

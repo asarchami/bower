@@ -20,6 +20,10 @@ pub(crate) const MODE_FORMS: &str = "the mode is not octal or symbolic (use 755 
 /// The accepted forms of a chown value (R-113, D-92).
 pub(crate) const OWNER_FORMS: &str = "the owner is not user:group, user, or :group";
 
+/// The accepted form of a remote chown value (R-12, D-10).
+pub(crate) const REMOTE_OWNER_FORMS: &str =
+    "the remote owner is not numeric number:number (use 1000:1000)";
+
 /// The accepted forms of a touch value (R-113).
 const TIME_FORMS: &str = "the time is not now or a date (use now or 2024-02-29 12:34)";
 
@@ -179,6 +183,29 @@ pub fn parse_owner_spec(text: &str) -> Option<(Option<Uid>, Option<Gid>)> {
         return None;
     }
     Some((uid, gid))
+}
+
+/// Parse one remote chown value into a numeric user and group (R-12, D-10).
+///
+/// The value must be exactly `number:number`. A name or a partial value
+/// gives `None`.
+pub fn parse_remote_owner_spec(text: &str) -> Option<(Uid, Gid)> {
+    let text = text.trim();
+    let (user, group) = text.split_once(':')?;
+    if user.is_empty() || group.is_empty() || group.contains(':') {
+        return None;
+    }
+    let uid = parse_numeric_id(user)?;
+    let gid = parse_numeric_id(group)?;
+    Some((Uid::from_raw(uid), Gid::from_raw(gid)))
+}
+
+/// Parse one decimal numeric account id (R-12, D-10).
+fn parse_numeric_id(text: &str) -> Option<u32> {
+    if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u32>().ok()
 }
 
 /// Parse one touch value (R-113).
@@ -487,9 +514,16 @@ fn change_owner(cx: &mut CmdCtx) -> Outcome {
         Ok(value) => value,
         Err(need) => return need,
     };
-    let (uid, gid) = match parse_owner_spec(&value) {
-        Some((uid, gid)) => (uid.map(|id| id.as_raw()), gid.map(|id| id.as_raw())),
-        None => return Outcome::rejected(OWNER_FORMS),
+    let (uid, gid) = if sources.iter().any(is_remote_scheme) {
+        match parse_remote_owner_spec(&value) {
+            Some((uid, gid)) => (Some(uid.as_raw()), Some(gid.as_raw())),
+            None => return Outcome::rejected(REMOTE_OWNER_FORMS),
+        }
+    } else {
+        match parse_owner_spec(&value) {
+            Some((uid, gid)) => (uid.map(|id| id.as_raw()), gid.map(|id| id.as_raw())),
+            None => return Outcome::rejected(OWNER_FORMS),
+        }
     };
     let storage = metadata_storage(cx);
     let elevated = root_mode_pane(cx.state);
@@ -576,4 +610,93 @@ fn touch_times(cx: &mut CmdCtx) -> Outcome {
         Ok("the times change".to_string())
     });
     Outcome::Handled
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use bower_shared::{Listing, PaneId, Scheme, SshSession, TabId};
+
+    use super::*;
+    use crate::commands::test_support::TestRun;
+    use crate::layout::{Pane, Tab};
+    use crate::state::AppState;
+
+    #[test]
+    fn remote_owner_parse_accepts_only_a_numeric_pair() {
+        let parsed = parse_remote_owner_spec("1000:1001").expect("the numeric pair parses");
+        assert_eq!((parsed.0.as_raw(), parsed.1.as_raw()), (1000, 1001));
+        let padded = parse_remote_owner_spec("  7:8  ").expect("the trimmed pair parses");
+        assert_eq!((padded.0.as_raw(), padded.1.as_raw()), (7, 8));
+        for bad in [
+            "alice:staff",
+            "alice:1001",
+            "1000:staff",
+            "1000",
+            "1000:",
+            ":1001",
+            ":",
+            "",
+            "1000:1001:1002",
+            "-1:2",
+            "+1:2",
+            "1:2.0",
+            "1000 :1001",
+            "99999999999:1001",
+        ] {
+            assert!(parse_remote_owner_spec(bad).is_none(), "{bad} rejects");
+        }
+    }
+
+    #[test]
+    fn remote_owner_chown_rejects_a_name_on_a_remote_pane() {
+        let at = Location::from_parts(
+            Scheme::Ssh {
+                destination: "box".to_string(),
+                session: SshSession(7),
+            },
+            PathBuf::from("/home/alice"),
+        );
+        let listing = Listing {
+            at: at.clone(),
+            entries: Arc::from([Entry::file("notes.txt")]),
+            generation: 3,
+            readable: true,
+            truncated: false,
+        };
+        let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        let mut run = TestRun::new(state);
+        for name in ["alice:staff", "alice", ":staff"] {
+            assert_eq!(
+                run.with_answer(&FileChown, "Owner", name),
+                Outcome::rejected(REMOTE_OWNER_FORMS),
+                "{name} rejects on a remote pane"
+            );
+        }
+        assert_eq!(
+            run.with_answer(&FileChown, "Owner", "1000:1001"),
+            Outcome::Handled
+        );
+    }
+
+    #[test]
+    fn remote_owner_chown_keeps_the_local_name_lookup() {
+        let (uid, gid, user, group) = {
+            let uid = nix::unistd::getuid();
+            let gid = nix::unistd::getgid();
+            let user = User::from_uid(uid)
+                .expect("the user lookup")
+                .expect("the current user");
+            let group = UnixGroup::from_gid(gid)
+                .expect("the group lookup")
+                .expect("the current group");
+            (uid, gid, user.name, group.name)
+        };
+        let pair = format!("{user}:{group}");
+        let (parsed_uid, parsed_gid) = parse_owner_spec(&pair).expect("the pair parses");
+        assert_eq!(parsed_uid.map(Uid::as_raw), Some(uid.as_raw()));
+        assert_eq!(parsed_gid.map(Gid::as_raw), Some(gid.as_raw()));
+    }
 }

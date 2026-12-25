@@ -4,7 +4,7 @@ Depends on: W6
 Delivers: Remote owner display and numeric chown, user documentation, a live ignored test, and full verification.
 Shared interfaces: `docs/ssh/design.md` sections 3 to 5, Manual checks M-1 to M-9, and Decisions D-9 and D-10.
 
-- [ ] W7-T1 Add remote owner names and numeric chown. | files: crates/bower-core/src/commands/metadata_cmds.rs, crates/bower-ui/src/{properties,root/keys}.rs | test: `cargo test -p bower-core remote_owner && cargo test -p bower-ui remote_owner` | commit: `feat(meta): add remote owner lookup`
+- [x] W7-T1 Add remote owner names and numeric chown. | files: crates/bower-core/src/commands/metadata_cmds.rs, crates/bower-ui/src/{properties,root/keys}.rs | test: `cargo test -p bower-core remote_owner && cargo test -p bower-ui remote_owner` | commit: `feat(meta): add remote owner lookup`
   - Why: R-8, R-12, R-15, D-9, D-10
   - Context: Read `parse_owner_spec`, `change_owner`, `PropertyNames`, `PropertiesPanel`, and the key path that opens properties.
   - Steps:
@@ -27,3 +27,10 @@ Shared interfaces: `docs/ssh/design.md` sections 3 to 5, Manual checks M-1 to M-
     5. Leave M-1 to M-9 for a live window run. Do not mark a manual row closed from a unit test.
   - Done when: The full test and clippy command passes. The README holds no personal host or secret.
   - Watch: The live test skips without the environment variable. Do not use a hardcoded target.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W7-T1 | Added an `Owners` IO reply and root session cache, and triggered lookup during panel rebuild | The properties view needs off-thread ID lookup results and reconnect clears cache by session |
+| W7-T1 | Extended `root/tests/ssh_connect.rs` with owner lookup integration checks | The UI integration seam already lives in that test module |

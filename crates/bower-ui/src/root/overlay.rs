@@ -15,7 +15,7 @@ use crate::gpui_prelude::{
 use crate::surface::{self, ResolvedSurface};
 
 use crate::menu::{MENU_WINDOW_ROWS, MenuEntry};
-use crate::properties::{ChecksumPanel, PropertiesPanel};
+use crate::properties::ChecksumPanel;
 use crate::tasks::TaskPanel;
 use crate::undo::HistoryPanel;
 
@@ -181,7 +181,8 @@ impl Root {
         }
         self.task_panel = TaskPanel::new(views.clone(), self.state.task_cursor, self.theme.clone());
         self.history = HistoryPanel::new(&self.state.undo, self.history.cursor);
-        self.properties = PropertiesPanel::new(&self.state);
+        self.ensure_property_lookup();
+        self.refresh_properties_panel();
         let failure = checksum_failure(&views);
         self.checksum = ChecksumPanel::new(&self.state, failure.as_deref());
         if !self.dispatcher.pending.is_empty() {

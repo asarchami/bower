@@ -1,6 +1,7 @@
 use super::overlays::live_window;
 use super::*;
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, mpsc};
@@ -11,8 +12,8 @@ use bower_core::{
 };
 use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
 use bower_shared::{
-    BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, PaneId, Scheme, SshSession,
-    TabId,
+    BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, OwnerNames, PaneId, Scheme,
+    SshSession, TabId,
 };
 
 use crate::gpui_prelude::test::TestWindowExt;
@@ -67,6 +68,10 @@ struct FakeSsh {
     copies: Mutex<usize>,
     reconnects: Mutex<Vec<SshSession>>,
     closed: Mutex<Vec<SshSession>>,
+    lookup_names: Mutex<OwnerNames>,
+    lookup_error: Mutex<Option<String>>,
+    lookup_gate: Mutex<Option<Arc<Gate>>>,
+    lookups: Mutex<Vec<(Location, Vec<u32>, Vec<u32>)>>,
 }
 
 impl FakeSsh {
@@ -81,6 +86,10 @@ impl FakeSsh {
             copies: Mutex::new(0),
             reconnects: Mutex::new(Vec::new()),
             closed: Mutex::new(Vec::new()),
+            lookup_names: Mutex::new(OwnerNames::default()),
+            lookup_error: Mutex::new(None),
+            lookup_gate: Mutex::new(None),
+            lookups: Mutex::new(Vec::new()),
         }
     }
 
@@ -97,6 +106,24 @@ impl FakeSsh {
     fn with_listing(mut self, listing: Listing) -> Self {
         self.read_listing = Mutex::new(Some(listing));
         self
+    }
+
+    fn with_names(self, names: OwnerNames) -> Self {
+        *lock(&self.lookup_names) = names;
+        self
+    }
+
+    fn with_lookup_error(self, message: &str) -> Self {
+        *lock(&self.lookup_error) = Some(message.to_string());
+        self
+    }
+
+    fn set_lookup_gate(&self, gate: Arc<Gate>) {
+        *lock(&self.lookup_gate) = Some(gate);
+    }
+
+    fn lookups(&self) -> Vec<(Location, Vec<u32>, Vec<u32>)> {
+        lock(&self.lookups).clone()
     }
 
     fn with_error(mut self, message: &str) -> Self {
@@ -223,6 +250,23 @@ impl Storage for FakeSsh {
 
     fn reconnect_ssh(&self, session: SshSession) {
         lock(&self.reconnects).push(session);
+    }
+
+    fn lookup_ids(
+        &self,
+        at: &Location,
+        uids: &[u32],
+        gids: &[u32],
+    ) -> bower_shared::Result<OwnerNames> {
+        lock(&self.lookups).push((at.clone(), uids.to_vec(), gids.to_vec()));
+        let gate = lock(&self.lookup_gate).clone();
+        if let Some(gate) = gate {
+            gate.wait();
+        }
+        if let Some(message) = lock(&self.lookup_error).clone() {
+            return Err(BowerError::new(ErrorKind::Io, message));
+        }
+        Ok(lock(&self.lookup_names).clone())
     }
 }
 
@@ -733,4 +777,162 @@ fn ssh_connect_add_server_input_accepts_the_ok_button(cx: &mut TestAppContext) {
         release.send(()).unwrap();
     })
     .unwrap();
+}
+
+fn owner_entry(name: &str, uid: u32, gid: u32) -> Entry {
+    let mut entry = Entry::file(name);
+    entry.uid = uid;
+    entry.gid = gid;
+    entry
+}
+
+fn named_owners(uid: u32, gid: u32) -> OwnerNames {
+    OwnerNames {
+        users: HashMap::from([(uid, "alice".to_string())]),
+        groups: HashMap::from([(gid, "staff".to_string())]),
+    }
+}
+
+#[test]
+fn remote_owner_properties_show_server_names_from_the_lookup_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = remote_at("box", SshSession(7), dir.path());
+    let fake = Arc::new(FakeSsh::new().with_names(named_owners(1000, 1001)));
+    let mut root = root_with_fake(
+        remote_state(
+            &at,
+            vec![owner_entry("keep.txt", 1000, 1001)],
+            SshState::Ready,
+            3,
+        ),
+        fake.clone(),
+    );
+    assert!(root.run_command(CommandId("file:properties"), None));
+    root.refresh_overlays();
+    assert!(
+        root.io_pending,
+        "opening properties submits the owner lookup"
+    );
+    assert!(wait_for_reply(&mut root));
+    root.refresh_overlays();
+    assert_eq!(root.properties.rows.len(), 1);
+    assert_eq!(root.properties.rows[0].owner, "alice");
+    assert_eq!(root.properties.rows[0].group, "staff");
+    let lookups = fake.lookups();
+    assert_eq!(lookups.len(), 1);
+    assert_eq!(lookups[0].0, at.join("keep.txt"));
+    assert_eq!(lookups[0].1, vec![1000]);
+    assert_eq!(lookups[0].2, vec![1001]);
+}
+
+#[test]
+fn remote_owner_properties_show_numeric_ids_without_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = remote_at("box", SshSession(7), dir.path());
+    let fake = Arc::new(FakeSsh::new());
+    let mut root = root_with_fake(
+        remote_state(
+            &at,
+            vec![owner_entry("keep.txt", 1000, 1001)],
+            SshState::Ready,
+            3,
+        ),
+        fake.clone(),
+    );
+    assert!(root.run_command(CommandId("file:properties"), None));
+    root.refresh_overlays();
+    assert!(
+        root.io_pending,
+        "opening properties submits the owner lookup"
+    );
+    assert!(wait_for_reply(&mut root));
+    root.refresh_overlays();
+    assert_eq!(root.properties.rows[0].owner, "1000");
+    assert_eq!(root.properties.rows[0].group, "1001");
+    assert_eq!(fake.lookups().len(), 1);
+    assert_eq!(session_state(&root, SshSession(7)), SshState::Ready);
+}
+
+#[test]
+fn remote_owner_failed_lookup_keeps_numeric_ids_and_a_ready_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = remote_at("box", SshSession(7), dir.path());
+    let fake = Arc::new(FakeSsh::new().with_lookup_error("the server holds no name extension"));
+    let mut root = root_with_fake(
+        remote_state(
+            &at,
+            vec![owner_entry("keep.txt", 1000, 1001)],
+            SshState::Ready,
+            3,
+        ),
+        fake.clone(),
+    );
+    assert!(root.run_command(CommandId("file:properties"), None));
+    root.refresh_overlays();
+    assert!(
+        root.io_pending,
+        "opening properties submits the owner lookup"
+    );
+    assert!(wait_for_reply(&mut root));
+    root.refresh_overlays();
+    assert_eq!(root.properties.rows[0].owner, "1000");
+    assert_eq!(root.properties.rows[0].group, "1001");
+    assert_eq!(session_state(&root, SshSession(7)), SshState::Ready);
+    assert!(root.notifier.is_empty());
+    assert_eq!(fake.lookups().len(), 1);
+}
+
+#[test]
+fn remote_owner_reconnect_clears_names_until_a_fresh_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = remote_at("box", SshSession(7), dir.path());
+    let fake = Arc::new(
+        FakeSsh::new()
+            .with_names(named_owners(1000, 1001))
+            .with_listing(listing_at(
+                &at,
+                vec![owner_entry("keep.txt", 1000, 1001)],
+                3,
+            )),
+    );
+    let mut root = root_with_fake(
+        remote_state(
+            &at,
+            vec![owner_entry("keep.txt", 1000, 1001)],
+            SshState::Ready,
+            3,
+        ),
+        fake.clone(),
+    );
+    assert!(root.run_command(CommandId("file:properties"), None));
+    root.refresh_overlays();
+    assert!(wait_for_reply(&mut root));
+    root.refresh_overlays();
+    assert_eq!(root.properties.rows[0].owner, "alice");
+    assert_eq!(root.properties.rows[0].group, "staff");
+    let (gate, entered, release) = Gate::new();
+    fake.set_lookup_gate(gate);
+    root.state.tabs[0]
+        .ssh_sessions
+        .get_mut(&SshSession(7))
+        .expect("the session entry")
+        .state = SshState::Disconnected;
+    assert!(root.run_command(CommandId("ssh:reconnect"), None));
+    assert_eq!(root.properties.rows[0].owner, "1000");
+    assert_eq!(root.properties.rows[0].group, "1001");
+    assert!(wait_for_reply(&mut root));
+    root.refresh_overlays();
+    assert!(
+        entered.recv_timeout(Duration::from_secs(2)).is_ok(),
+        "the fresh lookup starts"
+    );
+    assert_eq!(root.properties.rows[0].owner, "1000");
+    assert_eq!(root.properties.rows[0].group, "1001");
+    assert_eq!(fake.lookups().len(), 2);
+    release.send(()).unwrap();
+    assert!(wait_for_reply(&mut root));
+    root.refresh_overlays();
+    assert_eq!(root.properties.rows[0].owner, "alice");
+    assert_eq!(root.properties.rows[0].group, "staff");
+    assert_eq!(fake.reconnects(), vec![SshSession(7)]);
 }

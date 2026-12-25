@@ -2,8 +2,8 @@
 
 use std::time::Instant;
 
-use bower_core::{Answer, Chord, FocusId, Group, Mods};
-use bower_shared::{Kind, PlatformKey};
+use bower_core::{Answer, Chord, FocusId, Group, IoJob, IoReply, IoSubmit, Mods};
+use bower_shared::{Kind, PlatformKey, Scheme, SshSession};
 
 use crate::dispatch::Step;
 use crate::gpui_prelude::{App, Entity, KeyDownEvent, Window};
@@ -584,7 +584,7 @@ impl Root {
             return None;
         }
         self.state.properties_open = false;
-        self.properties = PropertiesPanel::new(&self.state);
+        self.refresh_properties_panel();
         self.overlay = self.derive_overlay();
         Some(true)
     }
@@ -606,6 +606,115 @@ impl Root {
                 Some(true)
             }
             _ => None,
+        }
+    }
+}
+
+impl Root {
+    /// Submit one remote owner name lookup when properties are open (R-12).
+    ///
+    /// The call reads the cached entries only. A lookup runs one time for
+    /// each owner id of a session until reconnect clears the cache.
+    pub(super) fn ensure_property_lookup(&mut self) {
+        if !self.state.properties_open || self.io_pending || self.state.properties.is_empty() {
+            return;
+        }
+        let items = self.state.properties.clone();
+        let Some((at, uids, gids)) = crate::properties::remote_owner_ids(&self.state, &items)
+        else {
+            return;
+        };
+        let Scheme::Ssh { session, .. } = &at.scheme else {
+            return;
+        };
+        let session = *session;
+        let known = self.property_names.get(&session);
+        let requested = self.property_requested.get(&session);
+        let mut missing_uids = Vec::new();
+        for uid in uids {
+            if known.is_some_and(|names| names.users.contains_key(&uid))
+                || requested.is_some_and(|ids| ids.0.contains(&uid))
+                || missing_uids.contains(&uid)
+            {
+                continue;
+            }
+            missing_uids.push(uid);
+        }
+        let mut missing_gids = Vec::new();
+        for gid in gids {
+            if known.is_some_and(|names| names.groups.contains_key(&gid))
+                || requested.is_some_and(|ids| ids.1.contains(&gid))
+                || missing_gids.contains(&gid)
+            {
+                continue;
+            }
+            missing_gids.push(gid);
+        }
+        if missing_uids.is_empty() && missing_gids.is_empty() {
+            return;
+        }
+        let Some((tab_id, pane_id, generation)) = self.state.active_tab().and_then(|tab| {
+            tab.panes
+                .values()
+                .find(|pane| {
+                    matches!(
+                        &pane.at.scheme,
+                        Scheme::Ssh {
+                            session: pane_session,
+                            ..
+                        } if *pane_session == session
+                    )
+                })
+                .map(|pane| (tab.id, pane.id, pane.listing.generation))
+        }) else {
+            return;
+        };
+        let storage = self.storage.clone();
+        let lookup_at = at.clone();
+        let job_uids = missing_uids.clone();
+        let job_gids = missing_gids.clone();
+        let work = Box::new(move || {
+            let names = storage
+                .lookup_ids(&lookup_at, &job_uids, &job_gids)
+                .unwrap_or_default();
+            IoReply::Owners {
+                tab: tab_id,
+                pane: pane_id,
+                session,
+                names,
+                generation,
+            }
+        });
+        let io = self.property_io_adapter();
+        io.submit(IoJob {
+            tab: tab_id,
+            pane: pane_id,
+            session,
+            generation,
+            work,
+        });
+        if io.submitted() {
+            self.absorb_io(&io);
+            let requested = self.property_requested.entry(session).or_default();
+            requested.0.extend(missing_uids);
+            requested.1.extend(missing_gids);
+        }
+    }
+
+    /// Rebuild the properties panel with the cached names of its session.
+    pub(super) fn refresh_properties_panel(&mut self) {
+        let names = crate::properties::properties_session(&self.state)
+            .and_then(|session| self.property_names.get(&session).cloned())
+            .unwrap_or_default();
+        self.properties = PropertiesPanel::with_names(&self.state, &names);
+    }
+
+    /// Drop the cached owner names of one session on reconnect (R-12, R-15).
+    pub(super) fn clear_property_names(&mut self, session: SshSession) {
+        self.property_names.remove(&session);
+        self.property_requested.remove(&session);
+        if self.state.properties_open {
+            self.refresh_properties_panel();
         }
     }
 }

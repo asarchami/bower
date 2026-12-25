@@ -42,6 +42,7 @@ pub(super) struct RootIo {
     last_tag: Mutex<Option<IoTag>>,
     in_flight: Arc<Mutex<HashSet<(TabId, PaneId)>>>,
     stale: Arc<AtomicBool>,
+    block_pane: bool,
 }
 
 impl RootIo {
@@ -51,6 +52,7 @@ impl RootIo {
         generation: u64,
         in_flight: Arc<Mutex<HashSet<(TabId, PaneId)>>>,
         stale: Arc<AtomicBool>,
+        block_pane: bool,
     ) -> Self {
         Self {
             slot,
@@ -59,6 +61,7 @@ impl RootIo {
             last_tag: Mutex::new(None),
             in_flight,
             stale,
+            block_pane,
         }
     }
 
@@ -88,7 +91,8 @@ impl IoSubmit for RootIo {
             work,
         } = job;
         let key = (tab, pane);
-        {
+        let block_pane = self.block_pane;
+        if block_pane {
             let mut in_flight = lock_value(&self.in_flight);
             if !in_flight.insert(key) {
                 // One open per pane runs at a time.
@@ -112,7 +116,9 @@ impl IoSubmit for RootIo {
             .name("bower-ssh-io".to_string())
             .spawn(move || {
                 let reply = (work)();
-                lock_value(&in_flight).remove(&key);
+                if block_pane {
+                    lock_value(&in_flight).remove(&key);
+                }
                 let mut guard = lock_value(&slot);
                 if guard
                     .as_ref()
@@ -130,7 +136,9 @@ impl IoSubmit for RootIo {
                 }
             });
         if let Err(error) = spawned {
-            lock_value(&self.in_flight).remove(&key);
+            if block_pane {
+                lock_value(&self.in_flight).remove(&key);
+            }
             let reply = IoReply::Error {
                 tab,
                 pane,
@@ -157,6 +165,21 @@ impl Root {
             self.io_generation,
             Arc::clone(&self.io_in_flight),
             Arc::clone(&self.io_stale),
+            true,
+        )
+    }
+
+    /// Build the submit adapter of one owner name lookup (R-12, D-9).
+    ///
+    /// The lookup leaves the pane in-flight gate free, so a reconnect read
+    /// can start while a lookup waits.
+    pub(super) fn property_io_adapter(&self) -> RootIo {
+        RootIo::new(
+            Arc::clone(&self.io_slot),
+            self.io_generation,
+            Arc::clone(&self.io_in_flight),
+            Arc::clone(&self.io_stale),
+            false,
         )
     }
 
@@ -390,6 +413,12 @@ impl Root {
                 self.stale = true;
                 true
             }
+            IoReply::Owners { names, .. } => {
+                self.property_names.entry(session).or_default().merge(names);
+                self.refresh_properties_panel();
+                self.stale = true;
+                true
+            }
         }
     }
 }
@@ -412,6 +441,7 @@ impl Root {
             .is_some_and(|entry| !matches!(entry.state, SshState::Ready));
         if lost {
             self.tasks.cancel_session(session);
+            self.clear_property_names(session);
         }
     }
 

@@ -23,7 +23,7 @@ mod ssh;
 mod tests;
 mod tick;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -45,7 +45,7 @@ use crate::hints::HintPanel;
 use crate::menu::MenuTarget;
 use crate::palette::Palette;
 use crate::pane::PaneDelegate;
-use crate::properties::{ChecksumPanel, PropertiesPanel};
+use crate::properties::{ChecksumPanel, PropertiesPanel, PropertyNames};
 use crate::sidebar::SidebarView;
 use crate::tabbar::{TabBar, chips};
 use crate::tasks::TaskPanel;
@@ -279,6 +279,12 @@ pub struct Root {
     io_stale: Arc<AtomicBool>,
     /// The file that goes under the cursor after a remote favorite opens.
     io_select: Option<(PaneId, OsString)>,
+    /// The cached owner names of each SSH session for the properties view
+    /// (R-12, D-9).
+    property_names: HashMap<SshSession, PropertyNames>,
+    /// The owner and group ids that a session lookup already requested for
+    /// the properties view (R-12, D-9).
+    property_requested: HashMap<SshSession, (HashSet<u32>, HashSet<u32>)>,
     /// The input button under the pointer (R-70).
     input_hover: Option<&'static str>,
     /// The Retry button under the pointer (R-15).
@@ -409,6 +415,8 @@ impl Root {
             io_in_flight: Arc::new(Mutex::new(HashSet::new())),
             io_stale: Arc::new(AtomicBool::new(false)),
             io_select: None,
+            property_names: HashMap::new(),
+            property_requested: HashMap::new(),
             input_hover: None,
             pane_retry_hover: None,
             mark_anchor: None,
