@@ -1,3 +1,4 @@
 /target
 /spikes/*/target
 *.swp
+/INTER_SESSION_NOTES.md

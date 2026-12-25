@@ -1,6 +1,6 @@
 # fs-hardening: requirements
 
-**Status:** draft
+**Status:** planned
 **Feature:** fs-hardening
 **Builds on:** [file-manager](../file-manager/requirements.md), [ssh](../ssh/requirements.md)
 
@@ -15,7 +15,7 @@ Bower's local file, archive, symlink, opener, and clipboard paths hold silent da
 | R-3 | `move_item` falls back to copy-then-remove only on cross-device rename (`EXDEV`), not on arbitrary I/O errors; cross-device directory moves succeed via R-1. |
 | R-4 | `ConflictPolicy::Ask` never reaches `TaskEngine` unresolved: `"ask each"` is removed or resolved before submission, every replace creates an undo backup, and remote paste resolves conflicts before running. |
 | R-5 | `backup_target` and elevated trash fall back to copy-then-remove when `rename` fails with `EXDEV` across mounts. |
-| R-6 | `archive::compress` collects directories at unbounded depth (no depth-8 cap), preserves regular files/dirs/symlinks, and honours `CancelToken` and byte `Progress`. |
+| R-6 | `archive::compress` collects directories at unbounded depth (no depth-8 cap), preserves regular files/dirs/symlinks, honours `CancelToken` and byte `Progress`, and `PlanKind::Compress` writes all marked sources into the single target archive instead of overwriting per item. |
 | R-7 | `archive::extract` restores Unix permissions, extracts tar symlinks only when the target stays inside the extraction root, rejects pre-existing intermediate symlinks, enforces a total uncompressed size cap (zip-bomb guard), and honours `CancelToken` and `Progress`. |
 | R-8 | `extract_items`, `extract_archive`, and `compress_items` check for existing targets instead of silently overwriting; `archive::extract` and `archive::compress` remove partial outputs on cancel or error. |
 | R-9 | `Local::stat` resolves relative symlink `link_to` against the link's parent directory (not the link path itself), and `pane:enter` opens a symlink whose target is a file while entering a symlink whose target is a directory. |

@@ -4,7 +4,7 @@ This feature hardens existing filesystem, archive, symlink, opener, and clipboar
 
 ## Current state
 
-- `crates/bower-shared/src/error.rs`: `ErrorKind` has `NotFound`, `Denied`, `Io`, `Cancelled`, `NotSupported` — no distinct `CrossDevice` (`EXDEV`) variant.
+- `crates/bower-shared/src/error.rs`: `ErrorKind` has `NotFound`, `Denied`, `NotSupported`, `Io`, `Conflict`, `Parse`, `Cancelled` — no distinct `CrossDevice` (`EXDEV`) variant. Exhaustive `match` blocks exist in `error.rs:32-40`, `crates/bower-fs/src/elevated.rs:271-281` (`error_kind_to_u8`; inverse `error_kind_from_u8` at L284-295), and `crates/bower-fs/src/ssh/backend.rs:1468-1477` (`bower_to_io`).
 - `crates/bower-fs/src/local.rs`:
   - `Local::stat` (L55-61) passes `&at.path` as base to `link_of`, producing `/dir/link/target` for relative symlinks.
   - `Local::copy` (L150-161) only opens a file (`File::open` + `File::create`), failing on directories (`EISDIR`), truncating on `from == to`, dropping mode/times, and leaving partial files on cancel.
@@ -15,15 +15,16 @@ This feature hardens existing filesystem, archive, symlink, opener, and clipboar
   - `extract_tar` (L180-194) treats symlinks/hardlinks as regular files.
   - `collect` (L261-303) calls `walk(source, WalkOptions::default())` where `WalkOptions::default().max_depth == 8` (`crates/bower-fs/src/walk.rs:14-19`), silently dropping deeper files.
 - `crates/bower-core/src/plan.rs`: `backup_target` (L185-209) calls `storage.rename` into `$XDG_STATE_HOME/bower/undo/backup/<id>/`, failing with `EXDEV` across mounts.
-- `crates/bower-core/src/task.rs`: `move_item` (L1175-1190) falls back to copy+remove on *any* `ErrorKind::Io`. `needs_backup` (L1049) ignores `ConflictPolicy::Ask`.
-- `crates/bower-core/src/commands/common.rs`: `conflict_policy_of` (L312-319) returns `ConflictPolicy::Ask` for `"ask each"`, letting unresolved `Ask` items reach `TaskEngine`. `submit_remote_paste` (L390-413) passes `ConflictPolicy::Ask` directly to background `build_plan`.
-- `crates/bower-core/src/commands/file_cmds.rs` & `nav_cmds.rs`:
+- `crates/bower-core/src/task.rs`: `move_item` (L1201-1214) falls back to copy+remove on *any* `ErrorKind::Io`. `needs_backup` (L1049) ignores `ConflictPolicy::Ask`. `PlanKind::Compress` (L1167-1172) runs `archive::compress` once per `PlanItem` onto the same target archive, overwriting it so only the last marked item survives.
+- `crates/bower-core/src/commands/common.rs` & `crates/bower-ui/src/root/drag.rs`: `conflict_policy_of` (`common.rs:293`) and duplicate `conflict_policy` (`root/drag.rs:832`) return `ConflictPolicy::Ask` for `"ask each"`, letting unresolved `Ask` items reach `TaskEngine`. `submit_remote_paste` (`common.rs:384-413`) passes `ConflictPolicy::Ask` directly to background `build_plan`.
+- `crates/bower-core/src/commands/file_cmds.rs`, `nav_cmds.rs`, & `operation_cmds.rs`:
   - `extract_items`, `extract_archive`, `compress_items` hardcode `ConflictPolicy::Replace` with no existence check.
   - `enter_pane` (`nav_cmds.rs:334-336`) routes all `Kind::Symlink` to `move_pane`, failing with `ENOTDIR` on file symlinks.
   - `open_entry` (`nav_cmds.rs:212-223`) rejects any path containing `'`.
+  - `relative_link_target` (`operation_cmds.rs:313-325`) explicitly works around the `Local::stat` relative `link_to` bug and must be updated when `Local::stat` is fixed.
 - `crates/bower-core/src/commands/create_cmds.rs`: `FileOpenWith::run` (L222-236) ignores `cx.answer` and always returns `Outcome::NeedsInput`. `opener_action` (L243-253) substitutes unquoted `{path}`.
 - `crates/bower-core/src/process.rs`: `run_feed` / `run_read` (L74-109) call `child.wait()` / `.output()` with no timeout.
-- `crates/bower/src/main.rs`: elevated `trash_one` (L1020-1035) uses `fs::rename` into home trash, failing on `EXDEV`.
+- `crates/bower/src/main.rs`: elevated `prepare_target` (L883-893) and `trash_one` (L1020-1035) use `rename` into backup/home trash, failing on `EXDEV`; `io_error_at` (L1295-1301) maps `EXDEV` to `ErrorKind::Io`.
 
 ## Approach
 
@@ -49,10 +50,11 @@ This feature hardens existing filesystem, archive, symlink, opener, and clipboar
      - Restore Unix mode bits (masked to `0o7777` without setuid/setgid `0o0777` for safety) on extracted files/dirs.
      - For tar symlinks, validate resolved link target stays within `target` before creating; reject escaping links (`R-7`, `AG-4`).
      - On error or cancel, remove newly created partial file/archive (`R-8`).
+   - In `TaskEngine`, execute `PlanKind::Compress` as one combined `archive::compress_with(&archive, &all_sources, ...)` call across all items sharing the target archive so multi-file compression includes every source (`R-6`).
    - In `extract_items`, `extract_archive`, and `compress_items`, check target existence and prompt (`replace`/`keep both`/`skip`) when it exists (`R-8`, `A-6`).
-5. **Symlinks, `file:open-with`, and single-quote opener** (`bower-fs/src/local.rs`, `bower-core/src/commands/nav_cmds.rs`, `create_cmds.rs`):
-   - In `Local::stat`, pass `at.path.parent().unwrap_or(Path::new("/"))` to `link_of` (`R-9`).
-   - In `enter_pane`, for `Kind::Symlink`, probe `fs::metadata` via `cx.storage.read_dir` or follow-stat helper (`Storage::stat_follow` or checking `is_dir` on resolved target): enter if target is a directory, open as file if target is a file, report broken link if target is missing (`R-9`).
+5. **Symlinks, `file:open-with`, and single-quote opener** (`bower-fs/src/local.rs`, `bower-core/src/commands/nav_cmds.rs`, `operation_cmds.rs`, `create_cmds.rs`):
+   - In `Local::stat`, pass `at.path.parent().unwrap_or(Path::new("/"))` to `link_of` (`R-9`), and update `relative_link_target` in `operation_cmds.rs` so `pane:follow-link` works with the corrected parent-relative `link_to` (no longer stripping `&link.path`).
+   - In `enter_pane`, for `Kind::Symlink`, resolve the symlink chain via `cx.storage.stat` following `entry.link_to` (bounded to 16 hops to detect loops — requires zero changes to `Storage` trait or test fakes): enter if target is `Kind::Dir`, open as file if target is `Kind::File`, reject with `"broken symlink"` if missing or looped (`R-9`, `D-3`).
    - In `open_entry` (`nav_cmds.rs`), replace `shell_path` with proper POSIX single-quote escaping (`'a'\''b'`) and remove the `if path.contains('\'')` rejection (`R-11`, `AG-3`).
    - In `FileOpenWith::run` (`create_cmds.rs`), read `cx.ask("Open with", "")?`, split/validate the program token, and set `cx.state.open_request` using `ProcessSpec { program: "sh", args: ["-c", "<cmd> \"$1\"", "sh", path], .. }` (or direct `program` + `[path]` when no shell args) so `path` is never shell-interpolated (`R-10`, `AG-3`). Quote `{path}` in `opener_action` with the same POSIX helper.
 6. **Non-blocking clipboard process timeout** (`bower-core/src/process.rs`):
@@ -167,7 +169,8 @@ This feature introduces no new UI surface or overlay (per `NG-1`). Existing poin
 
 ## Wave order
 
-W1 → W2 → W3.
-- **W1** lands shared interfaces (`ErrorKind::CrossDevice`, `Local::copy`/`stat` fixes, `archive::extract_with`/`compress_with`, `process` timeouts) — all in `bower-shared`, `bower-fs`, and `bower-core/src/process.rs` with zero file overlap.
-- **W2** builds on W1's `ErrorKind::CrossDevice` and `archive::*_with` to harden `plan.rs`, `task.rs`, `commands/` (`common.rs`, `file_cmds.rs`, `nav_cmds.rs`, `create_cmds.rs`), and `bower/src/main.rs`.
-- **W3** adds end-to-end pointer/UI regression tests in `bower-ui` and runs the full workspace verification gate (`N-1`).
+W1 → W2 → W3 → W4.
+- **W1** lands shared interfaces with zero file overlap: `ErrorKind::CrossDevice` (plus exhaustive matches in `elevated.rs` and `ssh/backend.rs`), `archive::extract_with`/`compress_with`, and `process` timeouts.
+- **W2** builds on W1 to harden `Local::copy`/`stat` (`local.rs`), `plan.rs` + `task.rs` (EXDEV backup/move, unresolved `Ask` guard, multi-source `Compress`), and elevated `prepare_target`/`trash_one` (`bower/src/main.rs`).
+- **W3** builds on W2 to fix `commands/common.rs`, `file_cmds.rs`, `nav_cmds.rs` + `operation_cmds.rs`, and `create_cmds.rs` in parallel with disjoint files.
+- **W4** removes the duplicate `"ask each"` parser in `bower-ui/src/root/drag.rs`, adds pointer parity tests for symlink double-click and `Open with`, and runs the full workspace verification gate (`N-1`).
