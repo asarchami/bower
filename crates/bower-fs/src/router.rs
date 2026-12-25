@@ -696,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unattached_ssh_session_answers_an_error() {
+    fn an_unbound_ssh_session_answers_a_parse_error() {
         let router = Router::new();
         let at = Location::from_parts(
             Scheme::Ssh {
@@ -706,7 +706,7 @@ mod tests {
             PathBuf::from("/x"),
         );
         let error = router.read_dir(&at).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::NotFound);
+        assert_eq!(error.kind, ErrorKind::Parse);
     }
 
     /// One backend that answers fixed browse reads and records forwarding.

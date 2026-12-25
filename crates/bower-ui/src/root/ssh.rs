@@ -207,14 +207,17 @@ impl Root {
         let storage = Arc::clone(&self.storage);
         let read_at = at.clone();
         let work = Box::new(move || match storage.read_dir(&read_at) {
-            Ok(listing) => IoReply::Listing {
-                tab,
-                pane,
-                session,
-                at: read_at,
-                listing,
-                generation,
-            },
+            Ok(listing) => {
+                let at = listing.at.clone();
+                IoReply::Listing {
+                    tab,
+                    pane,
+                    session,
+                    at,
+                    listing,
+                    generation,
+                }
+            }
             Err(error) => IoReply::Error {
                 tab,
                 pane,

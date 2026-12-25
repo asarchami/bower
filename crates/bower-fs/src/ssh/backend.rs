@@ -17,12 +17,13 @@ use bower_shared::{
     Scheme, SshSession,
 };
 
-use super::extensions::{Extension, Extensions, Limits};
+use super::extensions::{Extension, Extensions, HomeProbe, Limits, probe_home};
 use super::pool::{Priority, SshPool};
 use super::protocol::{
     Attrs, Decoder, Encoder, Handle, Packet, PacketType, SSH_FXF_CREAT, SSH_FXF_EXCL, SSH_FXF_READ,
-    SSH_FXF_TRUNC, SSH_FXF_WRITE, Status, StatusCode, decode_attrs, decode_data, decode_handle,
-    decode_name, decode_status, encode_extended_request,
+    SSH_FXF_TRUNC, SSH_FXF_WRITE, Status, StatusCode, decode_attrs, decode_data,
+    decode_extended_reply, decode_handle, decode_name, decode_status, encode_extended_request,
+    encode_realpath_request,
 };
 use crate::storage::{BoxReader, Mount, Progress, ProgressMsg, Storage, WatchSink, WatcherHandle};
 
@@ -63,7 +64,7 @@ impl SshStorage {
     }
 
     /// Give the session id from one location.
-    fn session_of(at: &Location) -> Result<SshSession> {
+    fn session_id_of(at: &Location) -> Result<SshSession> {
         match &at.scheme {
             Scheme::Ssh { session, .. } => Ok(*session),
             Scheme::Local | Scheme::Archive { .. } => Err(BowerError::at(
@@ -72,6 +73,72 @@ impl SshStorage {
                 at.clone(),
             )),
         }
+    }
+
+    /// Give the session of one location, connecting it when it has no child
+    /// yet (R-3, D-7).
+    fn session_of(&self, at: &Location) -> Result<SshSession> {
+        let session = Self::session_id_of(at)?;
+        if self.pool.state(session).is_none()
+            && let Scheme::Ssh { destination, .. } = &at.scheme
+        {
+            self.pool
+                .connect(session, destination)
+                .map_err(|error| with_at(error, at))?;
+        }
+        Ok(session)
+    }
+
+    /// Find the remote home folder of one connected session (R-3).
+    fn home_at(&self, session: SshSession, at: &Location) -> Result<Vec<u8>> {
+        let extensions = self.extensions_of(session, at)?;
+        let home = probe_home(&extensions, |probe| {
+            let packet = self
+                .pool
+                .request(session, Priority::Navigation, |id| match probe {
+                    HomeProbe::HomeDirectory => encode_extended_request(id, b"home-directory", &[]),
+                    HomeProbe::ExpandPath => {
+                        let mut encoder = Encoder::new();
+                        encoder.string(b"~")?;
+                        encode_extended_request(
+                            id,
+                            b"expand-path@openssh.com",
+                            &encoder.into_bytes(),
+                        )
+                    }
+                    HomeProbe::Realpath => encode_realpath_request(id, b"."),
+                })
+                .map_err(|error| with_at(error, at))?;
+            match packet.kind {
+                PacketType::ExtendedReply => decode_extended_reply(&packet)
+                    .map(|(_, bytes)| bytes)
+                    .map_err(|error| with_at(error, at)),
+                PacketType::Name => {
+                    let (_, entries) = decode_name(&packet).map_err(|error| with_at(error, at))?;
+                    Ok(entries
+                        .into_iter()
+                        .next()
+                        .map(|entry| entry.name)
+                        .unwrap_or_default())
+                }
+                PacketType::Status => {
+                    let (_, status) = decode_status(&packet).map_err(|error| with_at(error, at))?;
+                    match status.to_error() {
+                        Some(error) => Err(error),
+                        None => Ok(Vec::new()),
+                    }
+                }
+                other => Err(unexpected_packet(other, at)),
+            }
+        });
+        if home.is_empty() {
+            return Err(BowerError::at(
+                ErrorKind::Parse,
+                "the remote home path is empty",
+                at.clone(),
+            ));
+        }
+        Ok(home)
     }
 
     /// Give the verified extension table of one session.
@@ -344,7 +411,20 @@ impl SshStorage {
 
 impl Storage for SshStorage {
     fn read_dir(&self, at: &Location) -> Result<Listing> {
-        let session = Self::session_of(at)?;
+        let fresh = Self::session_id_of(at)
+            .ok()
+            .is_some_and(|session| self.pool.state(session).is_none());
+        let session = self.session_of(at)?;
+        let home;
+        let at = if fresh && at.path == Path::new("/") {
+            home = Location::from_parts(
+                at.scheme.clone(),
+                PathBuf::from(OsString::from_vec(self.home_at(session, at)?)),
+            );
+            &home
+        } else {
+            at
+        };
         let path = path_bytes(at);
         let packet = request_session(&self.pool, session, at, Priority::Navigation, |id| {
             encode_path_request(id, PacketType::Opendir, &path)
@@ -363,7 +443,7 @@ impl Storage for SshStorage {
     }
 
     fn stat(&self, at: &Location) -> Result<Entry> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         let path = path_bytes(at);
         let packet = request_session(&self.pool, session, at, Priority::Navigation, |id| {
             encode_path_request(id, PacketType::Lstat, &path)
@@ -386,7 +466,7 @@ impl Storage for SshStorage {
     }
 
     fn read(&self, at: &Location, range: Range<u64>) -> Result<BoxReader> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         let handle = self.open_read(session, at)?;
         let limits = self.pool.limits(session).unwrap_or_default();
         let chunk = read_chunk(&limits);
@@ -417,7 +497,7 @@ impl Storage for SshStorage {
     }
 
     fn create_dir(&self, at: &Location) -> Result<()> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         let path = path_bytes(at);
         let packet = request_session(&self.pool, session, at, Priority::Normal, |id| {
             encode_mkdir_request(id, &path, &Attrs::default())
@@ -426,14 +506,14 @@ impl Storage for SshStorage {
     }
 
     fn create_file(&self, at: &Location) -> Result<()> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         let handle = self.open_write(session, at, SSH_FXF_WRITE | SSH_FXF_CREAT | SSH_FXF_EXCL)?;
         close_handle(&self.pool, session, at, &handle);
         Ok(())
     }
 
     fn remove(&self, at: &Location) -> Result<()> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         self.remove_tree(session, at)
     }
 
@@ -446,7 +526,7 @@ impl Storage for SshStorage {
     }
 
     fn rename(&self, from: &Location, to: &Location) -> Result<()> {
-        let session = Self::session_of(from)?;
+        let session = self.session_of(from)?;
         if from.scheme != to.scheme {
             return Err(not_supported(
                 to,
@@ -501,7 +581,7 @@ impl Storage for SshStorage {
         watch: Progress,
         cancel: &CancelToken,
     ) -> Result<()> {
-        let session = Self::session_of(from)?;
+        let session = self.session_of(from)?;
         if from.scheme != to.scheme {
             return Err(not_supported(
                 to,
@@ -643,7 +723,7 @@ impl Storage for SshStorage {
         watch: Progress,
         cancel: &CancelToken,
     ) -> Result<()> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         check_cancel(cancel)?;
         let extensions = self.extensions_of(session, at)?;
         let limits = self.pool.limits(session).unwrap_or_default();
@@ -687,7 +767,7 @@ impl Storage for SshStorage {
     }
 
     fn lookup_ids(&self, at: &Location, uids: &[u32], gids: &[u32]) -> Result<OwnerNames> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         let cached = self.pool.owner_names(session).unwrap_or_default();
         let mut names = OwnerNames::default();
         let mut missing_uids = Vec::new();
@@ -750,7 +830,7 @@ impl Storage for SshStorage {
     }
 
     fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         if target.scheme != at.scheme {
             return Err(not_supported(
                 at,
@@ -766,7 +846,7 @@ impl Storage for SshStorage {
     }
 
     fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
-        let session = Self::session_of(to)?;
+        let session = self.session_of(to)?;
         if from.scheme != to.scheme {
             return Err(not_supported(
                 to,
@@ -793,7 +873,7 @@ impl Storage for SshStorage {
     }
 
     fn set_perms(&self, at: &Location, mode: u32) -> Result<()> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         let current = self.attrs_of(session, at)?;
         let attrs = Attrs {
             perms: Some(mode & 0o7777),
@@ -803,7 +883,7 @@ impl Storage for SshStorage {
     }
 
     fn set_owner(&self, at: &Location, uid: u32, gid: u32) -> Result<()> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         let current = self.attrs_of(session, at)?;
         let attrs = Attrs {
             uid: Some(uid),
@@ -819,7 +899,7 @@ impl Storage for SshStorage {
         atime: Option<SystemTime>,
         mtime: Option<SystemTime>,
     ) -> Result<()> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         let current = self.attrs_of(session, at)?;
         let atime = seconds_of(atime, at)?.or(current.atime).unwrap_or(0);
         let mtime = seconds_of(mtime, at)?.or(current.mtime).unwrap_or(0);
@@ -832,7 +912,7 @@ impl Storage for SshStorage {
     }
 
     fn free_space(&self, at: &Location) -> Result<Option<u64>> {
-        let session = Self::session_of(at)?;
+        let session = self.session_of(at)?;
         let Some(extensions) = self.pool.extensions(session) else {
             return Err(missing_session(at, session));
         };
@@ -1508,6 +1588,7 @@ mod ssh_read {
         lookup_requests: Vec<(Vec<u32>, Vec<u32>)>,
         statvfs_paths: Vec<Vec<u8>>,
         statvfs: Option<[u64; 11]>,
+        home: Option<Vec<u8>>,
         names: OwnerNames,
         errors: HashMap<(u8, Vec<u8>), StatusCode>,
         closed_handles: Vec<Vec<u8>>,
@@ -1531,6 +1612,7 @@ mod ssh_read {
                 lookup_requests: Vec::new(),
                 statvfs_paths: Vec::new(),
                 statvfs: None,
+                home: None,
                 names: OwnerNames::default(),
                 errors: HashMap::new(),
                 closed_handles: Vec::new(),
@@ -1698,7 +1780,13 @@ mod ssh_read {
 
         fn handle_extended(&mut self, packet: &Packet) -> bower_shared::Result<Packet> {
             let (id, name, data) = decode_extended_request(packet)?;
-            if name.as_slice() == Extension::Limits.name().as_bytes() {
+            if name.as_slice() == b"home-directory" {
+                let home = self
+                    .home
+                    .clone()
+                    .ok_or_else(|| BowerError::parse("the home value is absent"))?;
+                encode_extended_reply(id, &home)
+            } else if name.as_slice() == Extension::Limits.name().as_bytes() {
                 let limits = self
                     .limits
                     .ok_or_else(|| BowerError::parse("the limits value is absent"))?;
@@ -2515,6 +2603,41 @@ mod ssh_read {
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut reader, &mut bytes).expect("the range reads");
         bytes
+    }
+
+    #[test]
+    fn ssh_read_connects_a_missing_session_before_the_first_read() {
+        let pool = Arc::new(SshPool::with_program("/nonexistent/bower-ssh"));
+        let storage = SshStorage::new(pool);
+        let at = ssh_at(SshSession(42), b"/srv");
+        let error = storage
+            .read_dir(&at)
+            .expect_err("the missing program fails");
+        assert_eq!(error.kind, ErrorKind::NotFound);
+        assert!(error.message.contains("bower-ssh"), "{}", error.message);
+        assert!(
+            !error.message.contains("does not exist"),
+            "the backend tries to connect before it reports a missing session: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn ssh_read_probes_the_advertised_remote_home() {
+        let state = Arc::new(Mutex::new(FakeSftp::new()));
+        {
+            let mut fake = state.lock().expect("the state lock");
+            fake.advertise(Extension::HomeDirectory);
+            fake.home = Some(b"/home/ada".to_vec());
+        }
+        let backend = TestBackend::start(Arc::clone(&state));
+        let at = ssh_at(backend.session, b"/");
+        let home = backend
+            .storage
+            .home_at(backend.session, &at)
+            .expect("the home probe runs");
+        assert_eq!(home, b"/home/ada");
+        backend.stop();
     }
 
     #[test]

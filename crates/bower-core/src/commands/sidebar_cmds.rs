@@ -132,14 +132,17 @@ fn goto_remote_folder(cx: &mut CmdCtx, at: &Location) -> Outcome {
     let storage = Arc::clone(cx.storage);
     let read_at = bound.clone();
     let work = Box::new(move || match storage.read_dir(&read_at) {
-        Ok(listing) => IoReply::Listing {
-            tab: tab_id,
-            pane: pane_id,
-            session,
-            at: read_at,
-            listing,
-            generation,
-        },
+        Ok(listing) => {
+            let at = listing.at.clone();
+            IoReply::Listing {
+                tab: tab_id,
+                pane: pane_id,
+                session,
+                at,
+                listing,
+                generation,
+            }
+        }
         Err(error) => IoReply::Error {
             tab: tab_id,
             pane: pane_id,
