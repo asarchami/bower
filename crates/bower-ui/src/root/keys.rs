@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use bower_core::{Answer, Chord, FocusId, Group, IoJob, IoReply, IoSubmit, Mods};
+use bower_core::{Answer, Chord, ConflictPolicy, FocusId, Group, IoJob, IoReply, IoSubmit, Mods};
 use bower_shared::{Kind, PlatformKey, Scheme, SshSession};
 
 use crate::dispatch::Step;
@@ -100,6 +100,11 @@ impl Root {
             return true;
         }
         if close_preview_key(self, &press) {
+            return true;
+        }
+        if self.overlay == Overlay::BulkRename
+            && self.bulk_rename_control_combo(press.key, press.ctrl, press.alt)
+        {
             return true;
         }
         if self.overlay == Overlay::Input
@@ -208,11 +213,31 @@ impl Root {
             Overlay::Hints => self.hint_key(key),
             Overlay::Input => self.input_key(key),
             Overlay::Frecency => self.frecency_key(key),
+            Overlay::Conflict => self.conflict_key(key),
+            Overlay::BulkRename => self.bulk_rename_key(key),
             // W5 routes the current search keys before this fallback.
             Overlay::CurrentSearch => None,
             // W7 routes the recursive modal keys before this fallback.
             Overlay::RecursiveSearch => None,
         }
+    }
+}
+
+impl Root {
+    /// The key path of the open conflict modal (R-6, D-3).
+    pub(super) fn conflict_key(&mut self, key: &str) -> Option<bool> {
+        if key == "Esc" {
+            self.cancel_conflict();
+            return Some(true);
+        }
+        match key.to_ascii_lowercase().as_str() {
+            "a" => self.toggle_conflict_apply_all(),
+            "r" => self.submit_conflict_policy(ConflictPolicy::Replace),
+            "k" => self.submit_conflict_policy(ConflictPolicy::KeepBoth),
+            "s" => self.submit_conflict_policy(ConflictPolicy::Skip),
+            _ => {}
+        }
+        Some(true)
     }
 }
 

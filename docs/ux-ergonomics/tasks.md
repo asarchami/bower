@@ -8,6 +8,6 @@ Waves land `bower-fs` and `bower-config` foundations first, then `bower-core` ty
 - [x] W2 1/3 [wave-2.md](waves/wave-2.md) `bower-core` types/registry (`Outcome::Conflict`, `SortOptions`, `FrecencyStore`, `editor_rename`, `DragCancel`, `find:current` SSH), `icons`/`rename`/`palette`/`menu`, and atomic frecency persistence
 - [x] W3 1/3 [wave-3.md](waves/wave-3.md) Core commands (`view`, `ConflictPrompt`, `split_archive_suffix`, Trash metadata), `PaneView`/`StatusView` symlinks + `LineMode::All`, and picker model/actions/keys parity
 - [x] W4 1/2 [wave-4.md](waves/wave-4.md) Main-window breadcrumbs + `Ctrl+L` path bar + frecency overlay + resize handles, and picker view/dynamic rows/context menu/preview parity
-- [ ] W5 0/1 [wave-5.md](waves/wave-5.md) Visual conflict-resolution modal (`Overlay::Conflict`) and dual-mode Bulk Rename modal (`RenameForm` + Wayland `$EDITOR`)
+- [x] W5 1/1 [wave-5.md](waves/wave-5.md) Visual conflict-resolution modal (`Overlay::Conflict`) and dual-mode Bulk Rename modal (`RenameForm` + Wayland `$EDITOR`)
 - [ ] W6 0/1 [wave-6.md](waves/wave-6.md) Search modal upgrades (`find:current` on SSH, open in new tab/split, and `rg` content search)
 - [ ] W7 0/1 [wave-7.md](waves/wave-7.md) Historical doc cleanups (`Q-3`), full workspace verification gate, and live desktop manual checklist

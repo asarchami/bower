@@ -4,12 +4,13 @@
 //! The module holds the `Root` drag helpers. It reads and writes the state and
 //! calls the storage and task seams, so it makes no file system call (N-35).
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use bower_core::{
-    Axis, ConflictPolicy, DragAction, InputSpec, Node, Pane, PlaceKind, Plan, PlanKind,
+    Axis, ConflictPolicy, ConflictPrompt, DragAction, Node, Pane, PlaceKind, Plan, PlanKind,
     PlanRequest, Priority, build_plan,
 };
+use bower_fs::Storage;
 use bower_shared::{Kind, Location, PaneId, Scheme};
 
 use crate::drag_ui::{DragHover, DragMods, DragUi};
@@ -26,9 +27,6 @@ use super::model::{focus_pane, pane_mut_by_id, split_plan};
 
 /// The command id of the drag drop conflict row (R-27).
 pub(super) const DRAG_DROP_COMMAND: &str = "drag:drop";
-
-/// The prompt of the conflict row of a drop (R-27).
-const CONFLICT_PROMPT: &str = "The target holds an entry with this name";
 
 /// The one message of an external drop on an SSH pane (R-5).
 const SSH_DROP_MESSAGE: &str = "not supported inside an ssh pane";
@@ -918,20 +916,15 @@ impl Root {
         true
     }
 
-    /// Open the conflict row for one drop (R-27, R-189).
+    /// Open the conflict modal for one drop (R-6, R-27, R-189).
     fn start_drag_conflict(&mut self, entries: &[Location], target: Location, kind: PlanKind) {
+        let prompt = conflict_prompt_of_drop(self.storage.as_ref(), entries, &target);
         self.pending_drop = Some(PendingDrop {
             kind,
             entries: entries.to_vec(),
             target,
         });
-        let spec = InputSpec::with_initial(CONFLICT_PROMPT, "replace");
-        self.input_text = spec.initial.clone();
-        self.input_cursor = spec.initial.chars().count();
-        self.input = Some(spec);
-        self.input_origin = Some(bower_core::CommandId(DRAG_DROP_COMMAND));
-        self.overlay = self.derive_overlay();
-        self.stale = true;
+        self.open_conflict_modal(prompt, bower_core::CommandId(DRAG_DROP_COMMAND));
     }
 
     /// Apply one conflict answer to the waiting drop (R-27).
@@ -1179,11 +1172,67 @@ fn clear_ask_policy(plan: &mut Plan) {
 
 /// One conflict policy from a typed answer (R-27, DR-9).
 fn conflict_policy(answer: &str) -> Option<ConflictPolicy> {
-    match answer.trim().to_ascii_lowercase().as_str() {
+    let lower = answer.trim().to_ascii_lowercase();
+    let lower = lower.strip_suffix(":all").unwrap_or(&lower).trim();
+    match lower {
         "replace" => Some(ConflictPolicy::Replace),
         "keep both" | "keep-both" => Some(ConflictPolicy::KeepBoth),
         "skip" => Some(ConflictPolicy::Skip),
         _ => None,
+    }
+}
+
+/// Build the structured conflict prompt of one drop (R-6, D-3).
+fn conflict_prompt_of_drop(
+    storage: &dyn Storage,
+    entries: &[Location],
+    target: &Location,
+) -> ConflictPrompt {
+    let mut remaining = 0usize;
+    let mut first: Option<(Location, Location)> = None;
+    for entry in entries {
+        let Some(name) = entry.file_name() else {
+            continue;
+        };
+        let to = target.join(name);
+        if storage.stat(&to).is_ok() {
+            remaining += 1;
+            if first.is_none() {
+                first = Some((entry.clone(), to));
+            }
+        }
+    }
+    let (source, target_at) = first.unwrap_or_else(|| {
+        let source = entries.first().cloned().unwrap_or_else(|| target.clone());
+        let to = source
+            .file_name()
+            .map_or_else(|| target.clone(), |name| target.join(name));
+        (source, to)
+    });
+    let (source_size, source_mtime) = drop_conflict_metadata(storage, &source);
+    let (target_size, target_mtime) = drop_conflict_metadata(storage, &target_at);
+    ConflictPrompt {
+        source,
+        target: target_at,
+        source_size,
+        source_mtime,
+        target_size,
+        target_mtime,
+        remaining: remaining.max(1),
+    }
+}
+
+/// Read the size and modification time of one local drop conflict path.
+fn drop_conflict_metadata(
+    storage: &dyn Storage,
+    at: &Location,
+) -> (Option<u64>, Option<SystemTime>) {
+    if !matches!(at.scheme, Scheme::Local) {
+        return (None, None);
+    }
+    match storage.stat(at) {
+        Ok(entry) => (Some(entry.size), entry.modified),
+        Err(_) => (None, None),
     }
 }
 

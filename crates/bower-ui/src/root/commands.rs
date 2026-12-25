@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use bower_config::ServerRow;
-use bower_core::{Answer, CmdCtx, Notice, NoticeKind, Outcome, PlaceKind, ProcessSpec, SpawnMode};
+use bower_core::{
+    Answer, CmdCtx, ConflictChoice, ConflictPolicy, Notice, NoticeKind, Outcome, PlaceKind,
+    ProcessSpec, SpawnMode,
+};
 use bower_shared::Scheme;
 
 use crate::dispatch;
@@ -67,6 +70,9 @@ impl Root {
             return true;
         }
         if self.run_search_command(id) {
+            return true;
+        }
+        if self.run_modal_command(id, answer) {
             return true;
         }
         let servers_before = server_rows(&self.state.sidebar);
@@ -158,9 +164,99 @@ impl Root {
                 self.overlay = self.derive_overlay();
                 true
             }
-            // The conflict modal opens in W5.
-            Outcome::Conflict(_) => true,
+            Outcome::Conflict(prompt) => {
+                self.open_conflict_modal(prompt, id);
+                true
+            }
         }
+    }
+}
+
+impl Root {
+    /// Run one modal command that the root handles itself (R-7).
+    fn run_modal_command(&mut self, id: bower_core::CommandId, answer: Option<&Answer>) -> bool {
+        match id.as_str() {
+            "file:bulk-rename" => {
+                let _ = self.open_bulk_rename();
+                true
+            }
+            "file:editor-rename" => {
+                let sources = bower_core::item_list(&self.state);
+                let _ = self.start_editor_rename(&sources);
+                true
+            }
+            "file:rename" if answer.is_none() => {
+                let items = bower_core::item_list(&self.state);
+                if items.len() < 2 {
+                    return false;
+                }
+                let _ = self.open_bulk_rename();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Toggle the `Apply to all` choice of the open conflict modal (R-6).
+    pub(super) fn toggle_conflict_apply_all(&mut self) {
+        if let Some(state) = self.conflict.as_mut() {
+            state.apply_all = !state.apply_all;
+        }
+    }
+
+    /// Submit one policy from the open conflict modal (R-6, D-3).
+    pub(super) fn submit_conflict_policy(&mut self, policy: ConflictPolicy) {
+        let apply_all = self.conflict.as_ref().is_some_and(|state| state.apply_all);
+        self.submit_conflict_choice(ConflictChoice { policy, apply_all });
+    }
+
+    /// Apply one structured conflict choice to the command or drag that asked
+    /// (R-6, D-3).
+    pub(super) fn submit_conflict_choice(&mut self, choice: ConflictChoice) {
+        let Some(state) = self.conflict.take() else {
+            return;
+        };
+        let text = conflict_answer_text(choice);
+        if state.origin.as_str() == super::drag::DRAG_DROP_COMMAND {
+            let _ = self.submit_drag_conflict(&text);
+            self.overlay = self.derive_overlay();
+            self.stale = true;
+            return;
+        }
+        let label = Outcome::Conflict(state.prompt).to_string();
+        self.overlay = self.derive_overlay();
+        let answer = Answer::new(label, text);
+        self.run_command(state.origin, Some(&answer));
+    }
+
+    /// Close the conflict modal without a choice (R-6).
+    pub(super) fn cancel_conflict(&mut self) {
+        let Some(state) = self.conflict.take() else {
+            return;
+        };
+        if state.origin.as_str() == super::drag::DRAG_DROP_COMMAND {
+            self.pending_drop = None;
+            self.overlay = self.derive_overlay();
+            self.stale = true;
+            return;
+        }
+        self.overlay = self.derive_overlay();
+        let _ = self.run_command(bower_core::CommandId("input:cancel"), None);
+    }
+}
+
+/// The answer text of one structured conflict choice (R-6, D-3).
+fn conflict_answer_text(choice: ConflictChoice) -> String {
+    let policy = match choice.policy {
+        ConflictPolicy::Replace => "replace",
+        ConflictPolicy::KeepBoth => "keep-both",
+        ConflictPolicy::Skip => "skip",
+        ConflictPolicy::Ask => "ask-each",
+    };
+    if choice.apply_all {
+        format!("{policy}:all")
+    } else {
+        policy.to_string()
     }
 }
 

@@ -1,9 +1,11 @@
 //! The overlay state, overlay elements, and the centered overlay layer.
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use bower_config::Theme;
-use bower_core::{PlanKind, TaskState, TaskView, compile_query};
+use bower_core::{ConflictPrompt, PlanKind, TaskState, TaskView, compile_query};
+use bower_shared::Location;
+use bower_shared::format::{size_label, stamp_label};
 
 use crate::accessibility;
 use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
@@ -19,7 +21,10 @@ use crate::properties::ChecksumPanel;
 use crate::tasks::TaskPanel;
 use crate::undo::HistoryPanel;
 
-use super::{Root, SearchHover, SearchMode};
+use super::Root;
+use super::SearchHover;
+use super::SearchMode;
+use super::bulk_rename::{BulkRenameControl, BulkRenameField};
 
 /// The label of the yes button of a confirm row (R-70).
 const YES_LABEL: &str = "Yes";
@@ -43,6 +48,18 @@ struct InputButton {
     id: &'static str,
     key: &'static str,
     accent: bool,
+}
+
+/// The state of the open conflict-resolution modal (R-6, D-3).
+pub(super) struct ConflictModalState {
+    /// The structured prompt with the source and target metadata.
+    pub(super) prompt: ConflictPrompt,
+    /// The command that asked the conflict question.
+    pub(super) origin: bower_core::CommandId,
+    /// True when the chosen policy applies to every remaining conflict.
+    pub(super) apply_all: bool,
+    /// The conflict button under the pointer (N-3).
+    pub(super) hover: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +94,10 @@ pub enum Overlay {
     RecursiveSearch,
     /// The recent-folder jump overlay (R-2).
     Frecency,
+    /// The visual conflict-resolution modal (R-6).
+    Conflict,
+    /// The staged bulk rename modal (R-7).
+    BulkRename,
 }
 
 impl Overlay {
@@ -115,11 +136,20 @@ impl Root {
         self.menu_first = 0;
         self.frecency.open = false;
         self.nav_menu = None;
+        self.conflict = None;
+        self.bulk_rename = None;
+        self.pending_drop = None;
         self.overlay = self.derive_overlay();
     }
 
     /// The open overlay, read from the state flags (D-59).
     pub(super) fn derive_overlay(&self) -> Overlay {
+        if self.bulk_rename.is_some() {
+            return Overlay::BulkRename;
+        }
+        if self.conflict.is_some() {
+            return Overlay::Conflict;
+        }
         if self.recursive_search_open() {
             return Overlay::RecursiveSearch;
         }
@@ -248,6 +278,600 @@ impl Root {
             Overlay::CurrentSearch => Some(self.current_search_element(cx)),
             Overlay::RecursiveSearch => Some(self.recursive_search_element(cx)),
             Overlay::Frecency => Some(self.frecency_overlay_element(cx)),
+            Overlay::Conflict => Some(self.conflict_overlay_element(cx)),
+            Overlay::BulkRename => Some(self.bulk_rename_overlay_element(cx)),
+        }
+    }
+
+    /// Open the conflict-resolution modal for one structured prompt (R-6).
+    pub(super) fn open_conflict_modal(
+        &mut self,
+        prompt: ConflictPrompt,
+        origin: bower_core::CommandId,
+    ) {
+        self.input = None;
+        self.input_origin = None;
+        self.input_text.clear();
+        self.input_cursor = 0;
+        self.input_hover = None;
+        self.bulk_rename = None;
+        self.conflict = Some(ConflictModalState {
+            prompt,
+            origin,
+            apply_all: false,
+            hover: None,
+        });
+        self.overlay = self.derive_overlay();
+        self.stale = true;
+    }
+
+    /// Draw the conflict-resolution modal with metadata cards and clickable
+    /// buttons (R-6, D-3, N-3).
+    fn conflict_overlay_element(&self, cx: Option<&mut Context<Self>>) -> Div {
+        let Some(state) = self.conflict.as_ref() else {
+            return div();
+        };
+        let style = surface::resolve(&self.theme, "input");
+        let accent = style.accent;
+        let text = style.fg;
+        let meta = style.muted_fg;
+        let prompt = &state.prompt;
+        let source = conflict_card_element(
+            "Source",
+            &prompt.source,
+            prompt.source_size,
+            prompt.source_mtime,
+            &style,
+            "conflict-source",
+        );
+        let target = conflict_card_element(
+            "Target",
+            &prompt.target,
+            prompt.target_size,
+            prompt.target_mtime,
+            &style,
+            "conflict-target",
+        );
+        let remaining = if prompt.remaining == 1 {
+            "1 conflict remaining".to_string()
+        } else {
+            format!("{} conflicts remaining", prompt.remaining)
+        };
+        let apply_label = if state.apply_all {
+            "Apply to all [x]".to_string()
+        } else {
+            "Apply to all [ ]".to_string()
+        };
+        let mut column = self
+            .panel_with(&style)
+            .child(
+                div()
+                    .text_color(accent)
+                    .child("A file with this name already exists"),
+            )
+            .child(div().text_color(meta).child(remaining))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(style.shape.control_gap)
+                    .child(source)
+                    .child(target),
+            );
+        let mut cx = cx;
+        if let Some(context) = cx.as_deref_mut() {
+            let apply = self.conflict_button(
+                apply_label,
+                "Apply to all",
+                "conflict-apply-all",
+                "a",
+                state.apply_all,
+                &style,
+                context,
+            );
+            let replace = self.conflict_button(
+                "Replace".to_string(),
+                "Replace",
+                "conflict-replace",
+                "r",
+                true,
+                &style,
+                context,
+            );
+            let keep = self.conflict_button(
+                "Keep Both".to_string(),
+                "Keep Both",
+                "conflict-keep-both",
+                "k",
+                false,
+                &style,
+                context,
+            );
+            let skip = self.conflict_button(
+                "Skip".to_string(),
+                "Skip",
+                "conflict-skip",
+                "s",
+                false,
+                &style,
+                context,
+            );
+            let cancel = self.conflict_button(
+                NO_LABEL.to_string(),
+                NO_LABEL,
+                "conflict-cancel",
+                "Esc",
+                false,
+                &style,
+                context,
+            );
+            column = column.child(apply).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(style.shape.control_gap)
+                    .child(replace)
+                    .child(keep)
+                    .child(skip)
+                    .child(cancel),
+            );
+        } else {
+            column = column
+                .child(div().text_color(text).child(apply_label))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(style.shape.control_gap)
+                        .child(
+                            div()
+                                .px(style.shape.button_padding_x)
+                                .py(style.shape.button_padding_y)
+                                .child("Replace"),
+                        )
+                        .child(
+                            div()
+                                .px(style.shape.button_padding_x)
+                                .py(style.shape.button_padding_y)
+                                .child("Keep Both"),
+                        )
+                        .child(
+                            div()
+                                .px(style.shape.button_padding_x)
+                                .py(style.shape.button_padding_y)
+                                .child("Skip"),
+                        )
+                        .child(
+                            div()
+                                .px(style.shape.button_padding_x)
+                                .py(style.shape.button_padding_y)
+                                .child(NO_LABEL),
+                        ),
+                );
+        }
+        overlay_layer(column, style.shape.width_share, cx)
+    }
+
+    /// Draw the bulk rename modal with live rows, transforms, preview,
+    /// collision warning, and clickable controls (R-7, N-3).
+    fn bulk_rename_overlay_element(&self, cx: Option<&mut Context<Self>>) -> Div {
+        let Some(state) = self.bulk_rename.as_ref() else {
+            return div();
+        };
+        let style = surface::resolve(&self.theme, "input");
+        let field_style = surface::resolve(&self.theme, "input_field");
+        let accent = style.accent;
+        let meta = style.muted_fg;
+        let mut column = self.panel_with(&style).child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(style.shape.item_gap)
+                .text_color(accent)
+                .child(format!("Bulk rename {} items", state.form.rows.len())),
+        );
+        let mut rows = div().flex().flex_col().gap(style.shape.item_gap);
+        let mut cx = cx;
+        for index in state.visible_rows() {
+            let row = &state.form.rows[index];
+            let editing = state.edit.is_some() && state.form.cursor == index;
+            let mut line = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.item_gap)
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(div().child(row.old.clone()))
+                .child(div().text_color(meta).child("->"));
+            if editing {
+                let text = state.edit.as_deref().unwrap_or("");
+                let chars: Vec<char> = text.chars().collect();
+                let cursor = state.edit_cursor.min(chars.len());
+                let before: String = chars[..cursor].iter().collect();
+                let after: String = chars[cursor..].iter().collect();
+                let field = field_element(
+                    div().flex().flex_row().items_center().flex_1(),
+                    &field_style,
+                )
+                .child(div().child(before))
+                .child(caret_element(&field_style))
+                .child(div().child(after))
+                .id(("bulk-rename-edit", index))
+                .role(Role::TextInput)
+                .aria_label("New name")
+                .test_support();
+                line = line.child(field);
+            } else {
+                line = line.child(div().child(row.new.clone()));
+            }
+            if index == state.form.cursor {
+                line = line.bg(style.active_bg);
+            } else if state.hover == Some(BulkRenameControl::Row(index)) {
+                line = line.bg(style.hover_bg);
+            }
+            let row_label = format!("{} -> {}", row.old, row.new);
+            let mut line = line
+                .id(("bulk-rename-row", index))
+                .role(Role::ListItem)
+                .aria_label(row_label)
+                .test_support();
+            if let Some(context) = cx.as_deref_mut() {
+                let context: &mut Context<Self> = context;
+                line = line
+                    .on_click(
+                        context.listener(move |root, event: &ClickEvent, window, cx| {
+                            root.click_bulk_rename_row(index, event.click_count() >= 2);
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                        root.hover_bulk_rename_control(BulkRenameControl::Row(index), *hovered);
+                        cx.notify();
+                    }));
+            }
+            rows = rows.child(line);
+        }
+        column = column.child(rows);
+        let find_focused = state.field == BulkRenameField::Find;
+        let find_cursor = state.field_cursor_position(find_focused);
+        let find_field = self.bulk_rename_field_element(
+            "Find",
+            "bulk-rename-find",
+            &state.find,
+            find_cursor,
+            find_focused,
+            BulkRenameControl::Find,
+            &style,
+            &field_style,
+            cx.as_deref_mut(),
+        );
+        column = column.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.item_gap)
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(div().text_color(meta).child("Find"))
+                .child(find_field),
+        );
+        let replace_focused = state.field == BulkRenameField::Replace;
+        let replace_cursor = state.field_cursor_position(replace_focused);
+        let replace_field = self.bulk_rename_field_element(
+            "Replace",
+            "bulk-rename-replace",
+            &state.replace,
+            replace_cursor,
+            replace_focused,
+            BulkRenameControl::Replace,
+            &style,
+            &field_style,
+            cx.as_deref_mut(),
+        );
+        column = column.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.item_gap)
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(div().text_color(meta).child("Replace"))
+                .child(replace_field),
+        );
+        let template_focused = state.field == BulkRenameField::Template;
+        let template_cursor = state.field_cursor_position(template_focused);
+        let template_field = self.bulk_rename_field_element(
+            "Template",
+            "bulk-rename-template",
+            &state.template,
+            template_cursor,
+            template_focused,
+            BulkRenameControl::Template,
+            &style,
+            &field_style,
+            cx.as_deref_mut(),
+        );
+        column = column.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.item_gap)
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(div().text_color(meta).child("Template"))
+                .child(template_field),
+        );
+        column = column.child(div().text_color(meta).child("Preview {old} -> {new}"));
+        let preview = state.form.preview();
+        if preview.is_empty() {
+            column = column.child(div().text_color(meta).child("No changes"));
+        } else {
+            for (index, line) in preview.into_iter().enumerate() {
+                column = column.child(
+                    div()
+                        .text_color(meta)
+                        .child(line)
+                        .id(("bulk-rename-preview", index))
+                        .test_support(),
+                );
+            }
+        }
+        if state.form.has_collisions() {
+            column = column.child(
+                div()
+                    .text_color(style.rejected)
+                    .child("Name collision: two rows share the same target")
+                    .id("bulk-rename-collision")
+                    .aria_label("Name collision")
+                    .test_support(),
+            );
+        }
+        let regex_label = if state.regex {
+            "Regex: on".to_string()
+        } else {
+            "Regex: off".to_string()
+        };
+        let mut controls = div().flex().flex_row().gap(style.shape.control_gap);
+        if let Some(context) = cx.as_deref_mut() {
+            let regex = self.bulk_rename_button(
+                regex_label,
+                "Regex",
+                "bulk-rename-regex",
+                BulkRenameControl::Regex,
+                state.regex,
+                &style,
+                context,
+            );
+            let apply = self.bulk_rename_button(
+                "Apply".to_string(),
+                "Apply",
+                "bulk-rename-apply",
+                BulkRenameControl::Apply,
+                true,
+                &style,
+                context,
+            );
+            let editor = self.bulk_rename_button(
+                "Open in $EDITOR".to_string(),
+                "Open in $EDITOR",
+                "bulk-rename-editor",
+                BulkRenameControl::Editor,
+                false,
+                &style,
+                context,
+            );
+            let cancel = self.bulk_rename_button(
+                NO_LABEL.to_string(),
+                NO_LABEL,
+                "bulk-rename-cancel",
+                BulkRenameControl::Cancel,
+                false,
+                &style,
+                context,
+            );
+            controls = controls
+                .child(regex)
+                .child(apply)
+                .child(editor)
+                .child(cancel);
+        } else {
+            controls = controls
+                .child(
+                    div()
+                        .px(style.shape.button_padding_x)
+                        .py(style.shape.button_padding_y)
+                        .child(regex_label),
+                )
+                .child(
+                    div()
+                        .px(style.shape.button_padding_x)
+                        .py(style.shape.button_padding_y)
+                        .child("Apply"),
+                )
+                .child(
+                    div()
+                        .px(style.shape.button_padding_x)
+                        .py(style.shape.button_padding_y)
+                        .child("Open in $EDITOR"),
+                )
+                .child(
+                    div()
+                        .px(style.shape.button_padding_x)
+                        .py(style.shape.button_padding_y)
+                        .child(NO_LABEL),
+                );
+        }
+        column = column.child(controls);
+        if let Some(context) = cx.as_deref_mut() {
+            let context: &mut Context<Self> = context;
+            column = column.on_scroll(context.listener(
+                move |root, event: &ScrollEvent, _window, cx| {
+                    cx.stop_propagation();
+                    root.scroll_bulk_rename_wheel(event.delta);
+                    cx.notify();
+                },
+            ));
+        }
+        overlay_layer(column, style.shape.width_share, cx)
+    }
+
+    /// Build one clickable transform field of the bulk rename modal (R-7).
+    #[allow(clippy::too_many_arguments)]
+    fn bulk_rename_field_element(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        value: &str,
+        cursor: usize,
+        focused: bool,
+        control: BulkRenameControl,
+        style: &ResolvedSurface,
+        field_style: &ResolvedSurface,
+        cx: Option<&mut Context<Self>>,
+    ) -> impl IntoElement + use<> {
+        let chars: Vec<char> = value.chars().collect();
+        let cursor = cursor.min(chars.len());
+        let before: String = chars[..cursor].iter().collect();
+        let after: String = chars[cursor..].iter().collect();
+        let hovered = self.bulk_rename.as_ref().and_then(|state| state.hover) == Some(control);
+        let mut field = field_element(div().flex().flex_row().items_center().flex_1(), field_style)
+            .child(div().child(before));
+        if focused {
+            field = field.child(caret_element(field_style));
+        }
+        field = field.child(div().child(after));
+        let mut field = field.id(id).role(Role::TextInput).aria_label(label);
+        if hovered && !focused {
+            field = field.bg(style.hover_bg);
+        }
+        if let Some(context) = cx {
+            let context: &mut Context<Self> = context;
+            field = field
+                .on_click(context.listener(move |root, _: &ClickEvent, _window, cx| {
+                    root.click_bulk_rename_control(control);
+                    cx.notify();
+                }))
+                .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                    root.hover_bulk_rename_control(control, *hovered);
+                    cx.notify();
+                }));
+        }
+        field.test_support()
+    }
+
+    /// Build one clickable conflict-modal button (R-6, N-3).
+    #[allow(clippy::too_many_arguments)]
+    fn conflict_button(
+        &self,
+        label: String,
+        aria: &'static str,
+        id: &'static str,
+        key: &'static str,
+        accent: bool,
+        style: &ResolvedSurface,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colour = if accent { style.accent } else { style.fg };
+        let hovered = self.conflict.as_ref().and_then(|state| state.hover) == Some(id);
+        let background = if hovered {
+            style.hover_bg
+        } else {
+            style.active_bg
+        };
+        div()
+            .px(style.shape.button_padding_x)
+            .py(style.shape.button_padding_y)
+            .bg(background)
+            .text_color(colour)
+            .child(label)
+            .id(id)
+            .role(Role::Button)
+            .aria_label(aria)
+            .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                root.conflict_button_key(key, window, cx);
+            }))
+            .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                root.hover_conflict_button(id, *hovered);
+                cx.notify();
+            }))
+            .test_support()
+    }
+
+    /// Build one clickable bulk-rename modal button (R-7, N-3).
+    #[allow(clippy::too_many_arguments)]
+    fn bulk_rename_button(
+        &self,
+        label: String,
+        aria: &'static str,
+        id: &'static str,
+        control: BulkRenameControl,
+        accent: bool,
+        style: &ResolvedSurface,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colour = if accent { style.accent } else { style.fg };
+        let hovered = self.bulk_rename.as_ref().and_then(|state| state.hover) == Some(control);
+        let background = if hovered {
+            style.hover_bg
+        } else {
+            style.active_bg
+        };
+        div()
+            .px(style.shape.button_padding_x)
+            .py(style.shape.button_padding_y)
+            .bg(background)
+            .text_color(colour)
+            .child(label)
+            .id(id)
+            .role(Role::Button)
+            .aria_label(aria)
+            .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                root.click_bulk_rename_control(control);
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }))
+            .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                root.hover_bulk_rename_control(control, *hovered);
+                cx.notify();
+            }))
+            .test_support()
+    }
+
+    /// Run one conflict button key and apply the result (R-6).
+    fn conflict_button_key(
+        &mut self,
+        key: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Instant::now();
+        self.note_search_activity(now);
+        let _ = self.conflict_key(key);
+        self.sync_prewarm_change(now);
+        if self.needs_rebuild() {
+            self.rebuild_views(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Set the conflict button under the pointer (N-3).
+    pub(super) fn hover_conflict_button(&mut self, id: &'static str, hovered: bool) {
+        let Some(state) = self.conflict.as_mut() else {
+            return;
+        };
+        if hovered {
+            state.hover = Some(id);
+        } else if state.hover == Some(id) {
+            state.hover = None;
         }
     }
 
@@ -1453,6 +2077,52 @@ impl Root {
         }
         self.sync_prewarm_change(now);
     }
+}
+
+/// The display text of one conflict size.
+fn conflict_size_text(size: Option<u64>) -> String {
+    size.map(size_label)
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Build one source or target metadata card of the conflict modal (R-6).
+fn conflict_card_element(
+    title: &'static str,
+    at: &Location,
+    size: Option<u64>,
+    modified: Option<SystemTime>,
+    style: &ResolvedSurface,
+    id: &'static str,
+) -> impl IntoElement + use<> {
+    let name = at
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| at.to_string());
+    let size_text = conflict_size_text(size);
+    let time_text = stamp_label(modified);
+    let label = format!("{title} {name} size {size_text} modified {time_text}");
+    div()
+        .flex()
+        .flex_col()
+        .gap(style.shape.item_gap)
+        .px(style.shape.item_padding_x)
+        .py(style.shape.item_padding_y)
+        .bg(style.active_bg)
+        .child(div().text_color(style.muted_fg).child(title))
+        .child(div().text_color(style.fg).child(name))
+        .child(
+            div()
+                .text_color(style.muted_fg)
+                .child(format!("size {size_text}")),
+        )
+        .child(
+            div()
+                .text_color(style.muted_fg)
+                .child(format!("modified {time_text}")),
+        )
+        .id(id)
+        .aria_label(label)
+        .test_support()
 }
 
 /// Center one panel in an absolute full-window layer (R-82, D-62).

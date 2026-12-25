@@ -7,12 +7,16 @@
 //! dispatch, so one chord runs one command and the next frame shows the result
 //! (design section 3.3, R-42).
 
+mod bulk_rename;
 mod commands;
 mod drag;
 mod events;
 mod frecency;
 mod keys;
 mod list;
+#[cfg(test)]
+#[path = "tests/modals.rs"]
+mod modals;
 mod model;
 mod overlay;
 mod preview;
@@ -192,6 +196,10 @@ pub struct Root {
     pub favorite_files: FavoriteFilesPanel,
     /// The open input row, its command, and the typed text (R-70).
     input: Option<bower_core::InputSpec>,
+    /// The open conflict modal (R-6).
+    conflict: Option<overlay::ConflictModalState>,
+    /// The open bulk rename modal (R-7).
+    bulk_rename: Option<bulk_rename::BulkRenameState>,
     input_origin: Option<bower_core::CommandId>,
     input_text: String,
     /// The caret position of the input row, in characters (R-70).
@@ -438,6 +446,8 @@ impl Root {
             checksum,
             favorite_files,
             input: None,
+            conflict: None,
+            bulk_rename: None,
             input_origin: None,
             input_text: String::new(),
             input_cursor: 0,
