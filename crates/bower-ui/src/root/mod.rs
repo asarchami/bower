@@ -29,7 +29,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use bower_config::Theme;
+use bower_config::{ServerRow, Theme};
 use bower_core::command::PaletteContext;
 use bower_core::{AppState, FocusId, Notifier, TaskEngine, TaskId};
 use bower_fs::{ElevatedStorage, Storage};
@@ -78,6 +78,8 @@ pub trait Persist: Send + Sync {
     fn session(&self, state: &AppState);
     /// Save the folder and file favorite rows (R-155, R-167, D-162).
     fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]);
+    /// Save the saved server rows (R-4, A-5).
+    fn servers(&self, rows: &[ServerRow]);
 }
 
 /// The handles that one window gives to the root (design section 3.3).

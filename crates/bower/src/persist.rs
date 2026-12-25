@@ -6,9 +6,12 @@
 
 use std::path::{Path, PathBuf};
 
+use bower_config::ServerRow;
 use bower_core::AppState;
+use bower_shared::Location;
 
 use crate::favorites;
+use crate::servers;
 use crate::session;
 
 /// The disk paths that the app writes (design section 5).
@@ -18,14 +21,18 @@ pub struct DiskPersist {
     pub session_path: PathBuf,
     /// The favorites file path from `favorites::favorites_path`.
     pub favorites_path: PathBuf,
-    /// The home directory for favorite path shortening.
+    /// The servers file path from `servers::servers_path`.
+    pub servers_path: PathBuf,
+    /// The home directory for favorite path shortening and remote pane
+    /// session fallback.
     pub home: PathBuf,
 }
 
 impl DiskPersist {
     /// Save the session once. A failure prints one line (R-152, N-30).
     pub fn session(&self, state: &AppState) {
-        if let Err(error) = session::save(state, &self.session_path) {
+        let home = Location::new_local(&self.home);
+        if let Err(error) = session::save(state, &self.session_path, &home) {
             report("cannot save the session", &self.session_path, &error);
         }
     }
@@ -35,6 +42,13 @@ impl DiskPersist {
     pub fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]) {
         if let Err(error) = favorites::save_rows(&self.favorites_path, folders, files, &self.home) {
             report("cannot save the favorites", &self.favorites_path, &error);
+        }
+    }
+
+    /// Save the server rows once. A failure prints one line (R-4, A-5, N-30).
+    pub fn servers(&self, rows: &[ServerRow]) {
+        if let Err(error) = servers::save_servers(&self.servers_path, rows) {
+            report("cannot save the servers", &self.servers_path, &error);
         }
     }
 }
@@ -71,6 +85,7 @@ mod tests {
         DiskPersist {
             session_path: dir.join("state").join("bower").join("session.toml"),
             favorites_path: dir.join("data").join("bower").join("favorites.toml"),
+            servers_path: dir.join("data").join("bower").join("servers.toml"),
             home: home.to_path_buf(),
         }
     }
@@ -141,7 +156,7 @@ mod tests {
         assert!(reason.is_none(), "{reason:?}");
         assert_eq!(
             session.expect("the session file"),
-            session::from_state(&state)
+            session::from_state(&state, &Location::new_local("/home/ada"))
         );
     }
 
@@ -287,6 +302,26 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&path).expect("the data file"),
             "items = [\n  { name = \"Home\", path = \"~\" },\n]\nfiles = [\n  { name = \"notes.txt\", path = \"~/notes.txt\" },\n]\n"
+        );
+    }
+
+    #[test]
+    fn session_ssh_server_save_round_trip() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let persist = adapter(dir.path(), Path::new("/home/ada"));
+        let rows = vec![
+            ServerRow {
+                destination: "ada@box".to_string(),
+            },
+            ServerRow {
+                destination: "alias".to_string(),
+            },
+        ];
+        persist.servers(&rows);
+        assert_eq!(servers::load_servers(&persist.servers_path), rows);
+        assert_eq!(
+            fs::read_to_string(&persist.servers_path).expect("the servers file"),
+            "servers = [\n  { destination = \"ada@box\" },\n  { destination = \"alias\" },\n]\n"
         );
     }
 }

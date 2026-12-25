@@ -17,9 +17,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "portal")]
 use bower::portal;
 use bower::{
-    cli, config_dir, favorites, file_manager, home_dir, instance, persist, session, user_dirs,
+    cli, config_dir, favorites, file_manager, home_dir, instance, persist, servers, session,
+    user_dirs,
 };
-use bower_config::{Config, Keymap, SearchEngine, Theme, defaults};
+use bower_config::{Config, Keymap, SearchEngine, ServerRow, Theme, defaults};
 use bower_core::{
     AppState, Bindings, FocusId, Notifier, Pane, Registry, Tab, TaskEngine, build_keymap,
     full_registry,
@@ -122,6 +123,7 @@ fn main() -> ExitCode {
     let restored = load_session(restore, &paths.session_path);
     let favorite_rows =
         favorites::load_or_migrate(&paths.favorites_path, &settings.config.favorites.items);
+    let server_rows = servers::load_servers(&paths.servers_path);
     let (state, handles) = build_state(
         &storage,
         listing,
@@ -130,6 +132,7 @@ fn main() -> ExitCode {
             paths,
             restored,
             favorite_rows,
+            server_rows,
             cli_path: args.path.is_some(),
             cli_cursor,
         },
@@ -262,6 +265,7 @@ struct Boot {
     paths: BootPaths,
     restored: Option<session::Session>,
     favorite_rows: favorites::FavoriteRows,
+    server_rows: Vec<ServerRow>,
     cli_path: bool,
     cli_cursor: Option<String>,
 }
@@ -272,10 +276,12 @@ struct BootPaths {
     data_home: PathBuf,
     session_path: PathBuf,
     favorites_path: PathBuf,
+    servers_path: PathBuf,
 }
 
 impl BootPaths {
-    /// Resolve the home, data, favorites, and session paths (R-151, R-153).
+    /// Resolve the home, data, favorites, servers, and session paths (R-151,
+    /// R-153, R-4, A-5).
     fn resolve() -> Self {
         let home = Location::new_local(home_dir());
         let data_home = bower_shared::paths::data_home(None);
@@ -284,6 +290,7 @@ impl BootPaths {
             home,
             session_path: session::session_path(Some(state_home)),
             favorites_path: favorites::favorites_path(Some(data_home.clone())),
+            servers_path: servers::servers_path(Some(data_home.clone())),
             data_home,
         }
     }
@@ -302,6 +309,12 @@ fn load_session(restore: bool, path: &Path) -> Option<session::Session> {
         eprintln!("the session file does not load: {line}");
     }
     session
+}
+
+/// Append the saved server rows after the fixed and mount rows (R-4, A-5).
+fn append_server_places(places: &mut Vec<bower_core::Place>, rows: &[ServerRow]) {
+    let destinations: Vec<String> = rows.iter().map(|row| row.destination.clone()).collect();
+    places.extend(bower_core::sidebar::server_places(&destinations));
 }
 
 /// Append the favorite places after the fixed and mount rows (R-154, R-157).
@@ -448,6 +461,10 @@ impl Persist for AppPersist {
     fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]) {
         self.0.favorites(folders, files);
     }
+
+    fn servers(&self, rows: &[ServerRow]) {
+        self.0.servers(rows);
+    }
 }
 
 /// Map the config engine onto the file system runner engine (R-210).
@@ -471,6 +488,7 @@ fn build_state(
         paths,
         restored,
         favorite_rows,
+        server_rows,
         cli_path,
         cli_cursor,
     } = boot;
@@ -478,6 +496,7 @@ fn build_state(
     let disk = persist::DiskPersist {
         session_path: paths.session_path.clone(),
         favorites_path: paths.favorites_path.clone(),
+        servers_path: paths.servers_path.clone(),
         home: paths.home.path.clone(),
     };
     let handles = WindowHandles {
@@ -503,13 +522,14 @@ fn build_state(
     // (R-6, R-154, R-157).
     let mounts = handles.storage.mounts().unwrap_or_default();
     let exists_location = |at: &Location| std::fs::metadata(&at.path).is_ok();
-    let places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
+    let mut places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
         home: &paths.home,
         data_home: &paths.data_home,
         dirs: &user_dirs(),
         mounts: &mounts,
         exists: &exists_location,
     });
+    append_server_places(&mut places, &server_rows);
     let mut state = match restored {
         Some(session) => {
             let exists_path = |path: &Path| path.is_dir();
@@ -1574,7 +1594,7 @@ mod persistence_tests {
             TabId(1),
             Pane::new(PaneId(1), Listing::empty(at, 0)),
         ));
-        session::save(&state, &path).expect("the session write");
+        session::save(&state, &path, &Location::new_local(dir.path())).expect("the session write");
         assert!(load_session(true, &path).is_some());
         assert!(load_session(false, &path).is_none());
     }
@@ -1726,5 +1746,57 @@ mod persistence_tests {
     /// The path of the current test binary.
     fn current_exe() -> PathBuf {
         std::env::current_exe().expect("the test binary")
+    }
+
+    #[test]
+    fn session_ssh_boot_places_hold_saved_servers_before_favorites() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let path = dir.path().join("bower").join("servers.toml");
+        let rows = vec![
+            ServerRow {
+                destination: "ada@box".to_string(),
+            },
+            ServerRow {
+                destination: "alias".to_string(),
+            },
+        ];
+        servers::save_servers(&path, &rows).expect("the servers write");
+        let loaded = servers::load_servers(&path);
+        assert_eq!(loaded, rows);
+        let home = Path::new("/home/ada");
+        let mut places = vec![Place {
+            name: "Home".to_string(),
+            icon: IconId::new("home"),
+            at: Location::new_local(home),
+            kind: PlaceKind::Fixed,
+        }];
+        append_server_places(&mut places, &loaded);
+        let mut sidebar = bower_core::SidebarState {
+            places,
+            ..bower_core::SidebarState::default()
+        };
+        let favorite_rows = favorites::FavoriteRows {
+            folders: vec![("Work".to_string(), "~/work".to_string())],
+            files: vec![("notes.txt".to_string(), "~/notes.txt".to_string())],
+        };
+        set_boot_favorites(&mut sidebar, &favorite_rows, home);
+        let names: Vec<&str> = sidebar
+            .places
+            .iter()
+            .map(|place| place.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Home", "ada@box", "alias", "Work", "notes.txt"]);
+        assert_eq!(sidebar.places[1].kind, PlaceKind::Server);
+        assert_eq!(sidebar.places[2].kind, PlaceKind::Server);
+        assert_eq!(
+            sidebar.places[1].at.canonical(),
+            Some("ssh://ada@box/".to_string())
+        );
+        assert!(matches!(
+            sidebar.places[1].at.scheme,
+            bower_shared::Scheme::Ssh { ref destination, session }
+                if destination == "ada@box" && session == bower_shared::UNBOUND
+        ));
+        assert_eq!(sidebar.places[3].kind, PlaceKind::Favorite);
     }
 }

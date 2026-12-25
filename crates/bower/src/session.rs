@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use bower_core::layout::RATIO;
 use bower_core::{AppState, Axis, FocusId, Node, Pane, Tab};
-use bower_shared::{Listing, Location, PaneId, TabId};
+use bower_shared::{Listing, Location, PaneId, Scheme, TabId};
 use serde::{Deserialize, Serialize};
 
 /// The direction of a stored split.
@@ -95,8 +95,11 @@ struct RestoreTab<'a, F> {
     home: &'a Location,
 }
 
-/// Take the session of the app (R-44).
-pub fn from_state(state: &AppState) -> Session {
+/// Take the session of the app (R-44, R-5, D-3).
+///
+/// A remote pane stores the local home path, so the file holds no destination
+/// or session id. A restart starts at local home.
+pub fn from_state(state: &AppState, home: &Location) -> Session {
     let tabs = state
         .tabs
         .iter()
@@ -106,7 +109,7 @@ pub fn from_state(state: &AppState) -> Session {
             active: index == state.active,
             root: tab
                 .focused()
-                .map(|pane| pane.at.to_string())
+                .map(|pane| stored_path(&pane.at, home))
                 .unwrap_or_default(),
             axis: stored_axis(tab),
             ratio: stored_ratio(tab),
@@ -114,13 +117,22 @@ pub fn from_state(state: &AppState) -> Session {
                 .panes
                 .values()
                 .map(|pane| SessionPane {
-                    path: pane.at.to_string(),
+                    path: stored_path(&pane.at, home),
                     cursor: pane.cursor,
                 })
                 .collect(),
         })
         .collect();
     Session { tabs }
+}
+
+/// The stored path of one pane. A remote pane stores the local home (R-5,
+/// D-3).
+fn stored_path(at: &Location, home: &Location) -> String {
+    match at.scheme {
+        Scheme::Ssh { .. } => home.to_string(),
+        Scheme::Local | Scheme::Archive { .. } => at.to_string(),
+    }
 }
 
 /// The axis of the split of one tab. A tab with one pane gives the default.
@@ -222,9 +234,12 @@ fn one_pane_tab(id: TabId, at: Location, pane_id: u64) -> Tab {
 }
 
 /// One directory from a record. A path that does not exist gives `home`.
+///
+/// A stored remote path text gives `home`, because a restart never restores
+/// SSH (R-5, D-3).
 fn resolve(path: Option<&str>, exists: &impl Fn(&Path) -> bool, home: &Location) -> Location {
     match path {
-        Some(path) if !path.is_empty() => {
+        Some(path) if !path.is_empty() && !path.starts_with("ssh://") => {
             let at = Location::new_local(path);
             if exists(&at.path) { at } else { home.clone() }
         }
@@ -235,9 +250,10 @@ fn resolve(path: Option<&str>, exists: &impl Fn(&Path) -> bool, home: &Location)
 /// Write the session of the app (R-44).
 ///
 /// The call writes through a sibling temporary file and a rename, so a failure
-/// keeps the old file (R-152, N-30).
-pub fn save(state: &AppState, path: &Path) -> io::Result<()> {
-    let session = from_state(state);
+/// keeps the old file (R-152, N-30). A remote pane writes the local home
+/// (R-5, D-3).
+pub fn save(state: &AppState, path: &Path, home: &Location) -> io::Result<()> {
+    let session = from_state(state, home);
     let text = toml::to_string(&session)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     crate::atomic::write_atomic(path, &text)
@@ -307,17 +323,17 @@ mod tests {
     fn a_save_then_a_load_restores_the_tabs_the_split_and_the_cursors() {
         let dir = tempfile::tempdir().expect("a temp directory");
         let state = sample_state(dir.path());
+        let home = Location::new_local(dir.path());
         let path = dir.path().join("session.toml");
-        save(&state, &path).expect("the session write");
+        save(&state, &path, &home).expect("the session write");
         let text = fs::read_to_string(&path).expect("the session text");
         assert!(text.contains("[[tabs]]"));
         assert!(text.contains("[[tabs.panes]]"));
         let (session, reason) = load(&path);
         assert!(reason.is_none(), "{reason:?}");
         let session = session.expect("the session file");
-        assert_eq!(session, from_state(&state));
+        assert_eq!(session, from_state(&state, &home));
 
-        let home = Location::new_local(dir.path());
         let restored = to_state(&session, |path| path.is_dir(), &home);
         assert_eq!(restored.tabs.len(), 2);
         assert_eq!(restored.active, 1);
@@ -355,11 +371,11 @@ mod tests {
         );
         tab.split(Axis::Vertical, 0.35).expect("one split");
         let state = AppState::new(tab);
+        let home = Location::new_local(dir.path());
         let path = dir.path().join("session.toml");
-        save(&state, &path).expect("the session write");
+        save(&state, &path, &home).expect("the session write");
         let session = load(&path).0.expect("the session file");
         assert_eq!(session.tabs[0].axis, SessionAxis::Vertical);
-        let home = Location::new_local(dir.path());
         let restored = to_state(&session, |path| path.is_dir(), &home);
         match &restored.tabs[0].root {
             Node::Split { axis, ratio, .. } => {
@@ -437,15 +453,15 @@ mod tests {
                 pane.root = true;
             }
         }
+        let home = Location::new_local(dir.path());
         let path = dir.path().join("session.toml");
-        save(&state, &path).expect("the session write");
+        save(&state, &path, &home).expect("the session write");
         let text = fs::read_to_string(&path).expect("the session text");
         assert!(
             !text.contains("root = true"),
             "the file stores no root flag"
         );
         let session = load(&path).0.expect("the session file");
-        let home = Location::new_local(dir.path());
         let restored = to_state(&session, |path| path.is_dir(), &home);
         for tab in &restored.tabs {
             for pane in tab.panes.values() {
@@ -477,7 +493,8 @@ mod tests {
             & 0o7777;
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o555))
             .expect("the read-only parent");
-        let result = save(&state, &path);
+        let home = Location::new_local(dir.path());
+        let result = save(&state, &path, &home);
         fs::set_permissions(&parent, fs::Permissions::from_mode(mode))
             .expect("the old parent mode");
         assert!(result.is_err(), "the save must fail");
@@ -502,10 +519,84 @@ mod tests {
     fn a_save_creates_the_parent_directory_of_the_session_file() {
         let dir = tempfile::tempdir().expect("a temp directory");
         let state = sample_state(dir.path());
+        let home = Location::new_local(dir.path());
         let path = dir.path().join("state").join("bower").join("session.toml");
-        save(&state, &path).expect("the session write");
+        save(&state, &path, &home).expect("the session write");
         let (session, reason) = load(&path);
         assert!(reason.is_none(), "{reason:?}");
-        assert_eq!(session.expect("the session file"), from_state(&state));
+        assert_eq!(
+            session.expect("the session file"),
+            from_state(&state, &home)
+        );
+    }
+
+    #[test]
+    fn session_ssh_remote_pane_saves_local_home_and_no_session_id() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let local_home = make_dir(&dir.path().join("home"));
+        let home = Location::new_local(&local_home);
+        let remote = Location::from_parts(
+            Scheme::Ssh {
+                destination: "ada@box".to_string(),
+                session: bower_shared::SshSession(7),
+            },
+            PathBuf::from("/srv/data"),
+        );
+        let mut first = Tab::new(
+            TabId(1),
+            Pane::new(PaneId(1), Listing::empty(remote.clone(), 0)),
+        );
+        let second = first.split(Axis::Horizontal, 0.5).expect("one split");
+        for (id, path) in [(PaneId(1), "/srv/data"), (second, "/srv/other")] {
+            let pane = first.panes.get_mut(&id).expect("the pane");
+            pane.at = Location::from_parts(remote.scheme.clone(), PathBuf::from(path));
+            pane.listing = Listing::empty(pane.at.clone(), 0);
+        }
+        let state = AppState::new(first);
+        let path = dir.path().join("session.toml");
+        save(&state, &path, &home).expect("the session write");
+        let text = fs::read_to_string(&path).expect("the session text");
+        assert!(!text.contains("ada@box"), "{text}");
+        assert!(!text.contains("ssh://"), "{text}");
+        let (session, reason) = load(&path);
+        assert!(reason.is_none(), "{reason:?}");
+        let session = session.expect("the session file");
+        let stored = home.to_string();
+        assert_eq!(session.tabs[0].root, stored);
+        assert!(session.tabs[0].panes.iter().all(|pane| pane.path == stored));
+        let mut restored = to_state(&session, |path| path.is_dir(), &home);
+        assert!(restored.tabs.iter().all(|tab| tab.ssh_sessions.is_empty()));
+        let pane = restored.tabs[0].focused_mut().expect("the pane");
+        assert_eq!(pane.at, home);
+        assert_eq!(pane.at.scheme, Scheme::Local);
+        assert!(
+            stored_path(&remote, &home) == stored,
+            "a live remote path strips to local home"
+        );
+    }
+
+    #[test]
+    fn session_ssh_stored_remote_text_falls_back_to_local_home() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let local_home = make_dir(&dir.path().join("home"));
+        let home = Location::new_local(&local_home);
+        let session = Session {
+            tabs: vec![SessionTab {
+                title: "remote".to_string(),
+                active: true,
+                root: "ssh://ada@box/srv/data".to_string(),
+                panes: vec![SessionPane {
+                    path: "ssh://ada@box/srv/data".to_string(),
+                    cursor: 4,
+                }],
+                ..SessionTab::default()
+            }],
+        };
+        let state = to_state(&session, |path| path.is_dir(), &home);
+        assert!(state.tabs.iter().all(|tab| tab.ssh_sessions.is_empty()));
+        let pane = state.tabs[0].focused().expect("the pane");
+        assert_eq!(pane.at, home);
+        assert_eq!(pane.at.scheme, Scheme::Local);
+        assert_eq!(pane.cursor, 4);
     }
 }

@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use bower_core::{Answer, CmdCtx, Notice, NoticeKind, Outcome, ProcessSpec, SpawnMode};
+use bower_config::ServerRow;
+use bower_core::{Answer, CmdCtx, Notice, NoticeKind, Outcome, PlaceKind, ProcessSpec, SpawnMode};
+use bower_shared::Scheme;
 
 use crate::dispatch;
 
@@ -10,6 +12,25 @@ use super::Root;
 use super::model::palette_context_of;
 use super::preview::PreviewChild;
 use super::root_mode::RETRY_COMMAND;
+
+/// The saved server rows of the sidebar, in row order (R-4, A-5).
+fn server_rows(sidebar: &bower_core::SidebarState) -> Vec<ServerRow> {
+    sidebar
+        .places
+        .iter()
+        .filter_map(|place| {
+            if place.kind != PlaceKind::Server {
+                return None;
+            }
+            match &place.at.scheme {
+                Scheme::Ssh { destination, .. } => Some(ServerRow {
+                    destination: destination.clone(),
+                }),
+                Scheme::Local | Scheme::Archive { .. } => None,
+            }
+        })
+        .collect()
+}
 
 /// The name of the entry of one request: the last argument, or the folder.
 fn request_name(spec: &ProcessSpec) -> String {
@@ -45,13 +66,26 @@ impl Root {
         if self.run_search_command(id) {
             return true;
         }
+        let servers_before = server_rows(&self.state.sidebar);
         let outcome = self.run_outcome(id, answer);
         if std::env::var_os("BOWER_KEY_LOG").is_some() {
             eprintln!("bower outcome: {outcome:?}");
         }
         let took = self.apply_outcome(id, outcome);
         self.palette_context = palette_context_of(&self.state);
+        self.save_changed_servers(servers_before);
         took
+    }
+
+    /// Save the server rows when a command changes them (R-4, A-5).
+    ///
+    /// Removing a saved row writes only the remaining rows. Live connections
+    /// and favorites stay as they are.
+    fn save_changed_servers(&mut self, before: Vec<ServerRow>) {
+        let rows = server_rows(&self.state.sidebar);
+        if rows != before {
+            (self.persist).servers(&rows);
+        }
     }
 
     /// Draw the result of one command run and answer true when it took the key
@@ -206,6 +240,7 @@ impl Root {
 
     /// Run one command with the text of a `:` line (R-70, R-84).
     pub(super) fn run_with_text(&mut self, id: bower_core::CommandId, text: &str) -> bool {
+        let servers_before = server_rows(&self.state.sidebar);
         let first = self.run_outcome(id, None);
         match first {
             Outcome::NeedsInput(spec) => {
@@ -214,6 +249,7 @@ impl Root {
             }
             _ => {
                 self.stale = true;
+                self.save_changed_servers(servers_before);
                 true
             }
         }
@@ -222,9 +258,11 @@ impl Root {
     /// Run one undo or redo step and answer true when the step took effect
     /// (R-129).
     pub(super) fn run_step(&mut self, id: bower_core::CommandId) -> bool {
+        let servers_before = server_rows(&self.state.sidebar);
         let outcome = self.run_outcome(id, None);
         let took_effect = matches!(outcome, Outcome::Handled);
         self.apply_outcome(id, outcome);
+        self.save_changed_servers(servers_before);
         took_effect
     }
 }

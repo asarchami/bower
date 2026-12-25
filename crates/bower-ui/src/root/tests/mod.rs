@@ -51,6 +51,8 @@ impl Persist for NoopPersist {
     fn session(&self, _state: &AppState) {}
 
     fn favorites(&self, _folders: &[(String, String)], _files: &[(String, String)]) {}
+
+    fn servers(&self, _rows: &[bower_config::ServerRow]) {}
 }
 
 /// One tab with three entries.

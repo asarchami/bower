@@ -29,7 +29,7 @@ Shared interfaces: `docs/ssh/design.md` sections 3 to 5, Data and interfaces, De
   - Done when: The two test commands pass. Every new row has one pointer path and one hover state.
   - Watch: Keep local and archive menu rows unchanged.
 
-- [ ] W6-T3 Load saved servers at boot and save server and session changes. | files: crates/bower-ui/src/root/{mod,commands}.rs, crates/bower/src/{main,persist,favorites,session}.rs | test: `cargo test -p bower-ui persistence && cargo test -p bower session_ssh` | commit: `feat(app): persist ssh servers and local session`
+- [x] W6-T3 Load saved servers at boot and save server and session changes. | files: crates/bower-ui/src/root/{mod,commands}.rs, crates/bower/src/{main,persist,favorites,session}.rs | test: `cargo test -p bower-ui persistence && cargo test -p bower session_ssh` | commit: `feat(app): persist ssh servers and local session`
   - Why: R-4, R-5, R-14, C-2, A-5
   - Context: Read `Persist`, `DiskPersist`, `main.rs` boot, `boot_places`, and `session.rs`.
   - Steps:
@@ -48,3 +48,5 @@ Shared interfaces: `docs/ssh/design.md` sections 3 to 5, Data and interfaces, De
 | W6-T1 | Routed SSH backends by full session scheme and streamed same-host cross-session copies | Only one tab session can use `copy-data`, while another tab needs a stream |
 | W6-T2 | Added `ssh:remove` with no default chord and updated command availability for SSH panes | No existing command removed one saved server row without touching a live connection |
 | W6-T2 | Added the remote lost menu context and arrowed server rows to SSH hover/focus styles | Reconnect must appear only for a lost session and every new row needs hover feedback |
+| W6-T3 | Persisted server rows on command changes through `Persist::servers` and left `bower/src/favorites.rs` unchanged | Remote favorite strings already store the destination and path without shortening |
+| W6-T3 | Wrote remote live panes as local home in session state and never restored SSH | The session file must contain no live connection or session id |

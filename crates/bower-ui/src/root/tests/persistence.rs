@@ -1,5 +1,11 @@
 use super::*;
 
+use bower_config::ServerRow;
+use bower_core::{
+    CmdCtx, Command, CommandId, Group, Outcome, PlaceKind, SshSessionEntry, SshState,
+};
+use bower_shared::SshSession;
+
 /// One recorded favorite save: the folder rows and the file rows.
 type FavoriteSave = (Vec<(String, String)>, Vec<(String, String)>);
 
@@ -8,6 +14,7 @@ type FavoriteSave = (Vec<(String, String)>, Vec<(String, String)>);
 struct RecordingPersist {
     sessions: Mutex<Vec<AppState>>,
     favorites: Mutex<Vec<FavoriteSave>>,
+    servers: Mutex<Vec<Vec<ServerRow>>>,
 }
 
 impl RecordingPersist {
@@ -17,6 +24,10 @@ impl RecordingPersist {
 
     fn favorite_saves(&self) -> Vec<FavoriteSave> {
         lock_value(&self.favorites).clone()
+    }
+
+    fn server_saves(&self) -> Vec<Vec<ServerRow>> {
+        lock_value(&self.servers).clone()
     }
 
     fn last_favorites(&self) -> Option<FavoriteSave> {
@@ -31,6 +42,44 @@ impl Persist for RecordingPersist {
 
     fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]) {
         lock_value(&self.favorites).push((folders.to_vec(), files.to_vec()));
+    }
+
+    fn servers(&self, rows: &[ServerRow]) {
+        lock_value(&self.servers).push(rows.to_vec());
+    }
+}
+
+/// A stand-in for the saved-server remove command (R-4).
+struct TestRemoveServer;
+
+impl Command for TestRemoveServer {
+    fn id(&self) -> CommandId {
+        CommandId("ssh:test-remove-server")
+    }
+
+    fn title(&self) -> &'static str {
+        "Remove saved server"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let cursor = cx.state.sidebar.cursor;
+        let Some(place) = cx.state.sidebar.places.get(cursor) else {
+            return Outcome::rejected("the sidebar holds no row");
+        };
+        if place.kind != PlaceKind::Server {
+            return Outcome::rejected("the row is not a saved server");
+        }
+        cx.state.sidebar.places.remove(cursor);
+        cx.state.sidebar.clamp_cursor();
+        Outcome::Handled
     }
 }
 
@@ -342,4 +391,130 @@ fn a_favorite_drop_saves_the_new_lists_once() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].0, "top.txt");
     assert!(persist.sessions().is_empty());
+}
+
+#[test]
+fn a_handled_ssh_add_and_server_remove_save_the_server_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = two_places_state(&dir);
+    state.focus = FocusId::Sidebar;
+    let favorite_before = bower_core::sidebar::favorite_rows(&state.sidebar);
+    let (persist, mut root) = recording_root(state, true);
+    root.dispatcher
+        .registry
+        .add(Box::new(TestRemoveServer))
+        .unwrap();
+
+    let answer = bower_core::Answer::new("SSH destination", "ada@box");
+    assert!(root.run_command(CommandId("ssh:add"), Some(&answer)));
+    assert_eq!(
+        persist.server_saves(),
+        vec![vec![ServerRow {
+            destination: "ada@box".to_string(),
+        }]]
+    );
+    assert_eq!(root.state.tabs[0].ssh_sessions.len(), 1);
+    let live_session = *root.state.tabs[0]
+        .ssh_sessions
+        .keys()
+        .next()
+        .expect("the live session");
+    assert_eq!(
+        root.state.tabs[0]
+            .ssh_sessions
+            .get(&live_session)
+            .expect("the live session")
+            .destination,
+        "ada@box"
+    );
+
+    root.state.sidebar.cursor = root
+        .state
+        .sidebar
+        .places
+        .iter()
+        .position(|place| place.kind == PlaceKind::Server)
+        .expect("the saved server row");
+    assert!(root.run_command(CommandId("ssh:test-remove-server"), None));
+    let saves = persist.server_saves();
+    assert_eq!(saves.len(), 2);
+    assert!(saves[1].is_empty(), "the removed row leaves the saved list");
+    assert!(
+        root.state
+            .sidebar
+            .places
+            .iter()
+            .all(|place| place.kind != PlaceKind::Server)
+    );
+    assert_eq!(
+        root.state.tabs[0].ssh_sessions.len(),
+        1,
+        "the live connection stays"
+    );
+    assert!(root.state.tabs[0].ssh_sessions.contains_key(&live_session));
+    assert_eq!(
+        bower_core::sidebar::favorite_rows(&root.state.sidebar),
+        favorite_before
+    );
+    assert!(
+        persist.favorite_saves().is_empty(),
+        "a server change saves no favorites"
+    );
+    assert!(persist.sessions().is_empty());
+}
+
+#[test]
+fn a_saved_server_remove_keeps_a_remote_live_pane_and_its_favorite() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = two_places_state(&dir);
+    state.focus = FocusId::Sidebar;
+    let remote = Location::from_parts(
+        Scheme::Ssh {
+            destination: "box".to_string(),
+            session: SshSession(9),
+        },
+        PathBuf::from("/srv/data"),
+    );
+    let pane = state.tabs[0].panes.get_mut(&PaneId(1)).expect("the pane");
+    pane.at = remote.clone();
+    pane.listing = Listing::empty(remote.clone(), 0);
+    state.tabs[0].ssh_sessions.insert(
+        SshSession(9),
+        SshSessionEntry {
+            destination: "box".to_string(),
+            state: SshState::Ready,
+        },
+    );
+    state.sidebar.places.insert(
+        1,
+        bower_core::Place {
+            name: "box".to_string(),
+            icon: IconId::new("server"),
+            at: Location::parse_stored("ssh://box/"),
+            kind: PlaceKind::Server,
+        },
+    );
+    state.sidebar.cursor = 1;
+    let favorite_before = bower_core::sidebar::favorite_rows(&state.sidebar);
+    let (persist, mut root) = recording_root(state, true);
+    root.dispatcher
+        .registry
+        .add(Box::new(TestRemoveServer))
+        .unwrap();
+    assert!(root.run_command(CommandId("ssh:test-remove-server"), None));
+    assert_eq!(persist.server_saves(), vec![Vec::<ServerRow>::new()]);
+    assert_eq!(root.state.tabs[0].focused().expect("the pane").at, remote);
+    assert_eq!(
+        root.state.tabs[0]
+            .ssh_sessions
+            .get(&SshSession(9))
+            .expect("the live session")
+            .state,
+        SshState::Ready
+    );
+    assert_eq!(
+        bower_core::sidebar::favorite_rows(&root.state.sidebar),
+        favorite_before
+    );
+    assert!(persist.favorite_saves().is_empty());
 }
