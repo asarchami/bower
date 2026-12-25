@@ -41,7 +41,13 @@ impl Notifier {
     }
 
     /// Add one notice to the end of the list.
+    ///
+    /// An error notice also writes one line to stderr, so a terminal run
+    /// shows the error (R-16).
     pub fn push(&self, notice: Notice) {
+        if let Some(line) = terminal_error_line(&notice) {
+            eprintln!("{line}");
+        }
         lock(&self.entries).push((Instant::now(), notice));
     }
 
@@ -95,6 +101,13 @@ impl Default for Notifier {
     }
 }
 
+/// Give the stderr line of one error notice (R-16).
+///
+/// An info or task notice gives `None`.
+fn terminal_error_line(notice: &Notice) -> Option<String> {
+    matches!(notice.kind, NoticeKind::Error).then(|| format!("bower error: {}", notice.text))
+}
+
 /// Lock one mutex. A poisoned lock gives its inner value.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
@@ -119,6 +132,20 @@ mod tests {
         notifier.push(notice("the copy ends"));
         assert_eq!(notifier.len(), 1);
         assert_eq!(notifier.snapshot(), vec![notice("the copy ends")]);
+    }
+
+    #[test]
+    fn an_error_notice_gives_one_terminal_line() {
+        let error = Notice {
+            kind: NoticeKind::Error,
+            text: "the ssh connection fails".to_string(),
+            action: None,
+        };
+        assert_eq!(
+            terminal_error_line(&error).as_deref(),
+            Some("bower error: the ssh connection fails")
+        );
+        assert_eq!(terminal_error_line(&notice("the copy ends")), None);
     }
 
     #[test]

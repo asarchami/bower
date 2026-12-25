@@ -13,7 +13,8 @@ use bower_core::{Notice, NoticeKind};
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
     ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    Rgba, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
+    Rgba, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::SelectableText, div,
+    px,
 };
 use crate::root::Root;
 use crate::surface::{self, ResolvedSurface};
@@ -103,16 +104,23 @@ impl NotificationArea {
         }
         for (index, (notice, row)) in self.notices.iter().zip(rows(&self.notices)).enumerate() {
             let colour = row_colour(style, notice.kind);
-            let row = div().text_color(colour).child(row);
+            let row = div()
+                .text_color(colour)
+                .child(SelectableText::new(("notice-text", index), row));
             if let Some(context) = cx.as_mut() {
                 let context: &mut Context<Root> = context;
                 column = column.child(
                     row.id(("notice-row", index))
-                        .on_click(context.listener(move |root, _: &ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            root.notifier.dismiss(index);
-                            cx.notify();
-                        }))
+                        .on_click(
+                            context.listener(move |root, event: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                if click_is_drag(event) {
+                                    return;
+                                }
+                                root.notifier.dismiss(index);
+                                cx.notify();
+                            }),
+                        )
                         .test_support(),
                 );
             } else {
@@ -120,6 +128,19 @@ impl NotificationArea {
             }
         }
         column
+    }
+}
+
+/// True when one click moved far enough to select text instead of dismissing
+/// the notice row (R-16).
+fn click_is_drag(event: &ClickEvent) -> bool {
+    match event {
+        ClickEvent::Mouse(click) => {
+            let dx = (click.up.position.x - click.down.position.x).as_f32().abs();
+            let dy = (click.up.position.y - click.down.position.y).as_f32().abs();
+            dx > 2.0 || dy > 2.0
+        }
+        ClickEvent::Keyboard(_) | ClickEvent::Touch(_) => false,
     }
 }
 
@@ -135,7 +156,7 @@ mod tests {
 
     use super::*;
     use crate::colour::hex;
-    use crate::gpui_prelude::{Styled, px};
+    use crate::gpui_prelude::{MouseClickEvent, MouseDownEvent, MouseUpEvent, Styled, point, px};
 
     fn notice(kind: NoticeKind, text: &str, action: Option<&str>) -> Notice {
         Notice {
@@ -270,5 +291,27 @@ mod tests {
         let drawn = element.style();
         assert_eq!(drawn.text.color, Some(hex("#123456").into()));
         assert_eq!(drawn.text.font_size, Some(px(17.0).into()));
+    }
+    #[test]
+    fn a_dragged_mouse_click_keeps_the_notice_for_copy() {
+        let down = MouseDownEvent {
+            position: point(px(4.0), px(8.0)),
+            ..Default::default()
+        };
+        let up = MouseUpEvent {
+            position: point(px(40.0), px(8.0)),
+            ..Default::default()
+        };
+        let drag = ClickEvent::Mouse(MouseClickEvent {
+            down: down.clone(),
+            up,
+        });
+        assert!(click_is_drag(&drag));
+        let up = MouseUpEvent {
+            position: point(px(5.0), px(8.0)),
+            ..Default::default()
+        };
+        let click = ClickEvent::Mouse(MouseClickEvent { down, up });
+        assert!(!click_is_drag(&click));
     }
 }

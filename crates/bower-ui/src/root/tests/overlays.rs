@@ -736,6 +736,43 @@ fn overlays_inside_panel_click_keeps_the_panel_open(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn notification_error_text_selects_and_copies(cx: &mut TestAppContext) {
+    let root = root();
+    root.notifier.push(bower_core::Notice {
+        kind: NoticeKind::Error,
+        text: "the ssh connection fails: Host key verification failed".to_string(),
+        action: None,
+    });
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let bounds = window.find(("notice-row", 0usize)).bounds();
+        let from = point(bounds.left() + px(1.0), bounds.center().y);
+        let to = point(bounds.right() - px(1.0), bounds.center().y);
+        window.drag(from, to, cx);
+        let selected = crate::gpui_prelude::base::TextSelection::selected_text(window, cx);
+        assert!(
+            selected.contains("Host key verification failed"),
+            "the error text selects: {selected:?}"
+        );
+        window.press("ctrl-c", cx);
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert!(
+            copied.contains("Host key verification failed"),
+            "the selected error copies: {copied:?}"
+        );
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.notifier.len(), 1, "a selection keeps the notice");
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn notification_row_click_dismisses_only_that_notice(cx: &mut TestAppContext) {
     let root = root();
     root.notifier.push(bower_core::Notice {
