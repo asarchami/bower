@@ -38,7 +38,7 @@ Shared interfaces: `design.md` Data and interfaces (`SortOptions`, `TrashItem.de
     4. Add unit tests in `trash.rs` covering `parse_trashinfo` (`Path=` + `DeletionDate=`), malformed dates returning `None`, and `trash_roots` discovering per-mount `.Trash-{uid}` alongside `$XDG_DATA_HOME/Trash`.
   - Done when: `cargo test -p bower-fs -- trash local` passes cleanly.
 
-- [ ] W1-T4 Unify NUL-delimited `find` helpers and add `rg` `ContentSearchJob` | files: crates/bower-fs/src/find.rs | test: cargo test -p bower-fs -- find | commit: feat(fs): unify NUL-delimited find and add ripgrep ContentSearchJob
+- [x] W1-T4 Unify NUL-delimited `find` helpers and add `rg` `ContentSearchJob` | files: crates/bower-fs/src/find.rs | test: cargo test -p bower-fs -- find | commit: feat(fs): unify NUL-delimited find and add ripgrep ContentSearchJob
   - Why: R-10, N-2, A-6
   - Context: Read `crates/bower-fs/src/find.rs` (L131-175, L252-330, L367-590). `FileListJob` already uses `raw_argv` (`--print0`/`--null`) and `parse_raw`; legacy `argv`/`parse_line` still use line mode.
   - Steps:
@@ -106,3 +106,8 @@ Shared interfaces: `design.md` Data and interfaces (`SortOptions`, `TrashItem.de
 | W1-T3 | Recorded `complexity.cyclomatic` on `parse_time` in `crates/bower-fs/src/trash.rs:371`. | Existing test or implementation style extended by this task. |
 | W1-T3 | Recorded `rust.panic` on `list_at_reads_the_deletion_date_of_each_item` in `crates/bower-fs/src/trash.rs:830`. | Existing test or implementation style extended by this task. |
 | W1-T3 | Recorded `rust.panic` on `trash_roots_discovers_per_mount_folders` in `crates/bower-fs/src/trash.rs:844`. | Existing test or implementation style extended by this task. |
+| W1-T4 | Recorded `duplication.block` on `duplicate` in `crates/bower-fs/src/find.rs:143`. | Existing test or implementation style extended by this task. |
+| W1-T4 | Recorded `duplication.block` on `duplicate` in `crates/bower-fs/src/find.rs:480`. | Existing test or implementation style extended by this task. |
+| W1-T4 | Recorded `smells.parameter-count` on `run_content_search` in `crates/bower-fs/src/find.rs:521`. | Existing test or implementation style extended by this task. |
+| W1-T4 | Recorded `rust.panic` on `content_search_job_reports_a_missing_program` in `crates/bower-fs/src/find.rs:917`. | Existing test or implementation style extended by this task. |
+| W1-T4 | Recorded `rust.panic` on `content_search_job_sends_ripgrep_matches` in `crates/bower-fs/src/find.rs:929`. | Existing test or implementation style extended by this task. |
