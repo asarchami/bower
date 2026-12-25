@@ -687,11 +687,11 @@ impl PickerModel {
 
     /// Apply Enter to the path entry.
     fn enter_path(&mut self) -> Vec<PickerEffect> {
-        if let Some(text) = self.path_edit.clone() {
-            if !text.is_empty() {
-                self.retry = Some(PickerAction::OpenLocation(text.clone()));
-                return self.open_location(&text);
-            }
+        if let Some(text) = self.path_edit.clone()
+            && !text.is_empty()
+        {
+            self.retry = Some(PickerAction::OpenLocation(text.clone()));
+            return self.open_location(&text);
         }
         self.open_path_edit();
         Vec::new()
@@ -855,13 +855,12 @@ impl PickerModel {
 
     /// Apply the Accept action (R-227, A-107, A-113).
     fn accept(&mut self) -> Vec<PickerEffect> {
-        if self.focus == PickerFocus::Path {
-            if let Some(text) = self.path_edit.clone() {
-                if !text.is_empty() {
-                    self.retry = Some(PickerAction::Accept);
-                    return self.open_location(&text);
-                }
-            }
+        if self.focus == PickerFocus::Path
+            && let Some(text) = self.path_edit.clone()
+            && !text.is_empty()
+        {
+            self.retry = Some(PickerAction::Accept);
+            return self.open_location(&text);
         }
         if self.overwrite.is_some() {
             return self.confirm_overwrite(true);
@@ -1665,7 +1664,8 @@ mod tests {
             driver
                 .storage
                 .calls()
-                .contains(&"read_dir:/home/ada".to_string())
+                .iter()
+                .any(|call| call == "read_dir:/home/ada")
         );
     }
 

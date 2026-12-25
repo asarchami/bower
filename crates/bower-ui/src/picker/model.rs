@@ -958,14 +958,14 @@ fn save_start(
     home: &Location,
 ) -> StartValues {
     let (current_name, current_folder, current_file) = options;
-    if let Some(file) = current_file {
-        if let Some((folder, name)) = valid_current_file(file) {
-            return StartValues {
-                folder,
-                save_name: name,
-                error: None,
-            };
-        }
+    if let Some(file) = current_file
+        && let Some((folder, name)) = valid_current_file(file)
+    {
+        return StartValues {
+            folder,
+            save_name: name,
+            error: None,
+        };
     }
     let start = start_folder(current_folder.as_ref(), home);
     StartValues {

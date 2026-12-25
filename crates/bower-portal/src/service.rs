@@ -260,6 +260,7 @@ impl FileChooser {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn handle_call(
         &self,
         mode: PickerMode,
@@ -303,10 +304,10 @@ impl FileChooser {
                 Arc::clone(&self.active),
             ),
         );
-        let added = match object_server.at(handle_text.as_str(), request_object).await {
-            Ok(added) => added,
-            Err(_) => false,
-        };
+        let added = object_server
+            .at(handle_text.as_str(), request_object)
+            .await
+            .unwrap_or_default();
         if !added {
             drop(wait);
             self.active.finish(&handle_text, &id);
@@ -354,6 +355,7 @@ impl FileChooser {
 #[zbus::interface(name = "org.freedesktop.impl.portal.FileChooser")]
 impl FileChooser {
     /// Present a file chooser for one or more files (R-225, R-226).
+    #[allow(clippy::too_many_arguments)]
     #[zbus(out_args("response", "results"))]
     async fn open_file(
         &self,
@@ -385,6 +387,7 @@ impl FileChooser {
     }
 
     /// Present a file chooser for one save path (R-225, R-227).
+    #[allow(clippy::too_many_arguments)]
     #[zbus(out_args("response", "results"))]
     async fn save_file(
         &self,
@@ -417,6 +420,7 @@ impl FileChooser {
     }
 
     /// Present a folder chooser for a save file list (R-225, R-227).
+    #[allow(clippy::too_many_arguments)]
     #[zbus(out_args("response", "results"))]
     async fn save_files(
         &self,

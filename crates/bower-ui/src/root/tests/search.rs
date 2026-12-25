@@ -349,7 +349,7 @@ fn search_backdrop_click_after_a_preview_restores_the_cursor(cx: &mut TestAppCon
         click_at(window, point(px(4.0), px(4.0)), cx);
         view.read_with(cx, |root, _| {
             assert!(root.search.is_none());
-            assert_eq!(pane_cursor(&root), 1);
+            assert_eq!(pane_cursor(root), 1);
             assert_eq!(root.state.marks.sorted(), vec![marked]);
         });
     })

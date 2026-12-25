@@ -16,7 +16,7 @@ Shared interfaces: `docs/ssh/design.md` sections 3 to 5, Manual checks M-1 to M-
   - Done when: The two test commands pass. Remote chown accepts no local account name.
   - Watch: Keep local chown name lookup unchanged.
 
-- [ ] W7-T2 Add live SSH tests, README notes, and run the full gate. | files: README.md, crates/bower-fs/tests/ssh_live.rs | test: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings` | commit: `docs(ssh): document ssh feature and live test`
+- [x] W7-T2 Add live SSH tests, README notes, and run the full gate. | files: README.md, crates/bower-fs/tests/ssh_live.rs | test: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings` | commit: `docs(ssh): document ssh feature and live test`
   - Why: R-1 to R-15, N-1 to N-4, M-1 to M-9
   - Context: Read root `README.md`, `docs/ssh/design.md` Testing and Manual checks, and existing ignored tests.
   - Steps:
@@ -34,3 +34,6 @@ Shared interfaces: `docs/ssh/design.md` sections 3 to 5, Manual checks M-1 to M-
 | --- | --- | --- |
 | W7-T1 | Added an `Owners` IO reply and root session cache, and triggered lookup during panel rebuild | The properties view needs off-thread ID lookup results and reconnect clears cache by session |
 | W7-T1 | Extended `root/tests/ssh_connect.rs` with owner lookup integration checks | The UI integration seam already lives in that test module |
+| W7-T2 | Removed `file:delete` from the removed-command list in `defaults.rs` and documented the command id | SSH reintroduced the command, so the old removed-command expectation was stale |
+| W7-T2 | Fixed only pre-existing clippy lints across `bower-config`, `bower-core`, `bower-portal`, `bower-ui`, and `bower` | The required full clippy gate with `-D warnings` failed on those existing lints |
+| W7-T2 | Left the live test ignored and skipped without `BOWER_SSH_TEST_DESTINATION`; M-1 to M-9 stay open | No real host or secret is available in the repository |

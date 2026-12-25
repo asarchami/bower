@@ -1947,7 +1947,7 @@ fn walk_io(entity: Entity<PickerView>, window: &mut Window, cx: &mut crate::gpui
     if busy {
         window.on_next_frame(move |window, cx| walk_io(entity, window, cx));
     } else {
-        let _ = entity.update(cx, |view, _| {
+        entity.update(cx, |view, _| {
             view.walk_scheduled = false;
         });
     }

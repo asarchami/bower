@@ -21,6 +21,7 @@ pub type RequestId = String;
 
 /// One message from the service to the picker window loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum RequestMessage {
     /// Open one picker window for one request.
     Open {

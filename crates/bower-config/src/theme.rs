@@ -578,17 +578,17 @@ impl Theme {
                 Some(value),
             )?;
         }
-        if let Some(family) = &style.font.family {
-            if family.trim().is_empty() {
-                return Err(surface_error(
-                    path,
-                    text,
-                    doc,
-                    surface,
-                    &["font", "family"],
-                    "must not be empty".to_string(),
-                ));
-            }
+        if let Some(family) = &style.font.family
+            && family.trim().is_empty()
+        {
+            return Err(surface_error(
+                path,
+                text,
+                doc,
+                surface,
+                &["font", "family"],
+                "must not be empty".to_string(),
+            ));
         }
         validate_surface_positive(path, text, doc, surface, &["font", "size"], style.font.size)?;
         validate_surface_positive(
@@ -1138,20 +1138,19 @@ fn theme_serde_error(
     error: &toml::de::Error,
     doc: Option<&ImDocument<&str>>,
 ) -> ConfigError {
-    if let (Some(doc), Some(span)) = (doc, error.span()) {
-        if let Some(segments) = path_at_offset(doc, span.start) {
-            if segments.first().map(String::as_str) == Some("surface") {
-                let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
-                let name = segments.join(".");
-                let line = line_of_path(doc, text, &refs)
-                    .or_else(|| Some(crate::error::line_at(text, span.start)));
-                return ConfigError::new(
-                    path.to_path_buf(),
-                    line,
-                    format!("{name}: {}", error.message()),
-                );
-            }
-        }
+    if let (Some(doc), Some(span)) = (doc, error.span())
+        && let Some(segments) = path_at_offset(doc, span.start)
+        && segments.first().map(String::as_str) == Some("surface")
+    {
+        let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
+        let name = segments.join(".");
+        let line = line_of_path(doc, text, &refs)
+            .or_else(|| Some(crate::error::line_at(text, span.start)));
+        return ConfigError::new(
+            path.to_path_buf(),
+            line,
+            format!("{name}: {}", error.message()),
+        );
     }
     ConfigError::from_toml(path, text, error)
 }
@@ -1179,15 +1178,13 @@ fn find_path_at_offset(
         if matches {
             best = Some(prefix.clone());
         }
-        if let Some(child) = item.as_table_like() {
-            if let Some(deeper) = find_path_at_offset(child, offset, prefix) {
-                if best
-                    .as_ref()
-                    .map_or(true, |current| deeper.len() >= current.len())
-                {
-                    best = Some(deeper);
-                }
-            }
+        if let Some(child) = item.as_table_like()
+            && let Some(deeper) = find_path_at_offset(child, offset, prefix)
+            && best
+                .as_ref()
+                .is_none_or(|current| deeper.len() >= current.len())
+        {
+            best = Some(deeper);
         }
         prefix.pop();
     }

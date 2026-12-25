@@ -73,7 +73,8 @@ The app writes in six places only (C-5, C-21, C-23, C-29):
 `$XDG_DATA_HOME/Trash/`, and `$XDG_DATA_HOME/applications/`. The config
 directory holds `config.toml`, `keymap.toml`, and `theme.toml`. The data
 directory holds `$XDG_DATA_HOME/bower/favorites.toml` for folder and file
-favorites. The state directory
+favorites. It also holds `$XDG_DATA_HOME/bower/servers.toml` for saved SSH
+servers. The state directory
 holds `$XDG_STATE_HOME/bower/session.toml`, the crash log, and the undo
 journal.
 
@@ -342,6 +343,95 @@ Writes inside an archive fail with `not supported`, and no file changes.
 (R-138). `app:shell` and `app:terminal` start in the folder that holds the
 archive file. A damaged archive gives a message and an empty listing.
 
+## SSH
+
+Bower browses an SSH host through the system `ssh` binary and the SFTP
+subsystem. Bower reads no part of `~/.ssh/config`. OpenSSH applies the host,
+port, user, identity, proxy, and agent settings. Bower sets fixed safety
+options.
+
+The connection has no TTY, no forwarding, no local command, no shared
+master, and no password prompt. Bower refuses an unknown or changed host
+key. The message tells you to verify the host with OpenSSH once.
+
+### Add and saved servers
+
+The command palette and the sidebar context menu hold `Add SSH server`
+(`ssh:add`). It has no default chord. It asks for one destination token,
+such as an OpenSSH config alias or `<user>@<host>`. The token holds no slash,
+no whitespace, no control byte, and no leading `-`.
+
+A duplicate destination reuses its existing sidebar row. A successful
+connection opens the destination in the active pane. A failed connection
+keeps the active tab and pane as they were.
+
+Bower saves each destination in `$XDG_DATA_HOME/bower/servers.toml`. The file
+holds the destination text only. It holds no password, key, or passphrase.
+
+Saved server rows sit before the favorites and show an `SSH` badge. The
+sidebar menu for a server row holds Connect, Reconnect, Remove, and Add SSH
+server. Remove drops only the saved row. A live connection and the favorites
+stay.
+
+### Favorites and tab scope
+
+A remote folder or file favorite uses the stored text
+`ssh://<destination><path>`. The stored row holds no session id. The sidebar
+shows an `SSH` badge on the row. Opening a remote favorite binds it to the
+active tab connection. Bower connects a new session when the tab has none.
+Favorite add refuses a remote name that is not UTF-8.
+
+Each tab owns each live SSH connection. One tab can hold several
+destinations. A split pane shares the connection of its tab for that
+destination. A new tab opens a separate connection for a remote location. A
+paste from another tab binds the remote source to the active tab connection.
+
+A restored tab starts at local home. The session file saves no remote pane
+and no session id. Closing a tab cancels its tasks and closes its sessions.
+Other tabs stay live.
+
+### Reconnect
+
+A dropped or failed connection shows `Connection lost` in the pane header
+and a Retry button. The palette, the pane context menu, the saved server
+menu, and the Retry button run `Reconnect` (`ssh:reconnect`). Reconnect
+cancels the tasks of that session and starts a new child for the same
+session.
+
+The remote marks and pane paths stay valid. Reconnect refuses a ready
+session. The owner name cache starts empty again. Properties show numeric
+IDs until a new lookup returns.
+
+### Permanent delete
+
+The palette and the remote pane context menu hold `Delete permanently`
+(`file:delete`). It shows on remote panes only and has no default chord.
+`file:trash` (`d`, `D`) refuses a remote entry and names `file:delete`.
+Delete and trash refuse a mark set with mixed local and remote schemes.
+
+The confirmation names the item count and the host. It states that undo is
+not available. A non-empty remote folder loses its children first. An SSH
+operation writes no undo backup and no undo journal record.
+
+### Limits
+
+A read, write, or copy uses a bounded buffer and reports progress. The
+transfer obeys the server packet, read, write, and handle limits when the
+server offers `limits@openssh.com`. Without that extension, bower uses
+32 KiB chunks and one handle per call. A write flushes with
+`fsync@openssh.com` when the server offers it.
+
+A cancel stops the transfer at the next chunk and removes the new partial
+target. A same-session copy uses `copy-data` when the server offers it. Other
+optional extensions control overwrite rename, hard links, symlink metadata,
+owner names, free space, and home lookup. Bower uses a clear fallback or an
+error when an extension is absent.
+
+Remote panes refuse trash, undo, archive browse, preview, open-with,
+terminal, shell, search, root elevation, mount, and device actions. A remote
+operation has no background watch poll. The pane refreshes after navigation
+and operations.
+
 ## Undo journal
 
 Each completed operation appends one record to
@@ -546,7 +636,7 @@ The picture shows an early shell.
 
 ## Not in this release
 
-- Network backends such as SFTP and SMB (NG-13).
+- Network backends other than SSH SFTP, such as SMB (NG-13).
 - Writes inside an archive. The archive backend accepts no writes (NG-14).
 - Nested archives. One archive level opens (NG-15).
 - A long-lived root daemon or a setuid helper (NG-18).
@@ -558,4 +648,8 @@ The picture shows an early shell.
 cargo test --workspace
 cargo deny check
 cargo test --features stress -p bower-ui --test perf
+BOWER_SSH_TEST_DESTINATION=<test-destination> cargo test -p bower-fs -- --ignored live_ssh
 ```
+
+The live SSH test runs only with `BOWER_SSH_TEST_DESTINATION`. It uses no
+saved destination and no secret.

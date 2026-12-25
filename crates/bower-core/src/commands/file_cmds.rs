@@ -513,7 +513,7 @@ fn compress_items(cx: &mut CmdCtx) -> Outcome {
     if sources.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
-    if let Some(outcome) = reject_remote_scheme(&[folder.clone()]) {
+    if let Some(outcome) = reject_remote_scheme(std::slice::from_ref(&folder)) {
         return outcome;
     }
     if let Some(outcome) = reject_remote_scheme(&sources) {

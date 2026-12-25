@@ -894,7 +894,7 @@ mod tests {
     }
 
     fn no_shadow(style: &crate::gpui_prelude::StyleRefinement) -> bool {
-        style.box_shadow.as_ref().map_or(true, Vec::is_empty)
+        style.box_shadow.as_ref().is_none_or(Vec::is_empty)
     }
 
     fn shadow_count(style: &crate::gpui_prelude::StyleRefinement) -> usize {

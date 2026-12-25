@@ -28,6 +28,7 @@ use crate::picker::view::PickerView;
 
 /// One message from the portal service to the picker window loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum PickerRequestMessage {
     /// Open one picker window for one request.
     Open {

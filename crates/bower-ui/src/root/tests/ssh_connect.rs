@@ -56,6 +56,9 @@ impl Gate {
     }
 }
 
+/// One owner lookup call: the location and its user and group ids.
+type LookupCall = (Location, Vec<u32>, Vec<u32>);
+
 /// One storage that blocks or overrides remote calls and delegates local
 /// calls to `Local`.
 struct FakeSsh {
@@ -71,7 +74,7 @@ struct FakeSsh {
     lookup_names: Mutex<OwnerNames>,
     lookup_error: Mutex<Option<String>>,
     lookup_gate: Mutex<Option<Arc<Gate>>>,
-    lookups: Mutex<Vec<(Location, Vec<u32>, Vec<u32>)>>,
+    lookups: Mutex<Vec<LookupCall>>,
 }
 
 impl FakeSsh {
@@ -122,7 +125,7 @@ impl FakeSsh {
         *lock(&self.lookup_gate) = Some(gate);
     }
 
-    fn lookups(&self) -> Vec<(Location, Vec<u32>, Vec<u32>)> {
+    fn lookups(&self) -> Vec<LookupCall> {
         lock(&self.lookups).clone()
     }
 

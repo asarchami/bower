@@ -199,12 +199,8 @@ fn wildcard_indices(tokens: &[WildcardToken], name: &str) -> Option<Vec<usize>> 
                 }
             }
         }
-        let Some((star_index, star_chars, star_len)) = star.as_mut() else {
-            return None;
-        };
-        if star_chars.next().is_none() {
-            return None;
-        }
+        let (star_index, star_chars, star_len) = star.as_mut()?;
+        star_chars.next()?;
         index = *star_index;
         indexes.truncate(*star_len);
         chars = star_chars.clone();

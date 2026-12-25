@@ -284,7 +284,7 @@ mod tests {
     fn the_default_keymap_names_no_removed_command() {
         let keymap = Keymap::from_text(Path::new(KEYMAP_FILE), KEYMAP_TEXT)
             .expect("the default keymap text parses");
-        for removed in ["file:copy", "file:move", "file:delete", "preview:toggle"] {
+        for removed in ["file:copy", "file:move", "preview:toggle"] {
             let named = keymap
                 .entries()
                 .any(|(_, _, command)| command.split_whitespace().next() == Some(removed));
@@ -711,7 +711,7 @@ mod tests {
             ("README.md", readme.as_str()),
         ];
         for (file, text) in shipped {
-            for removed in ["file:copy", "file:move", "file:delete", "preview:toggle"] {
+            for removed in ["file:copy", "file:move", "preview:toggle"] {
                 assert!(
                     !names_command(text, removed),
                     "{file} names the removed command {removed}"

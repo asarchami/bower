@@ -157,11 +157,14 @@ fn picker_places(input: PickerPlaceInput<'_>) -> Vec<Place> {
     assemble_picker_places(places, favorites, &input.home.path)
 }
 
+/// The favorite folder rows and file rows of the picker places.
+type PickerFavorites<'a> = (&'a [(String, String)], &'a [(String, String)]);
+
 /// Keep the picker places: no Trash, one root row before mounts, then
 /// folder favorites and file favorites.
 fn assemble_picker_places(
     mut places: Vec<Place>,
-    favorites: (&[(String, String)], &[(String, String)]),
+    favorites: PickerFavorites<'_>,
     home: &Path,
 ) -> Vec<Place> {
     let (favorite_folders, favorite_files) = favorites;

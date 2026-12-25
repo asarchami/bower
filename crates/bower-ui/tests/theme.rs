@@ -332,9 +332,9 @@ fn has_number_literal(text: &str) -> bool {
                     i += 1;
                 }
             }
-        } else if bytes[i].is_ascii_digit() {
-            return true;
-        } else if bytes[i] == b'.' && bytes.get(i + 1).is_some_and(|b| b.is_ascii_digit()) {
+        } else if bytes[i].is_ascii_digit()
+            || (bytes[i] == b'.' && bytes.get(i + 1).is_some_and(|b| b.is_ascii_digit()))
+        {
             return true;
         } else {
             i += 1;
