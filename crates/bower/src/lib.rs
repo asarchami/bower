@@ -26,7 +26,7 @@ use bower_config::{Config, Theme, defaults};
 use bower_core::sidebar::USER_FOLDERS;
 use bower_core::{Place, PlaceKind};
 use bower_fs::elevated::ElevatedStorage;
-use bower_fs::{Router, Storage};
+use bower_fs::{Mount, Router, Storage};
 use bower_shared::{IconId, Location};
 use bower_ui::picker::PickerRunConfig;
 
@@ -181,6 +181,37 @@ fn unquote(value: &str) -> &str {
     value
 }
 
+/// The source of the picker place rows (D-235).
+///
+/// The source keeps the storage, the home and data home folders, and the
+/// saved favorite rows. Each [`PickerPlaceSource::places`] call recomputes
+/// the rows from the current mounts and user dirs, so a hotplug refresh keeps
+/// `"Root"` and the favorites.
+pub struct PickerPlaceSource {
+    storage: Arc<dyn Storage>,
+    home: Location,
+    data_home: PathBuf,
+    favorite_folders: Vec<(String, String)>,
+    favorite_files: Vec<(String, String)>,
+}
+
+impl PickerPlaceSource {
+    /// Recompute the picker place rows from the current mounts, user dirs,
+    /// and saved favorites.
+    pub fn places(&self) -> Vec<Place> {
+        let mounts = self.storage.mounts().unwrap_or_default();
+        let dirs = user_dirs();
+        picker_places(PickerPlaceInput {
+            home: &self.home,
+            data_home: &self.data_home,
+            dirs: &dirs,
+            mounts: &mounts,
+            favorite_folders: &self.favorite_folders,
+            favorite_files: &self.favorite_files,
+        })
+    }
+}
+
 /// The binary-side adapter for the portal picker inputs (D-235).
 ///
 /// The adapter reads the storage backend, the place rows, the theme, and the
@@ -195,6 +226,7 @@ pub struct PortalAdapter {
     pub home: Location,
     /// The theme of the picker windows.
     pub theme: Theme,
+    place_source: PickerPlaceSource,
 }
 
 impl PortalAdapter {
@@ -218,51 +250,54 @@ impl PortalAdapter {
         ))));
         let favorites_path = favorites::favorites_path(Some(data_home.clone()));
         let rows = favorites::load_or_migrate(&favorites_path, &config.favorites.items);
-        let places = picker_places(PickerPlaceInput {
-            storage: &storage,
-            home: &home,
-            data_home: &data_home,
-            favorite_folders: &rows.folders,
-            favorite_files: &rows.files,
-        });
+        let place_source = PickerPlaceSource {
+            storage: Arc::clone(&storage),
+            home: home.clone(),
+            data_home,
+            favorite_folders: rows.folders,
+            favorite_files: rows.files,
+        };
+        let places = place_source.places();
         Self {
             storage,
             places,
             home,
             theme,
+            place_source,
         }
     }
 
-    /// Turn the adapter into the picker window boot config.
-    pub fn into_run_config(self) -> PickerRunConfig {
-        PickerRunConfig {
+    /// Turn the adapter into the picker boot inputs.
+    pub fn into_run_config(self) -> bower_portal::boot::PickerBoot {
+        let config = PickerRunConfig {
             storage: self.storage,
             places: self.places,
             home: self.home,
             theme: self.theme,
-        }
+        };
+        let place_source = self.place_source;
+        bower_portal::boot::PickerBoot::new(config, move || place_source.places())
     }
 }
 
 /// Build the picker place rows from the mounts, user dirs, and favorites
 /// (D-235).
 struct PickerPlaceInput<'a> {
-    storage: &'a Arc<dyn Storage>,
     home: &'a Location,
     data_home: &'a Path,
+    dirs: &'a [(&'a str, PathBuf)],
+    mounts: &'a [Mount],
     favorite_folders: &'a [(String, String)],
     favorite_files: &'a [(String, String)],
 }
 
 fn picker_places(input: PickerPlaceInput<'_>) -> Vec<Place> {
-    let mounts = input.storage.mounts().unwrap_or_default();
-    let dirs = user_dirs();
     let exists = |at: &Location| std::fs::metadata(&at.path).is_ok();
     let places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
         home: input.home,
         data_home: input.data_home,
-        dirs: &dirs,
-        mounts: &mounts,
+        dirs: input.dirs,
+        mounts: input.mounts,
         exists: &exists,
     });
     let favorites = (input.favorite_folders, input.favorite_files);
@@ -316,6 +351,59 @@ mod tests {
             at: Location::new_local(at),
             kind: PlaceKind::Fixed,
         }
+    }
+
+    #[test]
+    fn recomputing_picker_places_keeps_root_user_dirs_and_favorites_when_mounts_change() {
+        let temp = tempfile::tempdir().expect("a temp directory");
+        let home_path = temp.path().join("home");
+        let data_home = temp.path().join("data");
+        let documents = home_path.join("Documents");
+        let work = temp.path().join("work");
+        let usb_a = temp.path().join("usb-a");
+        let usb_b = temp.path().join("usb-b");
+        for dir in [&home_path, &data_home, &documents, &work, &usb_a, &usb_b] {
+            std::fs::create_dir_all(dir).expect("the test directory");
+        }
+        let home = Location::new_local(&home_path);
+        let dirs = vec![("Documents", documents.clone())];
+        let favorites = vec![("Work".to_string(), work.display().to_string())];
+        let files = vec![(
+            "notes.txt".to_string(),
+            home_path.join("notes.txt").display().to_string(),
+        )];
+        let mount = |name: &str, at: &Path| Mount {
+            at: Location::new_local(at),
+            name: name.to_string(),
+            free: None,
+        };
+        let compute = |mounts: &[Mount]| {
+            picker_places(PickerPlaceInput {
+                home: &home,
+                data_home: &data_home,
+                dirs: &dirs,
+                mounts,
+                favorite_folders: &favorites,
+                favorite_files: &files,
+            })
+        };
+        let before = compute(&[mount("USB A", &usb_a)]);
+        let after = compute(&[mount("USB B", &usb_b)]);
+        let names = |places: &[Place]| {
+            places
+                .iter()
+                .map(|place| place.name.clone())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            names(&before),
+            ["Home", "Documents", "Root", "USB A", "Work", "notes.txt"]
+        );
+        assert_eq!(
+            names(&after),
+            ["Home", "Documents", "Root", "USB B", "Work", "notes.txt"]
+        );
+        assert_eq!(after.iter().filter(|place| place.name == "Root").count(), 1);
     }
 
     #[test]

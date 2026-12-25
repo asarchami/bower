@@ -7,8 +7,12 @@
 
 use std::fmt;
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
+use bower_core::{Place, PlaceKind};
+use bower_fs::device;
+use bower_fs::{Mount, WatcherHandle};
 use bower_ui::picker::{PickerOutcomeMessage, PickerRequestMessage, PickerRunConfig};
 use zbus::Connection;
 
@@ -42,6 +46,58 @@ impl fmt::Display for BootError {
 }
 
 impl std::error::Error for BootError {}
+
+/// The inputs of one portal picker boot (D-235).
+pub struct PickerBoot {
+    config: PickerRunConfig,
+    refresh_places: Arc<dyn Fn() -> Vec<Place> + Send + Sync>,
+}
+
+impl PickerBoot {
+    /// Build the boot inputs from the picker config and the place refresh.
+    pub fn new(
+        config: PickerRunConfig,
+        refresh_places: impl Fn() -> Vec<Place> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            config,
+            refresh_places: Arc::new(refresh_places),
+        }
+    }
+}
+
+impl From<PickerRunConfig> for PickerBoot {
+    fn from(config: PickerRunConfig) -> Self {
+        let base = config.places.clone();
+        let storage = Arc::clone(&config.storage);
+        Self {
+            config,
+            refresh_places: Arc::new(move || {
+                let mounts = storage.mounts().unwrap_or_default();
+                refresh_places_with_mounts(&base, &mounts)
+            }),
+        }
+    }
+}
+
+/// Replace the fixed mount rows while the other place rows stay.
+fn refresh_places_with_mounts(base: &[Place], mounts: &[Mount]) -> Vec<Place> {
+    let mut places: Vec<Place> = base
+        .iter()
+        .filter(|place| {
+            !(place.kind == PlaceKind::Fixed
+                && place.icon.as_str() == "mount"
+                && place.name != "Root")
+        })
+        .cloned()
+        .collect();
+    let insert = places
+        .iter()
+        .position(|place| place.kind != PlaceKind::Fixed)
+        .unwrap_or(places.len());
+    places.splice(insert..insert, bower_core::sidebar::mount_places(mounts));
+    places
+}
 
 /// Translate one portal request message into one picker window message
 /// (R-228, N-46).
@@ -81,8 +137,13 @@ pub fn forward_outcomes(receiver: mpsc::Receiver<PickerOutcomeMessage>, sender: 
 /// The call connects to the session bus, starts the D-Bus service and the two
 /// channel bridges, and blocks in the GPUI window loop. Each `Open` message
 /// opens one picker window. Each `Close` message closes the window of that
-/// request id. Each outcome answers the pending method call.
-pub fn run(config: PickerRunConfig) -> Result<(), BootError> {
+/// request id. Each outcome answers the pending method call. A UDisks2 mount
+/// signal rebuilds the places and sends one `RefreshPlaces` message.
+pub fn run(config: impl Into<PickerBoot>) -> Result<(), BootError> {
+    let PickerBoot {
+        config,
+        refresh_places,
+    } = config.into();
     let connection = zbus::block_on(Connection::session()).map_err(BootError::Bus)?;
     if std::env::var_os("WAYLAND_DISPLAY")
         .filter(|value| !value.is_empty())
@@ -94,6 +155,7 @@ pub fn run(config: PickerRunConfig) -> Result<(), BootError> {
     let (outcomes, outcomes_receiver) = outcome_channel();
     let (ui_requests_tx, ui_requests_rx) = mpsc::channel::<PickerRequestMessage>();
     let (ui_outcomes_tx, ui_outcomes_rx) = mpsc::channel::<PickerOutcomeMessage>();
+    let mount_requests = ui_requests_tx.clone();
     spawn("bower-portal-dbus", move || {
         if let Err(error) = serve(connection, requests, outcomes_receiver) {
             eprintln!("the portal service stops: {error}");
@@ -105,8 +167,32 @@ pub fn run(config: PickerRunConfig) -> Result<(), BootError> {
     spawn("bower-portal-outcomes", move || {
         forward_outcomes(ui_outcomes_rx, outcomes);
     })?;
+    let _mount_watcher = start_mount_watch(refresh_places, mount_requests);
     bower_ui::picker::run::run(ui_requests_rx, ui_outcomes_tx, config);
     Ok(())
+}
+
+/// Start the UDisks2 mount watch and send one refresh for each signal.
+///
+/// An absent UDisks2 service gives `None`. The picker still runs with the
+/// mount list of the boot.
+fn start_mount_watch(
+    refresh_places: Arc<dyn Fn() -> Vec<Place> + Send + Sync>,
+    sender: mpsc::Sender<PickerRequestMessage>,
+) -> Option<WatcherHandle> {
+    let sender = Mutex::new(sender);
+    match device::watch_mounts(move || {
+        let places = refresh_places();
+        if let Ok(sender) = sender.lock() {
+            let _ = sender.send(PickerRequestMessage::RefreshPlaces(places));
+        }
+    }) {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            eprintln!("the mount watch does not start: {error}");
+            None
+        }
+    }
 }
 
 /// Spawn one named worker thread and give its spawn error.

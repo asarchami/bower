@@ -30,7 +30,7 @@ Shared interfaces: W1 (`ElevatedStorage::with_timeout`, `device::watch_mounts`),
     4. Add unit tests in `status.rs` verifying free/total disk space formatting, free-only formatting (SSH `statvfs`), truncated badge display, and that the 9-field baseline test remains unchanged when both are absent.
   - Done when: `cargo test -p bower-ui -- status` passes cleanly.
 
-- [ ] W3-T3 Wire live UDisks2 mount refresh into `bower-portal` picker boot | files: crates/bower-portal/src/boot.rs, crates/bower/src/lib.rs | test: cargo test -p bower-portal -p bower --lib | commit: feat(portal): refresh picker places live on UDisks2 mount signals
+- [x] W3-T3 Wire live UDisks2 mount refresh into `bower-portal` picker boot | files: crates/bower-portal/src/boot.rs, crates/bower/src/lib.rs | test: cargo test -p bower-portal -p bower --lib | commit: feat(portal): refresh picker places live on UDisks2 mount signals
   - Why: R-2, N-2
   - Context: Read `crates/bower-portal/src/boot.rs` (L80-115) and `crates/bower/src/lib.rs` (L190-305 `PortalAdapter`, `picker_places`, `assemble_picker_places`). W1-T2 added `bower_fs::device::watch_mounts` and W2-T4 added `PickerRequestMessage::RefreshPlaces(Vec<Place>)`.
   - Steps:
@@ -44,3 +44,5 @@ Shared interfaces: W1 (`ElevatedStorage::with_timeout`, `device::watch_mounts`),
 | Task | Decision | Why |
 | --- | --- | --- |
 | W3-T2 | Recorded `rust.panic` and `duplication.block` on the new status tests. | The tests reuse nearby listing setup and use the repository expect style. |
+| W3-T3 | Added a private `place_source` field to `PortalAdapter` and returned `PickerBoot` from `into_run_config`. | `boot::run` needs a reusable refresh closure. `PickerBoot` also implements `From<PickerRunConfig>`, and the codebase has no external struct literals for `PortalAdapter`. Risk: an external literal would fail to compile. |
+| W3-T3 | Recorded `smells.function-length` and `rust.panic` on the new picker place test in `crates/bower/src/lib.rs`. | This is a test-only setup that matches the existing test style. |
