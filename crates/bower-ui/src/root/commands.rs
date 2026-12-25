@@ -208,9 +208,14 @@ impl Root {
         if id == RETRY_COMMAND {
             return self.retry_answer(answer);
         }
-        if let Some(outcome) = self.root_mode_navigation(id) {
+        if let Some(outcome) = self.async_local_navigation(id) {
             return outcome;
         }
+        self.run_core_outcome(id, answer)
+    }
+
+    /// Run one command without the background navigation intercept (R-8).
+    fn run_core_outcome(&mut self, id: bower_core::CommandId, answer: Option<&Answer>) -> Outcome {
         if id.as_str() == "ssh:reconnect" {
             self.cancel_reconnect_tasks();
         }
@@ -236,6 +241,15 @@ impl Root {
         };
         self.absorb_io(&io);
         outcome
+    }
+
+    /// Finish one command whose worker resolved its target (R-8).
+    pub(super) fn run_core_command(&mut self, id: bower_core::CommandId) {
+        let servers_before = server_rows(&self.state.sidebar);
+        let outcome = self.run_core_outcome(id, None);
+        let _ = self.apply_outcome(id, outcome);
+        self.palette_context = palette_context_of(&self.state);
+        self.save_changed_servers(servers_before);
     }
 
     /// Run one command with the text of a `:` line (R-70, R-84).

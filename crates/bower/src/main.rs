@@ -778,6 +778,11 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
     set_boot_favorites(&mut state.sidebar, &favorite_rows, &paths.home.path);
     state.linemode = config.general.linemode;
     state.config = runtime;
+    if let Some(pane) = state.active_tab().and_then(Tab::focused)
+        && let Some(space) = storage.disk_space(&pane.at).ok().flatten()
+    {
+        state.disk_space.insert(pane.id, space);
+    }
     if let Err(error) = state.load_undo_with_limits(
         None,
         config.operations.undo_limit,
@@ -838,6 +843,7 @@ fn build_handles(storage: &Arc<dyn Storage>, parts: HandleParts<'_>) -> WindowHa
             .copied()
             .unwrap_or(0.18),
         fixed_folders,
+        async_local_reads: true,
     }
 }
 

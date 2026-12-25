@@ -1,6 +1,6 @@
 //! Shared test support for the root view submodules.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
@@ -13,7 +13,7 @@ use bower_core::{
 use bower_fs::undo::{
     Journal, JournalItem, JournalKind, JournalState, NewRecord, OldMeta, SchemeTag, WireLocation,
 };
-use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
+use bower_fs::{BoxReader, DiskSpace, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
 use bower_shared::{
     BowerError, CancelToken, Entry, ErrorKind, IconId, Listing, Location, PaneId, Scheme, TabId,
 };
@@ -120,6 +120,7 @@ fn handles() -> WindowHandles {
         events: None,
         sidebar_share: 0.18,
         fixed_folders: bower_core::FixedFolders::default(),
+        async_local_reads: false,
     }
 }
 
@@ -226,6 +227,13 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
+/// One scripted `read_dir` result for the async read tests (R-8).
+pub(super) struct ReadStep {
+    pub(super) result: std::result::Result<Listing, BowerError>,
+    pub(super) entered: Option<mpsc::Sender<()>>,
+    pub(super) release: Option<mpsc::Receiver<()>>,
+}
+
 /// One backend for the root-mode tests.
 ///
 /// The backend logs each copy, denies one copy name, or gates a read_dir
@@ -238,6 +246,8 @@ struct TestStorage {
     read_listing: Option<Listing>,
     read_entered: Option<Mutex<mpsc::Sender<()>>>,
     read_release: Option<Mutex<mpsc::Receiver<()>>>,
+    read_steps: Mutex<VecDeque<ReadStep>>,
+    disk_space: Option<DiskSpace>,
 }
 
 impl TestStorage {
@@ -250,7 +260,18 @@ impl TestStorage {
             read_listing: None,
             read_entered: None,
             read_release: None,
+            read_steps: Mutex::new(VecDeque::new()),
+            disk_space: None,
         }
+    }
+
+    fn with_disk_space(mut self, space: DiskSpace) -> Self {
+        self.disk_space = Some(space);
+        self
+    }
+
+    fn push_read(&self, step: ReadStep) {
+        lock_value(&self.read_steps).push_back(step);
     }
 
     fn with_mounts(mounts: Vec<Mount>) -> Self {
@@ -282,6 +303,16 @@ impl TestStorage {
 
 impl Storage for TestStorage {
     fn read_dir(&self, at: &Location) -> bower_shared::Result<Listing> {
+        let step = lock_value(&self.read_steps).pop_front();
+        if let Some(step) = step {
+            if let Some(entered) = step.entered {
+                let _ = entered.send(());
+            }
+            if let Some(release) = step.release {
+                let _ = release.recv_timeout(Duration::from_secs(2));
+            }
+            return step.result;
+        }
         if let Some(listing) = &self.read_listing {
             if let Some(entered) = &self.read_entered {
                 let _ = lock_value(entered).send(());
@@ -358,6 +389,10 @@ impl Storage for TestStorage {
 
     fn free_space(&self, at: &Location) -> bower_shared::Result<Option<u64>> {
         self.inner.free_space(at)
+    }
+
+    fn disk_space(&self, _at: &Location) -> bower_shared::Result<Option<DiskSpace>> {
+        Ok(self.disk_space)
     }
 
     fn mounts(&self) -> bower_shared::Result<Vec<Mount>> {

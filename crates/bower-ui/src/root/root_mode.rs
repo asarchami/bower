@@ -1,9 +1,11 @@
-//! Root-mode probe, root-mode read, retry confirm row, and root navigation.
+//! Root-mode probe, local background reads, retry confirm row, and navigation.
 
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use bower_core::{Answer, FocusId, Outcome, Pane, TaskId, TaskState};
-use bower_fs::{ElevatedRouter, Storage};
+use bower_core::{Answer, CommandId, FocusId, Outcome, Pane, TaskId, TaskState};
+use bower_fs::{DiskSpace, ElevatedRouter, Storage};
 use bower_shared::{Kind, Listing, Location, PaneId, Scheme};
 
 use crate::gpui_prelude::{App, Entity, Window};
@@ -19,6 +21,9 @@ const RETRY_PROMPT: &str =
 /// The internal command id of the retry confirm row (R-102).
 pub(super) const RETRY_COMMAND: bower_core::CommandId = bower_core::CommandId("task:retry-failed");
 
+/// The most symlink hops that an entry read follows (R-9).
+const MAX_SYMLINK_HOPS: usize = 16;
+
 /// One probe result from the worker (R-103, R-104, N-16).
 pub(super) struct RootProbe {
     generation: u64,
@@ -27,37 +32,62 @@ pub(super) struct RootProbe {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// The history step of one root-mode read (R-10).
+/// The history step of one background read (R-10).
 pub(super) enum RootHistory {
     Back,
     Forward,
 }
 
-/// One listing result from the root-mode worker (R-104, D-121).
+/// The action to run when a symlink resolves to a file (R-8, R-9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EntryFallback {
+    Enter,
+    Preview,
+}
+
+/// One symlink entry whose target kind the worker resolves (R-9).
+#[derive(Clone, Debug)]
+struct SymlinkRead {
+    at: Location,
+    fallback: EntryFallback,
+}
+
+/// One local or root-mode read request for the worker (R-8, R-104).
+pub(super) struct LocalReadRequest {
+    pane: PaneId,
+    to: Location,
+    history: Option<RootHistory>,
+    select_name: Option<OsString>,
+    refresh: bool,
+    symlink: Option<SymlinkRead>,
+}
+
+/// One listing result from the background read worker (R-8, R-104, D-4).
 pub(super) struct RootRead {
     generation: u64,
     pane: PaneId,
     to: Location,
     listing: std::result::Result<Listing, String>,
     history: Option<RootHistory>,
+    disk_space: Option<DiskSpace>,
+    select_name: Option<OsString>,
+    refresh: bool,
+    fallback: Option<EntryFallback>,
 }
 
-/// One successful root-mode listing for a pane (R-104).
-struct RootListing {
+/// One successful local listing for a pane (R-8, R-104).
+struct LocalListing {
     pane: PaneId,
     to: Location,
     history: Option<RootHistory>,
     listing: Listing,
-}
-
-/// The action of one root-mode navigation command (R-104).
-enum RootNav {
-    Read(Location, Option<RootHistory>),
-    Reject(&'static str),
+    disk_space: Option<DiskSpace>,
+    select_name: Option<OsString>,
+    refresh: bool,
 }
 
 impl Root {
-    /// True while a probe or a root-mode read waits on a worker (N-16).
+    /// True while a probe or a local read waits on a worker (N-16, R-8).
     pub(super) fn background_pending(&self) -> bool {
         self.probe_pending || self.read_pending || self.io_pending
     }
@@ -67,6 +97,9 @@ impl Root {
     /// A zero exit sets the flag when the worker reports back. A failure
     /// leaves the flag false and shows one message (R-104).
     pub(super) fn start_elevation_probe(&mut self) {
+        if !self.state.config.elevation_enabled {
+            return;
+        }
         if self.probe_pending {
             return;
         }
@@ -99,29 +132,56 @@ impl Root {
         }
     }
 
-    /// Read one root-mode directory through `ElevatedRouter` on a worker
-    /// (R-104, D-121, N-16).
-    pub(super) fn start_root_read(&mut self, to: Location, history: Option<RootHistory>) {
-        let Some(pane) = focus_pane(&self.state) else {
-            return;
-        };
-        if !pane.root {
+    /// Queue one local or root-mode read on a worker (R-8, R-104, D-4).
+    ///
+    /// A refresh waits behind the running read. A navigation replaces any
+    /// queued refresh and invalidates every older reply.
+    pub(super) fn start_local_read(&mut self, request: LocalReadRequest) {
+        if request.refresh && self.read_pending {
+            self.pending_reads.push(request);
             return;
         }
-        let pane_id = pane.id;
+        if !request.refresh {
+            self.pending_reads.clear();
+        }
+        self.begin_local_read(request);
+    }
+
+    /// Spawn the worker of one local read (R-8, R-104, N-16).
+    fn begin_local_read(&mut self, request: LocalReadRequest) {
+        let LocalReadRequest {
+            pane: pane_id,
+            to,
+            history,
+            select_name,
+            refresh,
+            symlink,
+        } = request;
+        let root_mode = pane_by_id(&self.state, pane_id).is_some_and(|pane| pane.root);
+        let storage: Arc<dyn Storage> = if root_mode {
+            Arc::new(ElevatedRouter::new(
+                Arc::clone(&self.storage),
+                Arc::clone(&self.elevated),
+            ))
+        } else {
+            Arc::clone(&self.storage)
+        };
         self.read_generation += 1;
         let generation = self.read_generation;
         let slot = Arc::clone(&self.read_slot);
-        let storage: Arc<dyn Storage> = Arc::new(ElevatedRouter::new(
-            Arc::clone(&self.storage),
-            Arc::clone(&self.elevated),
-        ));
         *lock_value(&self.read_slot) = None;
         self.read_pending = true;
         let built = std::thread::Builder::new()
-            .name("bower-root-read".to_string())
+            .name("bower-pane-read".to_string())
             .spawn(move || {
-                let listing = storage.read_dir(&to).map_err(|error| error.to_string());
+                let (listing, disk_space, fallback) = match symlink {
+                    Some(entry) => match resolve_symlink_kind(storage.as_ref(), &entry.at) {
+                        Ok(Kind::Dir) => read_local(storage.as_ref(), &to),
+                        Ok(_) => (Err(String::new()), None, Some(entry.fallback)),
+                        Err(message) => (Err(message), None, None),
+                    },
+                    None => read_local(storage.as_ref(), &to),
+                };
                 let mut slot = lock_value(&slot);
                 if slot
                     .as_ref()
@@ -133,12 +193,29 @@ impl Root {
                         to,
                         listing,
                         history,
+                        disk_space,
+                        select_name,
+                        refresh,
+                        fallback,
                     });
                 }
             });
         if let Err(error) = built {
             self.read_pending = false;
-            self.notify_error(format!("the root read starts no worker: {error}"));
+            self.notify_error(format!("the pane read starts no worker: {error}"));
+        }
+    }
+
+    /// Start the next queued refresh once the running read ended (R-8).
+    fn start_pending_read(&mut self) {
+        while !self.read_pending && !self.pending_reads.is_empty() {
+            let request = self.pending_reads.remove(0);
+            if request.refresh
+                && pane_by_id(&self.state, request.pane).is_none_or(|pane| pane.at != request.to)
+            {
+                continue;
+            }
+            self.begin_local_read(request);
         }
     }
 }
@@ -151,14 +228,15 @@ impl Root {
         *lock_value(&self.probe_slot) = None;
         self.read_generation += 1;
         self.read_pending = false;
+        self.pending_reads.clear();
         *lock_value(&self.read_slot) = None;
     }
 
-    /// Apply the results of the probe and root-mode read workers (R-103,
-    /// R-104, D-121).
+    /// Apply the results of the probe and local read workers (R-103, R-104,
+    /// R-8, D-4).
     ///
-    /// The call runs from the frame loop and from tests, so a slow `pkexec`
-    /// wait never blocks the UI (N-16).
+    /// The call runs from the frame loop and from tests, so a slow read never
+    /// blocks the UI (N-16).
     pub fn poll_root_mode(&mut self) {
         let probe = lock_value(&self.probe_slot).take();
         if let Some(done) = probe
@@ -188,6 +266,7 @@ impl Root {
         {
             self.read_pending = false;
             self.apply_root_read(done);
+            self.start_pending_read();
         }
         self.poll_ssh_io();
         self.prompt_retry_row();
@@ -196,43 +275,136 @@ impl Root {
 }
 
 impl Root {
-    /// Move the pane of one finished root-mode read (R-104).
+    /// Apply one finished local or root-mode read (R-8, R-104, D-4).
     fn apply_root_read(&mut self, done: RootRead) {
         let RootRead {
             pane,
             to,
             listing,
             history,
+            disk_space,
+            select_name,
+            refresh,
+            fallback,
             ..
         } = done;
+        if let Some(fallback) = fallback {
+            self.apply_entry_fallback(pane, to, fallback);
+            return;
+        }
         match listing {
-            Ok(listing) => self.apply_root_listing(RootListing {
+            Ok(listing) => self.apply_local_listing(LocalListing {
                 pane,
                 to,
                 history,
                 listing,
+                disk_space,
+                select_name,
+                refresh,
             }),
-            Err(message) => self.notify_error(format!("root mode read fails: {message}")),
+            Err(message) => {
+                let root_mode = pane_by_id(&self.state, pane).is_some_and(|pane| pane.root);
+                if refresh && !root_mode {
+                    self.pane_watchers.remove(&to);
+                    self.sync_pane_watchers();
+                }
+                if root_mode {
+                    self.notify_error(format!("root mode read fails: {message}"));
+                } else {
+                    self.notify_error(message);
+                }
+            }
         }
     }
 
-    /// Apply one successful root-mode listing to its pane (R-104).
-    fn apply_root_listing(&mut self, done: RootListing) {
-        let RootListing {
+    /// Apply one successful local listing to its pane (R-8, R-104, D-4).
+    fn apply_local_listing(&mut self, done: LocalListing) {
+        let LocalListing {
             pane: pane_id,
             to,
             history,
             listing,
+            disk_space,
+            select_name,
+            refresh,
         } = done;
         let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
             return;
         };
-        match history {
-            Some(step) => move_with_history(pane, step, to, listing),
-            None => pane.move_to(to, listing),
+        if refresh {
+            pane.full = Arc::clone(&listing.entries);
+            pane.listing = listing;
+            pane.resort();
+            if let Some(name) = select_name.as_ref()
+                && let Some(index) = pane
+                    .listing
+                    .entries
+                    .iter()
+                    .position(|entry| entry.name.as_os_str() == name.as_os_str())
+            {
+                pane.cursor = index;
+            }
+            pane.clamp_cursor();
+        } else {
+            match history {
+                Some(step) => move_with_history(pane, step, to, listing),
+                None => pane.move_to(to, listing),
+            }
+            if let Some(name) = select_name.as_ref()
+                && let Some(index) = pane
+                    .listing
+                    .entries
+                    .iter()
+                    .position(|entry| entry.name.as_os_str() == name.as_os_str())
+            {
+                pane.cursor = index;
+            }
         }
-        self.state.focus = FocusId::Pane(pane_id);
-        self.sidebar.focused = false;
+        if let Some(space) = disk_space {
+            self.state.disk_space.insert(pane_id, space);
+        } else {
+            self.state.disk_space.remove(&pane_id);
+        }
+        if !refresh {
+            self.state.focus = FocusId::Pane(pane_id);
+            self.sidebar.focused = false;
+        }
+        self.sync_pane_watchers();
+        self.stale = true;
+    }
+
+    /// Run the open action of a symlink that resolved to a file (R-8, R-9).
+    fn apply_entry_fallback(&mut self, pane_id: PaneId, at: Location, fallback: EntryFallback) {
+        if pane_by_id(&self.state, pane_id).is_none() {
+            return;
+        }
+        match fallback {
+            EntryFallback::Enter => {
+                self.state.focus = FocusId::Pane(pane_id);
+                self.sidebar.focused = false;
+                self.run_core_command(CommandId("pane:enter"));
+            }
+            EntryFallback::Preview => self.preview_resolved_file(pane_id, &at),
+        }
+    }
+
+    /// Preview one symlink that resolved to a file (R-8, R-9).
+    fn preview_resolved_file(&mut self, pane_id: PaneId, at: &Location) {
+        let root_mode = pane_by_id(&self.state, pane_id).is_some_and(|pane| pane.root);
+        if root_mode && bower_core::preview::is_archive(at) {
+            self.notify_error("root mode refuses an archive preview");
+            return;
+        }
+        if !self.preview.enabled {
+            self.notify_error("the preview is disabled");
+            return;
+        }
+        if root_mode && !user_can_read(self.storage.as_ref(), at) {
+            self.notify_error("root mode refuses a preview of an entry that the user cannot read");
+            return;
+        }
+        let spec = bower_core::preview::preview_spec(&self.preview, at);
+        self.start_request(spec);
         self.stale = true;
     }
 }
@@ -240,6 +412,9 @@ impl Root {
 impl Root {
     /// Show one retry confirm row for a denied task (R-102, D-111).
     pub(super) fn prompt_retry_row(&mut self) {
+        if !self.state.config.elevation_enabled {
+            return;
+        }
         if retry_blocked(self) {
             return;
         }
@@ -278,76 +453,346 @@ impl Root {
 }
 
 impl Root {
-    /// Move one root-mode pane without a read on the UI thread (R-104,
-    /// D-121).
-    pub(super) fn root_mode_navigation(&mut self, id: bower_core::CommandId) -> Option<Outcome> {
+    /// Move one local or root-mode pane without a read on the UI thread
+    /// (R-8, R-104, D-4).
+    pub(super) fn async_local_navigation(&mut self, id: CommandId) -> Option<Outcome> {
         let pane = focus_pane(&self.state)?;
-        if !pane.root {
+        if !pane.root && !self.async_local_reads {
             return None;
         }
-        let action = match id.as_str() {
-            "pane:enter" | "preview:open" => root_entry_action(pane)?,
-            "pane:parent" => root_parent_action(pane),
-            "pane:history-back" => root_history_action(pane, RootHistory::Back),
-            "pane:history-forward" => root_history_action(pane, RootHistory::Forward),
-            "sidebar:goto" => root_sidebar_action(&self.state),
-            _ => return None,
+        let pane = pane.clone();
+        match id.as_str() {
+            "pane:enter" | "preview:open" => self.entry_navigation(&pane, id.as_str()),
+            "pane:parent" => self.parent_navigation(&pane),
+            "pane:history-back" => self.history_navigation(&pane, RootHistory::Back),
+            "pane:history-forward" => self.history_navigation(&pane, RootHistory::Forward),
+            "sidebar:goto" => self.sidebar_navigation(&pane),
+            "trash:browse" => self.trash_navigation(&pane),
+            "archive:browse" => self.archive_navigation(&pane),
+            _ => None,
+        }
+    }
+
+    /// Start one navigation read when the target can move off the UI thread
+    /// (R-8).
+    pub(super) fn start_local_navigation(
+        &mut self,
+        to: Location,
+        select_name: Option<OsString>,
+    ) -> bool {
+        let Some(pane) = focus_pane(&self.state) else {
+            return false;
         };
-        match action {
-            RootNav::Read(to, history) => {
-                self.start_root_read(to, history);
+        if !self.intercepts(pane, &to) {
+            return false;
+        }
+        let pane_id = pane.id;
+        self.start_navigation(pane_id, to, None, select_name);
+        true
+    }
+
+    /// Start one refresh read of a visible local or root-mode pane (R-8).
+    pub(super) fn start_local_refresh(&mut self, pane_id: PaneId) -> bool {
+        let Some(pane) = pane_by_id(&self.state, pane_id) else {
+            return false;
+        };
+        if !pane.root && !self.async_local_reads {
+            return false;
+        }
+        let to = pane.at.clone();
+        let select_name = pane.current().map(|entry| entry.name.clone());
+        self.start_local_read(LocalReadRequest {
+            pane: pane_id,
+            to,
+            history: None,
+            select_name,
+            refresh: true,
+            symlink: None,
+        });
+        true
+    }
+
+    /// True when one target uses the queued read path (R-8).
+    fn intercepts(&self, pane: &Pane, target: &Location) -> bool {
+        pane.root
+            || (self.async_local_reads
+                && matches!(target.scheme, Scheme::Local | Scheme::Archive { .. }))
+    }
+
+    /// Start one navigation read without history mutation (R-8).
+    fn start_navigation(
+        &mut self,
+        pane: PaneId,
+        to: Location,
+        history: Option<RootHistory>,
+        select_name: Option<OsString>,
+    ) {
+        self.start_local_read(LocalReadRequest {
+            pane,
+            to,
+            history,
+            select_name,
+            refresh: false,
+            symlink: None,
+        });
+    }
+
+    /// Handle `pane:enter` and `preview:open` off the UI thread (R-8, R-9).
+    fn entry_navigation(&mut self, pane: &Pane, command: &str) -> Option<Outcome> {
+        let entry = pane.current()?.clone();
+        let at = pane.at.join(&entry.name);
+        match entry.kind {
+            Kind::Dir => {
+                if !self.intercepts(pane, &at) {
+                    return None;
+                }
+                self.start_navigation(pane.id, at, None, None);
                 Some(Outcome::Handled)
             }
-            RootNav::Reject(reason) => Some(Outcome::rejected(reason)),
+            Kind::Symlink => {
+                if !self.intercepts(pane, &at) {
+                    return None;
+                }
+                if command == "preview:open" && pane.root && bower_core::preview::is_archive(&at) {
+                    return None;
+                }
+                let fallback = if command == "pane:enter" {
+                    EntryFallback::Enter
+                } else {
+                    EntryFallback::Preview
+                };
+                self.start_local_read(LocalReadRequest {
+                    pane: pane.id,
+                    to: at.clone(),
+                    history: None,
+                    select_name: None,
+                    refresh: false,
+                    symlink: Some(SymlinkRead { at, fallback }),
+                });
+                Some(Outcome::Handled)
+            }
+            Kind::File => {
+                if command == "preview:open"
+                    && !matches!(pane.at.scheme, Scheme::Archive { .. })
+                    && bower_core::preview::is_archive(&at)
+                {
+                    if pane.root {
+                        return None;
+                    }
+                    let target = bower_core::preview::archive_root(&at);
+                    if !self.intercepts(pane, &target) {
+                        return None;
+                    }
+                    self.start_navigation(pane.id, target, None, None);
+                    return Some(Outcome::Handled);
+                }
+                None
+            }
+            _ => None,
         }
     }
-}
 
-/// The entry or preview action of one root-mode pane (R-104).
-fn root_entry_action(pane: &Pane) -> Option<RootNav> {
-    match pane.current() {
-        Some(entry) if matches!(entry.kind, Kind::Dir | Kind::Symlink) => {
-            Some(RootNav::Read(pane.at.join(&entry.name), None))
+    /// Handle `pane:parent` including the archive container return (R-8,
+    /// R-123).
+    fn parent_navigation(&mut self, pane: &Pane) -> Option<Outcome> {
+        if let Scheme::Archive { container } = &pane.at.scheme
+            && pane.at.is_root()
+        {
+            let folder = container
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/"));
+            let to = Location::from_parts(Scheme::Local, folder);
+            if !self.intercepts(pane, &to) {
+                return None;
+            }
+            let select = container.file_name().map(|name| name.to_os_string());
+            self.start_navigation(pane.id, to, None, select);
+            return Some(Outcome::Handled);
         }
-        _ => None,
+        let Some(parent) = pane.at.parent() else {
+            return Some(Outcome::rejected("the pane is at the root"));
+        };
+        if !self.intercepts(pane, &parent) {
+            return None;
+        }
+        self.start_navigation(pane.id, parent, None, None);
+        Some(Outcome::Handled)
+    }
+
+    /// Handle one history step without mutating history before the read
+    /// succeeds (R-8, R-10).
+    fn history_navigation(&mut self, pane: &Pane, history: RootHistory) -> Option<Outcome> {
+        let (target, reject) = match history {
+            RootHistory::Back => (
+                pane.history.back.last().cloned(),
+                "the history holds no earlier place",
+            ),
+            RootHistory::Forward => (
+                pane.history.forward.last().cloned(),
+                "the history holds no later place",
+            ),
+        };
+        let Some(target) = target else {
+            return Some(Outcome::rejected(reject));
+        };
+        if !self.intercepts(pane, &target) {
+            return None;
+        }
+        self.start_transition(pane.id, target, history);
+        Some(Outcome::Handled)
+    }
+
+    /// Start one history navigation read (R-8, R-10).
+    fn start_transition(&mut self, pane: PaneId, to: Location, history: RootHistory) {
+        self.start_navigation(pane, to, Some(history), None);
+    }
+
+    /// Handle `sidebar:goto` off the UI thread when the place is local (R-8).
+    fn sidebar_navigation(&mut self, pane: &Pane) -> Option<Outcome> {
+        let Some(place) = self.state.sidebar.current().cloned() else {
+            return Some(Outcome::rejected("the sidebar holds no row"));
+        };
+        match place.kind {
+            bower_core::PlaceKind::FavoriteFilesMore => None,
+            bower_core::PlaceKind::FavoriteFile => {
+                let parent = place.at.parent()?;
+                if matches!(parent.scheme, Scheme::Ssh { .. }) {
+                    return None;
+                }
+                let name = place.at.file_name().map(|name| name.to_os_string())?;
+                if !self.intercepts(pane, &parent) {
+                    return None;
+                }
+                self.start_local_read(LocalReadRequest {
+                    pane: pane.id,
+                    to: parent,
+                    history: None,
+                    select_name: Some(name),
+                    refresh: false,
+                    symlink: None,
+                });
+                Some(Outcome::Handled)
+            }
+            bower_core::PlaceKind::Fixed
+            | bower_core::PlaceKind::Server
+            | bower_core::PlaceKind::Favorite => {
+                if matches!(place.at.scheme, Scheme::Ssh { .. }) && !pane.root {
+                    return None;
+                }
+                if !self.intercepts(pane, &place.at) {
+                    return None;
+                }
+                self.start_navigation(pane.id, place.at, None, None);
+                Some(Outcome::Handled)
+            }
+        }
+    }
+
+    /// Handle `trash:browse` off the UI thread (R-8).
+    fn trash_navigation(&mut self, pane: &Pane) -> Option<Outcome> {
+        let Some(at) = trash_files_dir() else {
+            return Some(Outcome::rejected("the trash folder does not exist"));
+        };
+        if !self.intercepts(pane, &at) {
+            return None;
+        }
+        self.start_navigation(pane.id, at, None, None);
+        Some(Outcome::Handled)
+    }
+
+    /// Handle `archive:browse` off the UI thread (R-8, R-121).
+    fn archive_navigation(&mut self, pane: &Pane) -> Option<Outcome> {
+        let entry = pane.current()?.clone();
+        if entry.kind != Kind::File {
+            return None;
+        }
+        let at = pane.at.join(&entry.name);
+        if matches!(pane.at.scheme, Scheme::Archive { .. }) || !bower_core::preview::is_archive(&at)
+        {
+            return None;
+        }
+        let target = bower_core::preview::archive_root(&at);
+        if !self.intercepts(pane, &target) {
+            return None;
+        }
+        self.start_navigation(pane.id, target, None, None);
+        Some(Outcome::Handled)
     }
 }
 
-/// The parent action of one root-mode pane (R-104).
-fn root_parent_action(pane: &Pane) -> RootNav {
-    match pane.at.parent() {
-        Some(parent) => RootNav::Read(parent, None),
-        None => RootNav::Reject("the pane is at the root"),
+/// Read one local listing and its disk space on the worker (R-8, R-4).
+fn read_local(
+    storage: &dyn Storage,
+    to: &Location,
+) -> (
+    std::result::Result<Listing, String>,
+    Option<DiskSpace>,
+    Option<EntryFallback>,
+) {
+    let listing = storage.read_dir(to).map_err(|error| error.to_string());
+    let disk_space = storage.disk_space(to).ok().flatten();
+    (listing, disk_space, None)
+}
+
+/// Resolve one symlink chain on the worker (R-8, R-9).
+fn resolve_symlink_kind(storage: &dyn Storage, at: &Location) -> std::result::Result<Kind, String> {
+    let missing = || "the symlink target is missing or loops".to_string();
+    let mut current = at.clone();
+    let mut hops = 0;
+    loop {
+        let entry = storage.stat(&current).map_err(|_| missing())?;
+        if entry.kind != Kind::Symlink {
+            return Ok(entry.kind);
+        }
+        let Some(link_to) = entry.link_to else {
+            return Err(missing());
+        };
+        hops += 1;
+        if hops > MAX_SYMLINK_HOPS {
+            return Err(missing());
+        }
+        current = link_to;
     }
 }
 
-/// One history action of a root-mode pane (R-104).
-fn root_history_action(pane: &Pane, history: RootHistory) -> RootNav {
-    let (to, reject) = match history {
-        RootHistory::Back => (
-            pane.history.back.last().cloned(),
-            "the history holds no earlier place",
-        ),
-        RootHistory::Forward => (
-            pane.history.forward.last().cloned(),
-            "the history holds no later place",
-        ),
+/// True when the user storage can read `at` (R-139, D-119).
+fn user_can_read(storage: &dyn Storage, at: &Location) -> bool {
+    match storage.stat(at) {
+        Ok(entry) => match entry.kind {
+            Kind::Dir => storage.read_dir(at).is_ok_and(|listing| listing.readable),
+            Kind::File => storage.read_prefix(at, 0).is_ok(),
+            _ => true,
+        },
+        Err(_) => false,
+    }
+}
+
+/// The trash `files` folder of the user (R-115).
+fn trash_files_dir() -> Option<Location> {
+    let xdg = std::env::var_os("XDG_DATA_HOME");
+    let home = std::env::var_os("HOME");
+    let base = match xdg.filter(|value| !value.is_empty()) {
+        Some(value) => PathBuf::from(value).join("Trash"),
+        None => PathBuf::from(home.filter(|value| !value.is_empty())?)
+            .join(".local")
+            .join("share")
+            .join("Trash"),
     };
-    match to {
-        Some(to) => RootNav::Read(to, Some(history)),
-        None => RootNav::Reject(reject),
-    }
+    Some(Location::new_local(base.join("files")))
 }
 
-/// The sidebar action of one root-mode pane (R-104).
-fn root_sidebar_action(state: &bower_core::AppState) -> RootNav {
-    match state.sidebar.current() {
-        Some(place) => RootNav::Read(place.at.clone(), None),
-        None => RootNav::Reject("the sidebar holds no row"),
-    }
+/// One pane by its id across every tab.
+fn pane_by_id(state: &bower_core::AppState, id: PaneId) -> Option<&Pane> {
+    state
+        .tabs
+        .iter()
+        .flat_map(|tab| tab.panes.values())
+        .find(|pane| pane.id == id)
 }
 
-/// Move one pane and update its history step (R-104).
+/// Move one pane and update its history step (R-104, R-10).
 fn move_with_history(pane: &mut Pane, history: RootHistory, to: Location, listing: Listing) {
     let current = pane.at.clone();
     match history {
@@ -387,8 +832,8 @@ fn retry_candidate(root: &Root) -> Option<TaskId> {
         .map(|view| view.id)
 }
 
-/// Poll the root-mode workers on each frame while one runs (R-103, R-104,
-/// N-16).
+/// Poll the background read workers on each frame while one runs (R-103,
+/// R-104, R-8, N-16).
 pub(super) fn walk_root_mode(entity: Entity<Root>, window: &mut Window, cx: &mut App) {
     entity.update(cx, |root, cx| {
         root.poll_root_mode();

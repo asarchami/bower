@@ -531,8 +531,7 @@ impl Root {
     /// The call reads the folder through the storage seam, so a missing
     /// directory gives one notice and no move.
     fn open_folder_place(&mut self, to: Location) {
-        if focus_pane(&self.state).is_some_and(|pane| pane.root) {
-            self.start_root_read(to, None);
+        if self.start_local_navigation(to.clone(), None) {
             return;
         }
         if matches!(to.scheme, Scheme::Ssh { .. }) {
@@ -583,6 +582,9 @@ impl Root {
         let name = at.file_name().map(|name| name.to_os_string());
         if matches!(parent.scheme, Scheme::Ssh { .. }) {
             let _ = self.submit_remote_open(&parent, name);
+            return;
+        }
+        if self.start_local_navigation(parent.clone(), name.clone()) {
             return;
         }
         let listing = match self.storage.read_dir(&parent) {

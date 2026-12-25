@@ -54,7 +54,7 @@ use crate::undo::HistoryPanel;
 
 use model::{palette_context_of, row_count};
 use preview::{PreviewChild, remove_current_preview_runtime};
-use root_mode::{RootProbe, RootRead};
+use root_mode::{LocalReadRequest, RootProbe, RootRead};
 use search::PrewarmWatch;
 use search_worker::OpenReply;
 
@@ -129,6 +129,8 @@ pub struct WindowHandles {
     pub sidebar_share: f32,
     /// The fixed folder paths for a mount refresh (R-2, AG-1).
     pub fixed_folders: FixedFolders,
+    /// True when local and archive reads run on a worker (R-8, A-9).
+    pub async_local_reads: bool,
 }
 
 /// The view tree of one window (design section 1).
@@ -190,6 +192,8 @@ pub struct Root {
     hint_start: Option<Instant>,
     hint_delay: u64,
     storage: Arc<dyn Storage>,
+    /// True when local and archive reads run on a worker (R-8, A-9).
+    async_local_reads: bool,
     shell_template: String,
     terminal_template: String,
     /// The `[opener]` rules of `config.toml` (R-36).
@@ -229,12 +233,14 @@ pub struct Root {
     probe_pending: bool,
     /// The generation of the last probe, so a stale result drops.
     probe_generation: u64,
-    /// The result slot of the one running root-mode read (D-121).
+    /// The result slot of the one running local read (D-121, D-4).
     read_slot: Arc<Mutex<Option<RootRead>>>,
-    /// True while a root-mode read runs on its worker.
+    /// True while a local read runs on its worker.
     read_pending: bool,
-    /// The generation of the last root-mode read, so a stale result drops.
+    /// The generation of the last local read, so a stale result drops.
     read_generation: u64,
+    /// Refreshes that wait for the one running local read (R-8).
+    pending_reads: Vec<LocalReadRequest>,
     /// The tasks that the retry confirm row asked about (R-102).
     retry_seen: HashSet<TaskId>,
     /// The tasks that a finished reload already read (R-27, R-110).
@@ -403,6 +409,7 @@ impl Root {
             hint_start: None,
             hint_delay,
             storage: handles.storage,
+            async_local_reads: handles.async_local_reads,
             shell_template: handles.shell_template,
             terminal_template: handles.terminal_template,
             opener_rules: handles.opener_rules,
@@ -425,6 +432,7 @@ impl Root {
             read_slot: Arc::new(Mutex::new(None)),
             read_pending: false,
             read_generation: 0,
+            pending_reads: Vec::new(),
             retry_seen: HashSet::new(),
             reloaded_tasks: HashSet::new(),
             retry_task: None,

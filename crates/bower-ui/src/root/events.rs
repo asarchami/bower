@@ -331,39 +331,58 @@ impl Root {
     }
 
     /// Reload the visible panes of one changed directory while preserving the
-    /// cursor and the marks (R-1).
+    /// cursor and the marks (R-1, R-8).
     fn handle_fs_changed(&mut self, dir: &Location) {
         let storage = Arc::clone(&self.storage);
+        let pane_ids: Vec<(PaneId, bool)> = self
+            .state
+            .active_tab()
+            .map(|tab| {
+                tab.panes
+                    .values()
+                    .filter(|pane| pane.at == *dir)
+                    .map(|pane| (pane.id, pane.root))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut changed = false;
         let mut failed = false;
         let mut error_text = None;
-        if let Some(tab) = self.state.active_tab_mut() {
-            for pane in tab.panes.values_mut() {
-                if pane.at != *dir {
-                    continue;
+        for (pane_id, root) in pane_ids {
+            if self.async_local_reads || root {
+                if self.start_local_refresh(pane_id) {
+                    changed = true;
                 }
-                let current = pane.current().map(|entry| entry.name.clone());
-                match storage.read_dir(dir) {
-                    Ok(listing) => {
-                        pane.full = Arc::clone(&listing.entries);
-                        pane.listing = listing;
-                        pane.resort();
-                        if let Some(name) = current
-                            && let Some(index) = pane
-                                .listing
-                                .entries
-                                .iter()
-                                .position(|entry| entry.name == name)
-                        {
-                            pane.cursor = index;
-                        }
-                        pane.clamp_cursor();
-                        changed = true;
+                continue;
+            }
+            let Some(pane) = self
+                .state
+                .active_tab_mut()
+                .and_then(|tab| tab.panes.get_mut(&pane_id))
+            else {
+                continue;
+            };
+            let current = pane.current().map(|entry| entry.name.clone());
+            match storage.read_dir(dir) {
+                Ok(listing) => {
+                    pane.full = Arc::clone(&listing.entries);
+                    pane.listing = listing;
+                    pane.resort();
+                    if let Some(name) = current
+                        && let Some(index) = pane
+                            .listing
+                            .entries
+                            .iter()
+                            .position(|entry| entry.name == name)
+                    {
+                        pane.cursor = index;
                     }
-                    Err(error) => {
-                        failed = true;
-                        error_text = Some(format!("cannot read {dir}: {error}"));
-                    }
+                    pane.clamp_cursor();
+                    changed = true;
+                }
+                Err(error) => {
+                    failed = true;
+                    error_text = Some(format!("cannot read {dir}: {error}"));
                 }
             }
         }

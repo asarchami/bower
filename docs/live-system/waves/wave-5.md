@@ -4,7 +4,7 @@ Depends on: W4
 Delivers: Generalized off-UI-thread local/archive `read_dir` + `disk_space` fetch across pane navigations and watch refreshes, with generation-based stale-reply dropping (`AG-3`) and zero regressions in synchronous `bower-ui` tests (`A-9`).
 Shared interfaces: W1 (`Storage::disk_space`), W2 (`AppState.disk_space`), W4 (`Root` watch refresh).
 
-- [ ] W5-T1 Generalize off-UI-thread local/archive `read_dir` and `disk_space` fetch in `Root` | files: crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/root_mode.rs, crates/bower-ui/src/root/commands.rs, crates/bower-ui/src/root/list.rs, crates/bower-ui/src/root/tick.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests/mod.rs, crates/bower-ui/src/root/tests/root_mode.rs, crates/bower/src/main.rs | test: cargo test -p bower-ui -- root_mode lists favorite_files && cargo test -p bower --lib | commit: feat(ui): move local read_dir and disk_space off the UI thread
+- [x] W5-T1 Generalize off-UI-thread local/archive `read_dir` and `disk_space` fetch in `Root` | files: crates/bower-ui/src/root/mod.rs, crates/bower-ui/src/root/root_mode.rs, crates/bower-ui/src/root/events.rs, crates/bower-ui/src/root/commands.rs, crates/bower-ui/src/root/list.rs, crates/bower-ui/src/root/tick.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests/mod.rs, crates/bower-ui/src/root/tests/root_mode.rs, crates/bower/src/main.rs | test: cargo test -p bower-ui -- root_mode lists favorite_files && cargo test -p bower --lib | commit: feat(ui): move local read_dir and disk_space off the UI thread
   - Why: R-4, R-8, N-2, AG-3, A-7, A-9, D-4
   - Context: Read `crates/bower-ui/src/root/root_mode.rs` (L58-193, L251-336, L391-403), `crates/bower-ui/src/root/commands.rs` (L208-239 `run_outcome`), `crates/bower-ui/src/root/list.rs` (L531-605 `open_folder_place`/`open_file_favorite`), `crates/bower-ui/src/root/tick.rs` (L71-104 `reload_panes`), and `crates/bower-ui/src/root/render.rs` (L774-785). Existing synchronous tests in `lists.rs` and `favorite_files.rs` expect immediate synchronous reads when constructed with `handles()`.
   - Steps:
@@ -23,3 +23,13 @@ Shared interfaces: W1 (`Storage::disk_space`), W2 (`AppState.disk_space`), W4 (`
        - All existing synchronous tests in `lists.rs` and `favorite_files.rs` remain green.
   - Done when: `cargo test -p bower-ui -- root_mode lists favorite_files` passes cleanly with both new async-read tests and all legacy sync tests green.
   - Watch: Do NOT mutate `pane.history` before the async worker succeeds (`PaneHistoryBack::run` in `nav_cmds.rs` mutates upfront, which is why `root_mode_navigation` intercepts it before `dispatch::run`).
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W5-T1 | Added `crates/bower-ui/src/root/events.rs` to the task file list. | `handle_fs_changed` lives there. W5 requires watch refreshes off the UI thread, so it now calls `start_local_refresh` when async reads are active. |
+| W5-T1 | Applied the deferred W4 elevation guard in `root_mode.rs`. | W4 did not own `root_mode.rs`; `start_elevation_probe` and `prompt_retry_row` now return when elevation is disabled. |
+| W5-T1 | Dropped the pane watcher when an async refresh read fails with a non-root pane. | A deleted or unmounted watched directory must not keep a stale watcher. |
+| W5-T1 | Recorded the new `complexity.cyclomatic`, `smells.function-length`, `smells.parameter-count`, and `duplication.block` findings in `events.rs`, `root_mode.rs`, `tick.rs`, `mod.rs`, and `main.rs`. | The generalized read path and event refresh add branches and share setup with existing navigation code. |
+| W5-T1 | Recorded `rust.panic` and `smells.function-length` on the new async read tests. | These are test-only setup findings that match the repository test style. |
