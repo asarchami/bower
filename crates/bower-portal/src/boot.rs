@@ -84,6 +84,12 @@ pub fn forward_outcomes(receiver: mpsc::Receiver<PickerOutcomeMessage>, sender: 
 /// request id. Each outcome answers the pending method call.
 pub fn run(config: PickerRunConfig) -> Result<(), BootError> {
     let connection = zbus::block_on(Connection::session()).map_err(BootError::Bus)?;
+    if std::env::var_os("WAYLAND_DISPLAY")
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        return Err(BootError::NoWaylandDisplay);
+    }
     let (requests, request_receiver) = request_channel();
     let (outcomes, outcomes_receiver) = outcome_channel();
     let (ui_requests_tx, ui_requests_rx) = mpsc::channel::<PickerRequestMessage>();
@@ -99,12 +105,6 @@ pub fn run(config: PickerRunConfig) -> Result<(), BootError> {
     spawn("bower-portal-outcomes", move || {
         forward_outcomes(ui_outcomes_rx, outcomes);
     })?;
-    if std::env::var_os("WAYLAND_DISPLAY")
-        .filter(|value| !value.is_empty())
-        .is_none()
-    {
-        return Err(BootError::NoWaylandDisplay);
-    }
     bower_ui::picker::run::run(ui_requests_rx, ui_outcomes_tx, config);
     Ok(())
 }

@@ -26,6 +26,17 @@ fn root_elsewhere(dir: &tempfile::TempDir) -> Result<Root, bower_shared::BowerEr
     Ok(Root::new(state, Theme::default(), handles()))
 }
 
+/// One target directory with a file and its location.
+fn properties_target() -> Result<(tempfile::TempDir, PathBuf, Location), Box<dyn std::error::Error>>
+{
+    let target = tempfile::tempdir()?;
+    let storage = bower_fs::Local::new();
+    let target_at = Location::new_local(target.path());
+    storage.write(&target_at.join("notes.txt"), b"hello")?;
+    let file = target.path().join("notes.txt");
+    Ok((target, file, target_at))
+}
+
 /// Assert one active tab shows `target_at` and give its pane.
 fn active_pane_is(root: &Root, target_at: &Location) -> bool {
     root.state
@@ -89,11 +100,7 @@ fn events_open_paths_opens_a_directory_and_focuses_a_file_cursor(cx: &mut TestAp
 #[gpui_kit::test]
 fn events_show_properties_loads_an_unvisited_parent(cx: &mut TestAppContext) {
     let start = checked!(tempfile::tempdir());
-    let target = checked!(tempfile::tempdir());
-    let storage = bower_fs::Local::new();
-    let target_at = Location::new_local(target.path());
-    checked!(storage.write(&target_at.join("notes.txt"), b"hello"));
-    let file = target.path().join("notes.txt");
+    let (_target, file, target_at) = checked!(properties_target());
     let file_at = Location::new_local(&file);
     let root = checked!(root_elsewhere(&start));
     let (window, view) = live_window(root, cx);
@@ -110,6 +117,26 @@ fn events_show_properties_loads_an_unvisited_parent(cx: &mut TestAppContext) {
             assert_eq!(root.properties.rows[0].kind, "file");
             assert_eq!(root.properties.rows[0].size, "5 B");
             assert_ne!(root.properties.rows[0].mode, "-");
+        });
+    }));
+}
+
+#[gpui_kit::test]
+fn events_show_properties_clears_an_open_palette(cx: &mut TestAppContext) {
+    let start = checked!(tempfile::tempdir());
+    let (_target, file, _target_at) = checked!(properties_target());
+    let root = checked!(root_elsewhere(&start));
+    let (window, view) = live_window(root, cx);
+    checked!(cx.update_window(window, |_, window, cx| {
+        view.update(cx, |root, cx| {
+            root.state.palette_open = true;
+            root.overlay = Overlay::Palette;
+            root.handle_external_event(ExternalEvent::ShowProperties(vec![file]), window, cx);
+        });
+        view.read_with(cx, |root, _| {
+            assert!(!root.state.palette_open);
+            assert!(root.state.properties_open);
+            assert_eq!(root.overlay, Overlay::Properties);
         });
     }));
 }

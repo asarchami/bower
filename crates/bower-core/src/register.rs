@@ -308,12 +308,32 @@ fn default_paste_files<C: Clipboard + ?Sized>(clipboard: &C) -> Result<Option<Cl
     Ok(Some(files_from_text(&text)))
 }
 
-/// True when a clipboard program is absent or the clipboard is empty (D-2).
+/// True when `wl-paste --list-types` exits with status 1 (D-2).
 ///
-/// `wl-paste --list-types` exits with status 1 when the clipboard is empty.
+/// The command exits with status 1 when the clipboard is empty.
+fn is_empty_clipboard_exit(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::Other && error.to_string().contains(" exits with ")
+}
+
+/// True when a clipboard program is absent or the clipboard is empty (D-2).
 fn is_absent_or_empty_clipboard(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::NotFound
-        || (error.kind() == std::io::ErrorKind::Other && error.to_string().contains(" exits with "))
+    error.kind() == std::io::ErrorKind::NotFound || is_empty_clipboard_exit(error)
+}
+
+/// True when one `--list-types` text holds a text MIME type.
+fn has_text_type(types: &str) -> bool {
+    types.lines().any(|line| {
+        let name = line.trim().split(';').next().unwrap_or("").trim();
+        name.to_ascii_lowercase().starts_with("text/")
+    })
+}
+
+/// The probe answer of one `wl-paste --list-types` call.
+enum ClipboardProbe {
+    /// The clipboard holds these MIME types.
+    Types(String),
+    /// The clipboard is empty.
+    Empty,
 }
 
 /// True when one `--list-types` text holds the wanted MIME type.
@@ -372,14 +392,17 @@ fn read_clipboard_type(
 ///
 /// `probe` lists the offered MIME types. `read_type` reads one MIME type.
 /// `fallback` reads the plain text clipboard. The result is `None` when
-/// `wl-paste` is absent or the clipboard is empty.
+/// `wl-paste` is absent. An empty clipboard gives an empty file paste.
 fn paste_files_with(
     probe: impl FnOnce() -> std::io::Result<Vec<u8>>,
     mut read_type: impl FnMut(&str) -> std::io::Result<Vec<u8>>,
     fallback: impl FnOnce() -> Result<Option<String>>,
 ) -> Result<Option<ClipboardFiles>> {
-    let Some(types) = probe_clipboard_types(probe)? else {
+    let Some(probe) = probe_clipboard_types(probe)? else {
         return Ok(None);
+    };
+    let ClipboardProbe::Types(types) = probe else {
+        return Ok(Some(files_from_text("")));
     };
     if has_mime_type(&types, GNOME_COPIED_FILES_MIME) {
         return read_gnome_files(&mut read_type);
@@ -387,20 +410,25 @@ fn paste_files_with(
     if has_mime_type(&types, URI_LIST_MIME) {
         return read_uri_list_files(&mut read_type);
     }
+    if !has_text_type(&types) {
+        return Ok(Some(files_from_text("")));
+    }
     let Some(text) = fallback()? else {
         return Ok(None);
     };
     Ok(Some(files_from_text(&text)))
 }
 
-/// List the clipboard MIME types, or `None` for a missing program or an
-/// empty clipboard.
+/// List the clipboard MIME types, or `None` for a missing program.
 fn probe_clipboard_types(
     probe: impl FnOnce() -> std::io::Result<Vec<u8>>,
-) -> Result<Option<String>> {
+) -> Result<Option<ClipboardProbe>> {
     match probe() {
-        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
-        Err(error) if is_absent_or_empty_clipboard(&error) => Ok(None),
+        Ok(bytes) => Ok(Some(ClipboardProbe::Types(
+            String::from_utf8_lossy(&bytes).into_owned(),
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if is_empty_clipboard_exit(&error) => Ok(Some(ClipboardProbe::Empty)),
         Err(error) => Err(BowerError::new(
             ErrorKind::Io,
             format!("{PASTE_PROGRAM} fails: {error}"),
@@ -913,6 +941,26 @@ mod tests {
         );
     }
 
+    /// Assert one empty file paste answer.
+    fn assert_empty_file_paste(result: Option<ClipboardFiles>) {
+        let shape = result
+            .as_ref()
+            .map(|files| (files.items.len(), files.skipped.len(), files.cut));
+        assert_eq!(shape, Some((0, 0, false)));
+    }
+
+    #[test]
+    fn register_paste_files_returns_empty_for_non_text_mime()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let result = paste_files_with(
+            || Ok(b"image/png\n".to_vec()),
+            |_| -> std::io::Result<Vec<u8>> { Ok(Vec::new()) },
+            || Ok(Some("file:///tmp/should-not-run\n".to_string())),
+        )?;
+        assert_empty_file_paste(result);
+        Ok(())
+    }
+
     #[test]
     fn register_paste_files_treats_a_missing_program_as_none() {
         let result = paste_files_with(
@@ -925,7 +973,8 @@ mod tests {
     }
 
     #[test]
-    fn register_paste_files_treats_exit_status_one_as_an_empty_clipboard() {
+    fn register_paste_files_treats_exit_status_one_as_an_empty_clipboard()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let result = paste_files_with(
             || {
                 crate::process::run_read_timeout(
@@ -934,11 +983,11 @@ mod tests {
                     std::time::Duration::from_secs(1),
                 )
             },
-            |_| -> std::io::Result<Vec<u8>> { panic!("no MIME type read") },
+            |_| -> std::io::Result<Vec<u8>> { Ok(Vec::new()) },
             no_plain_fallback,
-        )
-        .expect("the empty clipboard");
-        assert!(result.is_none());
+        )?;
+        assert_empty_file_paste(result);
+        Ok(())
     }
 
     #[test]

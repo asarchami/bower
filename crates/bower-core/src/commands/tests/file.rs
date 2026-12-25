@@ -379,6 +379,23 @@ fn a_system_clipboard_cut_paste_builds_a_move() {
 }
 
 #[test]
+fn a_system_clipboard_empty_file_paste_rejects_with_no_local_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut run = TestRun::new(pane_state(dir.path(), &[]));
+    let clipboard = StubClipboard::with_files(Vec::new(), false);
+
+    let (outcome, _) = run.with_clipboard(&clipboard, |cx, clip| paste(cx, clip));
+    assert!(matches!(outcome, Outcome::Rejected(_)));
+    let Outcome::Rejected(reason) = outcome else {
+        return Ok(());
+    };
+    assert!(reason.contains("the system clipboard holds no local file"));
+    assert!(run.tasks.snapshot().is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_paste_with_an_empty_register_and_no_program_is_rejected() {
     let dir = tempfile::tempdir().expect("the pane directory");
     let mut run = TestRun::new(pane_state(dir.path(), &[]));

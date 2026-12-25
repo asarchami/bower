@@ -208,6 +208,7 @@ impl Root {
         }
         let items: Vec<Location> = paths.iter().map(Location::new_local).collect();
         let rest = items.len().saturating_sub(PROPERTIES_CAP);
+        self.clear_overlays();
         self.state.properties = items.into_iter().take(PROPERTIES_CAP).collect();
         self.state.properties_rest = rest;
         self.state.properties_open = true;

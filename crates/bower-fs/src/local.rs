@@ -40,7 +40,7 @@ impl Local {
 /// existing ancestor directory. A path with no existing ancestor gives
 /// `false`.
 pub fn is_writable(path: &Path) -> bool {
-    let target = if path.exists() {
+    let target = if path.symlink_metadata().is_ok() {
         path
     } else {
         match nearest_existing_ancestor(path) {
@@ -1023,5 +1023,20 @@ mod tests {
         if !is_root() {
             assert!(!writable, "a read-only parent gives no write permission");
         }
+    }
+    #[test]
+    fn is_writable_rejects_a_broken_symlink() {
+        let dir = match tempfile::tempdir() {
+            Ok(dir) => dir,
+            Err(error) => {
+                assert!(error.to_string().is_empty(), "the test directory");
+                return;
+            }
+        };
+        let link = dir.path().join("broken");
+        if std::os::unix::fs::symlink(dir.path().join("missing"), &link).is_err() {
+            return;
+        }
+        assert!(!is_writable(&link), "a broken symlink is not writable");
     }
 }
