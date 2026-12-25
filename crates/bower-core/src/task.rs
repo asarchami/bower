@@ -878,12 +878,20 @@ fn run_compress_plan(run: &TaskRun, plan: &Plan, storage: &dyn Storage, target: 
         run.stop_partial(plan, Vec::new(), TaskState::Cancelled);
         return;
     }
+    if let Some(error) = plan.items.iter().find_map(ask_conflict) {
+        run.stop_partial(plan, Vec::new(), TaskState::Failed(error.message));
+        return;
+    }
     let sources: Vec<Location> = plan.items.iter().map(|item| item.from.clone()).collect();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        bower_fs::archive::compress(target, &sources)
+        bower_fs::archive::compress_with(target, &sources, run.progress(0), run.token)
     }));
     let count = match outcome {
         Ok(Ok(count)) => count,
+        Ok(Err(error)) if error.kind == ErrorKind::Cancelled => {
+            run.stop_partial(plan, Vec::new(), TaskState::Cancelled);
+            return;
+        }
         Ok(Err(error)) => {
             if error.kind == ErrorKind::Denied {
                 run.shared.set_failed_items(run.id, plan.items.clone());
@@ -901,6 +909,11 @@ fn run_compress_plan(run: &TaskRun, plan: &Plan, storage: &dyn Storage, target: 
         }
     };
     report_archive(run.progress(0), count);
+    record_compress_done(run, plan, storage);
+}
+
+/// Record each source of one finished compress plan and mark it done.
+fn record_compress_done(run: &TaskRun, plan: &Plan, storage: &dyn Storage) {
     let sink = run.progress(0);
     let completed: Vec<JournalItem> = plan
         .items
@@ -925,6 +938,9 @@ fn run_item_step(
     step: &ItemStep,
     backup_dir: &mut Option<Location>,
 ) -> std::thread::Result<Result<Option<Location>>> {
+    if let Some(error) = ask_conflict(step.item) {
+        return Ok(Err(error));
+    }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let backup = if run.record {
             backup_of_item(run, step, backup_dir)?
@@ -1149,6 +1165,17 @@ fn batch_op(kind: PlanKind) -> Option<BatchOp> {
     }
 }
 
+/// The error of an item that still holds the unresolved `Ask` policy (R-4).
+fn ask_conflict(item: &PlanItem) -> Option<BowerError> {
+    (item.policy == ConflictPolicy::Ask).then(|| {
+        BowerError::at(
+            ErrorKind::Conflict,
+            "the item holds an unresolved conflict policy",
+            item.to.clone(),
+        )
+    })
+}
+
 /// Run one item through the storage seam.
 fn run_item(run: &TaskRun, step: &ItemStep, sink: Progress) -> Result<()> {
     match step.kind {
@@ -1159,13 +1186,23 @@ fn run_item(run: &TaskRun, step: &ItemStep, sink: Progress) -> Result<()> {
         PlanKind::Trash => step.storage.trash(&step.item.from),
         PlanKind::Delete => step.storage.remove(&step.item.from),
         PlanKind::Extract => {
-            let count = bower_fs::archive::extract(&step.item.from, &step.item.to)?;
+            let count = bower_fs::archive::extract_with(
+                &step.item.from,
+                &step.item.to,
+                bower_fs::archive::ARCHIVE_EXTRACT_MAX_BYTES,
+                sink.clone(),
+                run.token,
+            )?;
             report_archive(sink, count);
             Ok(())
         }
         PlanKind::Compress => {
-            let count =
-                bower_fs::archive::compress(&step.item.to, std::slice::from_ref(&step.item.from))?;
+            let count = bower_fs::archive::compress_with(
+                &step.item.to,
+                std::slice::from_ref(&step.item.from),
+                sink.clone(),
+                run.token,
+            )?;
             report_archive(sink, count);
             Ok(())
         }
@@ -1196,8 +1233,9 @@ fn report_archive(sink: Progress, count: usize) {
 
 /// Move one item, and copy it across a device boundary.
 ///
-/// A rename that fails with `ErrorKind::Io` reports a pair of devices. The
-/// fallback copies the bytes in chunks and then removes the source.
+/// Only a rename that fails with `ErrorKind::CrossDevice` reports a pair of
+/// devices (R-3). The fallback copies the bytes in chunks and then removes
+/// the source.
 fn move_item(
     storage: &dyn Storage,
     item: &PlanItem,
@@ -1206,7 +1244,7 @@ fn move_item(
 ) -> Result<()> {
     match storage.rename(&item.from, &item.to) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind == ErrorKind::Io => {
+        Err(error) if error.kind == ErrorKind::CrossDevice => {
             storage.copy(&item.from, &item.to, sink, cancel)?;
             storage.remove(&item.from)
         }
@@ -1226,7 +1264,7 @@ mod tests {
     use bower_shared::{Entry, Listing, Location, Result, Scheme, SshSession};
 
     use super::*;
-    use crate::plan::ConflictPolicy;
+    use crate::plan::{ConflictPolicy, backup_target};
 
     /// The timeout of one test wait.
     const TIMEOUT: Duration = Duration::from_secs(30);
@@ -1273,10 +1311,6 @@ mod tests {
                 self.$inner.trash(at)
             }
 
-            fn rename(&self, from: &Location, to: &Location) -> Result<()> {
-                self.$inner.rename(from, to)
-            }
-
             fn symlink(&self, target: &Location, at: &Location) -> Result<()> {
                 self.$inner.symlink(target, at)
             }
@@ -1295,6 +1329,25 @@ mod tests {
 
             fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
                 self.$inner.watch(at, sink)
+            }
+        };
+    }
+
+    /// Forward the `rename` method of a test wrapper to its field.
+    macro_rules! delegate_rename {
+        ($inner:ident) => {
+            fn rename(&self, from: &Location, to: &Location) -> Result<()> {
+                self.$inner.rename(from, to)
+            }
+        };
+    }
+
+    /// Forward the `copy` method of a test wrapper to its field.
+    #[rustfmt::skip]
+    macro_rules! delegate_copy {
+        ($inner:ident) => {
+            fn copy(&self, from: &Location, to: &Location, watch: Progress, cancel: &CancelToken) -> Result<()> {
+                self.$inner.copy(from, to, watch, cancel)
             }
         };
     }
@@ -1710,6 +1763,138 @@ mod tests {
         assert_eq!(blocker_view.state, TaskState::Done);
     }
 
+    /// One storage over `Local` whose `rename` answers a chosen error kind.
+    struct FaultyRenameStorage {
+        inner: Local,
+        error: ErrorKind,
+    }
+
+    impl FaultyRenameStorage {
+        fn new(error: ErrorKind) -> Self {
+            Self {
+                inner: Local::new(),
+                error,
+            }
+        }
+    }
+
+    impl Storage for FaultyRenameStorage {
+        delegate_storage!(inner);
+        delegate_copy!(inner);
+
+        fn rename(&self, _from: &Location, _to: &Location) -> Result<()> {
+            Err(BowerError::new(self.error, "the test rename fails"))
+        }
+    }
+
+    /// One source and target pair over a storage whose rename fails.
+    fn faulty_pair(
+        error: ErrorKind,
+        data: &[u8],
+    ) -> (tempfile::TempDir, FaultyRenameStorage, PlanItem) {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = FaultyRenameStorage::new(error);
+        let from = Location::new_local(dir.path().join("source.bin"));
+        let to = Location::new_local(dir.path().join("target.bin"));
+        storage.write(&from, data).expect("write the source");
+        let item = PlanItem {
+            from,
+            to,
+            policy: ConflictPolicy::Replace,
+        };
+        (dir, storage, item)
+    }
+
+    #[test]
+    fn a_cross_device_backup_copies_and_removes_the_target() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = FaultyRenameStorage::new(ErrorKind::CrossDevice);
+        let from = Location::new_local(dir.path().join("source.bin"));
+        let to = Location::new_local(dir.path().join("target.bin"));
+        let backup_dir = Location::new_local(dir.path().join("backup"));
+        storage.write(&from, b"source").expect("write the source");
+        storage.write(&to, b"target").expect("write the target");
+        storage
+            .create_dir(&backup_dir)
+            .expect("make the backup directory");
+        let item = PlanItem {
+            from,
+            to: to.clone(),
+            policy: ConflictPolicy::Replace,
+        };
+
+        let backup = backup_target(&storage, PlanKind::Copy, &item, &backup_dir)
+            .expect("the backup")
+            .expect("one backup path");
+        assert_eq!(backup, backup_dir.join("target.bin"));
+        assert_eq!(
+            storage.read_prefix(&backup, 64).expect("the backup bytes"),
+            b"target"
+        );
+        assert!(storage.stat(&to).is_err(), "the target left the way");
+    }
+
+    #[test]
+    fn a_move_rejects_a_generic_io_error_without_deleting_the_source() {
+        let (_dir, storage, item) = faulty_pair(ErrorKind::Io, b"moved");
+
+        let error = move_item(&storage, &item, Progress::none(), &CancelToken::new())
+            .expect_err("a generic io error stops the move");
+        assert_eq!(error.kind, ErrorKind::Io);
+        assert_eq!(
+            storage
+                .read_prefix(&item.from, 64)
+                .expect("the source stays"),
+            b"moved"
+        );
+        assert!(storage.stat(&item.to).is_err(), "the target did not appear");
+    }
+
+    #[test]
+    fn a_cross_device_move_copies_and_removes_the_source() {
+        let (_dir, storage, item) = faulty_pair(ErrorKind::CrossDevice, b"moved");
+
+        move_item(&storage, &item, Progress::none(), &CancelToken::new())
+            .expect("the cross-device fallback moves the file");
+        assert!(storage.stat(&item.from).is_err(), "the source left the way");
+        assert_eq!(
+            storage.read_prefix(&item.to, 64).expect("the target bytes"),
+            b"moved"
+        );
+    }
+
+    #[test]
+    fn a_task_rejects_an_unresolved_ask_policy_without_overwriting_the_target() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = local_storage();
+        let from = Location::new_local(dir.path().join("source.bin"));
+        let to = Location::new_local(dir.path().join("target.bin"));
+        storage.write(&from, b"new").expect("write the source");
+        storage.write(&to, b"old").expect("write the target");
+        let plan = Plan {
+            kind: PlanKind::Copy,
+            items: vec![PlanItem {
+                from: from.clone(),
+                to: to.clone(),
+                policy: ConflictPolicy::Ask,
+            }],
+            total_bytes: None,
+        };
+        let engine = TaskEngine::new(1, Arc::clone(&storage));
+
+        let id = engine.submit(plan, Priority::User);
+        let view = engine.wait(id, TIMEOUT).expect("the task ends");
+        assert!(matches!(view.state, TaskState::Failed(_)));
+        assert_eq!(
+            storage.read_prefix(&to, 64).expect("the target bytes"),
+            b"old"
+        );
+        assert_eq!(
+            storage.read_prefix(&from, 64).expect("the source bytes"),
+            b"new"
+        );
+    }
+
     /// One engine with the undo journal of a temp state home (R-128).
     fn engine_with_journal(storage: &Arc<dyn Storage>, home: &Path) -> TaskEngine {
         let journal = Journal::load(Some(home.to_path_buf())).expect("the journal");
@@ -1759,6 +1944,7 @@ mod tests {
 
     impl Storage for RetryStorage {
         delegate_storage!(inner);
+        delegate_rename!(inner);
 
         fn copy(
             &self,
@@ -2059,6 +2245,7 @@ mod tests {
 
     impl Storage for PanicStorage {
         delegate_storage!(inner);
+        delegate_rename!(inner);
 
         fn copy(
             &self,
@@ -2321,6 +2508,7 @@ mod tests {
 
     impl Storage for HoldStorage {
         delegate_storage!(inner);
+        delegate_rename!(inner);
 
         fn copy(
             &self,

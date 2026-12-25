@@ -7,8 +7,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use bower_fs::Storage;
-use bower_shared::{Location, Result, Scheme, SshSession};
+use bower_fs::{Progress, Storage};
+use bower_shared::{CancelToken, ErrorKind, Location, Result, Scheme, SshSession};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// The operation of one plan.
@@ -182,7 +182,8 @@ pub fn keep_both_name(name: &OsStr, taken: &dyn Fn(&OsStr) -> bool) -> OsString 
 ///
 /// The call answers the backup path. A plan kind, a policy, an SSH path, or a
 /// missing target that needs no backup gives `Ok(None)`. A failed move gives
-/// the error, so the caller stops before the write.
+/// the error, so the caller stops before the write. A cross-device move copies
+/// the target and removes it (R-5).
 pub fn backup_target(
     storage: &dyn Storage,
     kind: PlanKind,
@@ -203,8 +204,15 @@ pub fn backup_target(
         return Ok(None);
     }
     let backup = backup_dir.join(&name);
-    storage.rename(&item.to, &backup)?;
-    Ok(Some(backup))
+    match storage.rename(&item.to, &backup) {
+        Ok(()) => Ok(Some(backup)),
+        Err(error) if error.kind == ErrorKind::CrossDevice => {
+            storage.copy(&item.to, &backup, Progress::none(), &CancelToken::new())?;
+            storage.remove(&item.to)?;
+            Ok(Some(backup))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Build the plan for one request (design section 21).

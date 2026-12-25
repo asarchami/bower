@@ -19,7 +19,7 @@ Shared interfaces: `ErrorKind::CrossDevice` and `archive::extract_with`/`compres
   - Done when: `cargo test -p bower-fs` passes with all new `Local::copy` and `Local::stat` tests.
   - Watch: Apply directory permissions *after* populating children (unwind order), otherwise copying a `0o555` read-only directory will fail when creating files inside it.
 
-- [ ] W2-T2 Harden `backup_target`, `move_item`, `Ask` guard, and multi-source `Compress` | files: crates/bower-core/src/plan.rs, crates/bower-core/src/task.rs | test: cargo test -p bower-core -- plan task | commit: fix(core): EXDEV backup/move, Ask guard, and multi-source compress
+- [x] W2-T2 Harden `backup_target`, `move_item`, `Ask` guard, and multi-source `Compress` | files: crates/bower-core/src/plan.rs, crates/bower-core/src/task.rs | test: cargo test -p bower-core -- plan task | commit: fix(core): EXDEV backup/move, Ask guard, and multi-source compress
   - Why: R-3, R-4, R-5, R-6, R-7, AG-2
   - Context: Read `crates/bower-core/src/plan.rs` (L180-245) and `crates/bower-core/src/task.rs` (L840-910, L1030-1215). `backup_target` calls `storage.rename` directly (fails on `EXDEV`). `move_item` falls back on any `ErrorKind::Io`. `run_item` executes `ConflictPolicy::Ask` without backup and runs `archive::compress` once per item onto the same target archive.
   - Steps:
@@ -49,3 +49,5 @@ Shared interfaces: `ErrorKind::CrossDevice` and `archive::extract_with`/`compres
 | --- | --- | --- |
 | W2-T1 | Kept the `Storage::copy` trait signature | The five-argument method is the public storage contract. Codescan parameter-count reports it. |
 | W2-T1 | Left the duplicate `check_cancel` helper in `local.rs` | The matching helper is in `router.rs`, outside this task file scope. |
+| W2-T2 | Kept the existing `backup_target` and `move_item` signatures | These are the public plan and task helpers. Codescan parameter-count reports them after body edits. |
+| W2-T2 | Placed the cross-device backup test in `task.rs` | The shared `FaultyRenameStorage` wrapper avoids a second full `Storage` test double in `plan.rs`. Codescan reports the moved test copy signatures in `task.rs`. |
