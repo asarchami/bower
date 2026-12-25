@@ -28,7 +28,7 @@ Shared interfaces: `design.md` Data and interfaces (`ConflictPrompt`, `ConflictC
     4. In `crates/bower-ui/src/menu.rs`: add `"view:toggle-dirs-first"`, `"view:toggle-natural-sort"`, and `"view:toggle-case-insensitive"` to the Sort section of `PaneFile`/`PaneEmpty`, and update `ssh_pointer_remote_pane_menu_keeps_only_allowed_rows` (`L1803`) for `"find:current"`.
   - Done when: `cargo test -p bower-ui -- icons rename palette menu` passes cleanly.
 
-- [ ] W2-T3 Add atomic TOML frecency persistence in `bower` | files: crates/bower/src/frecency.rs, crates/bower/src/persist.rs, crates/bower/src/lib.rs | test: cargo test -p bower --lib frecency persist | commit: feat(bower): add atomic frecency.toml persistence
+- [x] W2-T3 Add atomic TOML frecency persistence in `bower` | files: crates/bower/src/frecency.rs, crates/bower/src/persist.rs, crates/bower/src/lib.rs | test: cargo test -p bower --lib frecency persist | commit: feat(bower): add atomic frecency.toml persistence
   - Why: R-2, A-2, C-2, D-5
   - Context: Read `crates/bower/src/persist.rs` (L19-55), `crates/bower/src/atomic.rs`, and `crates/bower/src/lib.rs`. `DiskPersist` uses `atomic::write_atomic` for crash-safe persistence.
   - Steps:
@@ -78,3 +78,18 @@ Shared interfaces: `design.md` Data and interfaces (`ConflictPrompt`, `ConflictC
 | W2-T2 | Recorded `complexity.cyclomatic` on `expand_replacement` in `crates/bower-ui/src/rename.rs:513`. | Existing test or implementation style extended by this task. |
 | W2-T2 | Recorded `smells.parameter-count` on `expand_replacement` in `crates/bower-ui/src/rename.rs:513`. | Existing test or implementation style extended by this task. |
 | W2-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/rename.rs:715`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Used `cargo test -p bower --lib -- frecency persist` for the two test filters. | `cargo test` accepts one positional filter before `--`. |
+| W2-T3 | Left `crates/bower/src/main.rs` `DiskPersist` wiring for W4-T1. | `main.rs` is owned by W4-T1 and supplies the new `frecency_path` field. |
+| W2-T3 | Recorded `duplication.block` on `duplicate` in `crates/bower/src/frecency.rs:110`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `duplication.block` on `duplicate` in `crates/bower/src/frecency.rs:135`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `rust.panic` on `entry_names` in `crates/bower/src/frecency.rs:135`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `rust.panic` on `set_mode` in `crates/bower/src/frecency.rs:151`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `rust.panic` on `probe_stderr` in `crates/bower/src/frecency.rs:156`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `duplication.block` on `duplicate` in `crates/bower/src/frecency.rs:164`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `rust.panic` on `probe_error_report` in `crates/bower/src/frecency.rs:171`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `rust.panic` on `a_missing_file_gives_an_empty_list_and_writes_no_file` in `crates/bower/src/frecency.rs:206`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `rust.panic` on `a_save_then_a_load_round_trips_the_frecency_rows` in `crates/bower/src/frecency.rs:214`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `rust.panic` on `an_empty_row_list_round_trips` in `crates/bower/src/frecency.rs:232`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `rust.panic` on `a_malformed_file_gives_an_empty_list_without_panic` in `crates/bower/src/frecency.rs:244`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `rust.panic` on `a_failed_save_keeps_the_old_file_and_no_temp_file` in `crates/bower/src/frecency.rs:259`. | Existing test or implementation style extended by this task. |
+| W2-T3 | Recorded `rust.panic` on `a_frecency_save_writes_rows_once_and_loads_back` in `crates/bower/src/persist.rs:321`. | Existing test or implementation style extended by this task. |
