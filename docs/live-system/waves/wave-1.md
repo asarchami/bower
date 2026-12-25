@@ -4,7 +4,7 @@ Depends on: none
 Delivers: `DiskSpace` + `Storage::disk_space`, real Linux `Local::{disk_space, free_space, mounts, watch}` with `Router`/`ElevatedRouter` delegation, UDisks2 background mount signal watcher `device::watch_mounts`, `Journal::load_with_limits`, and `ElevatedStorage::with_timeout`.
 Shared interfaces: `design.md` Data and interfaces (`DiskSpace`, `Storage::disk_space`, `device::watch_mounts`, `Journal::load_with_limits`, `ElevatedStorage::with_timeout`).
 
-- [ ] W1-T1 Implement `DiskSpace`, `Local::{disk_space, free_space, mounts, watch}`, and `Router`/`ElevatedRouter` delegation | files: crates/bower-fs/Cargo.toml, Cargo.lock, crates/bower-fs/src/storage.rs, crates/bower-fs/src/local.rs, crates/bower-fs/src/router.rs, crates/bower-fs/src/lib.rs | test: cargo test -p bower-fs -- local router | commit: feat(fs): implement Local watch, mounts, and statvfs disk_space
+- [x] W1-T1 Implement `DiskSpace`, `Local::{disk_space, free_space, mounts, watch}`, and `Router`/`ElevatedRouter` delegation | files: crates/bower-fs/Cargo.toml, Cargo.lock, crates/bower-fs/src/storage.rs, crates/bower-fs/src/local.rs, crates/bower-fs/src/router.rs, crates/bower-fs/src/lib.rs | test: cargo test -p bower-fs -- local router | commit: feat(fs): implement Local watch, mounts, and statvfs disk_space
   - Why: R-1, R-2, R-4, A-1, A-2, C-2, D-1, D-2
   - Context: Read `crates/bower-fs/Cargo.toml` (L14-25), `crates/bower-fs/src/storage.rs` (L47-95, L270-275), `crates/bower-fs/src/local.rs` (L238-251), and `crates/bower-fs/src/router.rs` (L234-244 `ElevatedRouter`, L357-367 `Router`). Root `Cargo.toml` already pins `notify = "9"` and `nix = { version = "0.32", features = ["user", "fs"] }`.
   - Steps:
@@ -41,3 +41,10 @@ Shared interfaces: `design.md` Data and interfaces (`DiskSpace`, `Storage::disk_
     3. In `crates/bower-fs/src/elevated.rs`, add `pub fn with_timeout(timeout: Option<Duration>) -> Self` resolving `PKEXEC` and `current_exe()` (identical to `ElevatedStorage::new()`) and delegating to `Self::with_pkexec`, and make `ElevatedStorage::new()` delegate to `Self::with_timeout(Some(Duration::from_secs(DEFAULT_TIMEOUT_SECS)))`.
     4. Add a unit test in `elevated.rs` verifying `ElevatedStorage::with_timeout(None)` and `with_timeout(Some(Duration::from_secs(5)))` set the expected timeout without panicking.
   - Done when: `cargo test -p bower-fs -- undo elevated` passes cleanly.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W1-T1 | Recorded `rust.panic` on `disk_space_and_free_space_report_a_local_directory`, `parse_mounts_skips_pseudo_file_systems_and_unescapes_paths`, and `watch_reports_a_created_file_in_a_watched_directory` in `crates/bower-fs/src/local.rs`. | These are test-only panic-shaped calls. Existing repository tests use `expect` and `unwrap`; the tests pass with the gate. |
+| W1-T1 | Recorded `rust.panic` on `a_router_delegates_disk_space_to_the_local_backend` and `an_elevated_router_delegates_disk_space_to_the_base_router` in `crates/bower-fs/src/router.rs`. | These are test-only panic-shaped calls that match the repository test style. |

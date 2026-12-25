@@ -1,5 +1,6 @@
 //! The local file system backend (design section 3.2).
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -12,9 +13,11 @@ use std::time::{Duration, SystemTime};
 use bower_shared::{
     BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, Perms, Result,
 };
+use notify::Watcher;
 
 use crate::storage::{
-    BoxReader, Mount, Progress, ProgressMsg, Storage, TrashItem, WatchSink, WatcherHandle,
+    BoxReader, DiskSpace, Mount, Progress, ProgressMsg, Storage, TrashItem, WatchEvent, WatchSink,
+    WatcherHandle,
 };
 
 /// The entry cap of one directory read.
@@ -235,20 +238,163 @@ impl Storage for Local {
             .map_err(|error| fail(at, error))
     }
 
+    fn disk_space(&self, at: &Location) -> Result<Option<DiskSpace>> {
+        statvfs_space(&at.path).map(Some)
+    }
+
     fn free_space(&self, at: &Location) -> Result<Option<u64>> {
-        Err(later(at, "free space lands in W5-T1"))
+        self.disk_space(at)
+            .map(|space| space.map(|space| space.free))
     }
 
     fn mounts(&self) -> Result<Vec<Mount>> {
-        Err(BowerError::new(
-            ErrorKind::NotSupported,
-            "the mount list lands in W5-T1",
-        ))
+        let path = Path::new(MOUNTS_PATH);
+        let text = fs::read_to_string(path).map_err(|error| fail_path(path, error))?;
+        Ok(parse_mounts(&text))
     }
 
-    fn watch(&self, at: &Location, _sink: WatchSink) -> Result<WatcherHandle> {
-        Err(later(at, "the watch lands in W2-T8"))
+    fn watch(&self, at: &Location, sink: WatchSink) -> Result<WatcherHandle> {
+        let changed = at.clone();
+        let mut watcher = notify::recommended_watcher(
+            move |result: notify::Result<notify::Event>| match result {
+                Ok(event) if event.need_rescan() => sink.send(WatchEvent::Rescan),
+                Ok(event)
+                    if matches!(
+                        event.kind,
+                        notify::EventKind::Create(_)
+                            | notify::EventKind::Modify(_)
+                            | notify::EventKind::Remove(_)
+                    ) =>
+                {
+                    sink.send(WatchEvent::Changed(changed.clone()));
+                }
+                Ok(_) => {}
+                Err(_) => sink.send(WatchEvent::Lost),
+            },
+        )
+        .map_err(|error| watch_fail(at, &error))?;
+        watcher
+            .watch(&at.path, notify::RecursiveMode::NonRecursive)
+            .map_err(|error| watch_fail(at, &error))?;
+        Ok(WatcherHandle::new(watcher))
     }
+}
+
+/// The mount table of the current process.
+const MOUNTS_PATH: &str = "/proc/self/mounts";
+
+/// The file system types that hold no real mount point.
+const PSEUDO_FILESYSTEMS: &[&str] = &[
+    "proc",
+    "sysfs",
+    "tmpfs",
+    "devtmpfs",
+    "cgroup",
+    "cgroup2",
+    "overlay",
+    "squashfs",
+    "devpts",
+    "mqueue",
+    "hugetlbfs",
+    "fuse.portal",
+    "autofs",
+    "tracefs",
+    "securityfs",
+    "pstore",
+    "efivarfs",
+    "bpf",
+    "debugfs",
+    "ramfs",
+    "rpc_pipefs",
+    "fusectl",
+    "configfs",
+    "binfmt_misc",
+    "nsfs",
+];
+
+/// Read the free and total bytes of one file system.
+fn statvfs_space(path: &Path) -> Result<DiskSpace> {
+    let stat = nix::sys::statvfs::statvfs(path)
+        .map_err(|error| fail_path(path, std::io::Error::from(error)))?;
+    let fragment = stat.fragment_size() as u64;
+    let free = (stat.blocks_available() as u64).saturating_mul(fragment);
+    let total = (stat.blocks() as u64).saturating_mul(fragment);
+    Ok(DiskSpace { free, total })
+}
+
+/// Parse the lines of a mount table into the real mount points.
+fn parse_mounts(text: &str) -> Vec<Mount> {
+    let mut mounts = Vec::new();
+    let mut seen = HashSet::new();
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next().is_none() {
+            continue;
+        }
+        let point = match fields.next() {
+            Some(point) => point,
+            None => continue,
+        };
+        let fstype = match fields.next() {
+            Some(fstype) => fstype,
+            None => continue,
+        };
+        if PSEUDO_FILESYSTEMS.contains(&fstype) {
+            continue;
+        }
+        let path = unescape_mount(point);
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let at = Location::new_local(&path);
+        let name = at
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| "/".to_string(), ToOwned::to_owned);
+        let free = statvfs_space(&at.path).ok().map(|space| space.free);
+        mounts.push(Mount { at, name, free });
+    }
+    mounts
+}
+
+/// Decode the octal escapes of one mount path.
+fn unescape_mount(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' && index + 3 < bytes.len() {
+            let decoded = match &bytes[index + 1..index + 4] {
+                b"040" => Some(b' '),
+                b"011" => Some(b'\t'),
+                b"012" => Some(b'\n'),
+                b"134" => Some(b'\\'),
+                _ => None,
+            };
+            if let Some(byte) = decoded {
+                out.push(byte);
+                index += 4;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| field.to_string())
+}
+
+/// Build one error from a notify failure.
+fn watch_fail(at: &Location, error: &notify::Error) -> BowerError {
+    let kind = match &error.kind {
+        notify::ErrorKind::PathNotFound => ErrorKind::NotFound,
+        notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
+            ErrorKind::Denied
+        }
+        _ => ErrorKind::Io,
+    };
+    BowerError::at(kind, error.to_string(), at.clone())
 }
 
 fn fail(at: &Location, error: std::io::Error) -> BowerError {
@@ -443,10 +589,6 @@ fn make_dirs_writable(path: &Path) {
     }
 }
 
-fn later(at: &Location, what: &str) -> BowerError {
-    BowerError::at(ErrorKind::NotSupported, what, at.clone())
-}
-
 /// Report one trash crate failure with the message of the crate (R-115).
 fn trash_fail(error: trash::Error) -> BowerError {
     BowerError::new(ErrorKind::Io, error.to_string())
@@ -606,7 +748,7 @@ mod tests {
     use bower_shared::{CancelToken, ErrorKind, Kind, Location};
 
     use super::{Local, is_writable};
-    use crate::storage::{Progress, ProgressMsg, Storage};
+    use crate::storage::{Progress, ProgressMsg, Storage, WatchEvent, WatchSink};
 
     /// A fixed time for the time tests (2001-09-09).
     fn when() -> SystemTime {
@@ -1038,5 +1180,75 @@ mod tests {
             return;
         }
         assert!(!is_writable(&link), "a broken symlink is not writable");
+    }
+
+    #[test]
+    fn disk_space_and_free_space_report_a_local_directory() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let at = Location::new_local(dir.path());
+        let space = local
+            .disk_space(&at)
+            .expect("the disk space call succeeds")
+            .expect("the local disk space");
+        assert!(space.total > 0, "the file system holds bytes");
+        assert!(space.free <= space.total, "the free bytes fit in the total");
+        let free = local
+            .free_space(&at)
+            .expect("the free space call succeeds")
+            .expect("the local free space");
+        assert!(
+            free <= space.total,
+            "free_space answers free bytes within the total"
+        );
+    }
+
+    #[test]
+    fn parse_mounts_skips_pseudo_file_systems_and_unescapes_paths() {
+        let text = "\
+proc /proc proc rw,nosuid 0 0
+sysfs /sys sysfs rw 0 0
+tmpfs /run tmpfs rw 0 0
+/dev/sda1 / ext4 rw 0 0
+/dev/sda2 /media/My\\040Drive ext4 rw 0 0
+/dev/sda2 /media/My\\040Drive ext4 rw 0 0
+/dev/sda3 /mnt/tab\\011new\\012line\\134slash xfs rw 0 0
+";
+        let mounts = super::parse_mounts(text);
+        let points: Vec<&str> = mounts
+            .iter()
+            .map(|mount| mount.at.path.to_str().expect("a text path"))
+            .collect();
+        assert_eq!(
+            points,
+            vec!["/", "/media/My Drive", "/mnt/tab\tnew\nline\\slash"],
+            "the parser keeps the real mount points once"
+        );
+        assert_eq!(mounts[0].name, "/", "the root mount name is a slash");
+        assert_eq!(
+            mounts[1].name, "My Drive",
+            "the name is the mount folder name"
+        );
+    }
+
+    #[test]
+    fn watch_reports_a_created_file_in_a_watched_directory() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let at = Location::new_local(dir.path());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let sink = WatchSink::new(move |event| {
+            let _ = sender.send(event);
+        });
+        let _handle = local.watch(&at, sink).expect("the watch starts");
+        fs::write(dir.path().join("new.txt"), b"data").expect("the new file");
+        let event = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the watch reports an event");
+        assert_eq!(
+            event,
+            WatchEvent::Changed(at),
+            "the watch reports the changed directory"
+        );
     }
 }
