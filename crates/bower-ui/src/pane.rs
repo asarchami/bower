@@ -8,6 +8,7 @@ use std::time::{Instant, SystemTime};
 
 use bower_config::{LineMode, Theme};
 use bower_core::{NameQuery, Pane, START_PX, match_indices};
+use bower_shared::format::stamp_label;
 use bower_shared::{Entry, Kind, Location, PaneId};
 
 use crate::accessibility;
@@ -24,6 +25,13 @@ use crate::surface::ResolvedSurface;
 
 /// The height of one row at the default text size, in logical pixels.
 pub const ROW_HEIGHT: f32 = 22.0;
+
+/// The character width of the permissions column of `LineMode::All` (R-4, A-5).
+const PERMISSION_COLUMN: usize = 9;
+/// The character width of the size column of `LineMode::All` (R-4, A-5).
+const SIZE_COLUMN: usize = 10;
+/// The character width of the modified column of `LineMode::All` (R-4, A-5).
+const MODIFIED_COLUMN: usize = 16;
 
 /// The height of one row from the resolved pane surface, in logical pixels
 /// (D-262).
@@ -85,6 +93,8 @@ pub struct RowSource {
     pub sizes: HashMap<Location, u64>,
     /// The location of the pane, for the row path (R-126).
     pub at: Location,
+    /// The Trash origin and deletion metadata by item path (R-9).
+    pub trash_meta: HashMap<Location, (Option<Location>, Option<SystemTime>)>,
     /// The cut or copy flag of each row (R-109).
     pub clip: Vec<Option<ClipFlag>>,
     /// The compiled query that marks matching name characters (R-219).
@@ -115,6 +125,7 @@ impl RowSource {
             marked: input.marked,
             sizes: input.sizes,
             at: input.at,
+            trash_meta: HashMap::new(),
             clip: Vec::new(),
             highlight: None,
         }
@@ -128,6 +139,15 @@ impl RowSource {
     /// Add the cut or copy flag of each row (R-109).
     pub fn with_clip(mut self, clip: Vec<Option<ClipFlag>>) -> Self {
         self.clip = clip;
+        self
+    }
+
+    /// Add the Trash metadata that enriches a Trash pane (R-9).
+    pub fn with_trash_meta(
+        mut self,
+        trash_meta: HashMap<Location, (Option<Location>, Option<SystemTime>)>,
+    ) -> Self {
+        self.trash_meta = trash_meta;
         self
     }
 
@@ -173,13 +193,49 @@ impl RowSource {
     /// The extra column text of one row.
     pub fn columns(&self, index: usize) -> Option<String> {
         let entry = self.entry(index)?;
-        match self.linemode {
+        let primary = match self.linemode {
             LineMode::Name => None,
             LineMode::Permissions => Some(entry.perms.map(|p| p.symbols()).unwrap_or_default()),
             LineMode::Size => Some(self.size_text(entry)),
             LineMode::Time => Some(age_label(SystemTime::now(), entry.modified)),
-            LineMode::All => None,
+            LineMode::All => Some(self.all_columns(entry)),
+        };
+        match (primary, self.trash_label(index)) {
+            (Some(primary), Some(trash)) => {
+                if primary.is_empty() {
+                    Some(trash)
+                } else {
+                    Some(format!("{primary}  {trash}"))
+                }
+            }
+            (Some(primary), None) => Some(primary),
+            (None, Some(trash)) => Some(trash),
+            (None, None) => None,
         }
+    }
+
+    /// The aligned metadata columns of `LineMode::All` (R-4, A-5).
+    fn all_columns(&self, entry: &Entry) -> String {
+        let permissions = entry
+            .perms
+            .map(|perms| perms.symbols())
+            .unwrap_or_else(|| "-".to_string());
+        let size = self.size_text(entry);
+        let modified = stamp_label(entry.modified);
+        format!(
+            "{permissions:<permission_column$}  {size:>size_column$}  {modified:<modified_column$}",
+            permission_column = PERMISSION_COLUMN,
+            size_column = SIZE_COLUMN,
+            modified_column = MODIFIED_COLUMN,
+        )
+    }
+
+    /// The Trash metadata text of one row (R-9).
+    pub fn trash_label(&self, index: usize) -> Option<String> {
+        let entry = self.entry(index)?;
+        let at = self.at.join(&entry.name);
+        let (original, deleted_at) = self.trash_meta.get(&at)?;
+        trash_meta_label(original.as_ref(), *deleted_at)
     }
 
     /// The screen reader name of one row (design section 14).
@@ -187,12 +243,42 @@ impl RowSource {
         let Some(entry) = self.entry(index) else {
             return String::new();
         };
+        let name = format!(
+            "{}{}",
+            entry.name_lossy(),
+            symlink_suffix(entry).unwrap_or_default()
+        );
         match self.columns(index) {
-            Some(columns) if !columns.is_empty() => {
-                format!("{} {columns}", entry.name_lossy())
-            }
-            _ => entry.name_lossy().into_owned(),
+            Some(columns) if !columns.is_empty() => format!("{name} {columns}"),
+            _ => name,
         }
+    }
+}
+
+/// The symlink target suffix of one row (R-4).
+pub fn symlink_suffix(entry: &Entry) -> Option<String> {
+    if entry.kind != Kind::Symlink {
+        return None;
+    }
+    Some(match entry.link_to.as_ref() {
+        Some(target) => format!(" -> {target}"),
+        None => " -> (broken symlink)".to_string(),
+    })
+}
+
+/// The Trash origin and deletion text of one metadata value (R-9).
+pub(crate) fn trash_meta_label(
+    original: Option<&Location>,
+    deleted_at: Option<SystemTime>,
+) -> Option<String> {
+    match (original, deleted_at) {
+        (Some(original), Some(deleted_at)) => Some(format!(
+            "from {original} · deleted {}",
+            stamp_label(Some(deleted_at))
+        )),
+        (Some(original), None) => Some(format!("from {original} · deleted unknown")),
+        (None, Some(deleted_at)) => Some(format!("deleted {}", stamp_label(Some(deleted_at)))),
+        (None, None) => None,
     }
 }
 
@@ -422,6 +508,7 @@ impl PaneDelegate {
             .child(self.row_icon(entry))
             .child(self.row_tag(self.source.clip_at(index)))
             .child(self.row_name(entry))
+            .child(self.row_link(entry))
             .child(self.row_columns(index))
     }
 
@@ -445,9 +532,43 @@ impl PaneDelegate {
         div().text_color(self.surface.accent).child(clip_tag(clip))
     }
 
+    /// The broken-symlink foreground colour (R-4).
+    fn broken_colour(&self) -> Rgba {
+        self.surface
+            .icon
+            .get("broken")
+            .copied()
+            .unwrap_or(self.surface.rejected)
+    }
+
+    /// The name foreground colour of one row, when the row overrides it (R-4).
+    fn name_colour(&self, entry: &Entry) -> Option<Rgba> {
+        if entry.kind == Kind::Symlink && entry.link_to.is_none() {
+            Some(self.broken_colour())
+        } else if entry.hidden {
+            Some(self.surface.hidden_fg)
+        } else {
+            None
+        }
+    }
+
+    /// The colour of the symlink target suffix of one row (R-4).
+    fn link_colour(&self, entry: &Entry) -> Rgba {
+        if entry.link_to.is_none() {
+            self.broken_colour()
+        } else {
+            self.surface
+                .icon
+                .get("symlink")
+                .copied()
+                .unwrap_or(self.surface.muted_fg)
+        }
+    }
+
     /// The name cell of one row (R-219).
     fn row_name(&self, entry: &Entry) -> impl IntoElement {
         let name = entry.name_lossy().into_owned();
+        let colour = self.name_colour(entry);
         let segments = self
             .source
             .highlight
@@ -455,10 +576,9 @@ impl PaneDelegate {
             .map(|query| name_segments(&name, query))
             .filter(|segments| segments.iter().any(|(_, matched)| *matched));
         let text = if let Some(segments) = segments {
-            let mut text = if entry.hidden {
-                div().text_color(self.surface.hidden_fg).flex().flex_row()
-            } else {
-                div().flex().flex_row()
+            let mut text = match colour {
+                Some(colour) => div().text_color(colour).flex().flex_row(),
+                None => div().flex().flex_row(),
             };
             for (part, matched) in segments {
                 let span = if matched {
@@ -469,12 +589,21 @@ impl PaneDelegate {
                 text = text.child(span);
             }
             text
-        } else if entry.hidden {
-            div().text_color(self.surface.hidden_fg).child(name)
+        } else if let Some(colour) = colour {
+            div().text_color(colour).child(name)
         } else {
             div().child(name)
         };
         div().flex_1().overflow_hidden().child(text)
+    }
+
+    /// The symlink target cell of one row (R-4).
+    fn row_link(&self, entry: &Entry) -> impl IntoElement {
+        let mut cell = div();
+        if let Some(suffix) = symlink_suffix(entry) {
+            cell = cell.text_color(self.link_colour(entry)).child(suffix);
+        }
+        cell
     }
 
     /// The extra column cell of one row.
@@ -792,6 +921,21 @@ mod tests {
             marked: Vec::new(),
             sizes: HashMap::new(),
             at,
+            trash_meta: HashMap::new(),
+            clip: Vec::new(),
+            highlight: None,
+        }
+    }
+
+    fn source_of(entries: Vec<Entry>, linemode: LineMode) -> RowSource {
+        RowSource {
+            entries: Arc::from(entries),
+            linemode,
+            cursor: 0,
+            marked: Vec::new(),
+            sizes: HashMap::new(),
+            at: Location::new_local("/tmp"),
+            trash_meta: HashMap::new(),
             clip: Vec::new(),
             highlight: None,
         }
@@ -1201,5 +1345,119 @@ mod tests {
         let query = bower_core::compile_query("f");
         let rows = rows.with_highlight(Some(query.clone()));
         assert_eq!(rows.highlight, Some(query));
+    }
+
+    #[test]
+    fn a_symlink_row_shows_its_target_and_a_broken_marker() {
+        let mut live = Entry::file("live");
+        live.kind = Kind::Symlink;
+        live.link_to = Some(Location::new_local("/tmp/target"));
+        let mut broken = Entry::file("broken");
+        broken.kind = Kind::Symlink;
+        let rows = source_of(vec![live, broken], LineMode::Name);
+        assert_eq!(rows.label(0), "live -> /tmp/target");
+        assert_eq!(rows.label(1), "broken -> (broken symlink)");
+        assert_eq!(
+            symlink_suffix(rows.entry(0).expect("the live row")).as_deref(),
+            Some(" -> /tmp/target")
+        );
+        assert_eq!(
+            symlink_suffix(rows.entry(1).expect("the broken row")).as_deref(),
+            Some(" -> (broken symlink)")
+        );
+    }
+
+    #[test]
+    fn a_broken_symlink_uses_the_broken_theme_token() {
+        let theme = shipped();
+        let delegate = delegate_of(&theme);
+        let mut broken = entry("broken", 0);
+        broken.kind = Kind::Symlink;
+        let mut live = entry("live", 0);
+        live.kind = Kind::Symlink;
+        live.link_to = Some(Location::new_local("/tmp/target"));
+        assert_eq!(
+            delegate.name_colour(&broken),
+            Some(token(&theme, "icon", "broken"))
+        );
+        assert_eq!(delegate.name_colour(&live), None);
+        assert_eq!(
+            delegate.link_colour(&broken),
+            token(&theme, "icon", "broken")
+        );
+        assert_eq!(
+            delegate.link_colour(&live),
+            token(&theme, "icon", "symlink")
+        );
+        assert_ne!(delegate.link_colour(&broken), delegate.link_colour(&live));
+    }
+
+    #[test]
+    fn the_all_columns_align_permissions_size_and_modified() {
+        let at_millis =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_709_210_096);
+        let mut alpha = Entry::file("alpha.txt");
+        alpha.size = 1536;
+        alpha.perms = Some(bower_shared::Perms::new(0o644));
+        alpha.modified = Some(at_millis);
+        let mut beta = Entry::file("beta.txt");
+        beta.size = 512;
+        beta.perms = Some(bower_shared::Perms::new(0o755));
+        beta.modified = Some(at_millis);
+        let rows = source_of(vec![alpha, beta], LineMode::All);
+        let first = rows.columns(0).expect("the all columns show");
+        let second = rows.columns(1).expect("the all columns show");
+        assert_eq!(
+            first,
+            format!(
+                "{:<9}  {:>10}  {:<16}",
+                "rw-r--r--", "1.5 KiB", "2024-02-29 12:34"
+            )
+        );
+        assert_eq!(
+            second,
+            format!(
+                "{:<9}  {:>10}  {:<16}",
+                "rwxr-xr-x", "512 B", "2024-02-29 12:34"
+            )
+        );
+        assert_eq!(first.find("2024-02-29"), second.find("2024-02-29"));
+    }
+
+    #[test]
+    fn a_trash_row_shows_its_origin_and_deletion_date() {
+        let at = Location::new_local("/tmp/trash/files");
+        let original = Location::new_local("/home/ada/gone.txt");
+        let deleted_at =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_709_210_096);
+        let mut meta = HashMap::new();
+        meta.insert(at.join("gone.txt"), (Some(original), Some(deleted_at)));
+        let mut gone = Entry::file("gone.txt");
+        gone.size = 512;
+        let mut rows = source_of(vec![gone], LineMode::Name);
+        rows.at = at;
+        rows = rows.with_trash_meta(meta);
+        assert_eq!(
+            rows.trash_label(0).as_deref(),
+            Some("from /home/ada/gone.txt · deleted 2024-02-29 12:34")
+        );
+        assert_eq!(
+            rows.columns(0).as_deref(),
+            Some("from /home/ada/gone.txt · deleted 2024-02-29 12:34")
+        );
+        assert_eq!(
+            rows.label(0),
+            "gone.txt from /home/ada/gone.txt · deleted 2024-02-29 12:34"
+        );
+        rows.linemode = LineMode::Size;
+        assert_eq!(
+            rows.columns(0).as_deref(),
+            Some("512 B  from /home/ada/gone.txt · deleted 2024-02-29 12:34")
+        );
+        assert_eq!(
+            trash_meta_label(None, Some(deleted_at)).as_deref(),
+            Some("deleted 2024-02-29 12:34")
+        );
+        assert_eq!(trash_meta_label(None, None), None);
     }
 }

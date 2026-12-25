@@ -91,6 +91,12 @@ pub struct StatusInfo {
     pub total_space: Option<u64>,
     /// True when the listing stopped at its row cap (R-7).
     pub truncated: bool,
+    /// The target of the cursor symlink (R-4).
+    pub link_to: Option<Location>,
+    /// The original path of the cursor Trash entry (R-9).
+    pub trash_original: Option<Location>,
+    /// The deletion time of the cursor Trash entry (R-9).
+    pub trash_deleted_at: Option<SystemTime>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -499,6 +505,9 @@ impl AppState {
                 free_space,
                 total_space,
                 truncated,
+                link_to: None,
+                trash_original: None,
+                trash_deleted_at: None,
             });
         };
         // The folder size belongs to the cursor directory, and the map holds
@@ -508,6 +517,7 @@ impl AppState {
         } else {
             None
         };
+        let trash = self.trash_meta.get(&pane.at.join(&entry.name));
         Some(StatusInfo {
             name: entry.name_lossy().to_string(),
             kind: entry.kind.label().to_string(),
@@ -521,6 +531,9 @@ impl AppState {
             free_space,
             total_space,
             truncated,
+            link_to: entry.link_to.clone(),
+            trash_original: trash.and_then(|(original, _)| original.clone()),
+            trash_deleted_at: trash.and_then(|(_, deleted_at)| *deleted_at),
         })
     }
 

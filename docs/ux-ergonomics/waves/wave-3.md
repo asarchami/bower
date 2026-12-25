@@ -15,7 +15,7 @@ Shared interfaces: W2 (`Outcome::Conflict`, `ConflictPrompt`, `SortOptions`, `Ap
     5. Update affected conflict/linemode tests and add unit tests for the 3 sort toggles, `ConflictPrompt` metadata fields, `split_archive_suffix` for `.tar.zst`/`.tar.xz`/`.tar.bz2`/`.7z`, and `TrashBrowse` populating `trash_meta`.
   - Done when: `cargo test -p bower-core -- commands` passes cleanly.
 
-- [ ] W3-T2 Render symlink `-> target`, broken styling, Trash metadata, and `LineMode::All` in `PaneView` and `StatusView` | files: crates/bower-ui/src/pane.rs, crates/bower-ui/src/status.rs | test: cargo test -p bower-ui -- pane status && cargo test -p bower-ui --test theme | commit: feat(ui): display symlink targets, broken styling, Trash metadata, and LineMode::All columns
+- [x] W3-T2 Render symlink `-> target`, broken styling, Trash metadata, and `LineMode::All` in `PaneView` and `StatusView` | files: crates/bower-ui/src/pane.rs, crates/bower-ui/src/status.rs | test: cargo test -p bower-ui -- pane status && cargo test -p bower-ui --test theme | commit: feat(ui): display symlink targets, broken styling, Trash metadata, and LineMode::All columns
   - Why: R-4, R-9, A-5
   - Context: Read `crates/bower-ui/src/pane.rs` (L174-185, L383-455), `crates/bower-ui/src/status.rs` (L24-115), and `crates/bower-ui/tests/theme.rs` (strict no-inline-style-literal scanner!).
   - Steps:
@@ -67,3 +67,8 @@ Shared interfaces: W2 (`Outcome::Conflict`, `ConflictPrompt`, `SortOptions`, `Ap
 | W3-T1 | Recorded `rust.panic` on `entering_an_existing_archive_target_replaces_on_answer` in `crates/bower-core/src/commands/tests/nav.rs:310`. | Existing test or implementation style extended by this task. |
 | W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/nav.rs:320`. | Existing test or implementation style extended by this task. |
 | W3-T1 | Recorded `rust.panic` on `ssh_route_remote_move_paste_prompts_before_submitting` in `crates/bower-core/src/commands/tests/ssh_route.rs:725`. | Existing test or implementation style extended by this task. |
+| W3-T2 | Added `link_to`, `trash_original`, and `trash_deleted_at` to `StatusInfo` in `crates/bower-core/src/state.rs` and wired Trash metadata into `crates/bower-ui/src/root/model.rs`. | Production status and pane rows need the core fields to display symlink and Trash metadata. The listed task files alone could not supply them. |
+| W3-T2 | Recorded `complexity.cyclomatic` on `columns` in `crates/bower-ui/src/pane.rs:194`. | Existing test or implementation style extended by this task. |
+| W3-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/pane.rs:931`. | Existing test or implementation style extended by this task. |
+| W3-T2 | Recorded `rust.panic` on `a_symlink_row_shows_its_target_and_a_broken_marker` in `crates/bower-ui/src/pane.rs:1351`. | Existing test or implementation style extended by this task. |
+| W3-T2 | Recorded `rust.panic` on `the_all_columns_align_permissions_size_and_modified` in `crates/bower-ui/src/pane.rs:1396`. | Existing test or implementation style extended by this task. |
