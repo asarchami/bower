@@ -13,6 +13,7 @@ pub mod elevated;
 pub mod filter;
 pub mod find;
 pub mod local;
+pub mod mime;
 pub mod router;
 pub mod size;
 pub mod sort;

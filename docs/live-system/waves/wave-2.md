@@ -20,7 +20,7 @@ Shared interfaces: `design.md` Data and interfaces (`PaneDefaults`, `RuntimeConf
   - Done when: `cargo test -p bower-core -- layout state sidebar undo` passes with all new tests green.
   - Watch: Keep `Pane::new` and `UndoState::load` signatures intact so existing callers and tests compile without breakage.
 
-- [ ] W2-T2 Add zero-crate MIME detection in `bower-fs::mime` | files: crates/bower-fs/src/mime.rs, crates/bower-fs/src/lib.rs | test: cargo test -p bower-fs -- mime | commit: feat(fs): add cached globs2 MIME detector with xdg-mime fallback
+- [x] W2-T2 Add zero-crate MIME detection in `bower-fs::mime` | files: crates/bower-fs/src/mime.rs, crates/bower-fs/src/lib.rs | test: cargo test -p bower-fs -- mime | commit: feat(fs): add cached globs2 MIME detector with xdg-mime fallback
   - Why: R-9, N-3, A-5, C-2, C-3, D-3
   - Context: Read `crates/bower-fs/src/lib.rs`. `/usr/share/mime/globs2` follows the freedesktop format `<weight>:<mime-type>:<glob>[:flags]` (e.g. `50:text/rust:*.rs`, `50:application/pdf:*.pdf`, `50:application/x-compressed-tar:*.tar.gz`). Keeping this in `bower-fs` preserves `C-3` (`bower-core` has zero `std::fs` calls) and `C-2` (zero new crates).
   - Steps:
@@ -65,3 +65,4 @@ Shared interfaces: `design.md` Data and interfaces (`PaneDefaults`, `RuntimeConf
 | W2-T1 | Recorded `smells.parameter-count` on `sidebar::load_into` and `AppState::load_undo_with_limits`. | `load_into` keeps its existing five-parameter signature. `load_undo_with_limits` follows the wave contract with state home and two limits. |
 | W2-T1 | Recorded two `duplication.block` findings in the new `sidebar.rs` test. | The test reuses the existing place-building pattern of nearby tests. |
 | W2-T1 | Recorded `rust.panic` on the new tests in `state.rs` and `undo.rs`. | These are test-only panic-shaped calls that match the repository test style. |
+| W2-T2 | Recorded `rust.panic` on `detect_mime_matches_from_globs2_without_subprocess_fallback` in `crates/bower-fs/src/mime.rs`. | This is a test-only panic-shaped call that matches the repository test style. |
