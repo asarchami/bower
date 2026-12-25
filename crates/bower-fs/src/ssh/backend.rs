@@ -96,7 +96,11 @@ impl SshStorage {
             let packet = self
                 .pool
                 .request(session, Priority::Navigation, |id| match probe {
-                    HomeProbe::HomeDirectory => encode_extended_request(id, b"home-directory", &[]),
+                    HomeProbe::HomeDirectory => {
+                        let mut encoder = Encoder::new();
+                        encoder.string(b"")?;
+                        encode_extended_request(id, b"home-directory", &encoder.into_bytes())
+                    }
                     HomeProbe::ExpandPath => {
                         let mut encoder = Encoder::new();
                         encoder.string(b"~")?;

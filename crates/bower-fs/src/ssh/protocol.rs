@@ -959,10 +959,13 @@ pub fn decode_attrs(packet: &Packet) -> Result<(u32, Attrs)> {
 }
 
 /// Build one `SSH_FXP_EXTENDED_REPLY` reply packet.
+///
+/// The extension data follows the request id with no length prefix, as
+/// OpenSSH sends it (for example, four `uint64` limits fields).
 pub fn encode_extended_reply(id: u32, data: &[u8]) -> Result<Packet> {
     let mut encoder = Encoder::new();
     encoder.u32(id);
-    encoder.string(data)?;
+    encoder.raw(data);
     Ok(Packet::new(PacketType::ExtendedReply, encoder.into_bytes()))
 }
 
@@ -971,8 +974,7 @@ pub fn decode_extended_reply(packet: &Packet) -> Result<(u32, Vec<u8>)> {
     expect_kind(packet, PacketType::ExtendedReply)?;
     let mut decoder = Decoder::new(&packet.payload);
     let id = decoder.u32()?;
-    let data = decoder.string()?.to_vec();
-    decoder.finish()?;
+    let data = decoder.rest().to_vec();
     Ok((id, data))
 }
 
@@ -1148,6 +1150,9 @@ mod ssh_protocol {
         decoder.finish().expect("the extension data ends");
 
         let reply = encode_extended_reply(5, b"/home/ada").expect("the extended reply");
+        assert_eq!(reply.payload[..4], 5u32.to_be_bytes());
+        assert_eq!(&reply.payload[4..], b"/home/ada");
+        assert_eq!(reply.payload.len(), 4 + b"/home/ada".len());
         let (id, data) =
             decode_extended_reply(&round_trip(&reply)).expect("the extended reply decodes");
         assert_eq!((id, data), (5, b"/home/ada".to_vec()));

@@ -418,7 +418,9 @@ mod ssh_protocol {
                 let (id, name, data) = decode_extended_request(&packet)?;
                 log.lock().expect("the call log").push(name.clone());
                 if name == b"home-directory" {
-                    assert!(data.is_empty(), "home-directory takes no data");
+                    let mut decoder = Decoder::new(&data);
+                    assert_eq!(decoder.string()?, b"", "home-directory takes an empty user");
+                    decoder.finish()?;
                     match home_reply {
                         Some(path) => encode_extended_reply(id, path),
                         None => encode_status(
@@ -482,7 +484,9 @@ mod ssh_protocol {
                 let id = ids.next_id();
                 let packet = match probe {
                     HomeProbe::HomeDirectory => {
-                        encode_extended_request(id, b"home-directory", &[])?
+                        let mut encoder = Encoder::new();
+                        encoder.string(b"")?;
+                        encode_extended_request(id, b"home-directory", &encoder.into_bytes())?
                     }
                     HomeProbe::ExpandPath => {
                         let mut encoder = Encoder::new();
