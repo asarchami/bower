@@ -178,6 +178,7 @@ impl RowSource {
             LineMode::Permissions => Some(entry.perms.map(|p| p.symbols()).unwrap_or_default()),
             LineMode::Size => Some(self.size_text(entry)),
             LineMode::Time => Some(age_label(SystemTime::now(), entry.modified)),
+            LineMode::All => None,
         }
     }
 

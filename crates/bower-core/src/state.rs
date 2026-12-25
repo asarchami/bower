@@ -126,6 +126,11 @@ impl RuntimeConfig {
                 show_hidden: config.general.show_hidden,
                 sort: sort_key_from(config.general.sort),
                 reverse: config.general.reverse,
+                sort_options: bower_fs::SortOptions {
+                    dirs_first: config.general.dirs_first,
+                    natural: config.general.natural_sort,
+                    case_insensitive: config.general.case_insensitive,
+                },
             },
             confirm_delete: config.general.confirm_delete,
             elevation_enabled: config.elevation.enabled,
@@ -276,6 +281,11 @@ pub struct AppState {
     pub checksums: Vec<ChecksumRow>,
     /// The folder sizes that folder-size tasks computed (R-126).
     pub dir_sizes: HashMap<Location, u64>,
+    /// The Trash metadata that the Trash pane enriches (R-9).
+    ///
+    /// The key is the item path in the Trash folder. The value holds the
+    /// original path and the deletion time from `.trashinfo`.
+    pub trash_meta: HashMap<Location, (Option<Location>, Option<SystemTime>)>,
     /// The next SSH session id that [`crate::ssh::allocate_session`] hands out
     /// (D-13).
     ///
@@ -320,6 +330,7 @@ impl Default for AppState {
             properties_rest: 0,
             checksums: Vec::new(),
             dir_sizes: HashMap::new(),
+            trash_meta: HashMap::new(),
             next_ssh_session: 1,
         }
     }
@@ -594,6 +605,11 @@ mod tests {
                 show_hidden: false,
                 sort: bower_fs::SortKey::Name,
                 reverse: false,
+                sort_options: bower_fs::SortOptions {
+                    dirs_first: true,
+                    natural: true,
+                    case_insensitive: true,
+                },
             }
         );
         assert_eq!(defaults.confirm_delete, bower_config::ConfirmDelete::Always);
@@ -606,7 +622,7 @@ mod tests {
 
     #[test]
     fn runtime_config_reads_the_fields_from_one_config() {
-        let text = "[general]\nshow_hidden = true\nsort = \"size\"\nreverse = true\nconfirm_delete = \"big\"\n\n[elevation]\nenabled = false\ntimeout_seconds = 7\n\n[operations]\nundo_limit = 12\nundo_max_age_days = 5\n\n[archive]\nextract_beside = false\n";
+        let text = "[general]\nshow_hidden = true\nsort = \"size\"\nreverse = true\ndirs_first = false\nnatural_sort = false\ncase_insensitive = false\nconfirm_delete = \"big\"\n\n[elevation]\nenabled = false\ntimeout_seconds = 7\n\n[operations]\nundo_limit = 12\nundo_max_age_days = 5\n\n[archive]\nextract_beside = false\n";
         let config =
             bower_config::Config::from_text(std::path::Path::new("/tmp/config.toml"), text)
                 .expect("the config text parses");
@@ -617,6 +633,11 @@ mod tests {
                 show_hidden: true,
                 sort: bower_fs::SortKey::Size,
                 reverse: true,
+                sort_options: bower_fs::SortOptions {
+                    dirs_first: false,
+                    natural: false,
+                    case_insensitive: false,
+                },
             }
         );
         assert_eq!(runtime.confirm_delete, bower_config::ConfirmDelete::Big);

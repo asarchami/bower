@@ -157,6 +157,7 @@ impl Command for CycleLinemode {
             LineMode::Permissions => LineMode::Size,
             LineMode::Size => LineMode::Time,
             LineMode::Time => LineMode::Name,
+            LineMode::All => LineMode::Name,
         };
         Outcome::Handled
     }

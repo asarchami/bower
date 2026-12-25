@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use bower_fs::{Glob, SortKey};
+use bower_fs::{Glob, SortKey, SortOptions, sort_entries_with};
 use bower_shared::{
     BowerError, Entry, ErrorKind, Listing, Location, PaneId, Result, SshSession, TabId,
 };
@@ -186,6 +186,8 @@ pub struct PaneDefaults {
     pub sort: SortKey,
     /// Reverse the sort order.
     pub reverse: bool,
+    /// The optional sort behaviours of a new pane (R-3, A-1).
+    pub sort_options: SortOptions,
 }
 
 impl Default for PaneDefaults {
@@ -194,6 +196,7 @@ impl Default for PaneDefaults {
             show_hidden: false,
             sort: SortKey::Name,
             reverse: false,
+            sort_options: SortOptions::default(),
         }
     }
 }
@@ -221,6 +224,8 @@ pub struct Pane {
     pub scroll: f32,
     pub sort: SortKey,
     pub reverse: bool,
+    /// The optional sort behaviours of the pane (R-3, A-1).
+    pub sort_options: SortOptions,
     pub filter: Option<Glob>,
     pub show_hidden: bool,
     pub history: DirHistory,
@@ -246,6 +251,7 @@ impl Pane {
             scroll: 0.0,
             sort: defaults.sort,
             reverse: defaults.reverse,
+            sort_options: defaults.sort_options,
             filter: None,
             show_hidden: defaults.show_hidden,
             history: DirHistory::default(),
@@ -281,7 +287,7 @@ impl Pane {
             .filter(|entry| self.filter.as_ref().is_none_or(|glob| glob.matches(entry)))
             .cloned()
             .collect();
-        bower_fs::sort_entries(&mut rows, self.sort, self.reverse);
+        sort_entries_with(&mut rows, self.sort, self.reverse, self.sort_options);
         self.listing.entries = Arc::from(rows);
         self.clamp_cursor();
     }
@@ -624,12 +630,46 @@ mod tests {
             show_hidden: true,
             sort: SortKey::Size,
             reverse: true,
+            sort_options: SortOptions::default(),
         };
         let pane = Pane::with_defaults(PaneId(1), listing, defaults);
         assert!(pane.show_hidden);
         assert_eq!(pane.sort, SortKey::Size);
         assert!(pane.reverse);
         assert_eq!(names(&pane), ["big", "small", ".hidden"]);
+    }
+
+    #[test]
+    fn with_defaults_applies_the_sort_options() {
+        let mut zero = Entry::file("file10");
+        zero.size = 1;
+        let mut two = Entry::file("file2");
+        two.size = 1;
+        let mut upper = Entry::file("Beta");
+        upper.size = 1;
+        let mut dir = Entry::file("alpha");
+        dir.kind = bower_shared::Kind::Dir;
+        dir.size = 1;
+        let listing = Listing {
+            at: Location::new_local("/tmp"),
+            entries: Arc::from(vec![zero, two, upper, dir]),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        };
+        let defaults = PaneDefaults {
+            show_hidden: false,
+            sort: SortKey::Name,
+            reverse: false,
+            sort_options: SortOptions {
+                dirs_first: true,
+                natural: true,
+                case_insensitive: true,
+            },
+        };
+        let pane = Pane::with_defaults(PaneId(1), listing, defaults);
+        assert_eq!(pane.sort_options, defaults.sort_options);
+        assert_eq!(names(&pane), ["alpha", "Beta", "file2", "file10"]);
     }
 
     #[test]

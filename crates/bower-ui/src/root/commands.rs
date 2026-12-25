@@ -155,6 +155,8 @@ impl Root {
                 self.overlay = self.derive_overlay();
                 true
             }
+            // The conflict modal opens in W5.
+            Outcome::Conflict(_) => true,
         }
     }
 }

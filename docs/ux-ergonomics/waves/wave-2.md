@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: `bower-core` shared contracts (`Outcome::Conflict`, `ConflictPrompt`/`ConflictChoice`, `SortOptions` on `Pane`/`RuntimeConfig`, `FrecencyStore`, `editor_rename` planner, `DragCancel` + new commands in `full_registry`, `find:current` enabled on SSH), updated `icons`/`rename`/`palette`/`menu` modules, and atomic frecency persistence in `bower`.
 Shared interfaces: `design.md` Data and interfaces (`ConflictPrompt`, `ConflictChoice`, `Outcome::Conflict`, `FrecencyStore`, `editor_rename::plan_editor_rename`).
 
-- [ ] W2-T1 Add `Outcome::Conflict`, `SortOptions` wiring, `FrecencyStore`, `editor_rename`, `DragCancel`, and `find:current` SSH in `bower-core` | files: crates/bower-core/src/plan.rs, crates/bower-core/src/command.rs, crates/bower-core/src/layout.rs, crates/bower-core/src/state.rs, crates/bower-core/src/catalog.rs, crates/bower-core/src/frecency.rs, crates/bower-core/src/editor_rename.rs, crates/bower-core/src/lib.rs, crates/bower-core/src/commands/view_cmds.rs, crates/bower-core/tests/registry.rs, crates/bower-core/src/commands/tests/ssh_command.rs, crates/bower-core/src/commands/tests/file_delete.rs, crates/bower-ui/src/pane.rs, crates/bower-ui/src/root/commands.rs | test: cargo test -p bower-core -- layout state frecency editor_rename ssh_command file_delete && cargo test -p bower-core --test registry | commit: feat(core): add ConflictPrompt, SortOptions, FrecencyStore, editor_rename, DragCancel, and SSH find:current
+- [x] W2-T1 Add `Outcome::Conflict`, `SortOptions` wiring, `FrecencyStore`, `editor_rename`, `DragCancel`, and `find:current` SSH in `bower-core` | files: crates/bower-core/src/plan.rs, crates/bower-core/src/command.rs, crates/bower-core/src/layout.rs, crates/bower-core/src/state.rs, crates/bower-core/src/catalog.rs, crates/bower-core/src/frecency.rs, crates/bower-core/src/editor_rename.rs, crates/bower-core/src/lib.rs, crates/bower-core/src/commands/view_cmds.rs, crates/bower-core/tests/registry.rs, crates/bower-core/src/commands/tests/ssh_command.rs, crates/bower-core/src/commands/tests/file_delete.rs, crates/bower-ui/src/pane.rs, crates/bower-ui/src/root/commands.rs | test: cargo test -p bower-core -- layout state frecency editor_rename ssh_command file_delete && cargo test -p bower-core --test registry | commit: feat(core): add ConflictPrompt, SortOptions, FrecencyStore, editor_rename, DragCancel, and SSH find:current
   - Why: R-1, R-2, R-3, R-6, R-7, R-10, R-13, A-2, A-3, A-7, A-8, AG-1
   - Context: Read `crates/bower-core/src/{plan,command,layout,state,catalog,drag,lib}.rs`, `crates/bower-core/tests/registry.rs` (L34-73 `ADDED_IDS`), `crates/bower-core/src/commands/tests/{ssh_command.rs:289,file_delete.rs:308}`, `crates/bower-ui/src/pane.rs:176-181`, and `crates/bower-ui/src/root/commands.rs`. Adding `Outcome::Conflict(ConflictPrompt)` keeps `InputSpec` 3-field struct unchanged (`A-8`).
   - Steps:
@@ -36,3 +36,31 @@ Shared interfaces: `design.md` Data and interfaces (`ConflictPrompt`, `ConflictC
     2. Add `pub frecency_path: PathBuf` and `pub fn frecency(&self, rows: &[bower_core::frecency::FrecencyRow])` to `DiskPersist` in `crates/bower/src/persist.rs`.
     3. Export `pub mod frecency;` from `crates/bower/src/lib.rs` and add unit tests covering round-trip save/load, missing file -> empty vec, and malformed file -> empty vec without panicking.
   - Done when: `cargo test -p bower --lib frecency persist` passes cleanly.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W2-T1 | Updated struct literals in `crates/bower-core/src/tabs.rs`, `crates/bower-ui/src/root/tests/events.rs`, and `crates/bower/src/session.rs` outside the listed files. | Rust requires every `PaneDefaults` literal to set the new `sort_options` field. Risk is low and the changes are one-line field defaults. |
+| W2-T1 | Added `#![allow(clippy::result_large_err)]` in `crates/bower-core/src/lib.rs`. | The specified `Outcome::Conflict(ConflictPrompt)` payload exceeds the Clippy large-error threshold. |
+| W2-T1 | Left the `DiskPersist` literal in `crates/bower/src/main.rs` for W4-T1. | W2-T3 adds `frecency_path` to `DiskPersist`, and W4-T1 owns `main.rs`. |
+| W2-T1 | Recorded `rust.panic` on `file_delete_hides_the_remote_inapplicable_rows` in `crates/bower-core/src/commands/tests/file_delete.rs:298`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `ssh_command_remote_only_rows_are_hidden_on_ssh` in `crates/bower-core/src/commands/tests/ssh_command.rs:277`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `complexity.cyclomatic` on `plan_editor_rename` in `crates/bower-core/src/editor_rename.rs:23`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `smells.function-length` on `plan_editor_rename` in `crates/bower-core/src/editor_rename.rs:23`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `smells.function-length` on `editor_launch_spec` in `crates/bower-core/src/editor_rename.rs:187`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `smells.parameter-count` on `editor_launch_spec` in `crates/bower-core/src/editor_rename.rs:187`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/editor_rename.rs:287`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `a_simple_rename_is_one_move_item` in `crates/bower-core/src/editor_rename.rs:359`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `an_unchanged_name_adds_no_move` in `crates/bower-core/src/editor_rename.rs:370`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `a_swap_uses_a_two_phase_temp_rename` in `crates/bower-core/src/editor_rename.rs:378`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `a_chain_moves_the_free_target_first` in `crates/bower-core/src/editor_rename.rs:396`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `a_gui_editor_starts_directly_with_a_wait_flag` in `crates/bower-core/src/editor_rename.rs:411`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `every_known_gui_editor_starts_directly` in `crates/bower-core/src/editor_rename.rs:427`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `a_terminal_editor_is_wrapped_in_the_terminal` in `crates/bower-core/src/editor_rename.rs:451`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `a_terminal_editor_uses_the_first_terminal_on_path` in `crates/bower-core/src/editor_rename.rs:465`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `runtime_config_reads_the_fields_from_one_config` in `crates/bower-core/src/state.rs:624`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `a_duplicate_inherits_the_pane_defaults` in `crates/bower-core/src/tabs.rs:223`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `drag_cancel_is_registered_and_ready_in_the_full_registry` in `crates/bower-core/tests/registry.rs:275`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `smells.function-length` on `apply_outcome` in `crates/bower-ui/src/root/commands.rs:93`. | Existing test or implementation style extended by this task. |
+| W2-T1 | Recorded `rust.panic` on `session_restore_applies_the_pane_defaults` in `crates/bower/src/session.rs:379`. | Existing test or implementation style extended by this task. |

@@ -305,7 +305,6 @@ fn file_delete_hides_the_remote_inapplicable_rows() {
         "file:open-with",
         "app:terminal",
         "app:shell",
-        "find:current",
         "find:recursive",
         "preview:open",
         "pane:elevate",
@@ -316,6 +315,10 @@ fn file_delete_hides_the_remote_inapplicable_rows() {
             .unwrap_or_else(|| panic!("the registry holds {id}"));
         assert!(!command.available(&ssh), "{id}");
     }
+    let find = registry
+        .get(crate::CommandId("find:current"))
+        .expect("find:current");
+    assert!(find.available(&ssh));
     let trash_row = crate::rows()
         .iter()
         .find(|row| row.id == "file:trash")

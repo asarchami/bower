@@ -73,6 +73,14 @@ const ADDED_IDS: &[&str] = &[
     "ssh:add",
     "ssh:reconnect",
     "ssh:remove",
+    "pane:goto",
+    "nav:frecency",
+    "view:toggle-dirs-first",
+    "view:toggle-natural-sort",
+    "view:toggle-case-insensitive",
+    "file:bulk-rename",
+    "file:editor-rename",
+    "find:content",
 ];
 
 /// The ids of the table in design section 9.1, in table order.
@@ -261,4 +269,16 @@ fn the_find_commands_are_ready_in_the_full_registry() {
         "find:recursive hides in an archive"
     );
     assert!(!recursive.archive_ok());
+}
+
+#[test]
+fn drag_cancel_is_registered_and_ready_in_the_full_registry() {
+    let registry = full_registry();
+    let command = registry
+        .get(CommandId("drag:cancel"))
+        .expect("the registry holds drag:cancel");
+    assert!(command.is_ready());
+    assert_eq!(command.title(), "Cancel the drag");
+    assert_eq!(command.group(), bower_core::Group::File);
+    assert_eq!(command.default_keys(), &["Esc"][..]);
 }

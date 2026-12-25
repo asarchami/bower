@@ -228,6 +228,7 @@ mod tests {
             show_hidden: true,
             sort: SortKey::Size,
             reverse: true,
+            sort_options: bower_fs::SortOptions::default(),
         };
         let index = duplicate(&mut state, TabId(2)).expect("one new tab");
         let pane = state.tabs[index].focused().expect("the new pane");
