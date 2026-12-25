@@ -14,7 +14,7 @@ Shared interfaces: W1–W3 complete.
   - Done when: `cargo test -p bower-ui` passes with the new pointer tests.
   - Watch: Do not spawn real external processes in UI tests; inspect `state.open_request` or test harness hooks.
 
-- [ ] W4-T2 Run full workspace verification gate and mark `fs-hardening` done | files: docs/fs-hardening/requirements.md, docs/fs-hardening/tasks.md, docs/README.md | test: cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check && cargo deny check | commit: docs(fs-hardening): mark feature done after full gate
+- [x] W4-T2 Run full workspace verification gate and mark `fs-hardening` done | files: docs/fs-hardening/requirements.md, docs/fs-hardening/tasks.md, docs/README.md | test: cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check && cargo deny check | commit: docs(fs-hardening): mark feature done after full gate
   - Why: N-1, C-1
   - Context: Read `docs/fs-hardening/requirements.md`, `docs/fs-hardening/tasks.md`, and `docs/README.md`.
   - Steps:

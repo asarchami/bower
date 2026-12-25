@@ -1,6 +1,6 @@
 # fs-hardening: requirements
 
-**Status:** planned
+**Status:** done
 **Feature:** fs-hardening
 **Builds on:** [file-manager](../file-manager/requirements.md), [ssh](../ssh/requirements.md)
 
