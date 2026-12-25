@@ -1,6 +1,6 @@
 # hyprland-desktop: requirements
 
-**Status:** draft
+**Status:** planned
 **Feature:** hyprland-desktop
 **Builds on:** [initial](../initial/requirements.md), [file-picker](../file-picker/requirements.md), [fs-hardening](../fs-hardening/requirements.md)
 
@@ -12,10 +12,10 @@ Bower runs on Hyprland/Wayland, but several desktop-integration seams are broken
 | --- | --- |
 | R-1 | Main window sets Wayland `app_id` to `"org.bower.Bower"` and portal file-picker window sets `app_id` to `"org.bower.Bower.Picker"`. |
 | R-2 | Running window polls the single-instance socket (`bower-<uid>`), `org.freedesktop.FileManager1` (`ShowItems`, `ShowItemProperties`), and `org.freedesktop.Application` (`Open`, `Activate`) via non-blocking background channels, opens/selects the requested path in a tab (or properties overlay), and calls `window.activate_window()` (closes `initial` D-1). |
-| R-3 | Starting the GUI without a Wayland display (`WAYLAND_DISPLAY` unset or empty) prints a clear error to stderr and exits non-zero before opening a window (closes `initial` D-2). |
+| R-3 | Starting the main GUI or portal file-picker without a Wayland display (`WAYLAND_DISPLAY` unset or empty) prints a clear error to stderr and exits non-zero before opening a window (closes `initial` D-2). |
 | R-4 | CLI accepts `--new-window` to bypass single-instance forwarding and open an independent window, and decodes `file://` URIs passed from `Exec=bower %U`. |
 | R-5 | External Wayland Drag-IN (`on_drop::<ExternalPaths>`) copies dropped local paths into the target pane directory, and external Drag-OUT (`external_drag_payload` -> `ExternalDragPayload::Files`) exports local pane rows as `text/uri-list` while rejecting archive and SSH rows. |
-| R-6 | Wayland clipboard (`wl-copy` / `wl-paste`) writes `x-special/gnome-copied-files` (`copy`/`cut` + RFC 2483 `\r\n` `file://` URIs) and `text/uri-list`; paste reads `x-special/gnome-copied-files` first (preserving external `cut` vs `copy`), then `text/uri-list`, then plain text. |
+| R-6 | Wayland clipboard (`wl-copy` / `wl-paste`) writes `x-special/gnome-copied-files` (`cut` + `file://` URIs) on cut and `text/uri-list` (RFC 2483 `\r\n` `file://` URIs) on copy; paste probes `wl-paste --list-types` and reads `x-special/gnome-copied-files` first (preserving external `cut` vs `copy`), then `text/uri-list`, then plain text. |
 | R-7 | `assets/org.bower.Bower.desktop` sets `DBusActivatable=false` so desktop launchers and `xdg-open` invoke `Exec=bower %U` reliably instead of failing on a missing `org.bower.Bower.service`. |
 | R-8 | `app:terminal` uses an explicit `[terminal].command` override when configured; otherwise it resolves `$TERMINAL`, then the first available Wayland terminal on `PATH` (`ghostty`, `kitty`, `alacritty`, `wezterm`, `foot`). |
 | R-9 | `bower-portal` and `scripts/install-file-picker.sh` split `XDG_CURRENT_DESKTOP` on `:` per the xdg-desktop-portal spec when locating `<desktop>-portals.conf`, and `bower-portal.service` declares `PartOf=graphical-session.target` and `After=graphical-session.target`. |
@@ -71,3 +71,7 @@ Override any row by telling me the ID and what you want instead.
 | A-5 | `UseIn=Hyprland` in `bower.portal` | Keep `UseIn=Hyprland` in `install-file-picker.sh` unless overridden via `--desktop`, while fixing `:` splitting for `XDG_CURRENT_DESKTOP`. | Avoids hijacking non-Hyprland sessions on multi-DE systems while fixing `Hyprland:wlroots`. |
 | A-6 | Multi-path CLI `%U` | Decode `file://` URIs; when multiple paths are passed, open the first in the active tab (and additional paths in tabs or accept `--new-window`). | Matches `Exec=bower %U` without rejecting multi-file desktop launches. |
 | A-7 | Close `initial` defects D-1 & D-2 | Update `docs/initial/tasks.md` D-1/D-2 rows only if requested; otherwise leave `docs/initial/` untouched per Global Scope rule ("Never edit another feature folder"). | Respects the global Scope rule strictly. |
+| A-8 | `WAYLAND_DISPLAY` guard placement for `bower __portal` | Check `WAYLAND_DISPLAY` after D-Bus session connection (right before `application().run()`) rather than at CLI entry. | Preserves existing `portal_hidden_mode_runs_the_boot_entry` test that verifies D-Bus session-bus errors under `env_clear()`. |
+| A-9 | Writability check implementation for portal `OpenFile` | Add `bower_fs::is_writable` using `nix::unistd::access(..., AccessFlags::W_OK)` (enabling `nix` `fs` feature on existing `nix = "0.32"`). | Accurate for Linux UID/GID, supplementary groups, ACLs, and read-only mounts; keeps `bower-portal` free of `std::fs` with zero new crates. |
+| A-10 | Idle window wake-up for `ExternalEvent` | Use a `window.spawn` loop polling `mpsc::Receiver<ExternalEvent>` every 50 ms when an event receiver is present. | `Root::tick_tasks` stops when idle and has no `&mut Window`; `window.spawn` wakes idle windows immediately and calls `window.activate_window()` with zero new dependencies. |
+| A-11 | External Drag-IN drop onto tab bar for file paths | Open dropped directories in new tabs; for dropped files, open their parent directory with cursor on the file; reject unreadable/missing paths with a notice. | Matches desktop expectations when dragging files or folders onto the tab bar. |

@@ -33,8 +33,9 @@ gpui-kit = "=0.12.0"
 
 notify = "9"
 arc-swap = "1"
-# The user and group lookup for chown (R-113, D-126).
-nix = { version = "0.32", features = ["user"] }
+# The user and group lookup for chown (R-113, D-126), and the W_OK access
+# check for `bower_fs::is_writable` (R-10, A-9).
+nix = { version = "0.32", features = ["user", "fs"] }
 # The journal record and the helper wire (D-84). The `alloc` feature gives
 # `to_allocvec`, and the crate needs no other feature.
 postcard = { version = "1", default-features = false, features = ["alloc"] }

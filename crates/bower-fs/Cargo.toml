@@ -14,6 +14,7 @@ stress = []
 [dependencies]
 bower-shared.workspace = true
 flate2.workspace = true
+nix.workspace = true
 postcard.workspace = true
 serde.workspace = true
 sha2.workspace = true

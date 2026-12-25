@@ -842,6 +842,7 @@ version = "0.1.0"
 dependencies = [
  "bower-shared",
  "flate2",
+ "nix",
  "postcard",
  "serde",
  "sha2 0.11.3",

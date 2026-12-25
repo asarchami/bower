@@ -54,7 +54,7 @@ impl Engine {
     }
 }
 
-fn program_on_path(name: &str) -> bool {
+pub fn program_on_path(name: &str) -> bool {
     let Some(path) = env::var_os("PATH") else {
         return false;
     };

@@ -34,6 +34,38 @@ impl Local {
     }
 }
 
+/// True when one path is writable (R-10, A-9).
+///
+/// A path that does not exist yet gives the write permission of its nearest
+/// existing ancestor directory. A path with no existing ancestor gives
+/// `false`.
+pub fn is_writable(path: &Path) -> bool {
+    let target = if path.exists() {
+        path
+    } else {
+        match nearest_existing_ancestor(path) {
+            Some(ancestor) => ancestor,
+            None => return false,
+        }
+    };
+    nix::unistd::access(target, nix::unistd::AccessFlags::W_OK).is_ok()
+}
+
+/// The nearest existing directory above one path.
+fn nearest_existing_ancestor(path: &Path) -> Option<&Path> {
+    for ancestor in path.ancestors().skip(1) {
+        let candidate = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        if candidate.exists() {
+            return candidate.is_dir().then_some(candidate);
+        }
+    }
+    None
+}
+
 impl Storage for Local {
     fn read_dir(&self, at: &Location) -> Result<Listing> {
         let read = match fs::read_dir(&at.path) {
@@ -573,7 +605,7 @@ mod tests {
 
     use bower_shared::{CancelToken, ErrorKind, Kind, Location};
 
-    use super::Local;
+    use super::{Local, is_writable};
     use crate::storage::{Progress, ProgressMsg, Storage};
 
     /// A fixed time for the time tests (2001-09-09).
@@ -927,5 +959,69 @@ mod tests {
             b"data",
             "the entry returns after an undo-style restore"
         );
+    }
+
+    fn is_root() -> bool {
+        nix::unistd::Uid::effective().is_root()
+    }
+
+    #[test]
+    fn is_writable_accepts_a_writable_file() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let path = dir.path().join("file.txt");
+        fs::write(&path, b"data").expect("the test file");
+        assert!(is_writable(&path));
+    }
+
+    #[test]
+    fn is_writable_rejects_a_read_only_file() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let path = dir.path().join("readonly.txt");
+        fs::write(&path, b"data").expect("the test file");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("the read-only mode");
+        let writable = is_writable(&path);
+        if !is_root() {
+            assert!(!writable, "a read-only file gives no write permission");
+        }
+    }
+
+    #[test]
+    fn is_writable_accepts_a_writable_directory() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        assert!(is_writable(dir.path()));
+    }
+
+    #[test]
+    fn is_writable_rejects_a_read_only_directory() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let path = dir.path().join("readonly");
+        fs::create_dir(&path).expect("the test directory");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o555)).expect("the read-only mode");
+        let writable = is_writable(&path);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("the restore mode");
+        if !is_root() {
+            assert!(!writable, "a read-only directory gives no write permission");
+        }
+    }
+
+    #[test]
+    fn is_writable_accepts_a_new_file_in_a_writable_parent() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let path = dir.path().join("new.txt");
+        assert!(is_writable(&path));
+    }
+
+    #[test]
+    fn is_writable_rejects_a_new_file_in_a_read_only_parent() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let parent = dir.path().join("readonly");
+        fs::create_dir(&parent).expect("the test parent");
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555))
+            .expect("the read-only mode");
+        let writable = is_writable(&parent.join("new.txt"));
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).expect("the restore mode");
+        if !is_root() {
+            assert!(!writable, "a read-only parent gives no write permission");
+        }
     }
 }
