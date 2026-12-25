@@ -4,7 +4,7 @@ Depends on: W5
 Delivers: Router transfers across schemes, pointer surfaces and menus, saved server boot loading, and remote session stripping.
 Shared interfaces: `docs/ssh/design.md` sections 3 to 5, Data and interfaces, Decisions D-4, D-8, D-9, D-12, and D-15.
 
-- [ ] W6-T1 Route SSH through Router with bounded cancel-aware transfer. | files: crates/bower-fs/src/router.rs | test: `cargo test -p bower-fs transfer` | commit: `feat(fs): route ssh transfers through router`
+- [x] W6-T1 Route SSH through Router with bounded cancel-aware transfer. | files: crates/bower-fs/src/router.rs | test: `cargo test -p bower-fs transfer` | commit: `feat(fs): route ssh transfers through router`
   - Why: R-8, R-9, N-2, N-3, D-4, D-9, D-13
   - Context: Read `Router::backend`, `copy`, `rename`, `stream_copy`, `ElevatedRouter`, and W5-T1 backend.
   - Steps:
@@ -40,3 +40,9 @@ Shared interfaces: `docs/ssh/design.md` sections 3 to 5, Data and interfaces, De
     5. Add persistence tests for server round trip, boot rows, remove behavior, and session fallback.
   - Done when: The two test commands pass. A restart creates no SSH connection.
   - Watch: Do not write a destination or session id into a remote live field in the session file.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W6-T1 | Routed SSH backends by full session scheme and streamed same-host cross-session copies | Only one tab session can use `copy-data`, while another tab needs a stream |
