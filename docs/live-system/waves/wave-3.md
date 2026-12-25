@@ -43,6 +43,10 @@ Shared interfaces: W1 (`ElevatedStorage::with_timeout`, `device::watch_mounts`),
 
 | Task | Decision | Why |
 | --- | --- | --- |
+| W3-T1 | Removed the `cx.answer.is_some()` bypass from the delete confirm condition. | `ConfirmDelete::Never` must skip confirmation without an answer shortcut. |
+| W3-T1 | Skipped the target conflict prompt when `archive.extract_beside = false`. | The target is the existing parent folder, so the prompt would always fire. Extraction uses the existing replace policy. |
+| W3-T1 | Recorded `complexity.cyclomatic` on `metadata_cmds::change_mode` and `change_owner`, and on `undo_cmds::run_undo_action`; recorded `smells.function-length` on `run_undo_action`. | The elevation guard adds one branch to these existing dispatch paths. |
+| W3-T1 | Recorded the new test findings in `commands/tests/{file,file_delete,nav,root_mode}.rs`. | They are test-only panic, parameter-count, length, and duplication findings that match nearby tests. |
 | W3-T2 | Recorded `rust.panic` and `duplication.block` on the new status tests. | The tests reuse nearby listing setup and use the repository expect style. |
 | W3-T3 | Added a private `place_source` field to `PortalAdapter` and returned `PickerBoot` from `into_run_config`. | `boot::run` needs a reusable refresh closure. `PickerBoot` also implements `From<PickerRunConfig>`, and the codebase has no external struct literals for `PortalAdapter`. Risk: an external literal would fail to compile. |
 | W3-T3 | Recorded `smells.function-length` and `rust.panic` on the new picker place test in `crates/bower/src/lib.rs`. | This is a test-only setup that matches the existing test style. |
