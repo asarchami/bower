@@ -45,7 +45,7 @@ Shared interfaces: `design.md` Data and interfaces (`PaneDefaults`, `RuntimeConf
     3. In `crates/bower-ui/src/dispatch.rs`, add `pub fn set_bindings(&mut self, bindings: Bindings)` (resetting any in-progress key sequence cleanly) with a unit test verifying updated bindings take effect immediately.
   - Done when: `cargo test -p bower-ui -- menu dispatch` passes with mount context-menu pointer tests green.
 
-- [ ] W2-T4 Support live `PickerRequestMessage::RefreshPlaces` in `PickerRunner` and `PickerView` | files: crates/bower-ui/src/picker/run.rs, crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/picker/model.rs | test: cargo test -p bower-ui -- picker | commit: feat(ui): support live RefreshPlaces updates in file picker
+- [x] W2-T4 Support live `PickerRequestMessage::RefreshPlaces` in `PickerRunner` and `PickerView` | files: crates/bower-ui/src/picker/run.rs, crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/picker/model.rs | test: cargo test -p bower-ui -- picker | commit: feat(ui): support live RefreshPlaces updates in file picker
   - Why: R-2
   - Context: Read `crates/bower-ui/src/picker/run.rs` (L32-95, L134-185, L250-279), `crates/bower-ui/src/picker/model.rs` (L328-365), and `crates/bower-ui/src/picker/view.rs` (L250-275, L645-665). Currently `PickerRunner::open` discards the `PickerView` entity (`let (window, _view) = open_window(...)`).
   - Steps:
@@ -69,3 +69,5 @@ Shared interfaces: `design.md` Data and interfaces (`PaneDefaults`, `RuntimeConf
 | W2-T3 | Recorded `rust.panic` on the new menu and dispatch tests. | These are test-only panic-shaped calls that match the repository test style. |
 | W2-T3 | Recorded `complexity.cyclomatic` and `smells.function-length` on `menu::ids_for_target`. | This is the existing dispatch table. The new Device section adds one entry to it. |
 | W2-T3 | Recorded the `duplication.block` between the menu test and the root menu test. | Both tests check the same mount menu rows from the table and from the row path. |
+| W2-T4 | Recorded `rust.panic` and `smells.function-length` on the new picker refresh test. | This is a test-only helper setup that matches the repository test style. |
+| W2-T4 | Recorded the `duplication.block` between the picker test and the portal picker test. | Both tests construct the same picker request helper. |
