@@ -1,6 +1,6 @@
 # ssh: requirements
 
-**Status:** planned
+**Status:** done
 
 The file manager shows local files and archive files today. A user needs to browse and change files on an SSH host in a pane. A tab owns each live SSH connection. Splits in that tab share the connection. Local and remote panes use the same file commands.
 
