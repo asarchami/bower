@@ -7,7 +7,7 @@
 
 use bower_shared::Location;
 
-use super::model::{PickerAction, PickerEffect, PickerFocus, PickerModel};
+use super::model::{PickerAction, PickerEffect, PickerFocus, PickerModel, PickerSortKey};
 
 /// The number of rows that one page key moves.
 pub const PAGE_ROWS: usize = 10;
@@ -138,7 +138,7 @@ fn ctrl_action(model: &PickerModel, key: &str, shift: bool) -> Option<PickerActi
         }
         return Some(PickerAction::OpenPathEdit);
     }
-    if (key == "N" || shift) && key.eq_ignore_ascii_case("n") && model.is_save_mode() {
+    if (key == "N" || shift) && key.eq_ignore_ascii_case("n") && model.allows_new_folder() {
         return Some(PickerAction::OpenNewFolder);
     }
     None
@@ -160,6 +160,7 @@ fn plain_action(model: &PickerModel, key: &str) -> Option<PickerAction> {
         "Enter" => Some(PickerAction::Enter),
         "Space" | " " => Some(PickerAction::ToggleMark),
         "." => Some(PickerAction::ToggleHidden),
+        "/" => Some(PickerAction::OpenQuickFilter),
         _ => None,
     }
 }
@@ -224,6 +225,14 @@ pub enum PickerTarget {
     OverwriteRow,
     /// The error line retry action.
     ErrorLine,
+    /// One column sort header.
+    SortHeader(PickerSortKey),
+    /// The quick-filter input field.
+    QuickFilterField,
+    /// One row of the context menu.
+    MenuRow(usize),
+    /// The preview toggle control.
+    PreviewToggle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,6 +303,10 @@ fn left_navigation(
         PickerTarget::Row { index } => row_click(model, *index, (1, mods.0, mods.1)),
         PickerTarget::ListEmpty => Some(PickerAction::Focus(PickerFocus::List)),
         PickerTarget::Filter => Some(PickerAction::Focus(PickerFocus::Filter)),
+        PickerTarget::SortHeader(key) => Some(PickerAction::SetSort(*key)),
+        PickerTarget::QuickFilterField => Some(PickerAction::OpenQuickFilter),
+        PickerTarget::MenuRow(index) => menu_row_action(model, *index),
+        PickerTarget::PreviewToggle => Some(PickerAction::TogglePreview),
         _ => None,
     }
 }
@@ -303,9 +316,9 @@ fn left_control(model: &PickerModel, target: &PickerTarget) -> Option<PickerActi
     match target {
         PickerTarget::Choice { index } => choice_click(model, *index),
         PickerTarget::ChoiceOption { choice, value } => option_click(model, *choice, value),
-        PickerTarget::NewFolderField | PickerTarget::NewFolderButton => {
-            model.is_save_mode().then_some(PickerAction::OpenNewFolder)
-        }
+        PickerTarget::NewFolderField | PickerTarget::NewFolderButton => model
+            .allows_new_folder()
+            .then_some(PickerAction::OpenNewFolder),
         PickerTarget::CancelButton => Some(PickerAction::Cancel),
         PickerTarget::AcceptButton => Some(PickerAction::Accept),
         PickerTarget::CloseAction => Some(PickerAction::Close),
@@ -332,14 +345,39 @@ fn double_action(model: &PickerModel, target: &PickerTarget) -> Option<PickerAct
     }
 }
 
-/// Map one right click without a context menu (NG-52).
+/// Map one right click. A row right click opens the picker context menu.
 fn right_action(model: &PickerModel, target: &PickerTarget) -> Option<PickerAction> {
     match target {
         PickerTarget::Place { index } => {
             (*index < model.places.len()).then_some(PickerAction::SelectPlace(*index))
         }
-        PickerTarget::Row { index } => row_click(model, *index, (1, false, false)),
+        PickerTarget::Row { index } => {
+            (*index < model.entries.len()).then_some(PickerAction::OpenRowMenu { index: *index })
+        }
         _ => None,
+    }
+}
+
+/// Map one context menu row to its action.
+///
+/// The rows are Open, New Folder when the mode allows it, Copy Path, and
+/// Toggle Preview.
+fn menu_row_action(model: &PickerModel, index: usize) -> Option<PickerAction> {
+    if model.allows_new_folder() {
+        match index {
+            0 => Some(PickerAction::Enter),
+            1 => Some(PickerAction::OpenNewFolder),
+            2 => Some(PickerAction::CopyFocusedPath),
+            3 => Some(PickerAction::TogglePreview),
+            _ => None,
+        }
+    } else {
+        match index {
+            0 => Some(PickerAction::Enter),
+            1 => Some(PickerAction::CopyFocusedPath),
+            2 => Some(PickerAction::TogglePreview),
+            _ => None,
+        }
     }
 }
 
@@ -460,6 +498,8 @@ mod tests {
                 kind: bower_shared::Kind::File,
                 hidden: false,
                 link_to: None,
+                size: 0,
+                modified: None,
             },
             crate::picker::model::PickerEntry {
                 at: bower_shared::Location::new_local("/work/b.txt"),
@@ -467,6 +507,8 @@ mod tests {
                 kind: bower_shared::Kind::File,
                 hidden: false,
                 link_to: None,
+                size: 0,
+                modified: None,
             },
         ];
         model
@@ -513,6 +555,7 @@ mod tests {
             ),
             ("l", true, false, false, PickerAction::OpenPathEdit),
             (".", false, false, false, PickerAction::ToggleHidden),
+            ("/", false, false, false, PickerAction::OpenQuickFilter),
             ("N", true, false, false, PickerAction::OpenNewFolder),
             ("Left", false, false, true, PickerAction::Back),
             ("Right", false, false, true, PickerAction::Forward),
@@ -536,10 +579,29 @@ mod tests {
     }
 
     #[test]
-    fn new_folder_key_stays_inactive_outside_save_modes() {
-        let model = open_model();
-        assert_eq!(key_action(&model, KeyChord::new("N").ctrl()), None);
-        assert_eq!(key_action(&model, KeyChord::new("n").ctrl().shift()), None);
+    fn new_folder_key_follows_the_request_mode() {
+        let file_open = PickerModel::new(
+            crate::picker::test_support::request(PickerMode::Open {
+                multiple: false,
+                directory: false,
+            }),
+            Vec::new(),
+            bower_shared::Location::new_local("/home/ada"),
+        );
+        assert_eq!(key_action(&file_open, KeyChord::new("N").ctrl()), None);
+        assert_eq!(
+            key_action(&file_open, KeyChord::new("n").ctrl().shift()),
+            None
+        );
+        let dir_open = open_model();
+        assert_eq!(
+            key_action(&dir_open, KeyChord::new("N").ctrl()),
+            Some(PickerAction::OpenNewFolder)
+        );
+        assert_eq!(
+            key_action(&dir_open, KeyChord::new("n").ctrl().shift()),
+            Some(PickerAction::OpenNewFolder)
+        );
     }
 
     #[test]
@@ -726,7 +788,7 @@ mod tests {
         );
         assert_eq!(
             pointer_action(&model, &row, &PointerGesture::Right),
-            row_click(&model, 1, (1, false, false))
+            Some(PickerAction::OpenRowMenu { index: 1 })
         );
         assert_eq!(
             pointer_action(&model, &row, &PointerGesture::Wheel(2)),
@@ -915,16 +977,104 @@ mod tests {
         let row = PickerTarget::Row { index: 0 };
         assert_eq!(
             pointer_action(&model, &row, &PointerGesture::Right),
-            Some(PickerAction::ClickRow {
-                index: 0,
-                click_count: 1,
-                ctrl: false,
-                shift: false,
-            })
+            Some(PickerAction::OpenRowMenu { index: 0 })
         );
+        let mut opened = model.clone();
+        if let Some(action) = pointer_action(&opened, &row, &PointerGesture::Right) {
+            opened.apply(action);
+        }
+        assert!(opened.menu_open);
+        assert_eq!(opened.cursor, 0);
+        assert_eq!(opened.menu_cursor, 0);
         assert_eq!(pointer_action(&model, &row, &PointerGesture::Drop), None);
         assert_eq!(pointer_action(&model, &row, &PointerGesture::Drag), None);
         let _ = REGION_PLACES;
         let _ = model.focus_stop_labels();
+    }
+
+    #[test]
+    fn sort_quick_filter_menu_and_preview_pointer_paths_map() {
+        let left = PointerGesture::Left {
+            ctrl: false,
+            shift: false,
+        };
+        let model = with_entries(save_model());
+        assert_eq!(
+            pointer_action(
+                &model,
+                &PickerTarget::SortHeader(PickerSortKey::Size),
+                &left
+            ),
+            Some(PickerAction::SetSort(PickerSortKey::Size))
+        );
+        assert_eq!(
+            pointer_action(&model, &PickerTarget::QuickFilterField, &left),
+            Some(PickerAction::OpenQuickFilter)
+        );
+        assert_eq!(
+            pointer_action(&model, &PickerTarget::PreviewToggle, &left),
+            Some(PickerAction::TogglePreview)
+        );
+        assert_eq!(
+            pointer_action(&model, &PickerTarget::MenuRow(0), &left),
+            Some(PickerAction::Enter)
+        );
+        assert_eq!(
+            pointer_action(&model, &PickerTarget::MenuRow(1), &left),
+            Some(PickerAction::OpenNewFolder)
+        );
+        assert_eq!(
+            pointer_action(&model, &PickerTarget::MenuRow(2), &left),
+            Some(PickerAction::CopyFocusedPath)
+        );
+        assert_eq!(
+            pointer_action(&model, &PickerTarget::MenuRow(3), &left),
+            Some(PickerAction::TogglePreview)
+        );
+        assert_eq!(
+            pointer_action(&model, &PickerTarget::MenuRow(4), &left),
+            None
+        );
+        let file_open = with_entries(PickerModel::new(
+            crate::picker::test_support::request(PickerMode::Open {
+                multiple: false,
+                directory: false,
+            }),
+            Vec::new(),
+            bower_shared::Location::new_local("/home/ada"),
+        ));
+        assert_eq!(
+            pointer_action(&file_open, &PickerTarget::MenuRow(1), &left),
+            Some(PickerAction::CopyFocusedPath)
+        );
+        assert_eq!(
+            pointer_action(&file_open, &PickerTarget::MenuRow(2), &left),
+            Some(PickerAction::TogglePreview)
+        );
+        assert_eq!(
+            pointer_action(&file_open, &PickerTarget::MenuRow(3), &left),
+            None
+        );
+        let dir_open = with_entries(open_model());
+        assert_eq!(
+            pointer_action(&dir_open, &PickerTarget::NewFolderButton, &left),
+            Some(PickerAction::OpenNewFolder)
+        );
+        assert_eq!(
+            pointer_action(&file_open, &PickerTarget::NewFolderButton, &left),
+            None
+        );
+        for target in [
+            PickerTarget::SortHeader(PickerSortKey::Name),
+            PickerTarget::QuickFilterField,
+            PickerTarget::MenuRow(0),
+            PickerTarget::PreviewToggle,
+        ] {
+            assert_eq!(
+                pointer_action(&model, &target, &PointerGesture::Right),
+                None,
+                "right click opened a menu for {target:?}"
+            );
+        }
     }
 }

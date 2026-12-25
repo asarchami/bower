@@ -10,11 +10,13 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, PathBuf};
+use std::time::SystemTime;
 
 use bower_core::{
     Choice, ChoiceKind, DirHistory, Filter, PickerMode, PickerOutcome, PickerRequest, Place,
     initial_choice_value, valid_file_name,
 };
+use bower_fs::{SortKey, SortOptions, sort_entries_with};
 use bower_shared::{Entry, Kind, Listing, Location, Result, Scheme};
 
 use crate::accessibility::{ROW_CURRENT, ROW_MARKED, row_label};
@@ -92,6 +94,18 @@ pub enum PickerFocus {
     Overwrite,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The sort key of the picker list (R-11).
+pub enum PickerSortKey {
+    /// Sort by the natural entry name.
+    #[default]
+    Name,
+    /// Sort by the entry size.
+    Size,
+    /// Sort by the modification time.
+    Modified,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// One picker action (R-235, A-111, D-230).
 ///
@@ -147,6 +161,25 @@ pub enum PickerAction {
     Retry,
     /// Jump the places cursor by one section.
     MoveSection(i32),
+    /// Open the quick-filter input bar (`/`).
+    OpenQuickFilter,
+    /// Close the quick-filter input bar.
+    CloseQuickFilter,
+    /// Set the quick-filter text and rebuild the visible rows.
+    SetQuickFilter(String),
+    /// Sort by one key, or toggle reverse when the key is active.
+    SetSort(PickerSortKey),
+    /// Open the context menu on one list row.
+    OpenRowMenu {
+        /// The row index.
+        index: usize,
+    },
+    /// Close the context menu.
+    CloseMenu,
+    /// Toggle the preview panel.
+    TogglePreview,
+    /// Copy the path of the focused row or folder.
+    CopyFocusedPath,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +195,10 @@ pub struct PickerEntry {
     pub hidden: bool,
     /// The target of a symbolic link.
     pub link_to: Option<Location>,
+    /// The size in bytes.
+    pub size: u64,
+    /// The modification time.
+    pub modified: Option<SystemTime>,
 }
 
 impl PickerEntry {
@@ -374,6 +411,22 @@ pub struct PickerModel {
     pub save_name: String,
     pub path_edit: Option<String>,
     pub hidden: bool,
+    /// The active sort key.
+    pub sort_key: PickerSortKey,
+    /// True when the active sort reverses the order.
+    pub sort_reverse: bool,
+    /// The quick-filter text.
+    pub quick_filter: String,
+    /// True while the quick-filter input bar is open.
+    pub quick_filter_open: bool,
+    /// True while the row context menu is open.
+    pub menu_open: bool,
+    /// The cursor row of the context menu.
+    pub menu_cursor: usize,
+    /// True while the preview panel is open.
+    pub preview_open: bool,
+    /// The preview text of the focused entry.
+    pub preview_text: Option<String>,
     pub places: Vec<Place>,
     pub error: Option<String>,
     pub overwrite: Option<Location>,
@@ -458,6 +511,14 @@ impl PickerModel {
             save_name: start.save_name,
             path_edit: None,
             hidden: false,
+            sort_key: PickerSortKey::Name,
+            sort_reverse: false,
+            quick_filter: String::new(),
+            quick_filter_open: false,
+            menu_open: false,
+            menu_cursor: 0,
+            preview_open: false,
+            preview_text: None,
             places,
             error: start.error,
             overwrite: None,
@@ -521,6 +582,13 @@ impl PickerModel {
             self.request.mode,
             PickerMode::Save { .. } | PickerMode::SaveFiles { .. }
         )
+    }
+
+    /// True when the request accepts New Folder (R-11).
+    ///
+    /// Save modes and `Open { directory: true }` accept a new folder.
+    pub fn allows_new_folder(&self) -> bool {
+        self.is_save_mode() || self.is_directory_mode()
     }
 
     /// True when the Accept button takes a click (A-113, R-235).
@@ -700,7 +768,7 @@ impl PickerModel {
         if matches!(self.request.mode, PickerMode::Save { .. }) {
             order.push(PickerFocus::SaveName);
         }
-        if self.is_save_mode() {
+        if self.allows_new_folder() {
             order.push(PickerFocus::NewFolder);
         }
         order.push(PickerFocus::Cancel);
@@ -799,13 +867,16 @@ impl PickerModel {
     }
 
     /// Rebuild the visible entries from the raw listing and the current
-    /// hidden flag and filter.
+    /// hidden flag, filter, quick filter, and sort.
     pub(super) fn rebuild_entries(&mut self) {
         self.entries = build_entries(
             &self.raw_entries,
             &self.folder,
             self.hidden,
             self.filter.as_ref(),
+            &self.quick_filter,
+            self.sort_key,
+            self.sort_reverse,
         );
         let visible: HashSet<Location> =
             self.entries.iter().map(|entry| entry.at.clone()).collect();
@@ -881,17 +952,23 @@ pub fn row_state_words(marked: bool, current: bool) -> Vec<&'static str> {
     words
 }
 
-/// The visible rows for one folder, sorted directories first by name (R-234).
+/// The visible rows for one folder (R-11, R-234).
 ///
 /// The filter hides non-matching files and keeps directories (R-235, A-114).
-/// The hidden flag hides dot names when false.
+/// The quick filter matches a case-insensitive substring of every name. The
+/// hidden flag hides dot names when false. The sort groups directories first
+/// and compares names in natural order.
 pub(super) fn build_entries(
     entries: &[Entry],
     folder: &Location,
     hidden: bool,
     filter: Option<&Filter>,
+    quick_filter: &str,
+    sort_key: PickerSortKey,
+    sort_reverse: bool,
 ) -> Vec<PickerEntry> {
-    let mut rows: Vec<PickerEntry> = entries
+    let needle = quick_filter.to_lowercase();
+    let mut selected: Vec<Entry> = entries
         .iter()
         .filter(|entry| hidden || !entry.hidden)
         .filter(|entry| {
@@ -900,22 +977,39 @@ pub(super) fn build_entries(
             }
             filter.is_none_or(|filter| bower_core::filter_matches(filter, &entry.name))
         })
+        .filter(|entry| {
+            needle.is_empty()
+                || entry
+                    .name
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .contains(&needle)
+        })
+        .cloned()
+        .collect();
+    let key = match sort_key {
+        PickerSortKey::Name => SortKey::Name,
+        PickerSortKey::Size => SortKey::Size,
+        PickerSortKey::Modified => SortKey::Mtime,
+    };
+    let options = SortOptions {
+        dirs_first: true,
+        natural: true,
+        case_insensitive: false,
+    };
+    sort_entries_with(&mut selected, key, sort_reverse, options);
+    selected
+        .into_iter()
         .map(|entry| PickerEntry {
             at: folder.join(&entry.name),
-            name: entry.name.clone(),
+            name: entry.name,
             kind: entry.kind,
             hidden: entry.hidden,
-            link_to: entry.link_to.clone(),
+            link_to: entry.link_to,
+            size: entry.size,
+            modified: entry.modified,
         })
-        .collect();
-    rows.sort_by(|left, right| {
-        right.is_dir().cmp(&left.is_dir()).then_with(|| {
-            left.name
-                .as_encoded_bytes()
-                .cmp(right.name.as_encoded_bytes())
-        })
-    });
-    rows
+        .collect()
 }
 
 /// The filter that the picker starts with (R-238).
@@ -1012,6 +1106,8 @@ fn valid_local_folder(at: &Location) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
     use bower_core::{Choice, ChoiceKind, FilterKind, FilterPattern, PickerMode};
     use bower_shared::{IconId, Kind, Location};
 
@@ -1030,6 +1126,9 @@ mod tests {
             &folder,
             false,
             None,
+            "",
+            PickerSortKey::Name,
+            false,
         );
         let names: Vec<String> = rows.iter().map(PickerEntry::display_name).collect();
         assert_eq!(names, ["A", "b", "a.txt", "z.txt"]);
@@ -1042,10 +1141,10 @@ mod tests {
     fn hidden_entries_stay_hidden_until_the_flag_is_set() {
         let folder = Location::new_local("/work");
         let raw = [Entry::file(".bashrc"), Entry::file("notes.txt")];
-        let hidden_rows = build_entries(&raw, &folder, false, None);
+        let hidden_rows = build_entries(&raw, &folder, false, None, "", PickerSortKey::Name, false);
         assert_eq!(hidden_rows.len(), 1);
         assert_eq!(hidden_rows[0].display_name(), "notes.txt");
-        let shown_rows = build_entries(&raw, &folder, true, None);
+        let shown_rows = build_entries(&raw, &folder, true, None, "", PickerSortKey::Name, false);
         assert_eq!(shown_rows.len(), 2);
     }
 
@@ -1066,9 +1165,150 @@ mod tests {
             &folder,
             false,
             Some(&filter),
+            "",
+            PickerSortKey::Name,
+            false,
         );
         let names: Vec<String> = rows.iter().map(PickerEntry::display_name).collect();
         assert_eq!(names, ["docs", "notes.txt"]);
+    }
+
+    #[test]
+    fn entries_copy_size_and_modified_from_the_listing() {
+        let folder = Location::new_local("/work");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut entry = Entry::file("data.bin");
+        entry.size = 4096;
+        entry.modified = Some(modified);
+        let rows = build_entries(
+            &[entry],
+            &folder,
+            false,
+            None,
+            "",
+            PickerSortKey::Name,
+            false,
+        );
+        assert_eq!(rows[0].size, 4096);
+        assert_eq!(rows[0].modified, Some(modified));
+    }
+
+    #[test]
+    fn quick_filter_matches_a_name_substring_without_case() {
+        let folder = Location::new_local("/work");
+        let mut docs = Entry::file("Docs");
+        docs.kind = Kind::Dir;
+        let raw = [docs, Entry::file("notes.txt"), Entry::file("photo.png")];
+        let rows = build_entries(
+            &raw,
+            &folder,
+            false,
+            None,
+            "TXT",
+            PickerSortKey::Name,
+            false,
+        );
+        let names: Vec<String> = rows.iter().map(PickerEntry::display_name).collect();
+        assert_eq!(names, ["notes.txt"]);
+        let dirs = build_entries(
+            &raw,
+            &folder,
+            false,
+            None,
+            "doc",
+            PickerSortKey::Name,
+            false,
+        );
+        assert_eq!(dirs.len(), 1);
+        assert_eq!(dirs[0].display_name(), "Docs");
+    }
+
+    #[test]
+    fn sort_keys_order_rows_and_reverse_flips_the_order() {
+        let folder = Location::new_local("/work");
+        let mut dir = Entry::file("dir");
+        dir.kind = Kind::Dir;
+        let mut big = Entry::file("file10");
+        big.size = 30;
+        big.modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(30));
+        let mut small = Entry::file("file2");
+        small.size = 10;
+        small.modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(10));
+        let mut mid = Entry::file("file1");
+        mid.size = 20;
+        mid.modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(20));
+        let raw = [small.clone(), big.clone(), mid.clone(), dir];
+        let names = |key, reverse| {
+            build_entries(&raw, &folder, false, None, "", key, reverse)
+                .iter()
+                .map(PickerEntry::display_name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(PickerSortKey::Name, false),
+            ["dir", "file1", "file2", "file10"]
+        );
+        assert_eq!(
+            names(PickerSortKey::Name, true),
+            ["dir", "file10", "file2", "file1"]
+        );
+        assert_eq!(
+            names(PickerSortKey::Size, false),
+            ["dir", "file2", "file1", "file10"]
+        );
+        assert_eq!(
+            names(PickerSortKey::Size, true),
+            ["dir", "file10", "file1", "file2"]
+        );
+        assert_eq!(
+            names(PickerSortKey::Modified, false),
+            ["dir", "file2", "file1", "file10"]
+        );
+        assert_eq!(
+            names(PickerSortKey::Modified, true),
+            ["dir", "file10", "file1", "file2"]
+        );
+    }
+
+    #[test]
+    fn new_folder_follows_the_request_mode() {
+        let home = Location::new_local("/home/ada");
+        let open_file = PickerModel::new(
+            request(PickerMode::Open {
+                multiple: false,
+                directory: false,
+            }),
+            Vec::new(),
+            home.clone(),
+        );
+        assert!(!open_file.allows_new_folder());
+        assert!(!open_file.focus_order().contains(&PickerFocus::NewFolder));
+        let open_dir = PickerModel::new(
+            request(PickerMode::Open {
+                multiple: false,
+                directory: true,
+            }),
+            Vec::new(),
+            home.clone(),
+        );
+        assert!(open_dir.allows_new_folder());
+        assert!(open_dir.focus_order().contains(&PickerFocus::NewFolder));
+        let save = PickerModel::new(
+            request(PickerMode::Save {
+                current_name: None,
+                current_folder: None,
+                current_file: None,
+            }),
+            Vec::new(),
+            home.clone(),
+        );
+        assert!(save.allows_new_folder());
+        let save_files = PickerModel::new(
+            request(PickerMode::SaveFiles { files: Vec::new() }),
+            Vec::new(),
+            home,
+        );
+        assert!(save_files.allows_new_folder());
     }
 
     #[test]
@@ -1206,6 +1446,8 @@ mod tests {
             kind: Kind::File,
             hidden: false,
             link_to: None,
+            size: 0,
+            modified: None,
         };
         assert_eq!(entry_row_label(&entry, false, false), "notes.txt, file");
         assert_eq!(

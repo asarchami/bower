@@ -16,7 +16,7 @@ use super::model::{
     ERROR_FOLDER_EXISTS, ERROR_FOLDER_INVALID, ERROR_FOLDER_UNREADABLE, ERROR_INVALID_NAME,
     ERROR_NO_FOLDER, ERROR_NO_PARENT, ERROR_PATH_ABSOLUTE, ERROR_PATH_EMPTY, ERROR_PATH_INVALID,
     HistoryMove, PendingNav, PickerAction, PickerEffect, PickerFocus, PickerModel, PickerReply,
-    StatPurpose,
+    PickerSortKey, StatPurpose,
 };
 
 /// Run one storage effect with the `bower_fs::Storage` trait.
@@ -128,7 +128,12 @@ impl PickerModel {
             | PickerAction::SelectPlace(_) => self.apply_motion(action),
             PickerAction::ToggleHidden
             | PickerAction::SetFilter(_)
-            | PickerAction::MoveSection(_) => self.apply_view(action),
+            | PickerAction::MoveSection(_)
+            | PickerAction::OpenQuickFilter
+            | PickerAction::CloseQuickFilter
+            | PickerAction::SetQuickFilter(_)
+            | PickerAction::SetSort(_)
+            | PickerAction::TogglePreview => self.apply_view(action),
             PickerAction::ToggleMark
             | PickerAction::MarkRange
             | PickerAction::SelectAll
@@ -164,12 +169,17 @@ impl PickerModel {
         Vec::new()
     }
 
-    /// Apply one hidden-file or filter action.
+    /// Apply one visibility, filter, sort, or preview action.
     fn apply_view(&mut self, action: PickerAction) -> Vec<PickerEffect> {
         match action {
             PickerAction::ToggleHidden => self.toggle_hidden(),
             PickerAction::SetFilter(index) => self.set_filter(index),
             PickerAction::MoveSection(delta) => self.move_section(delta),
+            PickerAction::OpenQuickFilter => self.open_quick_filter(),
+            PickerAction::CloseQuickFilter => self.close_quick_filter(),
+            PickerAction::SetQuickFilter(text) => self.set_quick_filter(text),
+            PickerAction::SetSort(key) => self.set_sort(key),
+            PickerAction::TogglePreview => self.toggle_preview(),
             _ => {}
         }
         Vec::new()
@@ -232,6 +242,18 @@ impl PickerModel {
                 ctrl,
                 shift,
             }),
+            PickerAction::OpenRowMenu { index } => {
+                self.open_row_menu(index);
+                Vec::new()
+            }
+            PickerAction::CloseMenu => {
+                self.close_menu();
+                Vec::new()
+            }
+            PickerAction::CopyFocusedPath => {
+                self.copy_focused_path();
+                Vec::new()
+            }
             _ => Vec::new(),
         }
     }
@@ -463,6 +485,79 @@ impl PickerModel {
         self.rebuild_entries();
     }
 
+    /// Open the quick-filter input bar.
+    fn open_quick_filter(&mut self) {
+        self.quick_filter_open = true;
+        self.close_menu();
+        self.error = None;
+        self.retry = None;
+    }
+
+    /// Close the quick-filter input bar and show every row again.
+    fn close_quick_filter(&mut self) {
+        self.quick_filter_open = false;
+        if self.quick_filter.is_empty() {
+            return;
+        }
+        self.quick_filter.clear();
+        self.error = None;
+        self.retry = None;
+        self.rebuild_entries();
+        self.cursor = 0;
+        self.anchor = if self.entries.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+    }
+
+    /// Set the quick-filter text and rebuild the visible rows.
+    fn set_quick_filter(&mut self, text: String) {
+        self.quick_filter = text;
+        self.error = None;
+        self.retry = None;
+        self.rebuild_entries();
+        self.cursor = 0;
+        self.anchor = if self.entries.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+    }
+
+    /// Sort the visible rows, or reverse the active key.
+    fn set_sort(&mut self, key: PickerSortKey) {
+        if self.sort_key == key {
+            self.sort_reverse = !self.sort_reverse;
+        } else {
+            self.sort_key = key;
+            self.sort_reverse = false;
+        }
+        self.error = None;
+        self.retry = None;
+        self.rebuild_entries();
+    }
+
+    /// Toggle the preview panel and clear its stale text.
+    fn toggle_preview(&mut self) {
+        self.preview_open = !self.preview_open;
+        self.preview_text = None;
+        self.close_menu();
+    }
+
+    /// Close the row context menu.
+    fn close_menu(&mut self) {
+        self.menu_open = false;
+        self.menu_cursor = 0;
+    }
+
+    /// Copy the path of the focused row or folder.
+    ///
+    /// The view copies the path to the clipboard. The model closes the menu.
+    fn copy_focused_path(&mut self) {
+        self.close_menu();
+    }
+
     /// Select one filter from the request filters.
     fn set_filter(&mut self, index: usize) {
         let Some(filter) = self.request.filters.get(index).cloned() else {
@@ -588,6 +683,18 @@ impl PickerModel {
         }
     }
 
+    /// Open the row context menu on one list row.
+    fn open_row_menu(&mut self, index: usize) {
+        if index >= self.entries.len() {
+            return;
+        }
+        self.focus = PickerFocus::List;
+        self.error = None;
+        self.click_plain(index);
+        self.menu_open = true;
+        self.menu_cursor = 0;
+    }
+
     /// Select one place row without opening it.
     fn select_place(&mut self, index: usize) {
         if index < self.places.len() {
@@ -630,9 +737,9 @@ impl PickerModel {
         self.retry = None;
     }
 
-    /// Open the New Folder field in a save mode (`Ctrl+Shift+N`).
+    /// Open the New Folder field in save or directory mode (`Ctrl+Shift+N`).
     fn open_new_folder(&mut self) {
-        if !self.is_save_mode() {
+        if !self.allows_new_folder() {
             return;
         }
         if self.new_folder.is_none() {
@@ -923,7 +1030,7 @@ impl PickerModel {
 
     /// Validate one New Folder name and check that it does not exist.
     fn new_folder(&mut self, name: String) -> Vec<PickerEffect> {
-        if !self.is_save_mode() {
+        if !self.allows_new_folder() {
             return Vec::new();
         }
         if self.stat_pending || self.create_pending {
@@ -2126,14 +2233,123 @@ mod tests {
     }
 
     #[test]
-    fn new_folder_is_ignored_outside_save_modes() {
+    fn new_folder_follows_the_request_mode() {
         let (model, storage) = open_model();
+        assert!(!model.is_directory_mode());
         let mut driver = Driver::new(model, storage);
         driver.start();
         driver.apply(PickerAction::OpenNewFolder);
         assert!(driver.model.new_folder.is_none());
         driver.apply(PickerAction::NewFolder("fresh".to_string()));
         assert!(driver.storage.created().is_empty());
+
+        let storage = standard_storage();
+        let model = PickerModel::new(open_request(false, true), Vec::new(), home());
+        let mut driver = Driver::new(model, storage);
+        driver.start();
+        driver.apply(PickerAction::OpenNewFolder);
+        assert_eq!(driver.model.new_folder.as_deref(), Some(""));
+        assert_eq!(driver.model.focus, PickerFocus::NewFolder);
+        driver.apply(PickerAction::NewFolder("fresh".to_string()));
+        assert_eq!(
+            driver.storage.created(),
+            vec![Location::new_local("/home/ada/fresh")]
+        );
+    }
+
+    #[test]
+    fn quick_filter_actions_open_filter_and_restore_the_list() {
+        let (model, storage) = open_model();
+        let mut driver = Driver::new(model, storage);
+        driver.start();
+        assert_eq!(
+            entry_names(&driver.model.entries),
+            ["docs", "notes.txt", "photo.png"]
+        );
+        driver.apply(PickerAction::OpenQuickFilter);
+        assert!(driver.model.quick_filter_open);
+        driver.apply(PickerAction::SetQuickFilter("TXT".to_string()));
+        assert_eq!(entry_names(&driver.model.entries), ["notes.txt"]);
+        driver.apply(PickerAction::CloseQuickFilter);
+        assert!(!driver.model.quick_filter_open);
+        assert!(driver.model.quick_filter.is_empty());
+        assert_eq!(
+            entry_names(&driver.model.entries),
+            ["docs", "notes.txt", "photo.png"]
+        );
+    }
+
+    #[test]
+    fn set_sort_orders_rows_and_toggles_reverse() {
+        let storage = standard_storage();
+        let mut big = Entry::file("big");
+        big.size = 30;
+        let mut small = Entry::file("small");
+        small.size = 10;
+        let mut mid = Entry::file("mid");
+        mid.size = 20;
+        storage.with_dir(
+            "/home/ada",
+            vec![big, small, mid, dir_entry("zdir"), dir_entry("adir")],
+        );
+        let model = PickerModel::new(open_request(false, false), Vec::new(), home());
+        let mut driver = Driver::new(model, storage);
+        driver.start();
+        assert_eq!(
+            entry_names(&driver.model.entries),
+            ["adir", "zdir", "big", "mid", "small"]
+        );
+        driver.apply(PickerAction::SetSort(PickerSortKey::Name));
+        assert!(driver.model.sort_reverse);
+        assert_eq!(
+            entry_names(&driver.model.entries),
+            ["zdir", "adir", "small", "mid", "big"]
+        );
+        driver.apply(PickerAction::SetSort(PickerSortKey::Size));
+        assert_eq!(driver.model.sort_key, PickerSortKey::Size);
+        assert!(!driver.model.sort_reverse);
+        assert_eq!(
+            entry_names(&driver.model.entries),
+            ["zdir", "adir", "small", "mid", "big"]
+        );
+        driver.apply(PickerAction::SetSort(PickerSortKey::Size));
+        assert!(driver.model.sort_reverse);
+        assert_eq!(
+            entry_names(&driver.model.entries),
+            ["zdir", "adir", "big", "mid", "small"]
+        );
+    }
+
+    #[test]
+    fn row_menu_and_preview_actions_update_the_state() {
+        let (model, storage) = open_model();
+        let mut driver = Driver::new(model, storage);
+        driver.start();
+        driver.apply(PickerAction::OpenRowMenu { index: 1 });
+        assert!(driver.model.menu_open);
+        assert_eq!(driver.model.menu_cursor, 0);
+        assert_eq!(driver.model.cursor, 1);
+        assert_eq!(driver.model.focus, PickerFocus::List);
+        driver.apply(PickerAction::CloseMenu);
+        assert!(!driver.model.menu_open);
+        assert_eq!(driver.model.menu_cursor, 0);
+        driver.apply(PickerAction::OpenRowMenu { index: 99 });
+        assert!(!driver.model.menu_open);
+        driver.apply(PickerAction::OpenRowMenu { index: 0 });
+        driver.model.preview_text = Some("old".to_string());
+        driver.apply(PickerAction::TogglePreview);
+        assert!(driver.model.preview_open);
+        assert!(driver.model.preview_text.is_none());
+        assert!(!driver.model.menu_open);
+        driver.model.preview_text = Some("old".to_string());
+        driver.apply(PickerAction::TogglePreview);
+        assert!(!driver.model.preview_open);
+        assert!(driver.model.preview_text.is_none());
+        driver.apply(PickerAction::OpenRowMenu { index: 0 });
+        driver.model.menu_cursor = 2;
+        driver.apply(PickerAction::CopyFocusedPath);
+        assert!(!driver.model.menu_open);
+        assert_eq!(driver.model.menu_cursor, 0);
     }
 
     #[test]

@@ -28,7 +28,7 @@ Shared interfaces: W2 (`Outcome::Conflict`, `ConflictPrompt`, `SortOptions`, `Ap
   - Done when: `cargo test -p bower-ui -- pane status` and `cargo test -p bower-ui --test theme` pass cleanly.
   - Watch: ZERO inline `px(<digit>)`, `rgb(...)`, or `"#..."` literals in `pane.rs` or `status.rs` — run `cargo test -p bower-ui --test theme` to prove compliance!
 
-- [ ] W3-T3 Upgrade file-picker model, actions, and keys (`size`/`modified`, `/` filter, sort, New Folder in dir mode, context menu, preview state) | files: crates/bower-ui/src/picker/model.rs, crates/bower-ui/src/picker/actions.rs, crates/bower-ui/src/picker/keys.rs | test: cargo test -p bower-ui -- picker::model picker::actions picker::keys | commit: feat(picker): add metadata, quick-filter, sort, dir-mode New Folder, context menu, and preview actions
+- [x] W3-T3 Upgrade file-picker model, actions, and keys (`size`/`modified`, `/` filter, sort, New Folder in dir mode, context menu, preview state) | files: crates/bower-ui/src/picker/model.rs, crates/bower-ui/src/picker/actions.rs, crates/bower-ui/src/picker/keys.rs | test: cargo test -p bower-ui -- picker::model picker::actions picker::keys | commit: feat(picker): add metadata, quick-filter, sort, dir-mode New Folder, context menu, and preview actions
   - Why: R-11, R-12, N-3
   - Context: Read `crates/bower-ui/src/picker/{model.rs:154-185,505-530,655-710,895-925}`, `actions.rs:630-650,920-945,2020-2035`, and `keys.rs:140-155,250-355,535-545,885-930`.
   - Steps:
@@ -72,3 +72,15 @@ Shared interfaces: W2 (`Outcome::Conflict`, `ConflictPrompt`, `SortOptions`, `Ap
 | W3-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/pane.rs:931`. | Existing test or implementation style extended by this task. |
 | W3-T2 | Recorded `rust.panic` on `a_symlink_row_shows_its_target_and_a_broken_marker` in `crates/bower-ui/src/pane.rs:1351`. | Existing test or implementation style extended by this task. |
 | W3-T2 | Recorded `rust.panic` on `the_all_columns_align_permissions_size_and_modified` in `crates/bower-ui/src/pane.rs:1396`. | Existing test or implementation style extended by this task. |
+| W3-T3 | `CopyFocusedPath` closes the picker menu in the model. | W4-T2 will copy the focused path to the clipboard when it wires the picker view. |
+| W3-T3 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/actions.rs:503`. | Existing test or implementation style extended by this task. |
+| W3-T3 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/actions.rs:517`. | Existing test or implementation style extended by this task. |
+| W3-T3 | Recorded `complexity.cyclomatic` on `ctrl_action` in `crates/bower-ui/src/picker/keys.rs:113`. | Existing test or implementation style extended by this task. |
+| W3-T3 | Recorded `complexity.cyclomatic` on `plain_action` in `crates/bower-ui/src/picker/keys.rs:148`. | Existing test or implementation style extended by this task. |
+| W3-T3 | Recorded `complexity.cyclomatic` on `left_navigation` in `crates/bower-ui/src/picker/keys.rs:290`. | Existing test or implementation style extended by this task. |
+| W3-T3 | Recorded `complexity.cyclomatic` on `menu_row_action` in `crates/bower-ui/src/picker/keys.rs:365`. | Existing test or implementation style extended by this task. |
+| W3-T3 | Recorded `smells.function-length` on `every_key_maps_to_one_action` in `crates/bower-ui/src/picker/keys.rs:518`. | Existing test or implementation style extended by this task. |
+| W3-T3 | Recorded `smells.function-length` on `sort_quick_filter_menu_and_preview_pointer_paths_map` in `crates/bower-ui/src/picker/keys.rs:996`. | Existing test or implementation style extended by this task. |
+| W3-T3 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/keys.rs:1039`. | Existing test or implementation style extended by this task. |
+| W3-T3 | Recorded `smells.function-length` on `new` in `crates/bower-ui/src/picker/model.rs:500`. | Existing test or implementation style extended by this task. |
+| W3-T3 | Recorded `smells.function-length` on `build_entries` in `crates/bower-ui/src/picker/model.rs:961`. | Existing test or implementation style extended by this task. |
