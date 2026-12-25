@@ -211,3 +211,188 @@ fn root_mode_retry_row_appears_and_retry_runs() {
     root.refresh_overlays();
     assert!(root.input.is_none(), "the app asks one time");
 }
+
+#[test]
+fn async_pane_enter_reads_off_thread_and_updates_disk_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Local::new();
+    let root_at = Location::new_local(dir.path());
+    let sub = root_at.join("sub");
+    storage.create_dir(&sub).unwrap();
+    let listing = storage.read_dir(&root_at).unwrap();
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let mut window_handles = handles();
+    window_handles.async_local_reads = true;
+    let mut root = Root::new(state, Theme::default(), window_handles);
+    let sub_listing = Listing {
+        at: sub.clone(),
+        entries: Arc::from(vec![Entry::file("inside.txt")]),
+        generation: 1,
+        readable: true,
+        truncated: false,
+    };
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let space = bower_fs::DiskSpace {
+        free: 1024,
+        total: 4096,
+    };
+    let fake = Arc::new(TestStorage::new().with_disk_space(space));
+    fake.push_read(ReadStep {
+        result: Ok(sub_listing),
+        entered: Some(entered_tx),
+        release: Some(release_rx),
+    });
+    root.storage = fake;
+    let start = Instant::now();
+    assert!(root.run_command(bower_core::CommandId("pane:enter"), None));
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "the key does not wait for the read"
+    );
+    assert_eq!(
+        focus_pane(&root.state).expect("the pane").at,
+        root_at,
+        "the pane waits for the read"
+    );
+    assert!(
+        entered_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+        "the worker read starts"
+    );
+    release_tx.send(()).unwrap();
+    assert!(wait_until(|| {
+        root.poll_root_mode();
+        focus_pane(&root.state).expect("the pane").at == sub
+    }));
+    assert_eq!(root.state.disk_space.get(&PaneId(1)), Some(&space));
+    assert_eq!(boot_rows(&root.state), ["inside.txt"]);
+}
+
+#[test]
+fn async_second_navigation_drops_the_stale_first_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Local::new();
+    let root_at = Location::new_local(dir.path());
+    let one = root_at.join("one");
+    let two = root_at.join("two");
+    storage.create_dir(&one).unwrap();
+    storage.create_dir(&two).unwrap();
+    let listing = storage.read_dir(&root_at).unwrap();
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let mut window_handles = handles();
+    window_handles.async_local_reads = true;
+    let mut root = Root::new(state, Theme::default(), window_handles);
+    let first_listing = Listing {
+        at: one.clone(),
+        entries: Arc::from(vec![Entry::file("first.txt")]),
+        generation: 1,
+        readable: true,
+        truncated: false,
+    };
+    let second_listing = Listing {
+        at: two.clone(),
+        entries: Arc::from(vec![Entry::file("second.txt")]),
+        generation: 1,
+        readable: true,
+        truncated: false,
+    };
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let fake = Arc::new(TestStorage::new());
+    fake.push_read(ReadStep {
+        result: Ok(first_listing),
+        entered: Some(entered_tx),
+        release: Some(release_rx),
+    });
+    fake.push_read(ReadStep {
+        result: Ok(second_listing),
+        entered: None,
+        release: None,
+    });
+    root.storage = fake;
+    assert!(root.run_command(bower_core::CommandId("pane:enter"), None));
+    assert!(
+        entered_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+        "the first worker read starts"
+    );
+    let two_index = focus_pane(&root.state)
+        .expect("the pane")
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "two")
+        .expect("the listing holds two");
+    focus_pane_mut(&mut root.state).expect("the pane").cursor = two_index;
+    assert!(root.run_command(bower_core::CommandId("pane:enter"), None));
+    assert!(wait_until(|| {
+        root.poll_root_mode();
+        focus_pane(&root.state).expect("the pane").at == two
+    }));
+    release_tx.send(()).unwrap();
+    assert!(
+        wait_until(|| lock_value(&root.read_slot).is_some()),
+        "the stale worker writes its reply"
+    );
+    root.poll_root_mode();
+    assert_eq!(
+        focus_pane(&root.state).expect("the pane").at,
+        two,
+        "the second target stays"
+    );
+    assert_eq!(boot_rows(&root.state), ["second.txt"]);
+}
+
+#[test]
+fn async_failed_history_back_keeps_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Local::new();
+    let root_at = Location::new_local(dir.path());
+    let listing = storage.read_dir(&root_at).unwrap();
+    let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let missing = root_at.join("gone");
+    let later = root_at.join("later");
+    let pane = focus_pane_mut(&mut state).expect("the pane");
+    pane.history.back.push(missing.clone());
+    pane.history.forward.push(later.clone());
+    let before_back = pane.history.back.clone();
+    let before_forward = pane.history.forward.clone();
+    let mut window_handles = handles();
+    window_handles.async_local_reads = true;
+    let mut root = Root::new(state, Theme::default(), window_handles);
+    root.storage = Arc::new(TestStorage::new());
+    assert!(root.run_command(bower_core::CommandId("pane:history-back"), None));
+    assert!(wait_until(|| {
+        root.poll_root_mode();
+        !root.read_pending
+    }));
+    let pane = focus_pane(&root.state).expect("the pane");
+    assert_eq!(pane.at, root_at, "the pane stays on the failed target");
+    assert_eq!(pane.history.back, before_back, "the back stack stays");
+    assert_eq!(
+        pane.history.forward, before_forward,
+        "the forward stack stays"
+    );
+    assert!(
+        root.notifier
+            .snapshot()
+            .iter()
+            .any(|notice| notice.kind == NoticeKind::Error)
+    );
+}
+
+#[test]
+fn elevation_disabled_skips_probe_and_retry_prompt() {
+    let (_dir, mut root) = root_with_fake_pkexec("exit 0");
+    root.state.config.elevation_enabled = false;
+    root.start_elevation_probe();
+    assert!(!root.probe_pending);
+    root.prompt_retry_row();
+    assert!(root.input.is_none());
+    assert!(root.run_command(bower_core::CommandId("pane:elevate"), None));
+    assert!(
+        root.notifier
+            .snapshot()
+            .iter()
+            .any(|notice| notice.text.contains("elevation is disabled"))
+    );
+}

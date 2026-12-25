@@ -20,14 +20,14 @@ use bower_fs::Storage;
 use bower_shared::Location;
 
 use crate::gpui_prelude::{
-    AnyWindowHandle, App, AppContext, Bounds, QuitMode, Subscription, TitlebarOptions,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, QuitMode, Subscription, TitlebarOptions,
     WindowBounds, WindowId, WindowOptions, application, init, open_window, point, px, size,
 };
 
 use crate::picker::view::PickerView;
 
 /// One message from the portal service to the picker window loop.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum PickerRequestMessage {
     /// Open one picker window for one request.
@@ -42,6 +42,8 @@ pub enum PickerRequestMessage {
         /// The request id that the frontend closed.
         id: String,
     },
+    /// Replace the place rows in every open picker window.
+    RefreshPlaces(Vec<Place>),
 }
 
 /// One terminal picker outcome with its portal handle id.
@@ -69,6 +71,7 @@ pub struct PickerRunConfig {
 /// One open window and its one-outcome guard.
 struct WindowEntry {
     window: AnyWindowHandle,
+    view: Entity<PickerView>,
     delivered: Arc<AtomicBool>,
 }
 
@@ -167,12 +170,33 @@ impl PickerRunner {
             app_id: Some("org.bower.Bower.Picker".into()),
             ..Default::default()
         };
-        let (window, _view) = open_window(options, cx, move |_window, cx| cx.new(|_| view))
+        let (window, view) = open_window(options, cx, move |_window, cx| cx.new(|_| view))
             .map_err(|error| error.to_string())?;
         let mut state = self.shared.borrow_mut();
         state.by_window.insert(window.window_id(), id.clone());
-        state.windows.insert(id, WindowEntry { window, delivered });
+        state.windows.insert(
+            id,
+            WindowEntry {
+                window,
+                view,
+                delivered,
+            },
+        );
         Ok(window)
+    }
+
+    /// Replace the places of the runner and every open window.
+    pub fn refresh_places(&mut self, places: Vec<Place>, cx: &mut App) {
+        self.config.places = places.clone();
+        let shared = self.shared.borrow();
+        for entry in shared.windows.values() {
+            let _ = entry.window.update(cx, |_root, _window, cx| {
+                entry.view.update(cx, |view, cx| {
+                    view.update_places(places.clone());
+                    cx.notify();
+                });
+            });
+        }
     }
 
     /// The window of one open request.
@@ -241,6 +265,9 @@ fn apply_messages(
             PickerRequestMessage::Close { id } => {
                 runner.close(&id, cx);
             }
+            PickerRequestMessage::RefreshPlaces(places) => {
+                runner.refresh_places(places, cx);
+            }
         }
     }
 }
@@ -278,4 +305,129 @@ pub fn run(
             })
             .detach();
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::mpsc;
+
+    use bower_config::Theme;
+    use bower_core::{PickerMode, PlaceKind};
+    use bower_fs::Local;
+    use bower_shared::IconId;
+
+    use crate::gpui_prelude::TestAppContext;
+    use crate::picker::view::PickerHover;
+
+    fn place(name: &str, path: &str) -> Place {
+        Place {
+            name: name.to_string(),
+            icon: IconId::new("mount"),
+            at: Location::new_local(path),
+            kind: PlaceKind::Fixed,
+        }
+    }
+
+    fn request(folder: &Location) -> PickerRequest {
+        PickerRequest {
+            mode: PickerMode::Open {
+                multiple: false,
+                directory: false,
+            },
+            title: "Open".to_string(),
+            accept_label: None,
+            modal: true,
+            parent_window: None,
+            current_folder: Some(folder.clone()),
+            filters: Vec::new(),
+            current_filter: None,
+            choices: Vec::new(),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn picker_refresh_places_updates_every_open_window(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let at = Location::new_local(dir.path());
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let (outcomes, _receiver) = mpsc::channel();
+        let config = PickerRunConfig {
+            storage,
+            places: vec![place("Home", "/home/ada"), place("Work", "/work")],
+            home: Location::new_local("/home/ada"),
+            theme: Theme::default(),
+        };
+        let runner = Rc::new(RefCell::new(PickerRunner::new(config, outcomes)));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            for id in ["one", "two"] {
+                runner
+                    .borrow_mut()
+                    .open(
+                        OpenRequest {
+                            id: id.to_string(),
+                            request: request(&at),
+                        },
+                        cx,
+                    )
+                    .unwrap();
+            }
+            let views: Vec<Entity<PickerView>> = runner
+                .borrow()
+                .shared
+                .borrow()
+                .windows
+                .values()
+                .map(|entry| entry.view.clone())
+                .collect();
+            for view in &views {
+                view.update(cx, |view, _| {
+                    view.model.place_cursor = 1;
+                    view.hover = Some(PickerHover::Place(1));
+                });
+            }
+            let added = vec![
+                place("Home", "/home/ada"),
+                place("USB", "/media/usb"),
+                place("Work", "/work"),
+            ];
+            apply_messages(
+                vec![PickerRequestMessage::RefreshPlaces(added.clone())],
+                &runner,
+                cx,
+            );
+            assert_eq!(runner.borrow().config.places, added);
+            for view in &views {
+                view.update(cx, |view, _| view.hover = Some(PickerHover::Place(2)));
+                view.read_with(cx, |view, _| {
+                    assert_eq!(view.model.places, added);
+                    assert_eq!(view.model.place_cursor, 2);
+                    assert_eq!(
+                        view.model.current_place().map(|place| place.name.as_str()),
+                        Some("Work")
+                    );
+                });
+            }
+            let removed = vec![place("Home", "/home/ada"), place("USB", "/media/usb")];
+            apply_messages(
+                vec![PickerRequestMessage::RefreshPlaces(removed.clone())],
+                &runner,
+                cx,
+            );
+            assert_eq!(runner.borrow().config.places, removed);
+            for view in &views {
+                view.read_with(cx, |view, _| {
+                    assert_eq!(view.model.places, removed);
+                    assert_eq!(view.model.place_cursor, 1);
+                    assert_eq!(
+                        view.model.current_place().map(|place| place.name.as_str()),
+                        Some("USB")
+                    );
+                    assert_eq!(view.hover, None);
+                });
+            }
+        });
+    }
 }

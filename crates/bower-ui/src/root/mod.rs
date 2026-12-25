@@ -28,12 +28,12 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bower_config::{ServerRow, Theme};
 use bower_core::command::PaletteContext;
-use bower_core::{AppState, FocusId, Notifier, TaskEngine, TaskId};
-use bower_fs::{ElevatedStorage, Storage};
+use bower_core::{AppState, FixedFolders, FocusId, Notifier, TaskEngine, TaskId};
+use bower_fs::{ElevatedStorage, Storage, WatcherHandle};
 use bower_shared::{Location, PaneId, SshSession, TabId};
 
 use crate::colour::token;
@@ -54,7 +54,7 @@ use crate::undo::HistoryPanel;
 
 use model::{palette_context_of, row_count};
 use preview::{PreviewChild, remove_current_preview_runtime};
-use root_mode::{RootProbe, RootRead};
+use root_mode::{LocalReadRequest, RootProbe, RootRead};
 use search::PrewarmWatch;
 use search_worker::OpenReply;
 
@@ -125,6 +125,12 @@ pub struct WindowHandles {
     pub search_prewarm_root: bool,
     /// The external event receiver of the window (R-2).
     pub events: Option<mpsc::Receiver<ExternalEvent>>,
+    /// The sidebar width share from `general.ratio[0]` (R-6).
+    pub sidebar_share: f32,
+    /// The fixed folder paths for a mount refresh (R-2, AG-1).
+    pub fixed_folders: FixedFolders,
+    /// True when local and archive reads run on a worker (R-8, A-9).
+    pub async_local_reads: bool,
 }
 
 /// The view tree of one window (design section 1).
@@ -186,6 +192,8 @@ pub struct Root {
     hint_start: Option<Instant>,
     hint_delay: u64,
     storage: Arc<dyn Storage>,
+    /// True when local and archive reads run on a worker (R-8, A-9).
+    async_local_reads: bool,
     shell_template: String,
     terminal_template: String,
     /// The `[opener]` rules of `config.toml` (R-36).
@@ -225,12 +233,14 @@ pub struct Root {
     probe_pending: bool,
     /// The generation of the last probe, so a stale result drops.
     probe_generation: u64,
-    /// The result slot of the one running root-mode read (D-121).
+    /// The result slot of the one running local read (D-121, D-4).
     read_slot: Arc<Mutex<Option<RootRead>>>,
-    /// True while a root-mode read runs on its worker.
+    /// True while a local read runs on its worker.
     read_pending: bool,
-    /// The generation of the last root-mode read, so a stale result drops.
+    /// The generation of the last local read, so a stale result drops.
     read_generation: u64,
+    /// Refreshes that wait for the one running local read (R-8).
+    pending_reads: Vec<LocalReadRequest>,
     /// The tasks that the retry confirm row asked about (R-102).
     retry_seen: HashSet<TaskId>,
     /// The tasks that a finished reload already read (R-27, R-110).
@@ -245,6 +255,24 @@ pub struct Root {
     events: Option<mpsc::Receiver<ExternalEvent>>,
     /// True while the external event poll loop runs (A-10).
     events_poll_active: bool,
+    /// The sidebar width share from `general.ratio[0]` (R-6).
+    pub sidebar_share: f32,
+    /// The fixed folder paths for a mount refresh (R-2, AG-1).
+    fixed_folders: FixedFolders,
+    /// One live directory watch for each visible local pane (R-1).
+    pane_watchers: HashMap<Location, WatcherHandle>,
+    /// The sender of the internal watch events (R-1).
+    watch_events: Option<mpsc::Sender<ExternalEvent>>,
+    /// The receiver of the internal watch events (R-1).
+    watch_receiver: Option<mpsc::Receiver<ExternalEvent>>,
+    /// The sender into the debounce thread of the directory watches (R-1).
+    fs_signal_tx: Option<mpsc::Sender<Location>>,
+    /// The result slot of the one running mount read (R-2).
+    mount_slot: Arc<Mutex<Option<events::MountRead>>>,
+    /// True while a mount read runs on its worker (R-2).
+    mount_pending: bool,
+    /// The generation of the last mount read, so a stale result drops.
+    mount_generation: u64,
     /// The persistence hook of the window (R-152, R-155, D-150).
     persist: Arc<dyn Persist>,
     /// True after one session save, so a quit and a drop write one time
@@ -348,8 +376,11 @@ impl Root {
         let palette_context = palette_context_of(&state);
         let revision = revision_of(&state);
         let rows = row_count(&state);
-        let probe_storage = Arc::new(ElevatedStorage::new());
+        let timeout = (state.config.elevation_timeout_seconds > 0)
+            .then(|| Duration::from_secs(state.config.elevation_timeout_seconds));
+        let probe_storage = Arc::new(ElevatedStorage::with_timeout(timeout));
         let elevated: Arc<dyn Storage> = probe_storage.clone();
+        let (watch_tx, watch_rx) = mpsc::channel();
         let mut root = Self {
             state,
             theme,
@@ -378,6 +409,7 @@ impl Root {
             hint_start: None,
             hint_delay,
             storage: handles.storage,
+            async_local_reads: handles.async_local_reads,
             shell_template: handles.shell_template,
             terminal_template: handles.terminal_template,
             opener_rules: handles.opener_rules,
@@ -400,6 +432,7 @@ impl Root {
             read_slot: Arc::new(Mutex::new(None)),
             read_pending: false,
             read_generation: 0,
+            pending_reads: Vec::new(),
             retry_seen: HashSet::new(),
             reloaded_tasks: HashSet::new(),
             retry_task: None,
@@ -407,6 +440,15 @@ impl Root {
             task_walk: false,
             events: handles.events,
             events_poll_active: false,
+            sidebar_share: handles.sidebar_share,
+            fixed_folders: handles.fixed_folders,
+            pane_watchers: HashMap::new(),
+            watch_events: Some(watch_tx),
+            watch_receiver: Some(watch_rx),
+            fs_signal_tx: None,
+            mount_slot: Arc::new(Mutex::new(None)),
+            mount_pending: false,
+            mount_generation: 0,
             persist: handles.persist,
             session_saved: false,
             session_restore: handles.session_restore,
@@ -447,6 +489,7 @@ impl Root {
             pending_drop: None,
         };
         root.arm_prewarm(Instant::now());
+        root.sync_pane_watchers();
         root
     }
 

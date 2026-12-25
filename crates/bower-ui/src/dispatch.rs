@@ -71,6 +71,12 @@ impl Dispatcher {
         Step::Miss
     }
 
+    /// Replace the key bindings and drop any pending key sequence.
+    pub fn set_bindings(&mut self, bindings: Bindings) {
+        self.bindings = bindings;
+        self.pending.clear();
+    }
+
     /// Clear the pending list, for example on `Esc` (R-69).
     pub fn reset(&mut self) {
         self.pending.clear();
@@ -192,6 +198,27 @@ mod tests {
         assert_eq!(
             dispatcher.press(chord("j")),
             Step::Run(CommandId("sidebar:cursor-down"))
+        );
+    }
+
+    #[test]
+    fn set_bindings_swaps_the_bindings_and_clears_the_pending_sequence() {
+        let mut dispatcher = dispatcher();
+        assert_eq!(dispatcher.press(chord("g")), Step::Prefix);
+        assert_eq!(dispatcher.pending.len(), 1);
+        let text = defaults::KEYMAP_TEXT.replacen(
+            "\"j\"        = \"cursor:down\"",
+            "\"j\"        = \"cursor:up\"",
+            1,
+        );
+        let keymap = Keymap::from_text(Path::new("keymap.toml"), &text).unwrap();
+        let updated = build_keymap(&keymap, &bower_core::full_registry(), LEADER).unwrap();
+        dispatcher.set_bindings(updated);
+        assert!(dispatcher.pending.is_empty());
+        assert!(dispatcher.hints().is_empty());
+        assert_eq!(
+            dispatcher.press(chord("j")),
+            Step::Run(CommandId("cursor:up"))
         );
     }
 

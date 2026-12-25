@@ -231,20 +231,35 @@ pub struct Journal {
 }
 
 impl Journal {
-    /// Load the journal under `state_home` (R-128, R-140).
+    /// Load the journal under `state_home` with the default limits (R-128,
+    /// R-140).
+    ///
+    /// Only the last `KEEP_RECORDS` records stay, and a record older than
+    /// `MAX_AGE_DAYS` days drops.
+    pub fn load(state_home: Option<PathBuf>) -> Result<Journal> {
+        Self::load_with_limits(state_home, KEEP_RECORDS, MAX_AGE_DAYS as u64)
+    }
+
+    /// Load the journal under `state_home` with the given limits (R-128,
+    /// R-140).
     ///
     /// The call creates the undo directory. The loader skips each bad record
-    /// and gives one warning. A record older than 30 days drops, and only the
-    /// last 100 records stay. The file compacts when a record dropped or the
-    /// bytes changed (D-116). The next id sits above the highest kept id.
-    pub fn load(state_home: Option<PathBuf>) -> Result<Journal> {
+    /// and gives one warning. A record older than `max_age_days` days drops,
+    /// and only the last `max_records` records stay. The file compacts when a
+    /// record dropped or the bytes changed (D-116). The next id sits above the
+    /// highest kept id.
+    pub fn load_with_limits(
+        state_home: Option<PathBuf>,
+        max_records: usize,
+        max_age_days: u64,
+    ) -> Result<Journal> {
         let undo_dir = undo_dir(state_home);
         std::fs::create_dir_all(&undo_dir).map_err(io_error)?;
         let path = undo_dir.join(JOURNAL_FILE);
         let bytes = read_or_empty(&path)?;
 
         let (decoded, warnings, clean) = decode_records(&bytes);
-        let (kept, dropped) = keep_recent(&decoded);
+        let (kept, dropped) = keep_recent(&decoded, max_records, max_age_days);
         let next_id = next_record_id(&kept);
         let mut journal = Journal {
             undo_dir,
@@ -413,8 +428,15 @@ fn decode_records(bytes: &[u8]) -> (Vec<JournalRecord>, Vec<String>, bool) {
 }
 
 /// The recent records and the ids of the records that drop.
-fn keep_recent(decoded: &[JournalRecord]) -> (Vec<JournalRecord>, Vec<u64>) {
-    let oldest = unix_now() - MAX_AGE_DAYS * SECONDS_PER_DAY;
+fn keep_recent(
+    decoded: &[JournalRecord],
+    max_records: usize,
+    max_age_days: u64,
+) -> (Vec<JournalRecord>, Vec<u64>) {
+    let age = i64::try_from(max_age_days)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(SECONDS_PER_DAY);
+    let oldest = unix_now().saturating_sub(age);
     let mut dropped = Vec::new();
     let mut kept = Vec::new();
     for record in decoded {
@@ -424,8 +446,8 @@ fn keep_recent(decoded: &[JournalRecord]) -> (Vec<JournalRecord>, Vec<u64>) {
             dropped.push(record.id);
         }
     }
-    if kept.len() > KEEP_RECORDS {
-        let over = kept.len() - KEEP_RECORDS;
+    if kept.len() > max_records {
+        let over = kept.len() - max_records;
         dropped.extend(kept.drain(..over).map(|record| record.id));
     }
     (kept, dropped)
@@ -622,6 +644,39 @@ mod tests {
         assert_eq!(journal.records().len(), KEEP_RECORDS);
         assert_eq!(journal.records()[0].id, 21);
         assert_eq!(journal.records()[KEEP_RECORDS - 1].id, 120);
+        assert!(journal.warnings().is_empty());
+    }
+
+    #[test]
+    fn a_custom_limit_keeps_the_last_three_records() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let journal = load_at(dir.path());
+        let records: Vec<JournalRecord> = (1..=5).map(|id| record(id, unix_now())).collect();
+        write_records(&journal.path(), &records);
+
+        let journal =
+            Journal::load_with_limits(Some(dir.path().to_path_buf()), 3, MAX_AGE_DAYS as u64)
+                .expect("the journal load");
+        assert_eq!(journal.records().len(), 3);
+        assert_eq!(journal.records()[0].id, 3);
+        assert_eq!(journal.records()[2].id, 5);
+        assert_eq!(journal.next_id(), 6);
+        assert!(journal.warnings().is_empty());
+    }
+
+    #[test]
+    fn the_largest_age_limit_keeps_an_old_record() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let journal = load_at(dir.path());
+        let old = unix_now() - 365 * SECONDS_PER_DAY;
+        write_records(&journal.path(), &[record(1, old), record(2, unix_now())]);
+
+        let journal =
+            Journal::load_with_limits(Some(dir.path().to_path_buf()), KEEP_RECORDS, u64::MAX)
+                .expect("the journal load");
+        assert_eq!(journal.records().len(), 2);
+        assert_eq!(journal.records()[0].id, 1);
+        assert_eq!(journal.records()[1].id, 2);
         assert!(journal.warnings().is_empty());
     }
 

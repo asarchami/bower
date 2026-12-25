@@ -85,6 +85,15 @@ impl WatcherHandle {
     }
 }
 
+/// The free and total bytes of one file system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskSpace {
+    /// The bytes available to the caller.
+    pub free: u64,
+    /// The total bytes of the file system.
+    pub total: u64,
+}
+
 /// One mount point.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
@@ -266,6 +275,10 @@ pub trait Storage: Send + Sync {
             ErrorKind::NotSupported,
             "the backend holds no trash empty call",
         ))
+    }
+    /// The free and total bytes at one location when the backend knows them.
+    fn disk_space(&self, _at: &Location) -> Result<Option<DiskSpace>> {
+        Ok(None)
     }
     /// The free bytes at one location when the backend knows them.
     fn free_space(&self, at: &Location) -> Result<Option<u64>>;

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use bower_config::Theme;
-use bower_core::{Bundle, ChoiceKind, PickerMode, PickerOutcome, PickerRequest, PlaceKind};
+use bower_core::{Bundle, ChoiceKind, PickerMode, PickerOutcome, PickerRequest, Place, PlaceKind};
 use bower_fs::Storage;
 use bower_shared::Kind;
 
@@ -423,6 +423,22 @@ impl PickerView {
         }
         self.model.hover = surface.as_ref().and_then(PickerHover::focus_stop);
         self.hover = surface;
+    }
+
+    /// Replace the place rows and keep the places view valid.
+    ///
+    /// The call delegates the cursor update to the model. The call then
+    /// clamps the first drawn place row and clears an out of bounds place
+    /// hover.
+    pub fn update_places(&mut self, places: Vec<Place>) {
+        self.model.update_places(places);
+        let total = self.model.places.len();
+        self.places_first = self.places_first.min(total.saturating_sub(PLACE_ROWS));
+        if let Some(PickerHover::Place(index)) = self.hover.as_ref()
+            && *index >= total
+        {
+            self.set_hover(None);
+        }
     }
 
     /// Apply one hover enter or leave event.

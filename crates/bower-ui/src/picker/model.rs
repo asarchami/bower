@@ -619,6 +619,22 @@ impl PickerModel {
         self.places.get(self.place_cursor)
     }
 
+    /// Replace the place rows and keep the selected place when it remains.
+    ///
+    /// The call matches the selected place by its location. When the selected
+    /// place is absent, the cursor clamps into the new place count.
+    pub fn update_places(&mut self, places: Vec<Place>) {
+        let selected = self.current_place().map(|place| place.at.clone());
+        self.places = places;
+        if let Some(at) = selected
+            && let Some(index) = self.places.iter().position(|place| place.at == at)
+        {
+            self.place_cursor = index;
+            return;
+        }
+        self.place_cursor = self.place_cursor.min(self.places.len().saturating_sub(1));
+    }
+
     /// True when the back stack holds a place.
     pub fn can_back(&self) -> bool {
         self.history.can_back()
@@ -1197,6 +1213,78 @@ mod tests {
             "notes.txt, file, marked, current"
         );
         assert_eq!(row_state_words(true, true), [ROW_MARKED, ROW_CURRENT]);
+    }
+
+    fn place_at(name: &str, path: &str) -> Place {
+        Place {
+            name: name.to_string(),
+            icon: IconId::new("mount"),
+            at: Location::new_local(path),
+            kind: bower_core::PlaceKind::Fixed,
+        }
+    }
+
+    #[test]
+    fn update_places_keeps_the_selected_location_across_a_hotplug() {
+        let home = Location::new_local("/home/ada");
+        let mut model = PickerModel::new(
+            request(PickerMode::Open {
+                multiple: false,
+                directory: false,
+            }),
+            vec![place_at("Home", "/home/ada"), place_at("Work", "/work")],
+            home,
+        );
+        model.place_cursor = 1;
+        model.update_places(vec![
+            place_at("Home", "/home/ada"),
+            place_at("USB", "/media/usb"),
+            place_at("Work", "/work"),
+        ]);
+        assert_eq!(model.place_cursor, 2);
+        assert_eq!(
+            model.current_place().map(|place| place.name.as_str()),
+            Some("Work")
+        );
+        model.update_places(vec![
+            place_at("USB", "/media/usb"),
+            place_at("Work", "/work"),
+        ]);
+        assert_eq!(model.place_cursor, 1);
+        assert_eq!(
+            model.current_place().map(|place| place.name.as_str()),
+            Some("Work")
+        );
+    }
+
+    #[test]
+    fn update_places_clamps_when_the_selected_mount_disappears() {
+        let home = Location::new_local("/home/ada");
+        let mut model = PickerModel::new(
+            request(PickerMode::Open {
+                multiple: false,
+                directory: false,
+            }),
+            vec![
+                place_at("Home", "/home/ada"),
+                place_at("USB", "/media/usb"),
+                place_at("Work", "/work"),
+            ],
+            home,
+        );
+        model.place_cursor = 2;
+        model.update_places(vec![
+            place_at("Home", "/home/ada"),
+            place_at("Work", "/work"),
+        ]);
+        assert_eq!(model.place_cursor, 1);
+        assert_eq!(
+            model.current_place().map(|place| place.name.as_str()),
+            Some("Work")
+        );
+        model.update_places(Vec::new());
+        assert_eq!(model.place_cursor, 0);
+        assert!(model.current_place().is_none());
     }
 
     #[test]

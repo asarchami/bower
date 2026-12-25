@@ -21,6 +21,25 @@ fn local_exists(storage: &dyn Storage, path: &std::path::Path) -> bool {
     storage.stat(&Location::new_local(path)).is_ok()
 }
 
+/// One trash run with one cached entry of `size` bytes and one delete
+/// confirm rule.
+fn sized_trash_run(
+    dir: &Path,
+    name: &str,
+    size: u64,
+    rule: bower_config::ConfirmDelete,
+) -> TestRun {
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_file(&*storage, dir, name, 1);
+    let mut entry = Entry::file(name);
+    entry.size = size;
+    let mut listing = Listing::empty(Location::new_local(dir), 1);
+    listing.entries = Arc::from(vec![entry]);
+    let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    state.config.confirm_delete = rule;
+    TestRun::with_storage(state, storage)
+}
+
 /// Answer the compress conflict prompt with `skip` and check no task runs.
 fn assert_compress_skip(run: &mut TestRun, prompt: &str) {
     assert_eq!(
@@ -247,6 +266,69 @@ fn a_trash_asks_one_confirm_and_no_cancels() {
     let views = run.tasks.snapshot();
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].kind, PlanKind::Trash);
+}
+
+#[test]
+fn trash_confirm_follows_the_confirm_delete_rule() {
+    let dir = tempfile::tempdir().expect("the directory");
+    let big = 100 * 1024 * 1024;
+    let prompt = "Move 1 item to the trash? [y/N]";
+
+    let mut always = sized_trash_run(
+        dir.path(),
+        "always.txt",
+        1,
+        bower_config::ConfirmDelete::Always,
+    );
+    assert_eq!(
+        always.run(&FileTrash),
+        Outcome::NeedsInput(InputSpec::confirm(prompt, false))
+    );
+    assert!(always.tasks.snapshot().is_empty());
+
+    let mut never = sized_trash_run(
+        dir.path(),
+        "never.txt",
+        big,
+        bower_config::ConfirmDelete::Never,
+    );
+    assert_eq!(never.run(&FileTrash), Outcome::Handled);
+    let views = never.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Trash);
+    let view = never
+        .tasks
+        .wait(views[0].id, TIMEOUT)
+        .expect("the trash task ends");
+    assert_eq!(view.state, TaskState::Done);
+
+    let mut big_small = sized_trash_run(
+        dir.path(),
+        "small.txt",
+        big - 1,
+        bower_config::ConfirmDelete::Big,
+    );
+    assert_eq!(big_small.run(&FileTrash), Outcome::Handled);
+    let views = big_small.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Trash);
+    let view = big_small
+        .tasks
+        .wait(views[0].id, TIMEOUT)
+        .expect("the trash task ends");
+    assert_eq!(view.state, TaskState::Done);
+
+    let mut big_large = sized_trash_run(
+        dir.path(),
+        "large.txt",
+        big,
+        bower_config::ConfirmDelete::Big,
+    );
+    assert_eq!(
+        big_large.run(&FileTrash),
+        Outcome::NeedsInput(InputSpec::confirm(prompt, false))
+    );
+    assert!(big_large.tasks.snapshot().is_empty());
 }
 
 #[test]
@@ -832,6 +914,36 @@ fn extract_builds_one_plan_for_the_cursor_archive() {
             .read_prefix(&target.join("two.txt"), 64)
             .expect("the second entry"),
         b"beta"
+    );
+}
+
+#[test]
+fn extract_beside_false_extracts_into_the_parent_directory() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_archive(&*storage, dir.path(), "one.zip", &[("one.txt", b"alpha")]);
+    let mut run = cursor_run(dir.path(), storage, "one.zip");
+    run.state.config.extract_beside = false;
+    assert_eq!(run.run(&FileExtract), Outcome::Handled);
+    let views = run.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Extract);
+    let view = run
+        .tasks
+        .wait(views[0].id, TIMEOUT)
+        .expect("the extract task ends");
+    assert_eq!(view.state, TaskState::Done);
+    let extracted = Location::new_local(dir.path().join("one.txt"));
+    assert_eq!(
+        run.storage
+            .read_prefix(&extracted, 64)
+            .expect("the extracted entry"),
+        b"alpha"
+    );
+    assert!(
+        run.storage
+            .stat(&Location::new_local(dir.path().join("one")))
+            .is_err()
     );
 }
 

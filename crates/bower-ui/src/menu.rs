@@ -527,6 +527,10 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                 ids: &["sidebar:goto"],
             },
             MenuSection {
+                title: "Device",
+                ids: &["device:mount", "device:unmount", "device:eject"],
+            },
+            MenuSection {
                 title: "Trash",
                 ids: &["trash:empty"],
             },
@@ -597,7 +601,13 @@ fn context_allows_row(target: MenuTarget, id: &str, context: &MenuContext) -> bo
     }
     if matches!(target, MenuTarget::SidebarFixed) {
         if context.is_mount_place {
-            return id == "sidebar:goto";
+            return matches!(
+                id,
+                "sidebar:goto" | "device:mount" | "device:unmount" | "device:eject"
+            );
+        }
+        if id.starts_with("device:") {
+            return false;
         }
         if id == "trash:empty" {
             return context.is_trash_place;
@@ -1072,7 +1082,7 @@ mod tests {
                 MenuTarget::PaneEmpty,
                 vec!["Create", "View", "Sort", "Pane", "History"],
             ),
-            (MenuTarget::SidebarFixed, vec!["Open", "Trash"]),
+            (MenuTarget::SidebarFixed, vec!["Open", "Device", "Trash"]),
             (MenuTarget::SidebarServer, vec!["Remote servers"]),
             (MenuTarget::SidebarFolder, vec!["Open", "Manage"]),
             (MenuTarget::SidebarFile, vec!["Open", "Manage"]),
@@ -1282,7 +1292,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trash_fixed_row_adds_empty_trash_and_a_mount_row_keeps_open_only() {
+    fn a_trash_fixed_row_adds_empty_trash_and_a_mount_row_adds_device_rows() {
         let registry = ready_registry();
         let place = PaletteContext::local();
         let trash = MenuContext {
@@ -1310,8 +1320,23 @@ mod tests {
                 &mount,
                 &place
             )),
-            vec!["sidebar:goto"]
+            vec![
+                "sidebar:goto",
+                "|",
+                "device:mount",
+                "device:unmount",
+                "device:eject"
+            ]
         );
+        let home = target_context();
+        let home_ids = entry_ids(&rows_for_target(
+            &registry,
+            MenuTarget::SidebarFixed,
+            &home,
+            &place,
+        ));
+        assert_eq!(home_ids, vec!["sidebar:goto"]);
+        assert!(!home_ids.iter().any(|id| id.starts_with("device:")));
     }
 
     #[test]

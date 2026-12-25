@@ -35,7 +35,8 @@ fn next_pane_id(state: &AppState) -> PaneId {
 pub fn duplicate(state: &mut AppState, id: TabId) -> Option<usize> {
     let source = state.active_tab()?.focused()?.at.clone();
     let pane_id = next_pane_id(state);
-    let pane = Pane::new(pane_id, Listing::empty(source.clone(), 0));
+    let defaults = state.config.pane_defaults;
+    let pane = Pane::with_defaults(pane_id, Listing::empty(source.clone(), 0), defaults);
     let mut tab = Tab::new(id, pane);
     let bound = bind_in_tab(&mut tab, &mut state.next_ssh_session, &source);
     if bound != source {
@@ -147,7 +148,8 @@ pub fn activate(state: &mut AppState, index: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::Axis;
+    use crate::layout::{Axis, PaneDefaults};
+    use bower_fs::SortKey;
     use bower_shared::Location;
 
     fn pane(id: u64, path: &str) -> Pane {
@@ -215,6 +217,23 @@ mod tests {
         assert_eq!(state.tabs[0].id, kept);
         assert_eq!(state.active, 0);
         assert_eq!(close_others(&mut state), 0);
+    }
+
+    #[test]
+    fn a_duplicate_inherits_the_pane_defaults() {
+        let at = Location::new_local("/tmp/work");
+        let pane = Pane::new(PaneId(1), Listing::empty(at, 0));
+        let mut state = AppState::new(Tab::new(TabId(1), pane));
+        state.config.pane_defaults = PaneDefaults {
+            show_hidden: true,
+            sort: SortKey::Size,
+            reverse: true,
+        };
+        let index = duplicate(&mut state, TabId(2)).expect("one new tab");
+        let pane = state.tabs[index].focused().expect("the new pane");
+        assert!(pane.show_hidden);
+        assert_eq!(pane.sort, SortKey::Size);
+        assert!(pane.reverse);
     }
 
     #[test]

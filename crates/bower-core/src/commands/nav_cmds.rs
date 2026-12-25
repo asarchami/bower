@@ -2,7 +2,9 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
+use std::time::Duration;
 
+use bower_fs::ElevatedStorage;
 use bower_shared::{Kind, Location, PaneId, Scheme};
 
 use crate::FocusId;
@@ -11,7 +13,7 @@ use crate::opener::{self, OpenAction};
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind, keep_both_name};
 use crate::preview::{self};
 use crate::process::{ProcessSpec, SpawnMode};
-use crate::state::AppState;
+use crate::state::{AppState, RuntimeConfig};
 use crate::task::Priority;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
@@ -213,6 +215,11 @@ fn shell_path(path: &str) -> String {
     }
 }
 
+/// True when MIME detection can run the local `xdg-mime` fallback (R-9).
+pub(super) fn mime_fallback_allowed(at: &Location) -> bool {
+    matches!(at.scheme, Scheme::Local)
+}
+
 /// Ask the view to open one file (R-36, D-43).
 ///
 /// The call reads the `[opener]` rules. A matching rule gives the command
@@ -223,7 +230,13 @@ fn open_entry(cx: &mut CmdCtx, at: &Location, temp: bool) -> Outcome {
     let path = at.to_string();
     let cwd = at.parent().unwrap_or_else(|| at.clone()).path;
     let suffix = at.path.extension().and_then(|extension| extension.to_str());
-    let mut request = match opener::resolve(cx.opener_rules, suffix, None) {
+    let has_mime_rules = cx.opener_rules.iter().any(|rule| rule.mime.is_some());
+    let mime = if has_mime_rules {
+        bower_fs::mime::detect_mime(&at.path, mime_fallback_allowed(at))
+    } else {
+        None
+    };
+    let mut request = match opener::resolve(cx.opener_rules, suffix, mime.as_deref()) {
         Some(open) => match OpenAction::of(&open, &shell_path(&path)) {
             OpenAction::SelfOpen => return Outcome::rejected("the entry is a directory"),
             OpenAction::Run(text) => ProcessSpec {
@@ -268,11 +281,13 @@ fn open_archive_entry(cx: &mut CmdCtx, at: &Location) -> Outcome {
 
 /// Submit one `Extract` plan for the archive file `at` (R-98, D-103).
 ///
-/// The call starts no child. The task engine runs the plan. When the target
-/// folder exists, the call asks for the conflict policy first (R-8, A-6).
+/// The call starts no child. The task engine runs the plan. When the beside
+/// target folder exists, the call asks for the conflict policy first (R-8,
+/// A-6).
 fn extract_archive(cx: &mut CmdCtx, at: Location) -> Outcome {
-    let mut to = extract_target(&at);
-    if cx.storage.stat(&to).is_ok() {
+    let beside = cx.state.config.extract_beside;
+    let mut to = extract_target_with(&at, beside);
+    if beside && cx.storage.stat(&to).is_ok() {
         let value = match cx.ask("The target holds an entry with this name", "replace") {
             Ok(value) => value,
             Err(outcome) => return outcome,
@@ -314,11 +329,22 @@ fn extract_archive(cx: &mut CmdCtx, at: Location) -> Outcome {
 
 /// The folder that receives the entries of the archive `at` (R-98).
 ///
-/// The call extracts beside the archive, the default of the `[archive]` table
-/// (`extract_beside = true`). A later wave reads the table and replaces this
-/// helper.
+/// The call uses the default `extract_beside = true` rule. The preview tests
+/// call this wrapper.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn extract_target(at: &Location) -> Location {
+    extract_target_with(at, true)
+}
+
+/// The folder that receives the entries of the archive `at` (R-98, A-3).
+///
+/// True `beside` extracts into `<parent>/<stem>`. False extracts into
+/// `<parent>` directly.
+pub(crate) fn extract_target_with(at: &Location, beside: bool) -> Location {
     let parent = at.parent().unwrap_or_else(|| at.clone());
+    if !beside {
+        return parent;
+    }
     let Some(stem) = at.path.file_stem().filter(|stem| !stem.is_empty()) else {
         return parent;
     };
@@ -336,6 +362,16 @@ pub(crate) fn extract_target(at: &Location) -> Location {
         stem
     };
     Location::new_local(parent.path.join(name))
+}
+
+/// The rejection text of a command that needs root mode (R-6).
+pub(crate) const ELEVATION_DISABLED: &str = "elevation is disabled in config.toml";
+
+/// Build the elevated storage from the run-time config (R-6, R-103).
+pub(crate) fn elevated_from_config(config: &RuntimeConfig) -> ElevatedStorage {
+    let timeout = (config.elevation_timeout_seconds > 0)
+        .then(|| Duration::from_secs(config.elevation_timeout_seconds));
+    ElevatedStorage::with_timeout(timeout)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -478,6 +514,9 @@ impl Command for PaneElevate {
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        if !cx.state.config.elevation_enabled {
+            return Outcome::rejected(ELEVATION_DISABLED);
+        }
         let Some(pane) = cx.state.active_tab().and_then(Tab::focused) else {
             return Outcome::rejected("the pane is gone");
         };

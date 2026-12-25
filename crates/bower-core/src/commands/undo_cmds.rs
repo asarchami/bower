@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use bower_fs::{ElevatedStorage, Storage};
+use bower_fs::Storage;
 use bower_shared::Location;
 
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
@@ -15,6 +15,7 @@ use crate::undo::{
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::{command_meta, write_metadata};
+use super::nav_cmds::{ELEVATION_DISABLED, elevated_from_config};
 
 #[derive(Clone, Copy, Debug, Default)]
 /// Revert the newest completed operation (R-128).
@@ -226,7 +227,10 @@ fn run_undo_action(
     let label = if call.redo { "file:redo" } else { "file:undo" };
     match &step.action {
         UndoAction::Plan(plan) => {
-            let storage = undo_step_storage(cx, call.elevated, step.id);
+            let storage = match undo_step_storage(cx, call.elevated, step.id) {
+                Ok(storage) => storage,
+                Err(outcome) => return (outcome, None),
+            };
             let task = cx
                 .tasks
                 .submit_step_with_storage(plan.clone(), Priority::User, storage);
@@ -236,24 +240,36 @@ fn run_undo_action(
             // The restore runs on a task, so the pane reload and the notice
             // follow the task path (R-128, N-16).
             let plan = restore_trash_plan(items);
-            let storage = undo_step_storage(cx, call.elevated, step.id);
+            let storage = match undo_step_storage(cx, call.elevated, step.id) {
+                Ok(storage) => storage,
+                Err(outcome) => return (outcome, None),
+            };
             let task = cx
                 .tasks
                 .submit_step_with_storage(plan, Priority::User, storage);
             (Outcome::Handled, Some(task))
         }
         UndoAction::SetMode { items } => {
-            let storage = undo_step_storage(cx, call.elevated, step.id);
+            let storage = match undo_step_storage(cx, call.elevated, step.id) {
+                Ok(storage) => storage,
+                Err(outcome) => return (outcome, None),
+            };
             write_modes(cx, label, items, storage);
             (Outcome::Handled, None)
         }
         UndoAction::SetOwner { items } => {
-            let storage = undo_step_storage(cx, call.elevated, step.id);
+            let storage = match undo_step_storage(cx, call.elevated, step.id) {
+                Ok(storage) => storage,
+                Err(outcome) => return (outcome, None),
+            };
             write_owners(cx, label, items, storage);
             (Outcome::Handled, None)
         }
         UndoAction::SetTimes { items } => {
-            let storage = undo_step_storage(cx, call.elevated, step.id);
+            let storage = match undo_step_storage(cx, call.elevated, step.id) {
+                Ok(storage) => storage,
+                Err(outcome) => return (outcome, None),
+            };
             write_times(cx, label, items, storage);
             (Outcome::Handled, None)
         }
@@ -298,15 +314,16 @@ fn mark_undo_step(cx: &mut CmdCtx, id: u64, redo: bool) -> Outcome {
     }
 }
 
-/// The storage of one undo or redo step (R-128, R-139).
+/// The storage of one undo or redo step (R-128, R-139, R-6).
 ///
 /// An elevated record uses the elevated storage. A normal record uses the
-/// user storage.
+/// user storage. An elevated record rejects when the config disables
+/// elevation.
 fn undo_step_storage(
     cx: &CmdCtx,
     elevated_storage: Option<&Arc<dyn Storage>>,
     id: u64,
-) -> Arc<dyn Storage> {
+) -> std::result::Result<Arc<dyn Storage>, Outcome> {
     let elevated = cx
         .state
         .undo
@@ -315,12 +332,15 @@ fn undo_step_storage(
         .find(|record| record.id == id)
         .is_some_and(|record| record.elevated);
     if elevated {
+        if !cx.state.config.elevation_enabled {
+            return Err(Outcome::rejected(ELEVATION_DISABLED));
+        }
         match elevated_storage {
-            Some(storage) => Arc::clone(storage),
-            None => Arc::new(ElevatedStorage::new()),
+            Some(storage) => Ok(Arc::clone(storage)),
+            None => Ok(Arc::new(elevated_from_config(&cx.state.config))),
         }
     } else {
-        Arc::clone(cx.storage)
+        Ok(Arc::clone(cx.storage))
     }
 }
 

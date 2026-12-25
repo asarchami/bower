@@ -234,6 +234,28 @@ fn entering_an_archive_extracts_to_a_fresh_target() {
 }
 
 #[test]
+fn entering_an_archive_with_extract_here_extracts_into_the_parent_dir() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let (storage, _archive) = archive_fixture(&dir);
+    let mut run = cursor_run(dir.path(), storage, "one.zip");
+    run.state.config.extract_beside = false;
+    assert_eq!(run.run(&PaneEnter), Outcome::Handled);
+    wait_plan_done_local(&run);
+    let extracted = Location::new_local(dir.path().join("alpha.txt"));
+    assert_eq!(
+        run.storage
+            .read_prefix(&extracted, 64)
+            .expect("the extracted entry"),
+        b"alpha"
+    );
+    assert!(
+        run.storage
+            .stat(&Location::new_local(dir.path().join("one")))
+            .is_err()
+    );
+}
+
+#[test]
 fn entering_an_archive_prompts_when_the_extract_target_exists() {
     let dir = tempfile::tempdir().expect("the pane directory");
     let (storage, _archive) = archive_fixture(&dir);
@@ -322,6 +344,74 @@ fn a_self_rule_rejects_a_file_as_a_directory() {
         Outcome::rejected("the entry is a directory")
     );
     assert!(run.state.open_request.is_none());
+}
+
+#[test]
+fn a_mime_rule_opens_a_pdf_with_the_custom_opener() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_file(&*storage, dir.path(), "report.pdf", 4);
+    let mut run = cursor_run(dir.path(), storage, "report.pdf");
+    let rules = [
+        OpenerRule {
+            mime: Some("application/pdf".to_string()),
+            suffix: None,
+            open: "pdfview {path}".to_string(),
+        },
+        OpenerRule {
+            mime: None,
+            suffix: Some("pdf".to_string()),
+            open: "suffixview {path}".to_string(),
+        },
+    ];
+    assert_eq!(run.with_rules(&PaneEnter, &rules), Outcome::Handled);
+    let path = Location::new_local(dir.path())
+        .join("report.pdf")
+        .to_string();
+    assert_eq!(open_text(&run.state), format!("-c pdfview {path}"));
+}
+
+#[test]
+fn an_ssh_entry_does_not_use_the_local_mime_fallback() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let local_at = dir.path().join("remote");
+    let local = Location::new_local(&local_at);
+    assert!(crate::commands::nav_cmds::mime_fallback_allowed(&local));
+    let ssh = Location::from_parts(
+        Scheme::Ssh {
+            destination: "box".to_string(),
+            session: bower_shared::SshSession(1),
+        },
+        dir.path().to_path_buf(),
+    )
+    .join("remote");
+    assert!(!crate::commands::nav_cmds::mime_fallback_allowed(&ssh));
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    storage
+        .write(&local, b"plain text")
+        .expect("write the local file");
+    let ssh_at = Location::from_parts(
+        Scheme::Ssh {
+            destination: "box".to_string(),
+            session: bower_shared::SshSession(1),
+        },
+        dir.path().to_path_buf(),
+    );
+    let mut listing = Listing::empty(ssh_at, 1);
+    listing.entries = Arc::from(vec![bower_shared::Entry::file("remote")]);
+    let pane = Pane::new(PaneId(1), listing);
+    let mut state = AppState::new(Tab::new(TabId(1), pane));
+    state.focus = FocusId::Pane(PaneId(1));
+    let mut run = TestRun::with_storage(state, storage);
+    let rules = [OpenerRule {
+        mime: Some("text/plain".to_string()),
+        suffix: None,
+        open: "mimeview {path}".to_string(),
+    }];
+    assert_eq!(run.with_rules(&PaneEnter, &rules), Outcome::Handled);
+    let text = open_text(&run.state);
+    assert!(text.contains("xdg-open"));
+    assert!(!text.contains("mimeview"));
 }
 
 #[test]

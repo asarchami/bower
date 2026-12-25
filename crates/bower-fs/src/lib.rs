@@ -13,6 +13,7 @@ pub mod elevated;
 pub mod filter;
 pub mod find;
 pub mod local;
+pub mod mime;
 pub mod router;
 pub mod size;
 pub mod sort;
@@ -40,7 +41,8 @@ pub use router::{ElevatedRouter, Router};
 pub use size::folder_size;
 pub use sort::{SortKey, sort_entries};
 pub use storage::{
-    BoxReader, Mount, Progress, ProgressMsg, Storage, WatchEvent, WatchSink, WatcherHandle,
+    BoxReader, DiskSpace, Mount, Progress, ProgressMsg, Storage, WatchEvent, WatchSink,
+    WatcherHandle,
 };
 pub use trash::{FreedesktopTrash, TrashBackend, TrashOutcome, send, send_with};
 pub use walk::{WalkOptions, walk};

@@ -17,7 +17,8 @@ use crate::archive::ArchiveStorage;
 use crate::local::Local;
 use crate::ssh::{SshPool, SshStorage};
 use crate::storage::{
-    BoxReader, Mount, Progress, ProgressMsg, Storage, TrashItem, WatchSink, WatcherHandle,
+    BoxReader, DiskSpace, Mount, Progress, ProgressMsg, Storage, TrashItem, WatchSink,
+    WatcherHandle,
 };
 
 /// The optional system time of one call.
@@ -231,6 +232,10 @@ impl Storage for ElevatedRouter {
         self.base.set_times(at, atime, mtime)
     }
 
+    fn disk_space(&self, at: &Location) -> Result<Option<DiskSpace>> {
+        self.base.disk_space(at)
+    }
+
     fn free_space(&self, at: &Location) -> Result<Option<u64>> {
         self.base.free_space(at)
     }
@@ -352,6 +357,10 @@ impl Storage for Router {
 
     fn set_times(&self, at: &Location, atime: TimeValue, mtime: TimeValue) -> Result<()> {
         self.backend(&at.scheme).set_times(at, atime, mtime)
+    }
+
+    fn disk_space(&self, at: &Location) -> Result<Option<DiskSpace>> {
+        self.backend(&at.scheme).disk_space(at)
     }
 
     fn free_space(&self, at: &Location) -> Result<Option<u64>> {
@@ -915,6 +924,32 @@ mod tests {
             ))
             .unwrap_err();
         assert_eq!(error.kind, ErrorKind::NotSupported);
+    }
+
+    #[test]
+    fn a_router_delegates_disk_space_to_the_local_backend() {
+        let dir = tempdir().unwrap();
+        let at = Location::new_local(dir.path());
+        let space = Router::new()
+            .disk_space(&at)
+            .unwrap()
+            .expect("the local disk space");
+        assert!(space.total > 0, "the file system holds bytes");
+        assert!(space.free <= space.total, "the free bytes fit in the total");
+    }
+
+    #[test]
+    fn an_elevated_router_delegates_disk_space_to_the_base_router() {
+        let dir = tempdir().unwrap();
+        let base: Arc<dyn Storage> = Arc::new(Local::new());
+        let wrapper = ElevatedRouter::new(base, Arc::new(Marker::new()));
+        let at = Location::new_local(dir.path());
+        let space = wrapper
+            .disk_space(&at)
+            .unwrap()
+            .expect("the base disk space");
+        assert!(space.total > 0, "the base file system holds bytes");
+        assert!(space.free <= space.total, "the free bytes fit in the total");
     }
     const DEST: &str = "user@board.test";
     const SESSION: SshSession = SshSession(1);

@@ -70,31 +70,54 @@ impl Root {
     /// replaces the listing and clamps the cursor to the new rows.
     pub(super) fn reload_panes(&mut self) {
         let storage = Arc::clone(&self.storage);
+        let async_local = self.async_local_reads;
         let mut remote = Vec::new();
-        let mut changed = false;
-        if let Some(tab) = self.state.active_tab_mut() {
-            let tab_id = tab.id;
-            for pane in tab.panes.values_mut() {
-                match &pane.at.scheme {
-                    Scheme::Ssh { session, .. } => remote.push((
-                        tab_id,
-                        pane.id,
-                        *session,
-                        pane.at.clone(),
-                        pane.listing.generation,
-                    )),
-                    _ => {
-                        let Ok(listing) = storage.read_dir(&pane.at) else {
-                            continue;
-                        };
-                        pane.full = Arc::clone(&listing.entries);
-                        pane.listing = listing;
-                        pane.resort();
-                        pane.clamp_cursor();
-                        changed = true;
+        let mut local_async = Vec::new();
+        let mut local_sync = Vec::new();
+        let Some(tab) = self.state.active_tab() else {
+            return;
+        };
+        let tab_id = tab.id;
+        for pane in tab.panes.values() {
+            match &pane.at.scheme {
+                Scheme::Ssh { session, .. } => remote.push((
+                    tab_id,
+                    pane.id,
+                    *session,
+                    pane.at.clone(),
+                    pane.listing.generation,
+                )),
+                _ => {
+                    if pane.root || async_local {
+                        local_async.push(pane.id);
+                    } else {
+                        local_sync.push((pane.id, pane.at.clone()));
                     }
                 }
             }
+        }
+        let mut changed = false;
+        for pane_id in local_async {
+            if self.start_local_refresh(pane_id) {
+                changed = true;
+            }
+        }
+        for (pane_id, at) in local_sync {
+            let Ok(listing) = storage.read_dir(&at) else {
+                continue;
+            };
+            let Some(pane) = self
+                .state
+                .active_tab_mut()
+                .and_then(|tab| tab.panes.get_mut(&pane_id))
+            else {
+                continue;
+            };
+            pane.full = Arc::clone(&listing.entries);
+            pane.listing = listing;
+            pane.resort();
+            pane.clamp_cursor();
+            changed = true;
         }
         for (tab_id, pane_id, session, at, generation) in remote {
             if self.submit_remote_listing_job(tab_id, pane_id, session, generation, at, None) {

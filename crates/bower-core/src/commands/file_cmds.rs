@@ -15,16 +15,20 @@ use crate::preview;
 use crate::register::{
     Clipboard, WaylandClipboard, item_list, rebind_items, rebind_register, uri_list,
 };
+use crate::state::AppState;
 use crate::task::Priority;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::*;
-use super::nav_cmds::extract_target;
+use super::nav_cmds::extract_target_with;
 use super::operation_cmds::item_plan;
 use super::ssh_cmds::{MIXED_SCHEMES, REMOTE_TRASH};
 
 /// The prompt of one existing archive target (R-8, A-6).
 const ARCHIVE_CONFLICT_PROMPT: &str = "The target holds an entry with this name";
+
+/// The byte count that makes one delete large (R-27, A-4).
+pub(crate) const BIG_DELETE_BYTES: u64 = 100 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default)]
 /// Copy the item list into the register (R-109, D-83).
@@ -137,17 +141,51 @@ fn trash_items(cx: &mut CmdCtx) -> Outcome {
     if !all_scheme(&items, SchemeClass::Local) {
         return Outcome::rejected("the trash works on local entries only");
     }
-    let count = items.len();
-    // A delete asks one centered yes/no question (R-130).
-    let prompt = trash_prompt(count);
-    let answer = match cx.confirm(&prompt, false) {
-        Ok(answer) => answer,
-        Err(outcome) => return outcome,
-    };
-    if !answer {
-        return Outcome::Handled;
+    if needs_delete_confirm(cx.state, &items) {
+        let count = items.len();
+        // A delete asks one centered yes/no question (R-130).
+        let prompt = trash_prompt(count);
+        let answer = match cx.confirm(&prompt, false) {
+            Ok(answer) => answer,
+            Err(outcome) => return outcome,
+        };
+        if !answer {
+            return Outcome::Handled;
+        }
     }
     submit_plan(cx, PlanKind::Trash, false)
+}
+
+/// True when the delete confirm rule asks one question (R-27, A-4).
+pub(super) fn needs_delete_confirm(state: &AppState, items: &[Location]) -> bool {
+    match state.config.confirm_delete {
+        bower_config::ConfirmDelete::Always => true,
+        bower_config::ConfirmDelete::Never => false,
+        bower_config::ConfirmDelete::Big => {
+            let total = items
+                .iter()
+                .map(|item| cached_size(state, item))
+                .fold(0u64, u64::saturating_add);
+            total >= BIG_DELETE_BYTES
+        }
+    }
+}
+
+/// The cached byte size of one item across open panes (R-27, A-4).
+fn cached_size(state: &AppState, item: &Location) -> u64 {
+    state
+        .tabs
+        .iter()
+        .flat_map(|tab| tab.panes.values())
+        .find_map(|pane| {
+            pane.listing
+                .entries
+                .iter()
+                .chain(pane.full.iter())
+                .find(|entry| &pane.at.join(&entry.name) == item)
+                .map(|entry| entry.size)
+        })
+        .unwrap_or(0)
 }
 
 /// The question of one trash confirm row (R-130).
@@ -463,7 +501,8 @@ fn extract_items(cx: &mut CmdCtx) -> Outcome {
     if sources.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
-    let targets = match extract_targets(cx.storage.as_ref(), &sources) {
+    let beside = cx.state.config.extract_beside;
+    let targets = match extract_targets(cx.storage.as_ref(), &sources, beside) {
         Ok(targets) => targets,
         Err(outcome) => return outcome,
     };
@@ -493,12 +532,13 @@ fn extract_items(cx: &mut CmdCtx) -> Outcome {
 fn extract_targets(
     storage: &dyn Storage,
     sources: &[Location],
+    beside: bool,
 ) -> std::result::Result<Vec<(Location, Location, bool)>, Outcome> {
     let mut targets = Vec::with_capacity(sources.len());
     for source in sources {
         validate_extract_source(storage, source)?;
-        let to = extract_target(source);
-        let exists = storage.stat(&to).is_ok();
+        let to = extract_target_with(source, beside);
+        let exists = beside && storage.stat(&to).is_ok();
         targets.push((source.clone(), to, exists));
     }
     Ok(targets)

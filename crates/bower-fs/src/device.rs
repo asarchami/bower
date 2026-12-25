@@ -10,11 +10,14 @@
 
 use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use bower_shared::{BowerError, ErrorKind, Location, Result};
 use zbus::names::OwnedInterfaceName;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+
+use crate::storage::WatcherHandle;
 
 /// The well-known bus name of UDisks2.
 pub const UDISKS2_SERVICE: &str = "org.freedesktop.UDisks2";
@@ -25,7 +28,13 @@ const UDISKS2_PATH: &str = "/org/freedesktop/UDisks2";
 /// The object path prefix of one block device.
 const BLOCK_PREFIX: &str = "/org/freedesktop/UDisks2/block_devices/";
 
+const DBUS_SERVICE: &str = "org.freedesktop.DBus";
+const DBUS_PATH: &str = "/org/freedesktop/DBus";
 const OBJECT_MANAGER_IFACE: &str = "org.freedesktop.DBus.ObjectManager";
+const PROPERTIES_IFACE: &str = "org.freedesktop.DBus.Properties";
+const INTERFACES_ADDED: &str = "InterfacesAdded";
+const INTERFACES_REMOVED: &str = "InterfacesRemoved";
+const PROPERTIES_CHANGED: &str = "PropertiesChanged";
 const FILESYSTEM_IFACE: &str = "org.freedesktop.UDisks2.Filesystem";
 const BLOCK_IFACE: &str = "org.freedesktop.UDisks2.Block";
 const DRIVE_IFACE: &str = "org.freedesktop.UDisks2.Drive";
@@ -62,6 +71,51 @@ pub fn eject(point: &Location) -> Result<()> {
     eject_on(&connection, point)
 }
 
+/// Watch UDisks2 mount changes in the background (R-2, N-2).
+///
+/// The call returns `NotSupported` when the system bus or UDisks2 is absent.
+/// The sink runs on the watch thread for each mount signal.
+pub fn watch_mounts(sink: impl Fn() + Send + Sync + 'static) -> Result<WatcherHandle> {
+    let connection = system_connection()?;
+    ensure_udisks2(&connection)?;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .path_namespace(UDISKS2_PATH)
+        .map_err(unavailable)?
+        .sender(UDISKS2_SERVICE)
+        .map_err(unavailable)?
+        .build();
+    let messages = zbus::blocking::MessageIterator::for_match_rule(rule, &connection, None)
+        .map_err(unavailable)?;
+    let thread = thread::Builder::new()
+        .name("bower-udisks-watch".to_string())
+        .spawn(move || {
+            for message in messages {
+                let Ok(message) = message else {
+                    break;
+                };
+                let header = message.header();
+                if is_mount_signal(
+                    header.interface().map(|name| name.as_str()),
+                    header.member().map(|name| name.as_str()),
+                ) {
+                    sink();
+                }
+            }
+        })
+        .map_err(|error| {
+            BowerError::new(
+                ErrorKind::Io,
+                format!("cannot start the UDisks2 watch thread: {error}"),
+            )
+        })?;
+    let guard = MountWatchGuard {
+        connection: Some(connection),
+        thread: Some(thread),
+    };
+    Ok(WatcherHandle::new(guard))
+}
+
 /// One block device of the UDisks2 object list.
 #[derive(Debug)]
 struct BlockDevice {
@@ -77,6 +131,60 @@ fn system_connection() -> Result<zbus::blocking::Connection> {
         .method_timeout(CALL_TIMEOUT)
         .build()
         .map_err(unavailable)
+}
+
+fn ensure_udisks2(connection: &zbus::blocking::Connection) -> Result<()> {
+    let reply = connection
+        .call_method(
+            Some(DBUS_SERVICE),
+            DBUS_PATH,
+            Some(DBUS_SERVICE),
+            "NameHasOwner",
+            &(UDISKS2_SERVICE,),
+        )
+        .map_err(unavailable)?;
+    let owned: bool = reply.body().deserialize().map_err(|error| {
+        BowerError::new(
+            ErrorKind::NotSupported,
+            format!("UDisks2 is not available: {error}"),
+        )
+    })?;
+    if owned {
+        Ok(())
+    } else {
+        Err(BowerError::new(
+            ErrorKind::NotSupported,
+            "UDisks2 is not available on the system bus",
+        ))
+    }
+}
+
+fn is_mount_signal(interface: Option<&str>, member: Option<&str>) -> bool {
+    let (Some(interface), Some(member)) = (interface, member) else {
+        return false;
+    };
+    match interface {
+        OBJECT_MANAGER_IFACE => member == INTERFACES_ADDED || member == INTERFACES_REMOVED,
+        PROPERTIES_IFACE => member == PROPERTIES_CHANGED,
+        _ => false,
+    }
+}
+
+/// Stop the background thread when the handle drops.
+struct MountWatchGuard {
+    connection: Option<zbus::blocking::Connection>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for MountWatchGuard {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            let _ = connection.close();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 fn mount_on(connection: &zbus::blocking::Connection, point: &Location) -> Result<()> {
@@ -296,7 +404,7 @@ fn mount_at(address: &str, point: &Location) -> Result<()> {
 mod tests {
     use bower_shared::{ErrorKind, Location};
 
-    use super::{BlockDevice, find_block, mount_at};
+    use super::{BlockDevice, find_block, is_mount_signal, mount_at};
 
     fn block(path: &str, mount_points: &[&[u8]], device: Option<&[u8]>) -> BlockDevice {
         BlockDevice {
@@ -346,5 +454,43 @@ mod tests {
             Some("/org/freedesktop/UDisks2/block_devices/sdb1")
         );
         assert!(find_block(&blocks, &stranger).is_none());
+    }
+
+    #[test]
+    fn the_mount_signal_filter_accepts_object_manager_and_properties_signals() {
+        assert!(is_mount_signal(
+            Some("org.freedesktop.DBus.ObjectManager"),
+            Some("InterfacesAdded")
+        ));
+        assert!(is_mount_signal(
+            Some("org.freedesktop.DBus.ObjectManager"),
+            Some("InterfacesRemoved")
+        ));
+        assert!(is_mount_signal(
+            Some("org.freedesktop.DBus.Properties"),
+            Some("PropertiesChanged")
+        ));
+    }
+
+    #[test]
+    fn the_mount_signal_filter_rejects_unrelated_signals() {
+        assert!(!is_mount_signal(
+            Some("org.freedesktop.DBus.ObjectManager"),
+            Some("GetManagedObjects")
+        ));
+        assert!(!is_mount_signal(
+            Some("org.freedesktop.DBus.Properties"),
+            Some("InterfacesAdded")
+        ));
+        assert!(!is_mount_signal(
+            Some("org.freedesktop.UDisks2.Filesystem"),
+            Some("PropertiesChanged")
+        ));
+        assert!(!is_mount_signal(None, Some("InterfacesAdded")));
+        assert!(!is_mount_signal(
+            Some("org.freedesktop.DBus.ObjectManager"),
+            None
+        ));
+        assert!(!is_mount_signal(None, None));
     }
 }

@@ -378,12 +378,16 @@ impl ElevatedStorage {
     /// Build the storage with `pkexec`, the current executable, and the
     /// default wait limit.
     pub fn new() -> Self {
+        Self::with_timeout(Some(Duration::from_secs(DEFAULT_TIMEOUT_SECS)))
+    }
+
+    /// Build the storage with `pkexec`, the current executable, and one wait
+    /// limit.
+    ///
+    /// A `None` timeout has no limit.
+    pub fn with_timeout(timeout: Option<Duration>) -> Self {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("bower"));
-        Self::with_pkexec(
-            PathBuf::from(PKEXEC),
-            exe,
-            Some(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
-        )
+        Self::with_pkexec(PathBuf::from(PKEXEC), exe, timeout)
     }
 
     /// Build the storage with one program, one helper path, and one wait limit.
@@ -1200,6 +1204,18 @@ mod tests {
         let short: Vec<u8> = frame(b"xy").into_iter().take(5).collect();
         let mut reader = std::io::Cursor::new(short);
         assert_eq!(read_frame(&mut reader).unwrap_err().kind, ErrorKind::Parse);
+    }
+
+    #[test]
+    fn with_timeout_sets_the_wait_limit() {
+        let unlimited = ElevatedStorage::with_timeout(None);
+        assert_eq!(unlimited.timeout, None);
+        let limited = ElevatedStorage::with_timeout(Some(Duration::from_secs(5)));
+        assert_eq!(limited.timeout, Some(Duration::from_secs(5)));
+        assert_eq!(
+            ElevatedStorage::new().timeout,
+            Some(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+        );
     }
 
     #[test]

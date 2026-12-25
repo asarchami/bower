@@ -3,6 +3,57 @@
 use super::*;
 
 #[test]
+fn root_mode_elevate_rejects_when_elevation_is_disabled() {
+    let mut run = TestRun::new(state());
+    run.state.config.elevation_enabled = false;
+    assert_eq!(
+        run.run(&PaneElevate),
+        Outcome::rejected("elevation is disabled in config.toml")
+    );
+    assert!(!pane_of(&run.state).root);
+    assert!(run.tasks.snapshot().is_empty());
+}
+
+#[test]
+fn root_mode_metadata_rejects_when_elevation_is_disabled() {
+    let storage: Arc<dyn Storage> = Arc::new(DeniedStorage::new());
+    let mut run = TestRun::with_storage(root_mode_state(&["a.txt"]), storage);
+    run.state.config.elevation_enabled = false;
+    assert_eq!(
+        run.with_answer(&FileChmod, "Mode", "755"),
+        Outcome::rejected("elevation is disabled in config.toml")
+    );
+    assert!(run.tasks.snapshot().is_empty());
+}
+
+#[test]
+fn root_mode_undo_rejects_an_elevated_record_when_elevation_is_disabled() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let home = tempfile::tempdir().expect("the state home");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let at = write_file(&*storage, dir.path(), "a.txt", 3);
+    let mut run = TestRun::with_journal(empty_state(dir.path()), storage, home.path());
+    run.tasks
+        .with_journal(|journal| {
+            journal.append(NewRecord {
+                kind: JournalKind::Trash,
+                state: JournalState::Done,
+                elevated: true,
+                partial: false,
+                items: vec![wire_item(&at, None, 3, 0)],
+            })
+        })
+        .expect("the engine holds a journal")
+        .expect("the record");
+    run.state.config.elevation_enabled = false;
+    assert_eq!(
+        run.run(&FileUndo),
+        Outcome::rejected("elevation is disabled in config.toml")
+    );
+    assert!(run.tasks.snapshot().is_empty());
+}
+
+#[test]
 fn root_mode_elevate_rejects_an_archive_pane() {
     let mut run = TestRun::new(state());
     set_focused_at(&mut run.state, archive_root("/tmp/a.zip"));
