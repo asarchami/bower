@@ -284,13 +284,12 @@ pub(super) fn working_dir(at: &Location) -> Location {
     }
 }
 
-/// The conflict policy of one typed answer (R-27, DR-9).
+/// The conflict policy of one typed answer (R-27, DR-9, A-3).
 pub(super) fn conflict_policy_of(answer: &str) -> Option<ConflictPolicy> {
     match answer.trim().to_ascii_lowercase().as_str() {
         "replace" => Some(ConflictPolicy::Replace),
-        "keep both" => Some(ConflictPolicy::KeepBoth),
+        "keep both" | "keep-both" => Some(ConflictPolicy::KeepBoth),
         "skip" => Some(ConflictPolicy::Skip),
-        "ask each" => Some(ConflictPolicy::Ask),
         _ => None,
     }
 }
@@ -392,8 +391,23 @@ pub(super) fn submit_remote_paste(cx: &CmdCtx, call: PasteCall<'_>) -> Outcome {
     let Some(session) = remote_call_session(&call) else {
         return Outcome::rejected("the remote location holds no tab session");
     };
+    let policy = match call.policy {
+        ConflictPolicy::Ask => {
+            let value = match cx.ask(
+                "If the target already holds a name (replace / keep both / skip)",
+                "replace",
+            ) {
+                Ok(value) => value,
+                Err(outcome) => return outcome,
+            };
+            let Some(policy) = conflict_policy_of(&value) else {
+                return Outcome::rejected("the answer names no conflict policy");
+            };
+            policy
+        }
+        policy => policy,
+    };
     let kind = call.kind;
-    let policy = call.policy;
     let sources = call.sources.to_vec();
     let target = call.target.clone();
     submit_remote_plan(cx, tab, pane, session, generation, move |storage| {

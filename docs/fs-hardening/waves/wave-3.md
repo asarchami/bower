@@ -4,7 +4,7 @@ Depends on: W2
 Delivers: Resolved conflict policies for local and remote paste (no unresolved `"ask each"`), archive extract/compress target conflict prompts, symlink-to-file `pane:enter` + cleaned `pane:follow-link`, working `file:open-with` without shell injection, and POSIX single-quote escaping in `open_entry`.
 Shared interfaces: `Local::stat` corrected `link_to` (W2-T1) and `TaskEngine` `ConflictPolicy::Ask` guard (W2-T2).
 
-- [ ] W3-T1 Remove `"ask each"` and resolve remote paste conflicts before submission | files: crates/bower-core/src/commands/common.rs | test: cargo test -p bower-core -- commands::tests | commit: fix(core): remove unresolved ask-each policy and resolve remote paste conflicts
+- [x] W3-T1 Remove `"ask each"` and resolve remote paste conflicts before submission | files: crates/bower-core/src/commands/common.rs | test: cargo test -p bower-core -- commands::tests | commit: fix(core): remove unresolved ask-each policy and resolve remote paste conflicts
   - Why: R-4, A-3, AG-2
   - Context: Read `crates/bower-core/src/commands/common.rs` (L285-455). `conflict_policy_of` currently returns `Some(ConflictPolicy::Ask)` for `"ask each"`, allowing unresolved `Ask` plans to reach `TaskEngine`. `submit_remote_paste` sends `ConflictPolicy::Ask` straight into background `build_plan`.
   - Steps:
@@ -52,3 +52,9 @@ Shared interfaces: `Local::stat` corrected `link_to` (W2-T1) and `TaskEngine` `C
     4. Add unit tests in `crates/bower-core/src/commands/tests/create.rs` verifying: first call returns `NeedsInput`, submitting `"mpv --loop"` populates `state.open_request` and returns `Handled` (no loop), filenames with `'`, `"`, `$(whoami)` are never shell-interpolated, and empty input is rejected.
   - Done when: `cargo test -p bower-core -- create` passes.
   - Watch: Keep `archive_ok() == false` on `FileOpenWith` (R-138).
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W3-T1 | Added the conflict-policy tests to the existing `commands/tests/ssh_route.rs` file | The command test module lives there, and the task block does not name a separate test file. |

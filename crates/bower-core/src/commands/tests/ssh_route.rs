@@ -252,19 +252,33 @@ fn remote_tab(
     tab
 }
 
-#[test]
-fn ssh_route_paste_rebinds_two_tabs_to_active() {
-    let source = tempfile::tempdir().expect("the source folder");
-    let target = tempfile::tempdir().expect("the target folder");
-    let first = remote_at("box", SshSession(10), source.path());
+/// A two-tab remote fixture on the target tab with one register item.
+fn two_tab_fixture(
+    source: &tempfile::TempDir,
+    target: &tempfile::TempDir,
+    register: (Location, bool),
+) -> Fixture {
+    let (item, cut) = register;
     let tab1 = remote_tab(1, 1, "box", SshSession(10), source.path(), Vec::new());
     let tab2 = remote_tab(2, 2, "box", SshSession(20), target.path(), Vec::new());
     let mut state = AppState::new(tab1);
     state.tabs.push(tab2);
     state.active = 1;
     state.focus = FocusId::Pane(PaneId(2));
-    state.register.set_yank(vec![first.join("a.txt")]);
-    let mut fixture = Fixture::new(state);
+    if cut {
+        state.register.set_cut(vec![item]);
+    } else {
+        state.register.set_yank(vec![item]);
+    }
+    Fixture::new(state)
+}
+
+#[test]
+fn ssh_route_paste_rebinds_two_tabs_to_active() {
+    let source = tempfile::tempdir().expect("the source folder");
+    let target = tempfile::tempdir().expect("the target folder");
+    let first = remote_at("box", SshSession(10), source.path());
+    let mut fixture = two_tab_fixture(&source, &target, (first.join("a.txt"), false));
     fixture
         .storage
         .write(&Location::new_local(source.path().join("a.txt")), b"a")
@@ -655,4 +669,68 @@ fn ssh_route_stale_reply_is_dropped() {
         reply.accept(tag.0, tag.1, SshSession(10), tag.3).is_none(),
         "another session drops the reply"
     );
+}
+
+#[test]
+fn ask_each_is_not_a_conflict_policy() {
+    use crate::commands::common::conflict_policy_of;
+
+    assert_eq!(conflict_policy_of("replace"), Some(ConflictPolicy::Replace));
+    assert_eq!(
+        conflict_policy_of("keep both"),
+        Some(ConflictPolicy::KeepBoth)
+    );
+    assert_eq!(
+        conflict_policy_of("keep-both"),
+        Some(ConflictPolicy::KeepBoth)
+    );
+    assert_eq!(conflict_policy_of("skip"), Some(ConflictPolicy::Skip));
+    assert_eq!(conflict_policy_of("ask each"), None);
+    assert_eq!(conflict_policy_of("ask-each"), None);
+}
+
+#[test]
+fn ssh_route_remote_move_paste_prompts_before_submitting() {
+    let source = tempfile::tempdir().expect("the source folder");
+    let target = tempfile::tempdir().expect("the target folder");
+    let first = remote_at("box", SshSession(10), source.path().join("a.txt"));
+    let mut fixture = two_tab_fixture(&source, &target, (first, true));
+    fixture
+        .storage
+        .write(&Location::new_local(source.path().join("a.txt")), b"a")
+        .expect("write the source");
+    fixture
+        .storage
+        .write(&Location::new_local(target.path().join("a.txt")), b"b")
+        .expect("write the target conflict");
+    let prompt = "If the target already holds a name (replace / keep both / skip)";
+
+    assert_eq!(
+        fixture.run(&FilePaste, None),
+        Outcome::NeedsInput(InputSpec::with_initial(prompt, "replace"))
+    );
+    assert_eq!(fixture.storage.calls(), 0);
+    assert!(fixture.io.take().is_empty());
+
+    let invalid = Answer::new(prompt, "ask each");
+    assert_eq!(
+        fixture.run(&FilePaste, Some(&invalid)),
+        Outcome::rejected("the answer names no conflict policy")
+    );
+    assert_eq!(fixture.storage.calls(), 0);
+    assert!(fixture.io.take().is_empty());
+
+    let resolved = Answer::new(prompt, "keep both");
+    assert_eq!(fixture.run(&FilePaste, Some(&resolved)), Outcome::Handled);
+    assert_eq!(fixture.storage.calls(), 0);
+    let (job, tag) = fixture.take_job();
+    assert_eq!(tag, (TabId(2), PaneId(2), SshSession(20), 7));
+    let reply = (job.work)();
+    let IoReply::Plan { plan, .. } = reply else {
+        panic!("expected a plan reply, got {reply:?}");
+    };
+    assert_eq!(plan.kind, PlanKind::Move);
+    assert_eq!(plan.items.len(), 1);
+    assert_eq!(plan.items[0].policy, ConflictPolicy::Replace);
+    assert_eq!(plan.items[0].to.path, target.path().join("a (1).txt"));
 }
