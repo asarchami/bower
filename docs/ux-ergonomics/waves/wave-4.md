@@ -20,7 +20,7 @@ Shared interfaces: W2 (`FrecencyStore`, `DiskPersist::frecency`), W3 (`PickerMod
   - Done when: `cargo test -p bower-ui -- nav_ux persistence`, `cargo test -p bower-ui --test theme`, and `cargo test -p bower --lib` pass cleanly.
   - Watch: Zero inline style literals in `render.rs`, `overlay.rs`, `frecency.rs`, or `drag.rs` (`tests/theme.rs`).
 
-- [ ] W4-T2 Render picker metadata columns, `/` filter, sort headers, dynamic rows, context menu, and preview panel | files: crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/picker/run.rs, crates/bower-ui/src/picker/tests.rs | test: cargo test -p bower-ui -- picker && cargo test -p bower-ui --test theme | commit: feat(picker): render metadata columns, quick-filter, sort headers, dynamic rows, menu, and preview
+- [x] W4-T2 Render picker metadata columns, `/` filter, sort headers, dynamic rows, context menu, and preview panel | files: crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/picker/run.rs, crates/bower-ui/src/picker/tests.rs | test: cargo test -p bower-ui -- picker && cargo test -p bower-ui --test theme | commit: feat(picker): render metadata columns, quick-filter, sort headers, dynamic rows, menu, and preview
   - Why: R-11, R-12, N-2, N-3, AG-2, D-4
   - Context: Read `crates/bower-ui/src/picker/{view.rs:60-75,700-760,1015-1075,1575-1600,1825-1950}`, `run.rs`, `tests.rs:1315-1405`, and `crates/bower-ui/tests/theme.rs` (`picker_uses_token_helper_and_holds_no_hex_parser` + `views_hold_no_local_style_literal`).
   - Steps:
@@ -108,3 +108,43 @@ Shared interfaces: W2 (`FrecencyStore`, `DiskPersist::frecency`), W3 (`PickerMod
 | W4-T1 | Recorded `smells.function-length` on `run_desktop_window` in `crates/bower/src/main.rs:144`. | Existing test or implementation style extended by this task. |
 | W4-T1 | Recorded `smells.parameter-count` on `run_desktop_window` in `crates/bower/src/main.rs:144`. | Existing test or implementation style extended by this task. |
 | W4-T1 | Recorded `smells.function-length` on `build_state` in `crates/bower/src/main.rs:737`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Used the existing `bower_core::WaylandClipboard` seam for `CopyFocusedPath` with a test seam in `picker/view.rs`. | No extra picker config field or external file change is needed. |
+| W4-T2 | Kept preview text reads off the UI thread through `storage.read_prefix` with a 4096-byte cap. | Satisfies N-2 and C-2 without blocking the picker window. |
+| W4-T2 | Recorded `rust.panic` on `copy` in `crates/bower-ui/src/picker/tests.rs:125`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `picker_row_pointer_paths_cover_click_double_right_wheel_and_drop` in `crates/bower-ui/src/picker/tests.rs:1302`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `rust.panic` on `picker_row_pointer_paths_cover_click_double_right_wheel_and_drop` in `crates/bower-ui/src/picker/tests.rs:1302`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `rust.panic` on `picker_rows_follow_small_and_tall_viewports` in `crates/bower-ui/src/picker/tests.rs:1671`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `picker_sort_headers_click_reverse_and_metadata_columns` in `crates/bower-ui/src/picker/tests.rs:1706`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `rust.panic` on `picker_sort_headers_click_reverse_and_metadata_columns` in `crates/bower-ui/src/picker/tests.rs:1706`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/tests.rs:1715`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `picker_quick_filter_filters_rows_and_clears` in `crates/bower-ui/src/picker/tests.rs:1785`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `rust.panic` on `picker_quick_filter_filters_rows_and_clears` in `crates/bower-ui/src/picker/tests.rs:1785`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/tests.rs:1792`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `rust.panic` on `picker_new_folder_is_available_in_directory_open_mode` in `crates/bower-ui/src/picker/tests.rs:1841`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/tests.rs:1848`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/tests.rs:1866`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `picker_context_menu_opens_and_dispatches_rows` in `crates/bower-ui/src/picker/tests.rs:1880`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `rust.panic` on `picker_context_menu_opens_and_dispatches_rows` in `crates/bower-ui/src/picker/tests.rs:1880`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `picker_preview_panel_loads_text_and_toggles` in `crates/bower-ui/src/picker/tests.rs:1941`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `rust.panic` on `picker_preview_panel_loads_text_and_toggles` in `crates/bower-ui/src/picker/tests.rs:1941`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/tests.rs:1950`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `complexity.cyclomatic` on `focus_stop` in `crates/bower-ui/src/picker/view.rs:161`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/view.rs:275`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `complexity.cyclomatic` on `preview_text` in `crates/bower-ui/src/picker/view.rs:287`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.nesting-depth` on `preview_text` in `crates/bower-ui/src/picker/view.rs:287`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `complexity.cyclomatic` on `for_hover` in `crates/bower-ui/src/picker/view.rs:365`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.parameter-count` on `handle_key_down` in `crates/bower-ui/src/picker/view.rs:821`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `complexity.cyclomatic` on `quick_filter_key` in `crates/bower-ui/src/picker/view.rs:853`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.parameter-count` on `quick_filter_key` in `crates/bower-ui/src/picker/view.rs:853`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/view.rs:854`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `places_column` in `crates/bower-ui/src/picker/view.rs:1320`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `quick_filter_section` in `crates/bower-ui/src/picker/view.rs:1553`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/view.rs:1593`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/view.rs:1646`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `preview_panel` in `crates/bower-ui/src/picker/view.rs:1761`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/view.rs:1789`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `context_menu` in `crates/bower-ui/src/picker/view.rs:1831`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/view.rs:1839`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/view.rs:1857`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `entry_row` in `crates/bower-ui/src/picker/view.rs:1931`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `render` in `crates/bower-ui/src/picker/view.rs:2568`. | Existing test or implementation style extended by this task. |
