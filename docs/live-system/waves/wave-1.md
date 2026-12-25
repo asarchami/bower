@@ -32,7 +32,7 @@ Shared interfaces: `design.md` Data and interfaces (`DiskSpace`, `Storage::disk_
   - Done when: `cargo test -p bower-fs -- device` passes cleanly.
   - Watch: NEVER call `conn.graceful_shutdown()` in `Drop` — it deadlocks while the background thread still holds `MessageIterator`. Call `conn.close()` first to wake `iter.next()`, then `thread.join()`.
 
-- [ ] W1-T3 Add `Journal::load_with_limits` and `ElevatedStorage::with_timeout` | files: crates/bower-fs/src/undo.rs, crates/bower-fs/src/elevated.rs | test: cargo test -p bower-fs -- undo elevated | commit: feat(fs): add parameterized journal limits and elevated timeout constructor
+- [x] W1-T3 Add `Journal::load_with_limits` and `ElevatedStorage::with_timeout` | files: crates/bower-fs/src/undo.rs, crates/bower-fs/src/elevated.rs | test: cargo test -p bower-fs -- undo elevated | commit: feat(fs): add parameterized journal limits and elevated timeout constructor
   - Why: R-6
   - Context: Read `crates/bower-fs/src/undo.rs` (L26-30, L240-264, L416-431) and `crates/bower-fs/src/elevated.rs` (L37, L379-400).
   - Steps:
@@ -49,3 +49,4 @@ Shared interfaces: `design.md` Data and interfaces (`DiskSpace`, `Storage::disk_
 | W1-T1 | Recorded `rust.panic` on `disk_space_and_free_space_report_a_local_directory`, `parse_mounts_skips_pseudo_file_systems_and_unescapes_paths`, and `watch_reports_a_created_file_in_a_watched_directory` in `crates/bower-fs/src/local.rs`. | These are test-only panic-shaped calls. Existing repository tests use `expect` and `unwrap`; the tests pass with the gate. |
 | W1-T1 | Recorded `rust.panic` on `a_router_delegates_disk_space_to_the_local_backend` and `an_elevated_router_delegates_disk_space_to_the_base_router` in `crates/bower-fs/src/router.rs`. | These are test-only panic-shaped calls that match the repository test style. |
 | W1-T2 | Recorded `rust.panic` on the new signal filter tests in `crates/bower-fs/src/device.rs`. | These are test-only panic-shaped calls that match the repository test style. |
+| W1-T3 | Recorded `rust.panic` on `a_custom_limit_keeps_the_last_three_records` and `the_largest_age_limit_keeps_an_old_record` in `crates/bower-fs/src/undo.rs`. | These are test-only panic-shaped calls that match the repository test style. |
