@@ -13,7 +13,9 @@ use bower_shared::{
     BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, Perms, Result,
 };
 
-use crate::storage::{BoxReader, Mount, Progress, Storage, TrashItem, WatchSink, WatcherHandle};
+use crate::storage::{
+    BoxReader, Mount, Progress, ProgressMsg, Storage, TrashItem, WatchSink, WatcherHandle,
+};
 
 /// The entry cap of one directory read.
 pub const READ_CAP: usize = 100_000;
@@ -57,7 +59,7 @@ impl Storage for Local {
             .file_name()
             .map(|name| name.to_os_string())
             .unwrap_or_default();
-        let link_to = link_of(&meta, &at.path, &at.path);
+        let link_to = link_of(&meta, &at.path, parent_base(&at.path));
         Ok(entry_of_meta(name, &meta, link_to))
     }
 
@@ -150,10 +152,15 @@ impl Storage for Local {
         watch: Progress,
         cancel: &CancelToken,
     ) -> Result<()> {
-        let mut source = fs::File::open(&from.path).map_err(|error| fail(from, error))?;
-        let mut target = fs::File::create(&to.path).map_err(|error| fail(to, error))?;
-        crate::copy_stream::copy_chunked(&mut source, &mut target, cancel, &watch)?;
-        Ok(())
+        let meta = validate_copy(from, to)?;
+        check_cancel(cancel)?;
+        let files_watch = without_done(&watch);
+        let copier = Copier {
+            watch: &files_watch,
+            cancel,
+        };
+        let outcome = copier.entry(&from.path, &to.path, &meta);
+        outcome.inspect(|_| watch.send(ProgressMsg::Done))
     }
 
     fn write_stream(
@@ -213,12 +220,195 @@ impl Storage for Local {
 }
 
 fn fail(at: &Location, error: std::io::Error) -> BowerError {
+    // EXDEV is 18 on Linux and has no stable `ErrorKind` name on every toolchain.
+    const EXDEV: i32 = 18;
     let kind = match error.kind() {
         std::io::ErrorKind::NotFound => ErrorKind::NotFound,
         std::io::ErrorKind::PermissionDenied => ErrorKind::Denied,
+        std::io::ErrorKind::CrossesDevices => ErrorKind::CrossDevice,
+        _ if error.raw_os_error() == Some(EXDEV) => ErrorKind::CrossDevice,
         _ => ErrorKind::Io,
     };
     BowerError::at(kind, error.to_string(), at.clone())
+}
+
+fn fail_path(path: &Path, error: std::io::Error) -> BowerError {
+    fail(&Location::new_local(path), error)
+}
+
+/// The folder that resolves one relative symbolic link target.
+fn parent_base(path: &Path) -> &Path {
+    path.parent().unwrap_or(Path::new("/"))
+}
+
+/// Stop one copy when its token reads cancelled.
+fn check_cancel(cancel: &CancelToken) -> Result<()> {
+    if cancel.is_cancelled() {
+        return Err(BowerError::new(
+            ErrorKind::Cancelled,
+            "the transfer stopped",
+        ));
+    }
+    Ok(())
+}
+
+/// The canonical path of one copy end.
+///
+/// The parent folder resolves the dot segments and symbolic links. The file
+/// name stays as it is, so a source symbolic link keeps its own path.
+fn canonical_end(at: &Location) -> std::io::Result<PathBuf> {
+    let parent = at.path.parent().unwrap_or(Path::new("/"));
+    let parent = fs::canonicalize(parent)?;
+    Ok(match at.path.file_name() {
+        Some(name) => parent.join(name),
+        None => parent,
+    })
+}
+
+/// A watcher that drops the per-file `Done` message of one copy.
+///
+/// A `Done` message closes one whole copy. Each file stream sends its own
+/// `Done`, so this watcher drops it.
+fn without_done(watch: &Progress) -> Progress {
+    let watch = watch.clone();
+    Progress::new(move |message| {
+        if !matches!(message, ProgressMsg::Done) {
+            watch.send(message);
+        }
+    })
+}
+
+/// Reject a self copy or a copy into the source folder (R-2, AG-1).
+fn validate_copy(from: &Location, to: &Location) -> Result<fs::Metadata> {
+    let from_canonical = canonical_end(from).map_err(|error| fail(from, error))?;
+    let to_canonical = canonical_end(to).map_err(|error| fail(to, error))?;
+    if from_canonical == to_canonical {
+        return Err(BowerError::at(
+            ErrorKind::Conflict,
+            "the copy target names the source",
+            to.clone(),
+        ));
+    }
+    let meta = fs::symlink_metadata(&from.path).map_err(|error| fail(from, error))?;
+    if meta.is_dir() && to_canonical.starts_with(&from_canonical) {
+        return Err(BowerError::at(
+            ErrorKind::Conflict,
+            "the copy target is inside the source folder",
+            to.clone(),
+        ));
+    }
+    Ok(meta)
+}
+
+/// The progress sink and cancel token of one local copy (R-1).
+struct Copier<'a> {
+    watch: &'a Progress,
+    cancel: &'a CancelToken,
+}
+
+impl Copier<'_> {
+    /// Copy one source entry into one target path.
+    fn entry(&self, from: &Path, to: &Path, meta: &fs::Metadata) -> Result<()> {
+        let file_type = meta.file_type();
+        if file_type.is_symlink() {
+            let target = fs::read_link(from).map_err(|error| fail_path(from, error))?;
+            return std::os::unix::fs::symlink(&target, to).map_err(|error| fail_path(to, error));
+        }
+        if file_type.is_dir() {
+            return self.dir(from, to, meta);
+        }
+        if file_type.is_file() {
+            return self.file(from, to, meta);
+        }
+        Err(BowerError::at(
+            ErrorKind::NotSupported,
+            "the copy cannot copy this entry type",
+            Location::new_local(from),
+        ))
+    }
+
+    /// Copy one regular file and its mode and times, and remove a partial file.
+    fn file(&self, from: &Path, to: &Path, meta: &fs::Metadata) -> Result<()> {
+        let mut source = fs::File::open(from).map_err(|error| fail_path(from, error))?;
+        let mut target = fs::File::create(to).map_err(|error| fail_path(to, error))?;
+        let copied =
+            crate::copy_stream::copy_chunked(&mut source, &mut target, self.cancel, self.watch);
+        drop(target);
+        let outcome = copied.and_then(|_| apply_metadata(to, meta));
+        if outcome.is_err() {
+            let _ = fs::remove_file(to);
+        }
+        outcome
+    }
+
+    /// Copy one directory, its children, and its mode and times on unwind.
+    fn dir(&self, from: &Path, to: &Path, meta: &fs::Metadata) -> Result<()> {
+        fs::create_dir(to).map_err(|error| fail_path(to, error))?;
+        let read = fs::read_dir(from).map_err(|error| fail_path(from, error))?;
+        let outcome = (|| -> Result<()> {
+            for row in read {
+                check_cancel(self.cancel)?;
+                let row = row.map_err(|error| fail_path(from, error))?;
+                let name = row.file_name();
+                let child_from = from.join(&name);
+                let child_to = to.join(&name);
+                let child_meta = fs::symlink_metadata(&child_from)
+                    .map_err(|error| fail_path(&child_from, error))?;
+                self.entry(&child_from, &child_to, &child_meta)?;
+            }
+            apply_metadata(to, meta)
+        })();
+        if outcome.is_err() {
+            remove_created(to);
+        }
+        outcome
+    }
+}
+
+/// Write the mode and times of one copied entry.
+fn apply_metadata(path: &Path, meta: &fs::Metadata) -> Result<()> {
+    let times = file_times(meta.accessed().ok(), meta.modified().ok());
+    open_for_times(path)
+        .map_err(|error| fail_path(path, error))?
+        .set_times(times)
+        .map_err(|error| fail_path(path, error))?;
+    fs::set_permissions(
+        path,
+        fs::Permissions::from_mode(meta.permissions().mode() & 0o7777),
+    )
+    .map_err(|error| fail_path(path, error))
+}
+
+/// Remove a target subtree that one failed copy created.
+fn remove_created(path: &Path) {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(_) => return,
+    };
+    if meta.is_dir() {
+        make_dirs_writable(path);
+        let _ = fs::remove_dir_all(path);
+    } else {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Add owner access to every copied directory, so a removal can empty it.
+fn make_dirs_writable(path: &Path) {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(_) => return,
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode() | 0o700;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    if let Ok(read) = fs::read_dir(path) {
+        for row in read.flatten() {
+            make_dirs_writable(&row.path());
+        }
+    }
 }
 
 fn later(at: &Location, what: &str) -> BowerError {
@@ -378,10 +568,10 @@ fn entry_of(at: &Location, row: &fs::DirEntry) -> Option<Entry> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::time::{Duration, SystemTime};
 
-    use bower_shared::{CancelToken, ErrorKind, Location};
+    use bower_shared::{CancelToken, ErrorKind, Kind, Location};
 
     use super::Local;
     use crate::storage::{Progress, ProgressMsg, Storage};
@@ -454,14 +644,47 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_storage_copy_stops_the_local_transfer() {
+    fn an_exdev_error_maps_to_cross_device() {
+        let at = Location::new_local("/a");
+        let raw = std::io::Error::from_raw_os_error(18);
+        assert_eq!(super::fail(&at, raw).kind, ErrorKind::CrossDevice);
+        let kind = std::io::Error::from(std::io::ErrorKind::CrossesDevices);
+        assert_eq!(super::fail(&at, kind).kind, ErrorKind::CrossDevice);
+    }
+
+    #[test]
+    fn a_relative_link_target_resolves_against_the_parent_folder() {
         let dir = tempfile::tempdir().expect("the test directory");
         let local = Local::new();
-        let from = Location::new_local(dir.path().join("source.bin"));
-        let to = Location::new_local(dir.path().join("target.bin"));
-        local
-            .write(&from, &vec![7u8; 3 * crate::CHUNK])
-            .expect("the source write succeeds");
+        fs::create_dir(dir.path().join("sub")).expect("the sub folder");
+        let file = Location::new_local(dir.path().join("a.txt"));
+        local.write(&file, b"data").expect("the target file");
+        let link = Location::new_local(dir.path().join("sub/link"));
+        std::os::unix::fs::symlink("../a.txt", &link.path).expect("the relative link");
+
+        let entry = local.stat(&link).expect("the stat call succeeds");
+
+        assert_eq!(entry.kind, Kind::Symlink, "the entry is a symbolic link");
+        assert_eq!(
+            entry.link_to,
+            Some(Location::new_local(dir.path().join("a.txt"))),
+            "the link target resolves below the parent folder"
+        );
+    }
+
+    /// Check the mode and modification time of one copied entry.
+    fn assert_copy_metadata(path: &std::path::Path, when: SystemTime) {
+        let meta = fs::metadata(path).expect("the copied entry metadata");
+        assert_eq!(meta.mode() & 0o7777, 0o755, "the copy holds the mode");
+        assert_eq!(
+            meta.modified().expect("the copy modification time"),
+            when,
+            "the copy holds the time"
+        );
+    }
+
+    /// One token and progress sink that cancels at the first byte message.
+    fn cancel_on_bytes() -> (CancelToken, Progress) {
         let token = CancelToken::new();
         let trigger = token.clone();
         let watch = Progress::new(move |message| {
@@ -469,14 +692,206 @@ mod tests {
                 trigger.cancel();
             }
         });
+        (token, watch)
+    }
+
+    #[test]
+    fn a_directory_copy_copies_nested_dirs_files_and_symlinks() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let from = Location::new_local(dir.path().join("tree"));
+        let to = Location::new_local(dir.path().join("copy"));
+        fs::create_dir_all(from.path.join("sub/deep")).expect("the source tree");
+        fs::write(from.path.join("a.txt"), b"alpha").expect("the source file");
+        fs::write(from.path.join("sub/deep/b.txt"), b"beta").expect("the deep file");
+        std::os::unix::fs::symlink("a.txt", from.path.join("link")).expect("the source symlink");
+
+        local
+            .copy(&from, &to, Progress::none(), &CancelToken::new())
+            .expect("the directory copy succeeds");
+
+        assert_eq!(
+            fs::read(to.path.join("a.txt")).expect("the copied file"),
+            b"alpha"
+        );
+        assert_eq!(
+            fs::read(to.path.join("sub/deep/b.txt")).expect("the copied deep file"),
+            b"beta"
+        );
+        let copied_link = to.path.join("link");
+        let link_meta = fs::symlink_metadata(&copied_link).expect("the copied link");
+        assert!(
+            link_meta.file_type().is_symlink(),
+            "the copy holds a symbolic link"
+        );
+        assert_eq!(
+            fs::read_link(&copied_link).expect("the copied link target"),
+            std::path::PathBuf::from("a.txt")
+        );
+    }
+
+    #[test]
+    fn a_directory_copy_preserves_a_readonly_folder() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let from = Location::new_local(dir.path().join("tree"));
+        let to = Location::new_local(dir.path().join("copy"));
+        let readonly = from.path.join("sub/readonly");
+        fs::create_dir_all(&readonly).expect("the source tree");
+        fs::write(readonly.join("c.txt"), b"gamma").expect("the read-only child");
+        fs::set_permissions(&readonly, fs::Permissions::from_mode(0o555))
+            .expect("the read-only mode");
+
+        local
+            .copy(&from, &to, Progress::none(), &CancelToken::new())
+            .expect("the directory copy succeeds");
+
+        assert_eq!(
+            fs::read(to.path.join("sub/readonly/c.txt")).expect("the copied read-only child"),
+            b"gamma"
+        );
+        let mode = fs::metadata(to.path.join("sub/readonly"))
+            .expect("the copied folder")
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o555, "the copied folder holds its mode");
+        // Restore the modes so the temporary directory cleans up.
+        fs::set_permissions(&readonly, fs::Permissions::from_mode(0o755))
+            .expect("the source mode restore");
+        fs::set_permissions(
+            to.path.join("sub/readonly"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .expect("the copy mode restore");
+    }
+
+    /// Stamp one source with a mode and time, copy it, and check the copy.
+    fn copy_keeping_metadata(from: &Location, to: &Location, when: SystemTime, kind: &str) {
+        let local = Local::new();
+        local.set_perms(from, 0o755).expect("the source mode");
+        local
+            .set_times(from, Some(when), Some(when))
+            .expect("the source time");
+        local
+            .copy(from, to, Progress::none(), &CancelToken::new())
+            .expect(kind);
+        assert_copy_metadata(&to.path, when);
+    }
+
+    #[test]
+    fn a_directory_copy_keeps_the_mode_and_time() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let from = Location::new_local(dir.path().join("folder"));
+        let to = Location::new_local(dir.path().join("copy"));
+        fs::create_dir(&from.path).expect("the source folder");
+        fs::write(from.path.join("child.txt"), b"data").expect("the source child");
+
+        copy_keeping_metadata(&from, &to, when(), "the directory copy succeeds");
+    }
+
+    #[test]
+    fn a_file_copy_keeps_the_mode_and_time() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let from = Location::new_local(dir.path().join("run.sh"));
+        let to = Location::new_local(dir.path().join("run copy.sh"));
+        fs::write(&from.path, b"#!/bin/sh\n").expect("the source write");
+
+        copy_keeping_metadata(&from, &to, when(), "the file copy succeeds");
+    }
+
+    #[test]
+    fn a_self_copy_is_rejected_and_keeps_the_source() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let at = entry_in(&dir, &local);
+
+        let error = local
+            .copy(&at, &at, Progress::none(), &CancelToken::new())
+            .expect_err("the self copy fails");
+
+        assert_eq!(
+            error.kind,
+            ErrorKind::Conflict,
+            "the self copy is a conflict"
+        );
+        assert_eq!(
+            fs::read(&at.path).expect("the source"),
+            b"data",
+            "the source keeps its bytes"
+        );
+    }
+
+    #[test]
+    fn a_copy_into_the_source_folder_is_rejected() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let from = Location::new_local(dir.path().join("tree"));
+        fs::create_dir(&from.path).expect("the source folder");
+        fs::write(from.path.join("a.txt"), b"alpha").expect("the source file");
+        let to = Location::new_local(from.path.join("inner"));
+
+        let error = local
+            .copy(&from, &to, Progress::none(), &CancelToken::new())
+            .expect_err("the nested copy fails");
+
+        assert_eq!(
+            error.kind,
+            ErrorKind::Conflict,
+            "the nested copy is a conflict"
+        );
+        assert!(!to.path.exists(), "the nested target does not exist");
+        assert_eq!(
+            fs::read(from.path.join("a.txt")).expect("the source file"),
+            b"alpha",
+            "the source stays intact"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_storage_copy_removes_the_partial_target() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let from = Location::new_local(dir.path().join("source.bin"));
+        let to = Location::new_local(dir.path().join("target.bin"));
+        local
+            .write(&from, &vec![7u8; 3 * crate::CHUNK])
+            .expect("the source write succeeds");
+        let (token, watch) = cancel_on_bytes();
 
         let error = local
             .copy(&from, &to, watch, &token)
             .expect_err("the cancel stops the copy");
 
         assert_eq!(error.kind, ErrorKind::Cancelled);
-        let copied = fs::metadata(&to.path).expect("the target metadata").len();
-        assert_eq!(copied, crate::CHUNK as u64);
+        assert!(!to.path.exists(), "the partial target is removed");
+        assert_eq!(
+            fs::metadata(&from.path).expect("the source metadata").len(),
+            3 * crate::CHUNK as u64,
+            "the source stays intact"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_directory_copy_removes_the_partial_tree() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let local = Local::new();
+        let from = Location::new_local(dir.path().join("tree"));
+        let to = Location::new_local(dir.path().join("copy"));
+        fs::create_dir(&from.path).expect("the source folder");
+        local
+            .write(
+                &Location::new_local(from.path.join("big.bin")),
+                &vec![7u8; 3 * crate::CHUNK],
+            )
+            .expect("the big source file");
+        let (token, watch) = cancel_on_bytes();
+
+        let error = local
+            .copy(&from, &to, watch, &token)
+            .expect_err("the cancel stops the directory copy");
+
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        assert!(!to.path.exists(), "the partial target tree is removed");
     }
 
     #[test]

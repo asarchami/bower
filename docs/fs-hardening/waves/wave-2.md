@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: Safe recursive `Local::copy` with metadata preservation and self-copy guard, fixed `Local::stat` relative `link_to`, `CrossDevice`-only `move_item`, cross-device `backup_target`, unresolved-`Ask` guard, multi-source `Compress` batching, and elevated helper `EXDEV` fallbacks.
 Shared interfaces: `ErrorKind::CrossDevice` and `archive::extract_with`/`compress_with` from W1.
 
-- [ ] W2-T1 Harden `Local::copy`, `Local::stat`, and `EXDEV` mapping | files: crates/bower-fs/src/local.rs, crates/bower-fs/tests/local_read.rs | test: cargo test -p bower-fs -- local | commit: fix(fs): recursive Local::copy, self-copy guard, EXDEV, and stat link_to
+- [x] W2-T1 Harden `Local::copy`, `Local::stat`, and `EXDEV` mapping | files: crates/bower-fs/src/local.rs, crates/bower-fs/tests/local_read.rs | test: cargo test -p bower-fs -- local | commit: fix(fs): recursive Local::copy, self-copy guard, EXDEV, and stat link_to
   - Why: R-1, R-2, R-3, R-9, N-2, AG-1, A-5
   - Context: Read `crates/bower-fs/src/local.rs` (L45-230, L285-380). `Local::stat` currently calls `link_of(&meta, &at.path, &at.path)` instead of passing `at.path.parent()`. `Local::copy` currently only opens a file with `File::open`/`File::create`. `fail` maps all non-NotFound/Denied errors to `ErrorKind::Io`.
   - Steps:
@@ -42,3 +42,10 @@ Shared interfaces: `ErrorKind::CrossDevice` and `archive::extract_with`/`compres
     4. Add unit tests in `crates/bower/src/main.rs` verifying `io_error_at` maps `EXDEV` to `ErrorKind::CrossDevice` and `move_local_exdev` handles both same-device and fallback paths.
   - Done when: `cargo test -p bower` passes.
   - Watch: `trash_one` runs as root via `pkexec`; keep `chown_new_path` on the newly written `.trashinfo` and copied/moved trash entry if `owner` is `Some`.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W2-T1 | Kept the `Storage::copy` trait signature | The five-argument method is the public storage contract. Codescan parameter-count reports it. |
+| W2-T1 | Left the duplicate `check_cancel` helper in `local.rs` | The matching helper is in `router.rs`, outside this task file scope. |
