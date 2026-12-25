@@ -15,6 +15,25 @@ fn wait_copy_done(run: &TestRun) -> TaskView {
     view
 }
 
+/// Answer the compress conflict prompt with `skip` and check no task runs.
+fn assert_compress_skip(run: &mut TestRun, prompt: &str) {
+    assert_eq!(
+        run.with_answer(&FileCompress, prompt, "skip"),
+        Outcome::Handled
+    );
+    assert!(run.tasks.snapshot().is_empty());
+}
+
+/// Wait for the one plan task of `kind` and assert that it ends `Done`.
+fn wait_plan_done(run: &TestRun, kind: PlanKind, label: &str) -> TaskView {
+    let views = run.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, kind);
+    let view = run.tasks.wait(views[0].id, TIMEOUT).expect(label);
+    assert_eq!(view.state, TaskState::Done);
+    view
+}
+
 /// Assert that a task adds no journal record and one info notice with `2`.
 fn assert_count_notice_without_journal(run: &mut TestRun) {
     assert!(
@@ -982,4 +1001,139 @@ fn compress_rejects_an_empty_item_list() {
         Outcome::rejected("the pane holds no entry to act on")
     );
     assert!(run.tasks.snapshot().is_empty());
+}
+
+#[test]
+fn extract_prompts_on_an_existing_target_and_respects_skip_and_keep_both() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_archive(&*storage, dir.path(), "one.zip", &[("one.txt", b"alpha")]);
+    storage
+        .create_dir(&Location::new_local(dir.path().join("one")))
+        .expect("make the existing target");
+    let prompt = "The target holds an entry with this name";
+    let need = InputSpec::with_initial(prompt, "replace");
+
+    let mut run = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
+    assert_eq!(run.run(&FileExtract), Outcome::NeedsInput(need.clone()));
+    assert!(run.tasks.snapshot().is_empty());
+    assert_eq!(
+        run.with_answer(&FileExtract, prompt, "skip"),
+        Outcome::Handled
+    );
+    assert!(run.tasks.snapshot().is_empty());
+    assert!(
+        storage
+            .stat(&Location::new_local(dir.path().join("one")))
+            .is_ok()
+    );
+
+    let mut keep = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
+    assert_eq!(
+        keep.with_answer(&FileExtract, prompt, "keep both"),
+        Outcome::Handled
+    );
+    wait_plan_done(&keep, PlanKind::Extract, "the extract task ends");
+    let kept = Location::new_local(dir.path().join("one (1)").join("one.txt"));
+    assert_eq!(
+        keep.storage.read_prefix(&kept, 64).expect("the kept entry"),
+        b"alpha"
+    );
+    assert!(
+        storage
+            .stat(&Location::new_local(dir.path().join("one")))
+            .is_ok()
+    );
+}
+
+#[test]
+fn extract_without_an_existing_target_submits_without_a_conflict_prompt() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_archive(&*storage, dir.path(), "one.zip", &[("one.txt", b"alpha")]);
+    let mut run = cursor_run(dir.path(), storage, "one.zip");
+    assert_eq!(run.run(&FileExtract), Outcome::Handled);
+    assert_eq!(run.tasks.snapshot().len(), 1);
+}
+
+#[test]
+fn compress_prompts_on_an_existing_archive_and_respects_skip_and_keep_both() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_file(&*storage, dir.path(), "a.txt", 3);
+    write_file(&*storage, dir.path(), "a.txt.tar.gz", 5);
+    let prompt = "The target holds an entry with this name";
+    let need = InputSpec::with_initial(prompt, "replace");
+
+    let mut run = cursor_run(dir.path(), Arc::clone(&storage), "a.txt");
+    assert_eq!(
+        run.run(&FileCompress),
+        Outcome::NeedsInput(InputSpec::with_initial("Archive name", "a.txt.tar.gz"))
+    );
+    assert_eq!(
+        run.with_answer(&FileCompress, "Archive name", "a.txt.tar.gz"),
+        Outcome::NeedsInput(need.clone())
+    );
+    assert!(run.tasks.snapshot().is_empty());
+    assert_compress_skip(&mut run, prompt);
+
+    let mut keep = cursor_run(dir.path(), Arc::clone(&storage), "a.txt");
+    assert_eq!(
+        keep.with_answer(&FileCompress, "Archive name", "a.txt.tar.gz"),
+        Outcome::NeedsInput(need)
+    );
+    assert_eq!(
+        keep.with_answer(&FileCompress, prompt, "keep both"),
+        Outcome::Handled
+    );
+    wait_plan_done(&keep, PlanKind::Compress, "the compress task ends");
+    let archive = Location::new_local(dir.path().join("a.txt (1).tar.gz"));
+    assert_eq!(
+        bower_fs::archive::list(&archive).expect("the archive lists"),
+        vec!["a.txt".to_string()]
+    );
+}
+
+#[test]
+fn compress_with_an_absent_target_submits_without_a_conflict_prompt() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_file(&*storage, dir.path(), "a.txt", 3);
+    let mut run = cursor_run(dir.path(), storage, "a.txt");
+    assert_eq!(
+        run.with_answer(&FileCompress, "Archive name", "fresh.zip"),
+        Outcome::Handled
+    );
+    assert_eq!(run.tasks.snapshot().len(), 1);
+}
+
+#[test]
+fn compress_custom_conflict_prompt_keeps_the_chosen_archive_name() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_file(&*storage, dir.path(), "a.txt", 3);
+    write_file(&*storage, dir.path(), "custom.zip", 5);
+    let prompt = "The target holds an entry with this name (archive name: custom.zip)";
+    let mut run = cursor_run(dir.path(), Arc::clone(&storage), "a.txt");
+    assert_eq!(
+        run.with_answer(&FileCompress, "Archive name", "custom.zip"),
+        Outcome::NeedsInput(InputSpec::with_initial(prompt, "replace"))
+    );
+    assert_compress_skip(&mut run, prompt);
+
+    let mut keep = cursor_run(dir.path(), Arc::clone(&storage), "a.txt");
+    assert_eq!(
+        keep.with_answer(&FileCompress, "Archive name", "custom.zip"),
+        Outcome::NeedsInput(InputSpec::with_initial(prompt, "replace"))
+    );
+    assert_eq!(
+        keep.with_answer(&FileCompress, prompt, "keep both"),
+        Outcome::Handled
+    );
+    wait_plan_done(&keep, PlanKind::Compress, "the compress task ends");
+    let archive = Location::new_local(dir.path().join("custom (1).zip"));
+    assert_eq!(
+        bower_fs::archive::list(&archive).expect("the archive lists"),
+        vec!["a.txt".to_string()]
+    );
 }

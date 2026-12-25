@@ -1,6 +1,6 @@
 //! File, paste, clipboard, duplicate, and trash commands.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use bower_fs::Storage;
@@ -8,7 +8,9 @@ use bower_shared::{ErrorKind, Kind, Location, Scheme};
 
 use crate::command::SchemeClass;
 use crate::notifier::{Notice, NoticeKind};
-use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan};
+use crate::plan::{
+    ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name,
+};
 use crate::preview;
 use crate::register::{
     Clipboard, WaylandClipboard, item_list, rebind_items, rebind_register, system_paste, uri_list,
@@ -20,6 +22,9 @@ use super::common::*;
 use super::nav_cmds::extract_target;
 use super::operation_cmds::item_plan;
 use super::ssh_cmds::{MIXED_SCHEMES, REMOTE_TRASH};
+
+/// The prompt of one existing archive target (R-8, A-6).
+const ARCHIVE_CONFLICT_PROMPT: &str = "The target holds an entry with this name";
 
 #[derive(Clone, Copy, Debug, Default)]
 /// Copy the item list into the register (R-109, D-83).
@@ -459,21 +464,22 @@ fn extract_items(cx: &mut CmdCtx) -> Outcome {
     if sources.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
-    let mut items = Vec::with_capacity(sources.len());
-    for source in sources {
-        if source.scheme != Scheme::Local || !preview::is_archive(&source) {
-            return Outcome::rejected("the entry is no archive");
+    let targets = match extract_targets(cx.storage.as_ref(), &sources) {
+        Ok(targets) => targets,
+        Err(outcome) => return outcome,
+    };
+    let has_conflict = targets.iter().any(|(_, _, exists)| *exists);
+    let policy = if has_conflict {
+        match archive_conflict_policy(cx, ARCHIVE_CONFLICT_PROMPT) {
+            Ok(policy) => policy,
+            Err(outcome) => return outcome,
         }
-        match cx.storage.stat(&source) {
-            Ok(entry) if entry.kind == Kind::File => {}
-            Ok(_) => return Outcome::rejected("the entry is no archive file"),
-            Err(error) => return Outcome::rejected(error.to_string()),
-        }
-        items.push(PlanItem {
-            from: source.clone(),
-            to: extract_target(&source),
-            policy: ConflictPolicy::Replace,
-        });
+    } else {
+        ConflictPolicy::Replace
+    };
+    let items = choose_extract_items(cx.storage.as_ref(), targets, policy);
+    if items.is_empty() {
+        return Outcome::Handled;
     }
     let plan = Plan {
         kind: PlanKind::Extract,
@@ -482,6 +488,88 @@ fn extract_items(cx: &mut CmdCtx) -> Outcome {
     };
     cx.tasks.submit(plan, Priority::User);
     Outcome::Handled
+}
+
+/// Validate each archive source and answer its source, target, and existence.
+fn extract_targets(
+    storage: &dyn Storage,
+    sources: &[Location],
+) -> std::result::Result<Vec<(Location, Location, bool)>, Outcome> {
+    let mut targets = Vec::with_capacity(sources.len());
+    for source in sources {
+        validate_extract_source(storage, source)?;
+        let to = extract_target(source);
+        let exists = storage.stat(&to).is_ok();
+        targets.push((source.clone(), to, exists));
+    }
+    Ok(targets)
+}
+
+/// Reject one source that is not a local archive file.
+fn validate_extract_source(
+    storage: &dyn Storage,
+    source: &Location,
+) -> std::result::Result<(), Outcome> {
+    if source.scheme != Scheme::Local || !preview::is_archive(source) {
+        return Err(Outcome::rejected("the entry is no archive"));
+    }
+    match storage.stat(source) {
+        Ok(entry) if entry.kind == Kind::File => Ok(()),
+        Ok(_) => Err(Outcome::rejected("the entry is no archive file")),
+        Err(error) => Err(Outcome::rejected(error.to_string())),
+    }
+}
+
+/// Apply the conflict policy to each extract target and answer its items.
+fn choose_extract_items(
+    storage: &dyn Storage,
+    targets: Vec<(Location, Location, bool)>,
+    policy: ConflictPolicy,
+) -> Vec<PlanItem> {
+    let mut items = Vec::with_capacity(targets.len());
+    for (source, to, exists) in targets {
+        let to = if !exists {
+            to
+        } else {
+            match policy {
+                ConflictPolicy::Replace | ConflictPolicy::Ask => to,
+                ConflictPolicy::KeepBoth => keep_both_path(storage, &to),
+                ConflictPolicy::Skip => continue,
+            }
+        };
+        items.push(PlanItem {
+            from: source,
+            to,
+            policy: ConflictPolicy::Replace,
+        });
+    }
+    items
+}
+
+/// The conflict policy for one existing archive target (R-8, A-6).
+fn archive_conflict_policy(
+    cx: &mut CmdCtx,
+    prompt: &str,
+) -> std::result::Result<ConflictPolicy, Outcome> {
+    let value = cx.ask(prompt, "replace")?;
+    match conflict_policy_of(&value) {
+        Some(
+            policy @ (ConflictPolicy::Replace | ConflictPolicy::KeepBoth | ConflictPolicy::Skip),
+        ) => Ok(policy),
+        _ => Err(Outcome::rejected("the answer names no conflict policy")),
+    }
+}
+
+/// The next free path beside `to` with the same parent (R-8, A-6).
+fn keep_both_path(storage: &dyn Storage, to: &Location) -> Location {
+    let Some(name) = to.file_name() else {
+        return to.clone();
+    };
+    let Some(parent) = to.parent() else {
+        return to.clone();
+    };
+    let taken = |candidate: &OsStr| storage.stat(&parent.join(candidate)).is_ok();
+    parent.join(keep_both_name(name, &taken))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -504,34 +592,49 @@ impl Command for FileCompress {
     }
 }
 
-/// Ask for one archive name and submit one `Compress` plan (R-38, R-195).
-fn compress_items(cx: &mut CmdCtx) -> Outcome {
+/// The focused folder, sources, and default name of one compress run.
+fn compress_inputs(cx: &CmdCtx) -> std::result::Result<(Location, Vec<Location>, String), Outcome> {
     let Some(folder) = target_dir(cx.state, false) else {
-        return Outcome::rejected("the tab holds no focused pane");
+        return Err(Outcome::rejected("the tab holds no focused pane"));
     };
     let sources = item_list(cx.state);
     if sources.is_empty() {
-        return Outcome::rejected("the pane holds no entry to act on");
+        return Err(Outcome::rejected("the pane holds no entry to act on"));
     }
     if let Some(outcome) = reject_remote_scheme(std::slice::from_ref(&folder)) {
-        return outcome;
+        return Err(outcome);
     }
     if let Some(outcome) = reject_remote_scheme(&sources) {
-        return outcome;
+        return Err(outcome);
     }
     let default = compress_default_name(&sources, &folder);
-    let value = match cx.ask("Archive name", &default) {
+    Ok((folder, sources, default))
+}
+
+/// Ask for one archive name and submit one `Compress` plan (R-38, R-195).
+fn compress_items(cx: &mut CmdCtx) -> Outcome {
+    let (folder, sources, default) = match compress_inputs(cx) {
+        Ok(inputs) => inputs,
+        Err(outcome) => return outcome,
+    };
+    let value = match compress_name(cx, &default) {
         Ok(value) => value,
         Err(outcome) => return outcome,
     };
-    let name = value.trim();
-    if !valid_rename_name(name) {
+    let name = value.trim().to_string();
+    if !valid_rename_name(&name) {
         return Outcome::rejected("the archive name must be one path part");
     }
-    let archive = folder.join(name);
+    let archive = folder.join(&name);
     if !preview::is_archive(&archive) {
         return Outcome::rejected("the archive name must use an archive suffix");
     }
+    let prompt = compress_conflict_prompt(&default, &name);
+    let archive = match resolve_compress_archive(cx, &archive, &prompt) {
+        Ok(Some(archive)) => archive,
+        Ok(None) => return Outcome::Handled,
+        Err(outcome) => return outcome,
+    };
     let items = sources
         .into_iter()
         .map(|from| PlanItem {
@@ -547,6 +650,88 @@ fn compress_items(cx: &mut CmdCtx) -> Outcome {
     };
     cx.tasks.submit(plan, Priority::User);
     Outcome::Handled
+}
+
+/// Apply the conflict policy to one existing compress archive (R-8, A-6).
+fn resolve_compress_archive(
+    cx: &mut CmdCtx,
+    archive: &Location,
+    prompt: &str,
+) -> std::result::Result<Option<Location>, Outcome> {
+    if cx.storage.stat(archive).is_err() {
+        return Ok(Some(archive.clone()));
+    }
+    match archive_conflict_policy(cx, prompt)? {
+        ConflictPolicy::Replace => Ok(Some(archive.clone())),
+        ConflictPolicy::KeepBoth => Ok(Some(keep_both_archive(cx.storage.as_ref(), archive))),
+        ConflictPolicy::Skip => Ok(None),
+        ConflictPolicy::Ask => Err(Outcome::rejected("the answer names no conflict policy")),
+    }
+}
+
+/// The archive name of one compress run (R-197, D-192).
+///
+/// A later call answers the conflict prompt from the previous call, so the
+/// prompt text carries the chosen custom archive name (R-8).
+fn compress_name(cx: &CmdCtx, default: &str) -> std::result::Result<String, Outcome> {
+    if let Some(answer) = cx.answer
+        && let Some(name) = compress_name_from_prompt(&answer.prompt, default)
+    {
+        return Ok(name);
+    }
+    cx.ask("Archive name", default)
+}
+
+/// The conflict prompt of one compress archive name (R-8).
+fn compress_conflict_prompt(default: &str, name: &str) -> String {
+    if name == default {
+        return ARCHIVE_CONFLICT_PROMPT.to_string();
+    }
+    format!("{ARCHIVE_CONFLICT_PROMPT} (archive name: {name})")
+}
+
+/// The archive name held by one conflict prompt (R-8).
+fn compress_name_from_prompt(prompt: &str, default: &str) -> Option<String> {
+    if prompt == ARCHIVE_CONFLICT_PROMPT {
+        return Some(default.to_string());
+    }
+    let rest = prompt.strip_prefix(ARCHIVE_CONFLICT_PROMPT)?;
+    let rest = rest.strip_prefix(" (archive name: ")?;
+    rest.strip_suffix(')').map(str::to_string)
+}
+
+/// The next free archive path beside `archive` with its archive suffix (R-8).
+fn keep_both_archive(storage: &dyn Storage, archive: &Location) -> Location {
+    let Some(parent) = archive.parent() else {
+        return archive.clone();
+    };
+    let Some(name) = archive.file_name() else {
+        return archive.clone();
+    };
+    let name = name.to_string_lossy();
+    let (stem, suffix) = split_archive_suffix(&name);
+    let mut number = 1u64;
+    loop {
+        let mut candidate = OsString::from(format!("{stem} ({number})"));
+        candidate.push(suffix);
+        let path = parent.join(&candidate);
+        if storage.stat(&path).is_err() {
+            return path;
+        }
+        number += 1;
+    }
+}
+
+/// The archive stem and suffix of one archive name (R-8, A-6).
+fn split_archive_suffix(name: &str) -> (&str, &str) {
+    let lower = name.to_ascii_lowercase();
+    for suffix in [".tar.gz", ".tgz", ".zip", ".tar"] {
+        if lower.ends_with(suffix) {
+            let at = name.len() - suffix.len();
+            return (&name[..at], &name[at..]);
+        }
+    }
+    (name, "")
 }
 
 /// The default archive name of one compress prompt (R-197, D-192).

@@ -14,7 +14,7 @@ Shared interfaces: `Local::stat` corrected `link_to` (W2-T1) and `TaskEngine` `C
   - Done when: `cargo test -p bower-core -- commands` passes and no code path in `common.rs` can submit a `PlanItem` with `ConflictPolicy::Ask`.
   - Watch: Check `crates/bower-core/src/commands/tests/` for any test that previously asserted `conflict_policy_of("ask each") == Some(ConflictPolicy::Ask)` and update it to assert `None`.
 
-- [ ] W3-T2 Add target conflict checks to `extract_items` and `compress_items` | files: crates/bower-core/src/commands/file_cmds.rs | test: cargo test -p bower-core -- file | commit: fix(core): check target conflicts before archive extract and compress
+- [x] W3-T2 Add target conflict checks to `extract_items` and `compress_items` | files: crates/bower-core/src/commands/file_cmds.rs | test: cargo test -p bower-core -- file | commit: fix(core): check target conflicts before archive extract and compress
   - Why: R-8, A-6
   - Context: Read `crates/bower-core/src/commands/file_cmds.rs` (L455-565) and `crates/bower-core/src/commands/common.rs` (`conflict_policy_of`, `keep_both_name` in `plan.rs`). Both `extract_items` and `compress_items` currently hardcode `ConflictPolicy::Replace` without checking whether the target directory or archive file already exists.
   - Steps:
@@ -58,3 +58,5 @@ Shared interfaces: `Local::stat` corrected `link_to` (W2-T1) and `TaskEngine` `C
 | Task | Decision | Why |
 | --- | --- | --- |
 | W3-T1 | Added the conflict-policy tests to the existing `commands/tests/ssh_route.rs` file | The command test module lives there, and the task block does not name a separate test file. |
+| W3-T2 | Added the archive conflict tests to `commands/tests/file.rs` | The archive command tests live in that file. |
+| W3-T2 | Encoded a custom archive name in the compress conflict prompt | `CmdCtx` carries one answer per run, so the prompt text preserves the chosen custom name across the two prompts. |
