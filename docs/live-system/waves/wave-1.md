@@ -19,7 +19,7 @@ Shared interfaces: `design.md` Data and interfaces (`DiskSpace`, `Storage::disk_
   - Done when: `cargo test -p bower-fs -- local router` passes with all new watch, mounts, and disk_space tests green.
   - Watch: Do NOT rely on `Storage::disk_space`'s default method in `Router` or `ElevatedRouter` — both must explicitly delegate.
 
-- [ ] W1-T2 Add UDisks2 background mount signal listener `device::watch_mounts` | files: crates/bower-fs/src/device.rs | test: cargo test -p bower-fs -- device | commit: feat(fs): add UDisks2 background mount signal watcher
+- [x] W1-T2 Add UDisks2 background mount signal listener `device::watch_mounts` | files: crates/bower-fs/src/device.rs | test: cargo test -p bower-fs -- device | commit: feat(fs): add UDisks2 background mount signal watcher
   - Why: R-2, N-2, D-2
   - Context: Read `crates/bower-fs/src/device.rs` (L18-80). `zbus` 5.19 is already in `crates/bower-fs/Cargo.toml`. `InterfacesAdded` and `InterfacesRemoved` fire on `/org/freedesktop/UDisks2` (`org.freedesktop.DBus.ObjectManager`), while `PropertiesChanged` fires on child paths (`/org/freedesktop/UDisks2/block_devices/*`).
   - Steps:
@@ -48,3 +48,4 @@ Shared interfaces: `design.md` Data and interfaces (`DiskSpace`, `Storage::disk_
 | --- | --- | --- |
 | W1-T1 | Recorded `rust.panic` on `disk_space_and_free_space_report_a_local_directory`, `parse_mounts_skips_pseudo_file_systems_and_unescapes_paths`, and `watch_reports_a_created_file_in_a_watched_directory` in `crates/bower-fs/src/local.rs`. | These are test-only panic-shaped calls. Existing repository tests use `expect` and `unwrap`; the tests pass with the gate. |
 | W1-T1 | Recorded `rust.panic` on `a_router_delegates_disk_space_to_the_local_backend` and `an_elevated_router_delegates_disk_space_to_the_base_router` in `crates/bower-fs/src/router.rs`. | These are test-only panic-shaped calls that match the repository test style. |
+| W1-T2 | Recorded `rust.panic` on the new signal filter tests in `crates/bower-fs/src/device.rs`. | These are test-only panic-shaped calls that match the repository test style. |
