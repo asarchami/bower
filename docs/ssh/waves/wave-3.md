@@ -48,3 +48,4 @@ Shared interfaces: `docs/ssh/design.md` sections 1 to 4, Data and interfaces, De
 | W3-T2 | Made minimal exhaustive-match updates in `favorite_cmds.rs`, `bower-ui/src/menu.rs`, and `bower-ui/src/root/list.rs` | Adding `PlaceKind::Server` requires every match to compile |
 | W3-T3 | Replaced `PaletteContext` with a scheme class and updated affected test literals | Scheme availability must distinguish local, archive, and SSH panes |
 | W3-T3 | Included the `bower-ui` palette, model, and test literal updates | The scheme class change requires callers and tests to compile and reflect SSH availability |
+| W3-T3 | Applied the late wording and rustfmt cleanup from the same task | The command tests and style stay consistent with the committed task |

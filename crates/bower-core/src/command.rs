@@ -336,7 +336,7 @@ pub trait Command: Send + Sync {
     fn archive_ok(&self) -> bool {
         true
     }
-    /// True when the command is listed on an SSH pane (design section 4).
+    /// True when the command appears on an SSH pane (design section 4).
     ///
     /// A remote-inapplicable row stays out of the palette and the context
     /// menu (NG-2). The id list keeps the rule in one place for the commands
@@ -515,10 +515,7 @@ mod tests {
             },
             "/home/ada".into(),
         );
-        assert_eq!(
-            PaletteContext::of_location(&remote),
-            PaletteContext::ssh()
-        );
+        assert_eq!(PaletteContext::of_location(&remote), PaletteContext::ssh());
         assert!(PaletteContext::ssh().is_ssh());
         assert!(PaletteContext::archive().is_archive());
         assert!(PaletteContext::local().is_local());

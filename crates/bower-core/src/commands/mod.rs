@@ -238,7 +238,11 @@ pub fn search_commands() -> Vec<Box<dyn Command>> {
 /// The list stays apart from `file_commands`, so each earlier list keeps its
 /// size. The catalog holds the empty chord row of each id.
 pub fn ssh_commands() -> Vec<Box<dyn Command>> {
-    vec![Box::new(SshAdd), Box::new(SshReconnect), Box::new(FileDelete)]
+    vec![
+        Box::new(SshAdd),
+        Box::new(SshReconnect),
+        Box::new(FileDelete),
+    ]
 }
 
 /// The metadata and operation commands that wave 6 ships (R-113 to R-127).

@@ -23,7 +23,7 @@ pub const MIXED_SCHEMES: &str = "the marks hold entries of mixed schemes";
 
 /// The reason of a trash call on a remote entry (R-10, D-5).
 pub const REMOTE_TRASH: &str =
-    "the trash refuses a remote entry; use file:delete for a permanent delete";
+    "the trash refuses a remote entry; use the permanent Delete command file:delete";
 
 /// The reason of a permanent delete on a local entry.
 pub const REMOTE_DELETE_ONLY: &str = "permanent delete works on remote entries only";
@@ -58,8 +58,7 @@ impl Command for SshAdd {
 /// A duplicate destination reuses the existing row.
 fn remember_server(state: &mut AppState, destination: &str) -> bool {
     let known = state.sidebar.places.iter().any(|place| {
-        place.kind == PlaceKind::Server
-            && server_destination(&place.at) == Some(destination)
+        place.kind == PlaceKind::Server && server_destination(&place.at) == Some(destination)
     });
     if known {
         return false;
@@ -106,14 +105,7 @@ fn connect_root(cx: &mut CmdCtx, destination: &str) -> Outcome {
         return Outcome::rejected("the destination is not a remote place");
     };
     let session = *session;
-    submit_read(
-        cx,
-        tab_id,
-        pane_id,
-        session,
-        generation,
-        bound,
-    );
+    submit_read(cx, tab_id, pane_id, session, generation, bound);
     cx.state.focus = FocusId::Pane(pane_id);
     Outcome::Handled
 }

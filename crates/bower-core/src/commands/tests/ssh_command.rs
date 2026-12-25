@@ -6,6 +6,7 @@ use bower_fs::{Local, Storage};
 use bower_shared::{Listing, Location, PaneId, Scheme, SshSession, TabId, UNBOUND};
 
 use super::*;
+use crate::CmdCtx;
 use crate::command::{PaletteContext, SchemeClass};
 use crate::io::{InlineSubmit, IoReply};
 use crate::layout::{Pane, Tab};
@@ -14,7 +15,6 @@ use crate::preview::PreviewRules;
 use crate::ssh::SshState;
 use crate::state::{AppState, PlaceKind};
 use crate::task::TaskEngine;
-use crate::CmdCtx;
 
 struct Fixture {
     state: AppState,

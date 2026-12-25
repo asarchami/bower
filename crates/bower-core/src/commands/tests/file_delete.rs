@@ -57,7 +57,12 @@ fn file_delete_confirm_names_the_count_host_and_no_undo() {
     let second = remote_file(dir.path(), "ada@box", SshSession(2), "two.txt");
     storage.write(&first, b"1").expect("write the first");
     storage.write(&second, b"2").expect("write the second");
-    let mut state = remote_state(dir.path(), "ada@box", SshSession(2), &["one.txt", "two.txt"]);
+    let mut state = remote_state(
+        dir.path(),
+        "ada@box",
+        SshSession(2),
+        &["one.txt", "two.txt"],
+    );
     state.marks.insert(first.clone());
     state.marks.insert(second.clone());
     let mut run = TestRun::with_storage(state, storage);
@@ -69,7 +74,10 @@ fn file_delete_confirm_names_the_count_host_and_no_undo() {
     assert_eq!(run.with_answer(&FileDelete, prompt, "no"), Outcome::Handled);
     assert!(run.tasks.snapshot().is_empty());
     assert!(run.storage.stat(&first).is_ok());
-    assert_eq!(run.with_answer(&FileDelete, prompt, "yes"), Outcome::Handled);
+    assert_eq!(
+        run.with_answer(&FileDelete, prompt, "yes"),
+        Outcome::Handled
+    );
     let views = run.tasks.snapshot();
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].kind, PlanKind::Delete);
@@ -91,7 +99,12 @@ fn file_delete_rejects_a_mixed_scheme_mark_set() {
     let local = Location::new_local(dir.path().join("local.txt"));
     storage.write(&remote, b"r").expect("write the remote");
     storage.write(&local, b"l").expect("write the local");
-    let mut state = remote_state(dir.path(), "box", SshSession(2), &["remote.txt", "local.txt"]);
+    let mut state = remote_state(
+        dir.path(),
+        "box",
+        SshSession(2),
+        &["remote.txt", "local.txt"],
+    );
     state.marks.insert(remote.clone());
     state.marks.insert(local.clone());
     let mut run = TestRun::with_storage(state, storage);
@@ -157,7 +170,12 @@ fn file_delete_trash_refuses_a_mixed_scheme_mark_set() {
     let local = Location::new_local(dir.path().join("local.txt"));
     storage.write(&remote, b"r").expect("write the remote");
     storage.write(&local, b"l").expect("write the local");
-    let mut state = remote_state(dir.path(), "box", SshSession(2), &["remote.txt", "local.txt"]);
+    let mut state = remote_state(
+        dir.path(),
+        "box",
+        SshSession(2),
+        &["remote.txt", "local.txt"],
+    );
     state.marks.insert(remote.clone());
     state.marks.insert(local.clone());
     let mut run = TestRun::with_storage(state, storage);
