@@ -17,6 +17,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | theme | done | [requirements.md](theme/requirements.md) | [design.md](theme/design.md) | [tasks.md](theme/tasks.md) |
 | theme-surfaces | done | [requirements.md](theme-surfaces/requirements.md) | [design.md](theme-surfaces/design.md) | [tasks.md](theme-surfaces/tasks.md) |
 | ssh | done | [requirements.md](ssh/requirements.md) | [design.md](ssh/design.md) | [tasks.md](ssh/tasks.md) |
+| fs-hardening | draft | [requirements.md](fs-hardening/requirements.md) | [design.md](fs-hardening/design.md) | — |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
