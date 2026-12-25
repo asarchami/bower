@@ -15,7 +15,7 @@ Shared interfaces: `design.md` Data and interfaces (`ErrorKind::CrossDevice`, `A
   - Done when: `cargo test -p bower-shared -p bower-fs` compiles cleanly and passes with `CrossDevice` round-trip tests.
   - Watch: `error_kind_from_u8` has a wildcard `_ => ErrorKind::Io` arm that will not fail to compile if missed — update both `to_u8` and `from_u8` together.
 
-- [ ] W1-T2 Harden `archive::extract_with` and `archive::compress_with` | files: crates/bower-fs/src/archive.rs | test: cargo test -p bower-fs -- archive | commit: fix(fs): harden archive extract and compress with guards and cancel
+- [x] W1-T2 Harden `archive::extract_with` and `archive::compress_with` | files: crates/bower-fs/src/archive.rs | test: cargo test -p bower-fs -- archive | commit: fix(fs): harden archive extract and compress with guards and cancel
   - Why: R-6, R-7, R-8, N-2, AG-4, A-2, D-2
   - Context: Read `crates/bower-fs/src/archive.rs` (L50-340), `crates/bower-fs/src/walk.rs` (L1-43), and `crates/bower-fs/src/copy_stream.rs` (`copy_chunked`). Keep existing `extract(archive, target)` and `compress(archive, sources)` public wrappers calling the new `*_with` functions with `ARCHIVE_EXTRACT_MAX_BYTES`, `Progress::noop()`, and `&CancelToken::new()`.
   - Steps:
@@ -39,3 +39,9 @@ Shared interfaces: `design.md` Data and interfaces (`ErrorKind::CrossDevice`, `A
     5. Add unit tests using `sh -c 'sleep 10'` with a 100 ms timeout proving both `run_feed_timeout` and `run_read_timeout` return `TimedOut` well under 1 s and leave no hanging child.
   - Done when: `cargo test -p bower-core -- process` passes including the timeout tests.
   - Watch: Preserve `io::ErrorKind::NotFound` when the program binary does not exist, because `register.rs` treats `NotFound` as a soft fallback to the internal register.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W1-T2 | Kept the five-argument `extract_with` and four-argument `compress_with` signatures | Design Data and interfaces and the W2 callers require these public signatures. Codescan parameter-count reports them. |

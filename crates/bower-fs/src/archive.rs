@@ -5,19 +5,24 @@
 //! `ErrorKind::Parse`, and an entry that leaves the target returns
 //! `ErrorKind::Denied`.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{Cursor, Read, Write};
 use std::ops::Range;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+
+use zip::ZipWriter;
 
 use bower_shared::{
     BowerError, CancelToken, ErrorKind, Kind, Listing, Location, Perms, Result, Scheme,
 };
 
-use crate::storage::{BoxReader, Mount, Progress, Storage, WatchSink, WatcherHandle};
+use crate::copy_stream::copy_chunked;
+use crate::storage::{BoxReader, Mount, Progress, ProgressMsg, Storage, WatchSink, WatcherHandle};
 use crate::{WalkOptions, walk};
 
 /// The archive formats of the engine.
@@ -56,17 +61,53 @@ pub fn list(archive: &Location) -> Result<Vec<String>> {
     }
 }
 
+/// The total uncompressed bytes that one extraction can write (A-2).
+pub const ARCHIVE_EXTRACT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
 /// Extract every entry under `target` and answer the count.
 ///
-/// The engine reads no permission of the archive. A directory passes through
-/// `create_dir_all`, and a file passes through a normal write.
+/// The default call uses `ARCHIVE_EXTRACT_MAX_BYTES` and reports no progress.
 pub fn extract(archive: &Location, target: &Location) -> Result<usize> {
-    let format = format_or_error(archive)?;
+    extract_with(
+        archive,
+        target,
+        ARCHIVE_EXTRACT_MAX_BYTES,
+        Progress::none(),
+        &CancelToken::new(),
+    )
+}
+
+/// Extract every entry under `target` and answer the count (R-7).
+///
+/// The written bytes stop at `max_bytes`. A pre-existing symlink in the
+/// target path and a tar link that leaves the target answer
+/// `ErrorKind::Denied`. An error or cancel removes each path that this call
+/// created.
+pub fn extract_with(
+    archive: &Location,
+    target: &Location,
+    max_bytes: u64,
+    progress: Progress,
+    cancel: &CancelToken,
+) -> Result<usize> {
+    let (format, target_existed) = format_and_existence(archive, target, cancel)?;
     std::fs::create_dir_all(&target.path).map_err(|error| io_error(target, error))?;
-    match format {
-        ArchiveFormat::Zip => extract_zip(archive, target),
-        ArchiveFormat::Tar | ArchiveFormat::TarGz => extract_tar(archive, target, format),
+    let mut state = ExtractState::new(target, max_bytes, progress, cancel);
+    if !target_existed {
+        state.created.push(target.path.clone());
     }
+    let outcome = match format {
+        ArchiveFormat::Zip => extract_zip(archive, &mut state),
+        ArchiveFormat::Tar | ArchiveFormat::TarGz => extract_tar(archive, &mut state, format),
+    };
+    let outcome = outcome.and_then(|count| {
+        state.finish()?;
+        Ok(count)
+    });
+    if outcome.is_err() {
+        state.cleanup();
+    }
+    outcome
 }
 
 /// Write one archive of the suffix format at `archive` and answer the count.
@@ -74,19 +115,194 @@ pub fn extract(archive: &Location, target: &Location) -> Result<usize> {
 /// One entry comes from each source. A source directory also gives one entry
 /// for each path that `crate::walk` finds.
 pub fn compress(archive: &Location, sources: &[Location]) -> Result<usize> {
-    let format = format_or_error(archive)?;
-    let entries = collect(sources)?;
-    match format {
-        ArchiveFormat::Zip => write_zip(archive, &entries),
-        ArchiveFormat::Tar => {
-            write_tar(archive, &entries, false)?;
-            Ok(entries.len())
-        }
-        ArchiveFormat::TarGz => {
-            write_tar(archive, &entries, true)?;
-            Ok(entries.len())
+    compress_with(archive, sources, Progress::none(), &CancelToken::new())
+}
+
+/// Write one archive of the suffix format at `archive` and answer the count
+/// (R-6).
+///
+/// A cancel or error removes the archive when this call created it.
+pub fn compress_with(
+    archive: &Location,
+    sources: &[Location],
+    progress: Progress,
+    cancel: &CancelToken,
+) -> Result<usize> {
+    let (format, existed) = format_and_existence(archive, archive, cancel)?;
+    let compressor = Compressor::new(archive, &progress, cancel);
+    let outcome = compressor.write(format, sources);
+    if outcome.is_err() && !existed {
+        let _ = std::fs::remove_file(&archive.path);
+    }
+    outcome
+}
+
+/// Read the format at `format_at` and whether `existence_at` exists (R-6, R-7).
+fn format_and_existence(
+    format_at: &Location,
+    existence_at: &Location,
+    cancel: &CancelToken,
+) -> Result<(ArchiveFormat, bool)> {
+    let format = format_or_error(format_at)?;
+    if cancel.is_cancelled() {
+        return Err(cancelled_error());
+    }
+    let existed = std::fs::symlink_metadata(&existence_at.path).is_ok();
+    Ok((format, existed))
+}
+
+/// One archive writer with its progress, cancel, and byte base (R-6).
+struct Compressor<'a> {
+    archive: &'a Location,
+    progress: &'a Progress,
+    cancel: &'a CancelToken,
+    base: Cell<u64>,
+}
+
+impl<'a> Compressor<'a> {
+    fn new(archive: &'a Location, progress: &'a Progress, cancel: &'a CancelToken) -> Self {
+        Self {
+            archive,
+            progress,
+            cancel,
+            base: Cell::new(0),
         }
     }
+
+    fn write(&self, format: ArchiveFormat, sources: &[Location]) -> Result<usize> {
+        let entries = collect(sources)?;
+        let count = match format {
+            ArchiveFormat::Zip => self.zip(&entries)?,
+            ArchiveFormat::Tar => {
+                self.tar(&entries, false)?;
+                entries.len()
+            }
+            ArchiveFormat::TarGz => {
+                self.tar(&entries, true)?;
+                entries.len()
+            }
+        };
+        self.progress.send(ProgressMsg::Done);
+        Ok(count)
+    }
+
+    fn zip(&self, entries: &[Entry]) -> Result<usize> {
+        let file =
+            File::create(&self.archive.path).map_err(|error| io_error(self.archive, error))?;
+        let mut zip = ZipWriter::new(file);
+        for entry in entries {
+            check_cancel(self.cancel)?;
+            match &entry.kind {
+                EntryKind::Dir => {
+                    zip.add_directory(entry.name.clone(), zip_options(entry))
+                        .map_err(|error| write_error(self.archive, error))?;
+                }
+                EntryKind::Symlink(link) => {
+                    zip.add_symlink(
+                        entry.name.clone(),
+                        link.to_string_lossy().into_owned(),
+                        zip_options(entry),
+                    )
+                    .map_err(|error| write_error(self.archive, error))?;
+                }
+                EntryKind::File => self.zip_file(&mut zip, entry)?,
+            }
+        }
+        zip.finish()
+            .map_err(|error| write_error(self.archive, error))?;
+        Ok(entries.len())
+    }
+
+    fn zip_file(&self, zip: &mut ZipWriter<File>, entry: &Entry) -> Result<()> {
+        zip.start_file(entry.name.clone(), zip_options(entry))
+            .map_err(|error| write_error(self.archive, error))?;
+        let mut source = File::open(&entry.path).map_err(|error| io_error(self.archive, error))?;
+        let offset = self.base.get();
+        let file_progress = self.progress.clone();
+        let adapter = Progress::new(move |message| {
+            if let ProgressMsg::Bytes(count) = message {
+                file_progress.send(ProgressMsg::Bytes(offset + count));
+            }
+        });
+        let copied = copy_chunked(&mut source, zip, self.cancel, &adapter)?;
+        self.base.set(offset + copied);
+        Ok(())
+    }
+
+    fn tar(&self, entries: &[Entry], gzip: bool) -> Result<()> {
+        let file =
+            File::create(&self.archive.path).map_err(|error| io_error(self.archive, error))?;
+        if gzip {
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let encoder = self.tar_with(encoder, entries)?;
+            encoder
+                .finish()
+                .map_err(|error| io_error(self.archive, error))?;
+        } else {
+            self.tar_with(file, entries)?;
+        }
+        Ok(())
+    }
+
+    fn tar_with<W: Write>(&self, writer: W, entries: &[Entry]) -> Result<W> {
+        let mut builder = tar::Builder::new(writer);
+        builder.follow_symlinks(false);
+        for entry in entries {
+            check_cancel(self.cancel)?;
+            match &entry.kind {
+                EntryKind::Dir | EntryKind::Symlink(_) => {
+                    builder
+                        .append_path_with_name(&entry.path, &entry.name)
+                        .map_err(|error| write_error(self.archive, error))?;
+                }
+                EntryKind::File => self.append_tar_file(&mut builder, entry)?,
+            }
+        }
+        builder
+            .finish()
+            .map_err(|error| write_error(self.archive, error))?;
+        builder
+            .into_inner()
+            .map_err(|error| write_error(self.archive, error))
+    }
+
+    fn append_tar_file<W: Write>(
+        &self,
+        builder: &mut tar::Builder<W>,
+        entry: &Entry,
+    ) -> Result<()> {
+        let meta = std::fs::symlink_metadata(&entry.path)
+            .map_err(|error| io_error(self.archive, error))?;
+        let len = meta.len();
+        let mut header = tar::Header::new_gnu();
+        header.set_metadata_in_mode(&meta, tar::HeaderMode::Complete);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_cksum();
+        let source = File::open(&entry.path).map_err(|error| io_error(self.archive, error))?;
+        let reader = CountingReader {
+            inner: source,
+            cancel: self.cancel,
+            progress: self.progress,
+            base: self.base.get(),
+            done: 0,
+        };
+        builder
+            .append_data(&mut header, &entry.name, reader)
+            .map_err(|error| {
+                if self.cancel.is_cancelled() {
+                    cancelled_error()
+                } else {
+                    write_error(self.archive, error)
+                }
+            })?;
+        self.base.set(self.base.get() + len);
+        Ok(())
+    }
+}
+
+/// The zip options and mode of one entry.
+fn zip_options(entry: &Entry) -> zip::write::SimpleFileOptions {
+    zip::write::SimpleFileOptions::default().unix_permissions(entry.mode & 0o0777)
 }
 
 fn format_or_error(archive: &Location) -> Result<ArchiveFormat> {
@@ -157,154 +373,528 @@ fn tar_entry_name<R: Read>(entry: &tar::Entry<'_, R>, at: &Location) -> Result<S
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// Extract one archive entry into `path`.
-fn extract_entry(path: &Path, target: &Location, is_dir: bool, source: impl Read) -> Result<()> {
-    if is_dir {
-        std::fs::create_dir_all(path).map_err(|error| io_error(target, error))?;
-    } else {
-        create_parent(path, target)?;
-        let mut source = source;
-        let mut out = File::create(path).map_err(|error| io_error(target, error))?;
-        std::io::copy(&mut source, &mut out).map_err(|error| io_error(target, error))?;
+/// The role of one path component during extraction (R-7).
+#[derive(Clone, Copy)]
+enum PartKind {
+    Parent,
+    FinalFile,
+    FinalDir,
+}
+
+/// The state of one extraction: budget, progress, and created paths (R-7, R-8).
+struct ExtractState<'a> {
+    target: &'a Location,
+    max_bytes: u64,
+    used: u64,
+    progress: Progress,
+    cancel: &'a CancelToken,
+    created: Vec<PathBuf>,
+    dir_modes: Vec<(PathBuf, u32)>,
+}
+
+impl<'a> ExtractState<'a> {
+    fn new(
+        target: &'a Location,
+        max_bytes: u64,
+        progress: Progress,
+        cancel: &'a CancelToken,
+    ) -> Self {
+        Self {
+            target,
+            max_bytes,
+            used: 0,
+            progress,
+            cancel,
+            created: Vec::new(),
+            dir_modes: Vec::new(),
+        }
+    }
+
+    /// Stop before the next entry or chunk after a cancel.
+    fn check_cancel(&self) -> Result<()> {
+        check_cancel(self.cancel)
+    }
+
+    /// Reject a symlink on any component under the target. Create each
+    /// missing folder and record it. Answer the full path and whether the
+    /// final path already existed.
+    fn prepare_path(&mut self, relative: &Path, create_final_dir: bool) -> Result<(PathBuf, bool)> {
+        let parts = normal_parts(relative)?;
+        let mut cursor = self.target.path.clone();
+        let last = parts.len() - 1;
+        let mut existed = false;
+        for (index, part) in parts.iter().enumerate() {
+            cursor.push(part);
+            let kind = if index != last {
+                PartKind::Parent
+            } else if create_final_dir {
+                PartKind::FinalDir
+            } else {
+                PartKind::FinalFile
+            };
+            existed = self.prepare_component(&cursor, kind)?;
+        }
+        Ok((cursor, existed))
+    }
+
+    /// Check or create one component of the target path.
+    fn prepare_component(&mut self, path: &Path, kind: PartKind) -> Result<bool> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => self.check_existing(path, &meta, kind),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.create_component(path, kind)?;
+                Ok(false)
+            }
+            Err(error) => Err(io_error(self.target, error)),
+        }
+    }
+
+    /// Validate one existing component of the target path.
+    fn check_existing(&self, path: &Path, meta: &Metadata, kind: PartKind) -> Result<bool> {
+        if meta.file_type().is_symlink() {
+            return Err(BowerError::new(
+                ErrorKind::Denied,
+                format!("the extraction path passes a symlink: {}", path.display()),
+            ));
+        }
+        let must_be_dir = matches!(kind, PartKind::Parent | PartKind::FinalDir);
+        if must_be_dir && !meta.is_dir() {
+            return Err(BowerError::new(
+                ErrorKind::Io,
+                format!("the extraction path is not a folder: {}", path.display()),
+            ));
+        }
+        Ok(matches!(kind, PartKind::FinalFile | PartKind::FinalDir))
+    }
+
+    /// Create one missing component folder and record it for cleanup.
+    fn create_component(&mut self, path: &Path, kind: PartKind) -> Result<()> {
+        if matches!(kind, PartKind::Parent | PartKind::FinalDir) {
+            std::fs::create_dir(path).map_err(|error| io_error(self.target, error))?;
+            self.created.push(path.to_path_buf());
+        }
+        Ok(())
+    }
+
+    /// Create one folder and keep its mode for the end of the extraction.
+    fn create_dir(&mut self, relative: &Path, mode: Option<u32>) -> Result<()> {
+        self.check_cancel()?;
+        let (path, _) = self.prepare_path(relative, true)?;
+        if let Some(mode) = mode {
+            self.dir_modes.push((path, mode & 0o0777));
+        }
+        Ok(())
+    }
+
+    /// Stream one regular file through the byte budget and the chunked copy.
+    fn write_file(&mut self, relative: &Path, mode: Option<u32>, source: impl Read) -> Result<()> {
+        self.check_cancel()?;
+        let (path, existed) = self.prepare_path(relative, false)?;
+        if !existed {
+            self.created.push(path.clone());
+        }
+        let target = self.target;
+        let mut out = File::create(&path).map_err(|error| io_error(target, error))?;
+        let base = self.used;
+        let max_bytes = self.max_bytes;
+        let cancel = self.cancel.clone();
+        let progress = self.progress.clone();
+        let adapter = Progress::new(move |message| {
+            if let ProgressMsg::Bytes(count) = message {
+                progress.send(ProgressMsg::Bytes(base + count));
+            }
+        });
+        let mut reader = BudgetReader {
+            source,
+            used: &mut self.used,
+            max_bytes,
+            exceeded: false,
+        };
+        let copied = copy_chunked(&mut reader, &mut out, &cancel, &adapter);
+        let exceeded = reader.exceeded;
+        if exceeded {
+            return Err(BowerError::new(
+                ErrorKind::Denied,
+                format!("the archive exceeds the extraction limit of {max_bytes} bytes"),
+            ));
+        }
+        copied?;
+        if let Some(mode) = mode {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode & 0o0777))
+                .map_err(|error| io_error(target, error))?;
+        }
+        Ok(())
+    }
+
+    /// Create one tar symlink when its target stays inside the target folder.
+    fn create_symlink(&mut self, relative: &Path, link: &Path) -> Result<()> {
+        self.check_cancel()?;
+        validate_link_target(relative, link)?;
+        let (path, existed) = self.prepare_path(relative, false)?;
+        if !existed {
+            self.created.push(path.clone());
+        }
+        std::os::unix::fs::symlink(link, &path).map_err(|error| io_error(self.target, error))
+    }
+
+    /// Create one tar hard link when its source stays inside the target folder.
+    fn create_hard_link(&mut self, relative: &Path, link: &Path) -> Result<()> {
+        self.check_cancel()?;
+        let source_relative = safe_name(&link.to_string_lossy())?;
+        reject_symlink_components(self.target, &source_relative)?;
+        let source = self.target.path.join(&source_relative);
+        let meta =
+            std::fs::symlink_metadata(&source).map_err(|error| io_error(self.target, error))?;
+        if meta.file_type().is_symlink() {
+            return Err(BowerError::new(
+                ErrorKind::Denied,
+                format!("the hard link source is a symlink: {}", source.display()),
+            ));
+        }
+        let (path, existed) = self.prepare_path(relative, false)?;
+        if !existed {
+            self.created.push(path.clone());
+        }
+        std::fs::hard_link(&source, &path).map_err(|error| io_error(self.target, error))
+    }
+
+    /// Apply the folder modes and send the closing progress message.
+    fn finish(&mut self) -> Result<()> {
+        for (path, mode) in &self.dir_modes {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(*mode))
+                .map_err(|error| io_error(self.target, error))?;
+        }
+        self.progress.send(ProgressMsg::Done);
+        Ok(())
+    }
+
+    /// Remove each path that this extraction created, newest first.
+    fn cleanup(&mut self) {
+        while let Some(path) = self.created.pop() {
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                    let _ = std::fs::remove_dir(&path);
+                }
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&path);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}
+
+/// Read at most the remaining extraction budget (A-2).
+struct BudgetReader<'a, R: Read> {
+    source: R,
+    used: &'a mut u64,
+    max_bytes: u64,
+    exceeded: bool,
+}
+
+impl<R: Read> Read for BudgetReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if *self.used == self.max_bytes {
+            let mut probe = [0u8; 1];
+            if self.source.read(&mut probe)? == 0 {
+                return Ok(0);
+            }
+            self.exceeded = true;
+            return Err(std::io::Error::other("the archive exceeds the byte limit"));
+        }
+        let left = self.max_bytes - *self.used;
+        let cap = usize::try_from(left)
+            .unwrap_or(usize::MAX)
+            .min(buffer.len());
+        let read = self.source.read(&mut buffer[..cap])?;
+        *self.used += read as u64;
+        Ok(read)
+    }
+}
+
+/// The normal components of an archive entry name (R-7).
+fn normal_parts(relative: &Path) -> Result<Vec<&OsStr>> {
+    let parts: Vec<&OsStr> = relative
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        return Err(BowerError::new(
+            ErrorKind::Denied,
+            format!("the entry name names the target: {}", relative.display()),
+        ));
+    }
+    Ok(parts)
+}
+
+/// Reject a symlink target that resolves outside the target folder (R-7).
+fn validate_link_target(relative: &Path, link: &Path) -> Result<()> {
+    if link.is_absolute() {
+        return Err(link_escape(link));
+    }
+    let mut stack = parent_stack(relative);
+    for part in link.components() {
+        apply_link_part(&mut stack, part, link)?;
     }
     Ok(())
 }
 
-fn extract_zip(archive: &Location, target: &Location) -> Result<usize> {
+/// The target relative folders above one symlink entry name.
+fn parent_stack(relative: &Path) -> Vec<OsString> {
+    let mut stack = Vec::new();
+    if let Some(parent) = relative.parent() {
+        for part in parent.components() {
+            if let Component::Normal(name) = part {
+                stack.push(name.to_os_string());
+            }
+        }
+    }
+    stack
+}
+
+/// Apply one link component to the resolved target stack.
+fn apply_link_part(stack: &mut Vec<OsString>, part: Component<'_>, link: &Path) -> Result<()> {
+    match part {
+        Component::Normal(name) => {
+            stack.push(name.to_os_string());
+            Ok(())
+        }
+        Component::CurDir => Ok(()),
+        Component::ParentDir => stack.pop().map(|_| ()).ok_or_else(|| link_escape(link)),
+        Component::RootDir | Component::Prefix(_) => Err(link_escape(link)),
+    }
+}
+
+fn link_escape(link: &Path) -> BowerError {
+    BowerError::new(
+        ErrorKind::Denied,
+        format!("the symlink leaves the target: {}", link.display()),
+    )
+}
+
+/// Reject a symlink on any existing component of `relative` under `target`.
+fn reject_symlink_components(target: &Location, relative: &Path) -> Result<()> {
+    let mut cursor = target.path.clone();
+    for part in relative.components() {
+        let Component::Normal(name) = part else {
+            continue;
+        };
+        cursor.push(name);
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(BowerError::new(
+                    ErrorKind::Denied,
+                    format!("the path passes a symlink: {}", cursor.display()),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(io_error(target, error)),
+        }
+    }
+    Ok(())
+}
+
+fn check_cancel(cancel: &CancelToken) -> Result<()> {
+    if cancel.is_cancelled() {
+        Err(cancelled_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn cancelled_error() -> BowerError {
+    BowerError::new(ErrorKind::Cancelled, "the archive operation stopped")
+}
+
+fn extract_zip(archive: &Location, state: &mut ExtractState<'_>) -> Result<usize> {
     let mut zip = open_zip(&archive.path, archive)?;
     let mut count = 0;
     for index in 0..zip.len() {
+        state.check_cancel()?;
         let (entry, name) = zip_entry(&mut zip, index, archive)?;
-        let path = target.path.join(safe_name(&name)?);
-        let is_dir = entry.is_dir();
-        extract_entry(&path, target, is_dir, entry)?;
+        let relative = safe_name(&name)?;
+        let mode = entry.unix_mode();
+        if entry.is_dir() {
+            state.create_dir(&relative, mode)?;
+        } else {
+            state.write_file(&relative, mode, entry)?;
+        }
         count += 1;
     }
     Ok(count)
 }
 
-fn extract_tar(archive: &Location, target: &Location, format: ArchiveFormat) -> Result<usize> {
+fn extract_tar(
+    archive: &Location,
+    state: &mut ExtractState<'_>,
+    format: ArchiveFormat,
+) -> Result<usize> {
     let mut tar = open_tar(&archive.path, format, archive)?;
     let entries = tar.entries().map_err(|error| parse_error(archive, error))?;
     let mut count = 0;
     for entry in entries {
+        state.check_cancel()?;
         let entry = entry.map_err(|error| parse_error(archive, error))?;
         let name = tar_entry_name(&entry, archive)?;
-        let is_dir = matches!(entry.header().entry_type(), tar::EntryType::Directory);
-        let path = target.path.join(safe_name(&name)?);
-        extract_entry(&path, target, is_dir, entry)?;
+        let relative = safe_name(&name)?;
+        let kind = entry.header().entry_type();
+        let mode = entry
+            .header()
+            .mode()
+            .map_err(|error| parse_error(archive, error))?;
+        match kind {
+            tar::EntryType::Directory => state.create_dir(&relative, Some(mode))?,
+            tar::EntryType::Symlink => {
+                let link = entry
+                    .link_name()
+                    .map_err(|error| parse_error(archive, error))?
+                    .ok_or_else(|| parse_error(archive, "the symlink holds no target"))?;
+                state.create_symlink(&relative, &link)?;
+            }
+            tar::EntryType::Link => {
+                let link = entry
+                    .link_name()
+                    .map_err(|error| parse_error(archive, error))?
+                    .ok_or_else(|| parse_error(archive, "the hard link holds no target"))?;
+                state.create_hard_link(&relative, &link)?;
+            }
+            _ => state.write_file(&relative, Some(mode), entry)?,
+        }
         count += 1;
     }
     Ok(count)
 }
 
-fn write_zip(archive: &Location, entries: &[Entry]) -> Result<usize> {
-    let file = File::create(&archive.path).map_err(|error| io_error(archive, error))?;
-    let mut zip = zip::ZipWriter::new(file);
-    for entry in entries {
-        let options = zip::write::SimpleFileOptions::default();
-        if entry.dir {
-            zip.add_directory(entry.name.clone(), options)
-                .map_err(|error| write_error(archive, error))?;
-        } else {
-            zip.start_file(entry.name.clone(), options)
-                .map_err(|error| write_error(archive, error))?;
-            let mut source = File::open(&entry.path).map_err(|error| io_error(archive, error))?;
-            std::io::copy(&mut source, &mut zip).map_err(|error| io_error(archive, error))?;
-        }
-    }
-    zip.finish().map_err(|error| write_error(archive, error))?;
-    Ok(entries.len())
+/// Stream one source file with cancel checks and byte progress (R-6).
+struct CountingReader<'a, R: Read> {
+    inner: R,
+    cancel: &'a CancelToken,
+    progress: &'a Progress,
+    base: u64,
+    done: u64,
 }
 
-fn write_tar(archive: &Location, entries: &[Entry], gzip: bool) -> Result<()> {
-    let file = File::create(&archive.path).map_err(|error| io_error(archive, error))?;
-    if gzip {
-        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
-        let encoder = tar_with(archive, encoder, entries)?;
-        encoder.finish().map_err(|error| io_error(archive, error))?;
-    } else {
-        tar_with(archive, file, entries)?;
+impl<R: Read> Read for CountingReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            return Err(std::io::Error::other("the compression stopped"));
+        }
+        let read = self.inner.read(buffer)?;
+        if read > 0 {
+            self.done += read as u64;
+            self.progress
+                .send(ProgressMsg::Bytes(self.base + self.done));
+        }
+        Ok(read)
     }
-    Ok(())
 }
 
-fn tar_with<W: Write>(archive: &Location, writer: W, entries: &[Entry]) -> Result<W> {
-    let mut builder = tar::Builder::new(writer);
-    for entry in entries {
-        if entry.dir {
-            builder
-                .append_dir(&entry.name, &entry.path)
-                .map_err(|error| write_error(archive, error))?;
-        } else {
-            builder
-                .append_path_with_name(&entry.path, &entry.name)
-                .map_err(|error| write_error(archive, error))?;
-        }
-    }
-    builder
-        .finish()
-        .map_err(|error| write_error(archive, error))?;
-    builder
-        .into_inner()
-        .map_err(|error| write_error(archive, error))
+/// The kind of one archive entry.
+enum EntryKind {
+    /// A regular file.
+    File,
+    /// A folder.
+    Dir,
+    /// A symbolic link and its target.
+    Symlink(PathBuf),
 }
 
 /// One entry of a new archive.
 struct Entry {
     name: String,
     path: PathBuf,
-    dir: bool,
+    kind: EntryKind,
+    mode: u32,
 }
 
 fn collect(sources: &[Location]) -> Result<Vec<Entry>> {
     let mut rows = Vec::new();
     for source in sources {
-        let name = source
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| {
-                BowerError::new(
-                    ErrorKind::Denied,
-                    format!("the source has no name: {source}"),
-                )
-            })?
-            .to_string();
-        if source.path.is_dir() {
-            let parent = source.path.parent().ok_or_else(|| {
-                BowerError::new(
-                    ErrorKind::Denied,
-                    format!("the source has no parent: {source}"),
-                )
-            })?;
-            rows.push(Entry {
-                name,
-                path: source.path.clone(),
-                dir: true,
-            });
-            for row in walk(source, WalkOptions::default())? {
-                let relative = row.path.strip_prefix(parent).map_err(|_| {
-                    BowerError::new(
-                        ErrorKind::Denied,
-                        format!("the entry leaves the source: {row}"),
-                    )
-                })?;
-                let dir = row.path.is_dir();
-                rows.push(Entry {
-                    name: relative.to_string_lossy().replace('\\', "/"),
-                    path: row.path,
-                    dir,
-                });
-            }
-        } else {
-            rows.push(Entry {
-                name,
-                path: source.path.clone(),
-                dir: false,
-            });
-        }
+        collect_source(source, &mut rows)?;
     }
     Ok(rows)
+}
+
+/// Add the entries of one source and its tree to `rows` (R-6).
+fn collect_source(source: &Location, rows: &mut Vec<Entry>) -> Result<()> {
+    let name = source_name(source)?;
+    let (kind, mode) = entry_metadata(&source.path, source)?;
+    if !matches!(kind, EntryKind::Dir) {
+        rows.push(Entry {
+            name,
+            path: source.path.clone(),
+            kind,
+            mode,
+        });
+        return Ok(());
+    }
+    let parent = source.path.parent().ok_or_else(|| {
+        BowerError::new(
+            ErrorKind::Denied,
+            format!("the source has no parent: {source}"),
+        )
+    })?;
+    rows.push(Entry {
+        name,
+        path: source.path.clone(),
+        kind: EntryKind::Dir,
+        mode,
+    });
+    let options = WalkOptions {
+        max_depth: usize::MAX,
+        max_rows: usize::MAX,
+    };
+    for row in walk(source, options)? {
+        let relative = row.path.strip_prefix(parent).map_err(|_| {
+            BowerError::new(
+                ErrorKind::Denied,
+                format!("the entry leaves the source: {row}"),
+            )
+        })?;
+        let (kind, mode) = entry_metadata(&row.path, source)?;
+        rows.push(Entry {
+            name: relative.to_string_lossy().replace('\\', "/"),
+            path: row.path,
+            kind,
+            mode,
+        });
+    }
+    Ok(())
+}
+
+/// The file name of one source location.
+fn source_name(source: &Location) -> Result<String> {
+    source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            BowerError::new(
+                ErrorKind::Denied,
+                format!("the source has no name: {source}"),
+            )
+        })
+}
+
+/// The kind and masked Unix mode of one source path.
+fn entry_metadata(path: &Path, source: &Location) -> Result<(EntryKind, u32)> {
+    let meta = std::fs::symlink_metadata(path).map_err(|error| io_error(source, error))?;
+    let mode = meta.mode() & 0o0777;
+    if meta.file_type().is_symlink() {
+        let link = std::fs::read_link(path).map_err(|error| io_error(source, error))?;
+        Ok((EntryKind::Symlink(link), mode))
+    } else if meta.is_dir() {
+        Ok((EntryKind::Dir, mode))
+    } else {
+        Ok((EntryKind::File, mode))
+    }
 }
 
 fn tar_reader(file: File, format: ArchiveFormat) -> Box<dyn std::io::Read> {
@@ -312,13 +902,6 @@ fn tar_reader(file: File, format: ArchiveFormat) -> Box<dyn std::io::Read> {
         ArchiveFormat::TarGz => Box::new(flate2::read::GzDecoder::new(file)),
         ArchiveFormat::Zip | ArchiveFormat::Tar => Box::new(file),
     }
-}
-
-fn create_parent(path: &Path, target: &Location) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| io_error(target, error))?;
-    }
-    Ok(())
 }
 
 /// Refuse an entry name that escapes the target (D-27).
@@ -1164,5 +1747,218 @@ mod tests {
         );
 
         assert_eq!(std::fs::read(&archive).unwrap(), before);
+    }
+
+    #[test]
+    fn compress_keeps_a_tree_deeper_than_eight_levels() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("tree");
+        let mut deep = root.clone();
+        for level in 0..10 {
+            deep.push(format!("d{level}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let payload = b"the deepest file";
+        std::fs::write(deep.join("deep.txt"), payload).unwrap();
+        let relative = deep.strip_prefix(dir.path()).unwrap();
+        for name in ["deep.zip", "deep.tar", "deep.tar.gz"] {
+            let archive = dir.path().join(name);
+            let count = compress(
+                &Location::new_local(&archive),
+                &[Location::new_local(&root)],
+            )
+            .unwrap();
+            assert_eq!(count, 12, "{name}");
+            let target = dir.path().join(format!("into-{name}"));
+            extract(
+                &Location::new_local(&archive),
+                &Location::new_local(&target),
+            )
+            .unwrap();
+            let extracted = target.join(relative).join("deep.txt");
+            assert_eq!(std::fs::read(extracted).unwrap(), payload, "{name}");
+        }
+    }
+
+    #[test]
+    fn compress_and_extract_restore_the_executable_bit() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("run.sh");
+        std::fs::write(&source, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for name in ["mode.zip", "mode.tar"] {
+            let archive = dir.path().join(name);
+            compress(
+                &Location::new_local(&archive),
+                &[Location::new_local(&source)],
+            )
+            .unwrap();
+            let target = dir.path().join(format!("into-{name}"));
+            extract(
+                &Location::new_local(&archive),
+                &Location::new_local(&target),
+            )
+            .unwrap();
+            let mode = std::fs::metadata(target.join("run.sh"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777;
+            assert_eq!(mode, 0o755, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_tar_symlink_stays_inside_the_target_or_is_denied() {
+        let dir = tempdir().unwrap();
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut file = tar::Header::new_gnu();
+        file.set_size(FIRST.len() as u64);
+        file.set_mode(0o644);
+        file.set_cksum();
+        builder.append_data(&mut file, "one.txt", FIRST).unwrap();
+        let mut root_link = tar_header(tar::EntryType::Symlink, 0o777);
+        builder
+            .append_link(&mut root_link, "one-link", "one.txt")
+            .unwrap();
+        let mut inner_link = tar_header(tar::EntryType::Symlink, 0o777);
+        builder
+            .append_link(&mut inner_link, "sub/inner", "../one.txt")
+            .unwrap();
+        let inside = dir.path().join("inside.tar");
+        std::fs::write(&inside, builder.into_inner().unwrap()).unwrap();
+        let target = dir.path().join("out");
+        extract(&Location::new_local(&inside), &Location::new_local(&target)).unwrap();
+        for (name, want) in [("one-link", "one.txt"), ("sub/inner", "../one.txt")] {
+            let link = target.join(name);
+            let meta = std::fs::symlink_metadata(&link).unwrap();
+            assert!(meta.file_type().is_symlink(), "{name}");
+            assert_eq!(std::fs::read_link(&link).unwrap(), PathBuf::from(want));
+            assert_eq!(std::fs::read(&link).unwrap(), FIRST);
+        }
+
+        for (index, escape) in ["../outside.txt", "/etc/passwd"].into_iter().enumerate() {
+            let mut builder = tar::Builder::new(Vec::new());
+            let mut header = tar_header(tar::EntryType::Symlink, 0o777);
+            builder.append_link(&mut header, "escape", escape).unwrap();
+            let archive = dir.path().join(format!("escape-{index}.tar"));
+            std::fs::write(&archive, builder.into_inner().unwrap()).unwrap();
+            let target = dir.path().join(format!("escape-out-{index}"));
+            let error = extract(
+                &Location::new_local(&archive),
+                &Location::new_local(&target),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Denied, "{escape}");
+            assert!(!target.join("escape").exists());
+        }
+    }
+
+    #[test]
+    fn a_preexisting_symlink_in_the_target_is_denied() {
+        let dir = tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let target = dir.path().join("out");
+        std::fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&outside, target.join("escape")).unwrap();
+        let archive = write_fixture(
+            dir.path(),
+            "through",
+            ArchiveFormat::Zip,
+            &[("escape/file.txt", FIRST)],
+        );
+        let error = extract(
+            &Location::new_local(&archive),
+            &Location::new_local(&target),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Denied);
+        assert!(!outside.join("file.txt").exists());
+        assert!(target.exists());
+        assert!(
+            std::fs::symlink_metadata(target.join("escape"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn an_archive_over_max_bytes_aborts_and_removes_partial_files() {
+        let dir = tempdir().unwrap();
+        let big = vec![b'x'; 64 * 1024];
+        let big_bytes: &[u8] = &big;
+        let entries: &[(&str, &[u8])] = &[("small.txt", b"ok"), ("big.txt", big_bytes)];
+        let archive = write_fixture(dir.path(), "bomb", ArchiveFormat::Zip, entries);
+        let target = dir.path().join("out");
+        std::fs::create_dir_all(&target).unwrap();
+        let error = extract_with(
+            &Location::new_local(&archive),
+            &Location::new_local(&target),
+            1024,
+            Progress::none(),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Denied);
+        assert!(target.exists());
+        assert!(!target.join("small.txt").exists());
+        assert!(!target.join("big.txt").exists());
+    }
+
+    #[test]
+    fn a_cancel_mid_extract_removes_the_partial_file() {
+        let dir = tempdir().unwrap();
+        let big = vec![7u8; crate::copy_stream::CHUNK + 64 * 1024];
+        let big_bytes: &[u8] = &big;
+        let entries: &[(&str, &[u8])] = &[("big.bin", big_bytes)];
+        let archive = write_fixture(dir.path(), "cancel-extract", ArchiveFormat::Zip, entries);
+        let target = dir.path().join("out");
+        std::fs::create_dir_all(&target).unwrap();
+        let token = CancelToken::new();
+        let trigger = token.clone();
+        let progress = Progress::new(move |message| {
+            if matches!(message, ProgressMsg::Bytes(_)) {
+                trigger.cancel();
+            }
+        });
+        let error = extract_with(
+            &Location::new_local(&archive),
+            &Location::new_local(&target),
+            ARCHIVE_EXTRACT_MAX_BYTES,
+            progress,
+            &token,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        assert!(target.exists());
+        assert!(!target.join("big.bin").exists());
+    }
+
+    #[test]
+    fn a_cancel_mid_compress_removes_the_archive() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("big.bin");
+        std::fs::write(&source, vec![7u8; crate::copy_stream::CHUNK + 64 * 1024]).unwrap();
+        for name in ["cancel.zip", "cancel.tar", "cancel.tar.gz"] {
+            let archive = dir.path().join(name);
+            let token = CancelToken::new();
+            let trigger = token.clone();
+            let progress = Progress::new(move |message| {
+                if matches!(message, ProgressMsg::Bytes(_)) {
+                    trigger.cancel();
+                }
+            });
+            let error = compress_with(
+                &Location::new_local(&archive),
+                &[Location::new_local(&source)],
+                progress,
+                &token,
+            )
+            .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Cancelled, "{name}");
+            assert!(!archive.exists(), "{name}");
+        }
     }
 }
