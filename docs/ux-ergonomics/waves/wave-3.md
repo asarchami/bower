@@ -1,0 +1,46 @@
+# ux-ergonomics: wave 3
+
+Depends on: W2
+Delivers: Core commands wired for sort toggles, `LineMode::All`, structured `Outcome::Conflict`, all 7 archive suffixes, and Trash `.trashinfo` metadata; `PaneView` & `StatusView` symlink `-> target`, broken styling, Trash metadata, and `LineMode::All` columns; and file-picker model/actions/keys parity (`size`/`modified`, `/` quick-filter, sort, New Folder in `Open { directory: true }`, context menu actions, preview toggle).
+Shared interfaces: W2 (`Outcome::Conflict`, `ConflictPrompt`, `SortOptions`, `AppState.trash_meta`).
+
+- [ ] W3-T1 Wire sort toggles, `LineMode::All`, `Outcome::Conflict`, 7 archive suffixes, and Trash metadata in `bower-core` commands | files: crates/bower-core/src/commands/view_cmds.rs, crates/bower-core/src/commands/common.rs, crates/bower-core/src/commands/file_cmds.rs, crates/bower-core/src/commands/nav_cmds.rs, crates/bower-core/src/commands/tests/view.rs, crates/bower-core/src/commands/tests/file.rs, crates/bower-core/src/commands/tests/nav.rs, crates/bower-core/src/commands/tests/ssh_route.rs | test: cargo test -p bower-core -- commands | commit: feat(core): wire sort toggles, Outcome::Conflict, archive suffixes, and Trash metadata
+  - Why: R-3, R-4, R-6, R-8, R-9, A-5, A-8, D-3
+  - Context: Read `crates/bower-core/src/commands/{view_cmds,common,file_cmds,nav_cmds}.rs` and `tests/{view,file,nav,ssh_route}.rs`. Update `the_linemode_command_walks_four_values` (`view.rs:125-142`) to 5 values (`Name -> Permissions -> Size -> Time -> All -> Name`).
+  - Steps:
+    1. In `view_cmds.rs`, add `ToggleDirsFirst` (`view:toggle-dirs-first`), `ToggleNaturalSort` (`view:toggle-natural-sort`), and `ToggleCaseInsensitive` (`view:toggle-case-insensitive`), and extend `CycleLinemode` to include `LineMode::All` after `LineMode::Time`.
+    2. In `common.rs`, `file_cmds.rs`, and `nav_cmds.rs`, build `ConflictPrompt` (populating `source_size`/`source_mtime` and `target_size`/`target_mtime` via `storage.stat` for local paths, `None` for remote) and return `Outcome::Conflict(prompt)` when a conflict needs resolution; parse `ConflictChoice` answers (`replace`/`keep-both`/`skip` + optional `:all` suffix) when re-invoked.
+    3. In `file_cmds.rs`, extend `split_archive_suffix` (`L765-774`) to include `[".tar.zst", ".tzst", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.gz", ".tgz", ".7z", ".zip", ".tar"]`.
+    4. In `file_cmds.rs` (`TrashBrowse::run`), also call `cx.storage.trash_items()` to populate `cx.state.trash_meta` (`path -> (original, deleted_at)`) and merge per-mount trash entries cleanly into the Trash pane listing (`R-9`).
+    5. Update affected conflict/linemode tests and add unit tests for the 3 sort toggles, `ConflictPrompt` metadata fields, `split_archive_suffix` for `.tar.zst`/`.tar.xz`/`.tar.bz2`/`.7z`, and `TrashBrowse` populating `trash_meta`.
+  - Done when: `cargo test -p bower-core -- commands` passes cleanly.
+
+- [ ] W3-T2 Render symlink `-> target`, broken styling, Trash metadata, and `LineMode::All` in `PaneView` and `StatusView` | files: crates/bower-ui/src/pane.rs, crates/bower-ui/src/status.rs | test: cargo test -p bower-ui -- pane status && cargo test -p bower-ui --test theme | commit: feat(ui): display symlink targets, broken styling, Trash metadata, and LineMode::All columns
+  - Why: R-4, R-9, A-5
+  - Context: Read `crates/bower-ui/src/pane.rs` (L174-185, L383-455), `crates/bower-ui/src/status.rs` (L24-115), and `crates/bower-ui/tests/theme.rs` (strict no-inline-style-literal scanner!).
+  - Steps:
+    1. In `crates/bower-ui/src/pane.rs`:
+       - For `Kind::Symlink`, render ` -> <target>` after the filename when `entry.link_to` is `Some(target)` (and style broken symlinks `link_to.is_none()` with the theme's broken/warning token).
+       - Implement `LineMode::All` in `RowSource::columns` / `row_columns` rendering aligned `permissions  size  modified` columns (using theme tokens and `const` column widths so `tests/theme.rs` passes).
+       - When the pane is displaying Trash (`trash_meta` has an entry for `at`), show the original path / deletion date in the secondary metadata column.
+    2. In `crates/bower-ui/src/status.rs` (and `StatusInfo` if needed — note `StatusInfo` already carries `name`/`kind`, check `AppState::status` or pass `link_to` / `trash_meta`): display `-> <target>` (or `(broken symlink)`) when the cursor entry is a symlink, and `from <original> · deleted <date>` when in Trash, appended conditionally so the 9-field baseline test stays green.
+    3. Add unit tests in `pane.rs` and `status.rs` for symlink target display, broken symlink styling, `LineMode::All` columns, and Trash metadata formatting.
+  - Done when: `cargo test -p bower-ui -- pane status` and `cargo test -p bower-ui --test theme` pass cleanly.
+  - Watch: ZERO inline `px(<digit>)`, `rgb(...)`, or `"#..."` literals in `pane.rs` or `status.rs` — run `cargo test -p bower-ui --test theme` to prove compliance!
+
+- [ ] W3-T3 Upgrade file-picker model, actions, and keys (`size`/`modified`, `/` filter, sort, New Folder in dir mode, context menu, preview state) | files: crates/bower-ui/src/picker/model.rs, crates/bower-ui/src/picker/actions.rs, crates/bower-ui/src/picker/keys.rs | test: cargo test -p bower-ui -- picker::model picker::actions picker::keys | commit: feat(picker): add metadata, quick-filter, sort, dir-mode New Folder, context menu, and preview actions
+  - Why: R-11, R-12, N-3
+  - Context: Read `crates/bower-ui/src/picker/{model.rs:154-185,505-530,655-710,895-925}`, `actions.rs:630-650,920-945,2020-2035`, and `keys.rs:140-155,250-355,535-545,885-930`.
+  - Steps:
+    1. In `picker/model.rs`:
+       - Add `pub size: u64` and `pub modified: Option<SystemTime>` to `PickerEntry` (copied from `bower_shared::Entry` in `build_entries`).
+       - Add `PickerSortKey { Name, Size, Modified }`, `sort_key: PickerSortKey`, `sort_reverse: bool`, `quick_filter: String`, `quick_filter_open: bool`, `menu_open: bool`, `menu_cursor: usize`, `preview_open: bool`, and `preview_text: Option<String>` on `PickerModel`.
+       - Add `pub fn allows_new_folder(&self) -> bool` returning `self.is_save_mode() || self.is_directory_mode()` (`Open { directory: true }`), and use it in `focus_order()` (`R-11`).
+       - Update `build_entries` to filter by `quick_filter` (case-insensitive substring) and sort by `sort_key`/`sort_reverse` (dirs-first + natural name comparison).
+    2. In `picker/actions.rs`:
+       - Replace `!self.is_save_mode()` guards in `open_new_folder` / `new_folder` with `!self.allows_new_folder()`.
+       - Add `PickerAction` variants: `OpenQuickFilter`, `CloseQuickFilter`, `SetQuickFilter(String)`, `SetSort(PickerSortKey)` (toggles reverse when already active), `OpenRowMenu { index: usize }`, `CloseMenu`, `TogglePreview`, `CopyFocusedPath`.
+    3. In `picker/keys.rs`:
+       - Bind `/` -> `OpenQuickFilter`, `Ctrl+Shift+N` -> `OpenNewFolder` when `model.allows_new_folder()`, `PointerGesture::Right` on `PickerTarget::Row { index }` -> `PickerAction::OpenRowMenu { index }`, and add `PickerTarget::{SortHeader(PickerSortKey), QuickFilterField, MenuRow(usize), PreviewToggle}`.
+       - Update `new_folder_key_stays_inactive_outside_save_modes` (`keys.rs:539`) and `new_folder_is_ignored_outside_save_modes` (`actions.rs:2022`) to test `Open { directory: false }` stays inactive while `Open { directory: true }` enables New Folder; update `the_modal_has_no_right_click_menu_or_drop_action` (`keys.rs:889`) for row right-click opening the picker menu.
+  - Done when: `cargo test -p bower-ui -- picker::model picker::actions picker::keys` passes cleanly.

@@ -1,6 +1,6 @@
 # ux-ergonomics: requirements
 
-**Status:** draft
+**Status:** planned
 **Feature:** ux-ergonomics
 **Builds on:** [initial](../initial/requirements.md), [mouse](../mouse/requirements.md), [search](../search/requirements.md), [file-picker](../file-picker/requirements.md), [live-system](../live-system/requirements.md)
 
@@ -70,3 +70,5 @@ Override any row by telling me the ID and what you want instead.
 | A-4 | `.7z` compression support | Support list, browse, extract, and compress for `.tar.zst`, `.tar.xz`, `.tar.bz2`, and `.7z` via `sevenz-rust2` (pure Rust `compress_to_path` / `decompress`). | Consistent format matrix across all 7 archive formats with clean MIT/Apache-2.0 licensing. |
 | A-5 | Multi-column metadata display | Add `LineMode::All` (aligned `permissions`, `size`, `modified` columns) alongside existing `Name`/`Permissions`/`Size`/`Time` modes. | Preserves existing `LineMode` configs while delivering multi-column density on demand or via `<leader>m`. |
 | A-6 | Content search (`rg`) invocation | Add a `SearchMode::Content` toggle (e.g. `find:content`) running `rg --vimgrep --null` (or `--json` / line-numbered match rows) in the existing recursive search modal, falling back with a clear notice if `rg` is not on `PATH`. | Reuses the existing async search worker/modal without blocking the UI thread (`N-2`). |
+| A-7 | `$EDITOR` launch in a GUI Wayland app | Detect known GUI editors (`code`, `zed`, `subl`, `kate`, `gedit`, `gnome-text-editor`, `gvim`, `neovide`, `emacsclient`) and spawn with wait flags; wrap terminal editors (`nvim`, `vim`, `nano`, `hx`, `micro`, `emacs`, etc.) in `resolve_terminal(...)` on a background worker thread using `Storage` for temp manifest I/O. | Prevents terminal editors from immediately exiting with no TTY (`Stdio::null`) and avoids blocking the GPUI UI thread (`N-2`, `C-2`). |
+| A-8 | Conflict modal core seam & UI surfaces | Add `Outcome::Conflict(ConflictPrompt)` (leaving 3-field `InputSpec` unchanged) and reuse existing `KNOWN_SURFACES` (`overlay`, `pane`, `input`, `menu`, `preview`, `picker`, `palette`, `status`) with `const` dimensions. | Avoids breaking unrelated `InputSpec` struct-literal tests and satisfies `tests/theme.rs` style-literal and 33-surface checks cleanly. |
