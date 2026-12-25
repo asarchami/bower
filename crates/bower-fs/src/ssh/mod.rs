@@ -1,11 +1,16 @@
 //! The SSH file backend over system OpenSSH (design section 2, D-1).
 //!
-//! This module holds the SFTP v3 packet codec, the extension table, and the
-//! in-process fake server for tests. The connection pool and the storage
-//! backend land in later waves.
+//! This module holds the SFTP v3 packet codec, the extension table, the
+//! OpenSSH child process, the connection pool, and the in-process fake server
+//! for tests. The storage backend lands in a later wave.
 
+pub mod client;
 pub mod extensions;
+pub mod pool;
 pub mod protocol;
+
+pub use client::{SFTP_SUBSYSTEM, SSH_OPTIONS, SSH_PROGRAM, STDERR_TAIL_LIMIT, ssh_args};
+pub use pool::{ConnectionState, Priority, SshPool};
 
 pub use extensions::{
     DEFAULT_CHUNK, DEFAULT_HANDLES, DEFAULT_PACKET, Extension, Extensions, HomeProbe, Limits,
@@ -84,6 +89,11 @@ pub(crate) mod fake {
         /// Give the client end of the connection.
         pub fn client(&mut self) -> &mut FakeClient {
             self.client.as_mut().expect("the fake client")
+        }
+
+        /// Take the client end of the connection.
+        pub fn take_client(&mut self) -> FakeClient {
+            self.client.take().expect("the fake client")
         }
 
         /// Close the client end and wait for the server thread.

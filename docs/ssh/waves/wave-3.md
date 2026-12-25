@@ -4,7 +4,7 @@ Depends on: W2
 Delivers: One OpenSSH worker per session with close and reconnect, remote sidebar rows and favorite binding, and the SSH and delete commands.
 Shared interfaces: `docs/ssh/design.md` sections 1 to 4, Data and interfaces, Decisions D-8 to D-15.
 
-- [ ] W3-T1 Build the OpenSSH worker pool, exit watcher, and reconnect. | files: crates/bower-fs/src/ssh/{mod,client,pool}.rs | test: `cargo test -p bower-fs ssh_pool` | commit: `feat(fs): add ssh connection pool`
+- [x] W3-T1 Build the OpenSSH worker pool, exit watcher, and reconnect. | files: crates/bower-fs/src/ssh/{mod,client,pool}.rs | test: `cargo test -p bower-fs ssh_pool` | commit: `feat(fs): add ssh connection pool`
   - Why: R-2, R-3, R-5, R-13, R-15, N-1, N-2, C-3, Q-4, D-7, D-8, D-9
   - Context: Read `docs/ssh/design.md` sections 2 and 3, and the W2 protocol and extension API.
   - Steps:
