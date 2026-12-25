@@ -4,7 +4,7 @@ Depends on: W4
 Delivers: SSH write and metadata backend calls, plus the window worker that applies remote reads, lost state, reconnect, and confirmations.
 Shared interfaces: `docs/ssh/design.md` sections 3 and 4, Data and interfaces, Decisions D-8, D-9, D-14, and D-15.
 
-- [ ] W5-T1 Add SSH write, create, remove, rename, copy, and metadata calls. | files: crates/bower-fs/src/ssh/{backend.rs,mod.rs} | test: `cargo test -p bower-fs ssh_write` | commit: `feat(fs): add ssh write backend`
+- [x] W5-T1 Add SSH write, create, remove, rename, copy, and metadata calls. | files: crates/bower-fs/src/ssh/{backend.rs,mod.rs} | test: `cargo test -p bower-fs ssh_write` | commit: `feat(fs): add ssh write backend`
   - Why: R-8, R-9, R-10, R-12, N-2, N-3, A-9, D-9
   - Context: Read `Storage` writes in `crates/bower-fs/src/storage.rs`, the SFTP extension table, and W4-T1 backend.
   - Steps:
@@ -31,3 +31,9 @@ Shared interfaces: `docs/ssh/design.md` sections 3 and 4, Data and interfaces, D
     7. Test blocked backend, stale reply drop, idle drop, Retry, priority, failed connect, and confirm buttons.
   - Done when: The test command passes. The window draws while a remote read blocks.
   - Watch: Do not call SSH storage from a key or command handler. Avoid a second in-flight open per pane.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W5-T1 | Kept owner names out of the backend and accepted numeric IDs only | Command parsing rejects remote owner names in W7-T1, and the backend only applies numeric IDs |
