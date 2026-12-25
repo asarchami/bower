@@ -2,7 +2,7 @@ use super::overlays::{click_at, live_window};
 use super::*;
 
 use bower_core::command::PaletteContext;
-use bower_core::{CommandId, Place, PlaceKind};
+use bower_core::{CmdCtx, Command, CommandId, Outcome, Place, PlaceKind, ProcessSpec, Registry};
 use bower_shared::{Kind, Perms};
 
 use crate::gpui_prelude::test::TestWindowExt;
@@ -85,6 +85,101 @@ fn entry_index(root: &Root, id: &str) -> usize {
         .iter()
         .position(|entry| matches!(entry, MenuEntry::Row(row) if row.id == id))
         .unwrap_or_else(|| panic!("the menu holds {id}"))
+}
+
+/// One command that records `open_request` before the view starts a child.
+struct OpenRequestSpy {
+    inner: Box<dyn Command>,
+    captured: Arc<Mutex<Option<ProcessSpec>>>,
+}
+
+impl Command for OpenRequestSpy {
+    fn id(&self) -> CommandId {
+        self.inner.id()
+    }
+
+    fn title(&self) -> &'static str {
+        self.inner.title()
+    }
+
+    fn group(&self) -> bower_core::Group {
+        self.inner.group()
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        self.inner.default_keys()
+    }
+
+    fn is_ready(&self) -> bool {
+        self.inner.is_ready()
+    }
+
+    fn in_palette(&self) -> bool {
+        self.inner.in_palette()
+    }
+
+    fn archive_ok(&self) -> bool {
+        self.inner.archive_ok()
+    }
+
+    fn ssh_ok(&self) -> bool {
+        self.inner.ssh_ok()
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let outcome = self.inner.run(cx);
+        if let Some(spec) = cx.state.open_request.take() {
+            *self.captured.lock().expect("the spy lock") = Some(spec);
+        }
+        outcome
+    }
+}
+
+/// Handles whose named commands record `open_request` instead of spawning.
+fn spy_handles(ids: &[&'static str]) -> (WindowHandles, Arc<Mutex<Option<ProcessSpec>>>) {
+    let captured = Arc::new(Mutex::new(None));
+    let mut registry = Registry::new();
+    let shipped = bower_core::commands::task_commands()
+        .into_iter()
+        .chain(bower_core::commands::file_commands())
+        .chain(bower_core::commands::select_commands())
+        .chain(bower_core::commands::tab_commands())
+        .chain(bower_core::commands::sidebar_commands())
+        .chain(bower_core::commands::view_commands())
+        .chain(bower_core::commands::preview_commands())
+        .chain(bower_core::preview::archive_commands())
+        .chain(bower_core::commands::create_commands())
+        .chain(bower_core::commands::metadata_commands())
+        .chain(bower_core::commands::trash_commands())
+        .chain(bower_core::commands::ssh_commands())
+        .chain(bower_core::commands::app_commands())
+        .chain(bower_core::commands::root_commands())
+        .chain(bower_core::commands::search_commands())
+        .chain(bower_core::nav_commands());
+    for command in shipped {
+        if ids.contains(&command.id().as_str()) {
+            let _ = registry.add(Box::new(OpenRequestSpy {
+                inner: command,
+                captured: Arc::clone(&captured),
+            }));
+        } else {
+            let _ = registry.add(command);
+        }
+    }
+    let keymap = bower_config::Keymap::from_text(
+        std::path::Path::new("keymap.toml"),
+        bower_config::defaults::KEYMAP_TEXT,
+    )
+    .expect("the shipped keymap parses");
+    let bindings = bower_core::build_keymap(&keymap, &bower_core::full_registry(), "\\")
+        .expect("the bindings");
+    (
+        WindowHandles {
+            dispatcher: crate::dispatch::Dispatcher::new(bindings, registry),
+            ..handles()
+        },
+        captured,
+    )
 }
 
 fn assert_valid_separators(entries: &[MenuEntry], target: MenuTarget) {
@@ -647,4 +742,132 @@ fn menu_window_draws_at_most_ten_rows(cx: &mut TestAppContext) {
         assert!(window.try_find(("menu-row", 10usize)).is_none());
     })
     .unwrap();
+}
+
+/// Assert that the spy took the open request and no child started.
+fn assert_no_child_started(root: &Root) {
+    assert!(root.notifier.is_empty(), "the spy starts no child");
+    assert!(
+        root.state.open_request.is_none(),
+        "the spy takes the open request before the view starts it"
+    );
+}
+
+/// Assert that the open-with input prompt is open and waits for a program.
+fn assert_open_with_prompt(root: &Root) {
+    assert!(!root.state.menu_open);
+    assert_eq!(root.overlay, Overlay::Input);
+    let spec = root.input.as_ref().expect("the open-with prompt");
+    assert_eq!(spec.prompt, "Open with");
+    assert_eq!(
+        root.input_origin.map(|id| id.as_str()),
+        Some("file:open-with")
+    );
+    assert!(root.state.open_request.is_none());
+}
+
+/// Submit one open-with program in the input row.
+fn submit_open_with(root: &mut Root, text: &str) {
+    root.input_text = text.to_string();
+    root.input_cursor = root.input_text.chars().count();
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(root.input.is_none(), "the prompt closes on the answer");
+    assert!(root.input_origin.is_none());
+    assert_eq!(root.overlay, Overlay::None);
+    assert_no_child_started(root);
+}
+
+#[gpui_kit::test]
+fn pane_double_click_on_a_symlink_to_a_file_requests_open(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = bower_fs::Local::new();
+    let at = Location::new_local(dir.path());
+    let real = at.join("real.txt");
+    let link = at.join("link.txt");
+    storage.write(&real, b"data").expect("the real file");
+    storage.symlink(&real, &link).expect("the file symlink");
+    let listing = storage.read_dir(&at).expect("the directory listing");
+    let link_index = listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "link.txt")
+        .expect("the symlink row");
+    assert_eq!(listing.entries[link_index].kind, Kind::Symlink);
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let (window_handles, captured) = spy_handles(&["pane:enter"]);
+    let root = Root::new(state, Theme::default(), window_handles);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.double_click(("row", link_index), cx);
+        view.read_with(cx, |root, _| {
+            let pane = focus_pane(&root.state).expect("the tab holds a pane");
+            assert_eq!(pane.at, at, "a file symlink stays in the folder");
+            assert_eq!(pane.cursor, link_index);
+            assert_no_child_started(root);
+        });
+    })
+    .unwrap();
+    let spec = captured
+        .lock()
+        .expect("the spy lock")
+        .take()
+        .expect("the symlink open request");
+    assert_eq!(spec.program, "sh");
+    assert_eq!(spec.mode, bower_core::SpawnMode::Detached);
+    assert_eq!(spec.cwd.as_path(), dir.path());
+    let link_text = link.to_string();
+    assert_eq!(
+        spec.args.last().map(String::as_str),
+        Some(link_text.as_str())
+    );
+}
+
+#[gpui_kit::test]
+fn pane_menu_open_with_pointer_sets_the_request_and_closes_the_prompt(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = bower_fs::Local::new();
+    let at = Location::new_local(dir.path());
+    storage.write(&at.join("a.txt"), b"data").expect("the file");
+    let listing = storage.read_dir(&at).expect("the directory listing");
+    let plain = listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "a.txt")
+        .expect("the file row");
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let (window_handles, captured) = spy_handles(&["file:open-with"]);
+    let root = Root::new(state, Theme::default(), window_handles);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.right_click(("row", plain), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let index = view.read_with(cx, |root, _| entry_index(root, "file:open-with"));
+        window.click(("menu-row", index), cx);
+        view.read_with(cx, |root, _| assert_open_with_prompt(root));
+        view.update(cx, |root, _| submit_open_with(root, "mpv --loop"));
+    })
+    .unwrap();
+    let spec = captured
+        .lock()
+        .expect("the spy lock")
+        .take()
+        .expect("the open-with request");
+    assert_eq!(spec.program, "sh");
+    assert_eq!(spec.mode, bower_core::SpawnMode::Detached);
+    assert_eq!(spec.cwd.as_path(), dir.path());
+    let path = at.join("a.txt").to_string();
+    assert_eq!(
+        spec.args,
+        vec![
+            "-c".to_string(),
+            "mpv --loop \"$1\"".to_string(),
+            "sh".to_string(),
+            path,
+        ]
+    );
 }

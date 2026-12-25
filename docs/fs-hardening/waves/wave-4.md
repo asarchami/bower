@@ -4,7 +4,7 @@ Depends on: W3
 Delivers: Duplicate `"ask each"` parser removed from `bower-ui`, pointer parity tests for symlink-to-file double-click and `Open with` menu submit, and full workspace verification gate passing.
 Shared interfaces: W1–W3 complete.
 
-- [ ] W4-T1 Sync `bower-ui` drag conflict parser and add pointer parity tests | files: crates/bower-ui/src/root/drag.rs, crates/bower-ui/src/root/tests/menu.rs | test: cargo test -p bower-ui | commit: test(ui): sync drag conflict policy and add symlink/open-with pointer tests
+- [x] W4-T1 Sync `bower-ui` drag conflict parser and add pointer parity tests | files: crates/bower-ui/src/root/drag.rs, crates/bower-ui/src/root/tests/menu.rs | test: cargo test -p bower-ui | commit: test(ui): sync drag conflict policy and add symlink/open-with pointer tests
   - Why: R-4, R-9, R-10, A-3
   - Context: Read `crates/bower-ui/src/root/drag.rs` (L825-840), `crates/bower-ui/src/root/list.rs` (L345-355), and `crates/bower-ui/src/root/tests/menu.rs` (L300-345). `drag.rs::conflict_policy` duplicates `common.rs::conflict_policy_of` and still accepts `"ask each"`.
   - Steps:
@@ -23,3 +23,11 @@ Shared interfaces: W1–W3 complete.
     3. Update status from `planned` to `done` in `docs/fs-hardening/requirements.md` and `docs/README.md`.
   - Done when: All four verification commands exit 0 and every checklist item in `docs/fs-hardening/` is checked.
   - Watch: Only flip status to `done` after all commands pass in the current session.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T1 | Set `Ask` to `Replace` only for a drop with no existing target | `plan_for` builds an `Ask` plan, and the W2 task engine guard rejects unresolved `Ask`. A free target needs no conflict question. |
+| W4-T1 | Added the pointer tests to `crates/bower-ui/src/root/tests/menu.rs` | The pane context menu tests live in that file. A spy command records `open_request` so no child process starts. |
+| W4-T1 | Kept the existing `Root` complexity | `Root` held cyclomatic complexity 84 before this task. The task adds a helper outside the impl block. |

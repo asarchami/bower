@@ -7,7 +7,8 @@
 use std::time::Instant;
 
 use bower_core::{
-    ConflictPolicy, DragAction, InputSpec, PlaceKind, PlanKind, PlanRequest, Priority, build_plan,
+    ConflictPolicy, DragAction, InputSpec, PlaceKind, Plan, PlanKind, PlanRequest, Priority,
+    build_plan,
 };
 use bower_shared::{Kind, Location, PaneId, Scheme};
 
@@ -555,7 +556,7 @@ impl Root {
                 }
             };
         }
-        let Some(plan) = plan_for(&drag.session, answer) else {
+        let Some(mut plan) = plan_for(&drag.session, answer) else {
             return false;
         };
         if plan.is_empty() {
@@ -569,6 +570,7 @@ impl Root {
             self.start_drag_conflict(drag, answer, plan.kind);
             return false;
         }
+        clear_ask_policy(&mut plan);
         self.tasks.submit(plan, Priority::User);
         true
     }
@@ -823,13 +825,21 @@ fn drag_colour_from(style: &ResolvedSurface, look: DropLook) -> Rgba {
     }
 }
 
+/// A free drop target needs no conflict policy (R-4).
+fn clear_ask_policy(plan: &mut Plan) {
+    for item in &mut plan.items {
+        if item.policy == ConflictPolicy::Ask {
+            item.policy = ConflictPolicy::Replace;
+        }
+    }
+}
+
 /// One conflict policy from a typed answer (R-27, DR-9).
 fn conflict_policy(answer: &str) -> Option<ConflictPolicy> {
     match answer.trim().to_ascii_lowercase().as_str() {
         "replace" => Some(ConflictPolicy::Replace),
         "keep both" | "keep-both" => Some(ConflictPolicy::KeepBoth),
         "skip" => Some(ConflictPolicy::Skip),
-        "ask each" | "ask-each" => Some(ConflictPolicy::Ask),
         _ => None,
     }
 }
@@ -921,6 +931,17 @@ mod tests {
         let pane = surface::resolve(&theme, "pane");
         assert_eq!(pane.marked_bg, token(&theme, "row", "marked_bg"));
         assert_eq!(pane.accent, token(&theme, "palette", "accent"));
+    }
+
+    #[test]
+    fn conflict_policy_rejects_ask_each() {
+        assert_eq!(conflict_policy("replace"), Some(ConflictPolicy::Replace));
+        assert_eq!(conflict_policy("keep both"), Some(ConflictPolicy::KeepBoth));
+        assert_eq!(conflict_policy("keep-both"), Some(ConflictPolicy::KeepBoth));
+        assert_eq!(conflict_policy("skip"), Some(ConflictPolicy::Skip));
+        assert_eq!(conflict_policy("ask each"), None);
+        assert_eq!(conflict_policy("ask-each"), None);
+        assert_eq!(conflict_policy("unknown"), None);
     }
 
     #[test]
