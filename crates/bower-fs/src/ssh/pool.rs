@@ -222,7 +222,7 @@ impl SshPool {
     /// Attach one prepared packet stream and control handle. This is the test
     /// seam for the in-process fake server.
     #[cfg(test)]
-    fn attach_io(
+    pub(crate) fn attach_io(
         &self,
         session: SshSession,
         destination: &str,

@@ -4,7 +4,7 @@ Depends on: W3
 Delivers: SSH read and listing backend calls, SSH-safe task backup and cancel, and cross-tab register and remote plan routing.
 Shared interfaces: `docs/ssh/design.md` sections 3 and 5, Data and interfaces, Decisions D-11, D-12, D-13, and D-14.
 
-- [ ] W4-T1 Add SSH listing, read, stat, ID lookup, and free space. | files: crates/bower-fs/src/ssh/{backend.rs,mod.rs} | test: `cargo test -p bower-fs ssh_read` | commit: `feat(fs): add ssh read backend`
+- [x] W4-T1 Add SSH listing, read, stat, ID lookup, and free space. | files: crates/bower-fs/src/ssh/{backend.rs,mod.rs} | test: `cargo test -p bower-fs ssh_read` | commit: `feat(fs): add ssh read backend`
   - Why: R-7, R-8, R-12, N-2, N-3, A-7, D-9
   - Context: Read the W2 fake server, W3 pool API, and `Storage` calls in `crates/bower-fs/src/storage.rs`.
   - Steps:
@@ -41,3 +41,9 @@ Shared interfaces: `docs/ssh/design.md` sections 3 and 5, Data and interfaces, D
     5. Test two-tab paste binding, no other-tab use, remote move submit, remote rename plan, and stale reply.
   - Done when: The test command passes. No remote command path calls `Storage` on the window thread.
   - Watch: Keep the system clipboard path local-only and unchanged.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T1 | Made the test-only `pool::attach_io` cursor helper `pub(crate)` | Backend tests live in a sibling module and need the fake server seam |

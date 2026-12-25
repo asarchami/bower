@@ -1,14 +1,16 @@
 //! The SSH file backend over system OpenSSH (design section 2, D-1).
 //!
-//! This module holds the SFTP v3 packet codec, the extension table, the
-//! OpenSSH child process, the connection pool, and the in-process fake server
-//! for tests. The storage backend lands in a later wave.
+//! This module holds the SFTP v3 packet codec and extension table.
+//! It holds the OpenSSH child process, the connection pool, and the backend.
+//! It also holds the in-process fake server for tests.
 
+pub mod backend;
 pub mod client;
 pub mod extensions;
 pub mod pool;
 pub mod protocol;
 
+pub use backend::{REMOTE_TRASH, SshStorage};
 pub use client::{SFTP_SUBSYSTEM, SSH_OPTIONS, SSH_PROGRAM, STDERR_TAIL_LIMIT, ssh_args};
 pub use pool::{ConnectionState, Priority, SshPool};
 
