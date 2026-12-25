@@ -4,7 +4,7 @@ Depends on: none
 Delivers: `SortOptions` (natural, dirs-first, case-insensitive), 4 new archive formats (`.tar.zst`/`.tzst`, `.tar.xz`/`.txz`, `.tar.bz2`/`.tbz2`, `.7z`), `.trashinfo` `DeletionDate=` + per-mount `.Trash-$uid` discovery, NUL-delimited `find` + `rg` `ContentSearchJob`, and `[general]` sort keys + `LineMode::All` in `bower-config`.
 Shared interfaces: `design.md` Data and interfaces (`SortOptions`, `TrashItem.deleted_at`, `ArchiveFormat`, `ContentSearchJob`, `LineMode::All`).
 
-- [ ] W1-T1 Implement `SortOptions` (natural, dirs-first, case-insensitive) in `bower-fs::sort` | files: crates/bower-fs/src/sort.rs, crates/bower-fs/src/lib.rs | test: cargo test -p bower-fs -- sort | commit: feat(fs): add natural, dirs-first, and case-insensitive sort options
+- [x] W1-T1 Implement `SortOptions` (natural, dirs-first, case-insensitive) in `bower-fs::sort` | files: crates/bower-fs/src/sort.rs, crates/bower-fs/src/lib.rs | test: cargo test -p bower-fs -- sort | commit: feat(fs): add natural, dirs-first, and case-insensitive sort options
   - Why: R-3, A-1
   - Context: Read `crates/bower-fs/src/sort.rs` (L14-158) and `crates/bower-fs/src/lib.rs` (L42). Existing test `name_sort_is_case_sensitive` asserts `sort_entries` uses case-sensitive raw byte order, and `reverse_keeps_equal_rows_in_order` asserts stable sorting.
   - Steps:
@@ -58,3 +58,10 @@ Shared interfaces: `design.md` Data and interfaces (`SortOptions`, `TrashItem.de
     4. Add unit tests verifying `linemode = "all"` and the three sort booleans parse and round-trip with `Config::default()`.
   - Done when: `cargo test -p bower-config` passes (including `the_default_text_parses_to_the_default_value` and `write_defaults`).
   - Watch: `bower-ui/src/pane.rs` and `bower-core/src/commands/view_cmds.rs` have exhaustive `match` on `LineMode` — those compile updates land in W2/W3 (run `cargo test -p bower-config` for W1-T5).
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W1-T1 | Recorded `smells.parameter-count` on `compare_with` in `crates/bower-fs/src/sort.rs:55`. | Existing test or implementation style extended by this task. |
+| W1-T1 | Recorded `complexity.cyclomatic` on `compare_natural` in `crates/bower-fs/src/sort.rs:120`. | Existing test or implementation style extended by this task. |
