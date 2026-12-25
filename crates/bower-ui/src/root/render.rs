@@ -34,6 +34,9 @@ const SIDEBAR_SHARE: f32 = 0.18;
 /// The time between two task poll ticks (R-102, R-126).
 const TASK_POLL: Duration = Duration::from_millis(100);
 
+/// The time between two external event poll ticks (R-2, A-10).
+const EXTERNAL_EVENT_POLL: Duration = Duration::from_millis(50);
+
 /// Build the styled pane header row without its text (R-125, R-103).
 fn pane_header_shell(theme: &Theme) -> (Div, crate::surface::ResolvedSurface) {
     let style = surface::resolve(theme, "pane_header");
@@ -772,6 +775,7 @@ impl Root {
         if self.task_tick_active() && !self.task_poll_active {
             self.start_task_poll(cx);
         }
+        self.poll_events_if_needed(window, cx);
         // A directory hover waits on the frame loop for the spring-load delay
         // (R-187, D-178).
         if self.drag_walking() && !self.drag_frame_scheduled {
@@ -779,6 +783,37 @@ impl Root {
             let entity = cx.entity();
             window.on_next_frame(move |window, cx| walk_drag(entity, window, cx));
         }
+    }
+
+    /// Start the external event poll loop when one receiver is present.
+    fn poll_events_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.events.is_some() && !self.events_poll_active {
+            self.start_event_poll(window, cx);
+        }
+    }
+
+    /// Start the external event poll loop for the window (R-2, N-2, A-10,
+    /// D-6).
+    fn start_event_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.events_poll_active = true;
+        let entity = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                loop {
+                    cx.background_executor().timer(EXTERNAL_EVENT_POLL).await;
+                    let running = cx
+                        .update(|window, app| {
+                            entity
+                                .update(app, |root, cx| root.poll_external_events(window, cx))
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                    if !running {
+                        break;
+                    }
+                }
+            })
+            .detach();
     }
 
     /// Start the background task poll loop for the window (R-102, R-126,

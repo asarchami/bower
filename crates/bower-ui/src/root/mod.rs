@@ -9,6 +9,7 @@
 
 mod commands;
 mod drag;
+mod events;
 mod keys;
 mod list;
 mod model;
@@ -26,7 +27,7 @@ mod tick;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
 use bower_config::{ServerRow, Theme};
@@ -57,6 +58,7 @@ use root_mode::{RootProbe, RootRead};
 use search::PrewarmWatch;
 use search_worker::OpenReply;
 
+pub use events::ExternalEvent;
 pub use keys::key_name;
 pub use model::{
     CONNECTING_LABEL, CONNECTION_LOST_LABEL, RETRY_LABEL, ROOT_MARKER, boot_rows, pane_header,
@@ -121,6 +123,8 @@ pub struct WindowHandles {
     pub search_prewarm: bool,
     /// True when the idle timer starts a warm scan at `/` (R-217).
     pub search_prewarm_root: bool,
+    /// The external event receiver of the window (R-2).
+    pub events: Option<mpsc::Receiver<ExternalEvent>>,
 }
 
 /// The view tree of one window (design section 1).
@@ -237,6 +241,10 @@ pub struct Root {
     task_poll_active: bool,
     /// True after a task tick, so the next frame rebuilds the views.
     task_walk: bool,
+    /// The external event receiver of the window (R-2).
+    events: Option<mpsc::Receiver<ExternalEvent>>,
+    /// True while the external event poll loop runs (A-10).
+    events_poll_active: bool,
     /// The persistence hook of the window (R-152, R-155, D-150).
     persist: Arc<dyn Persist>,
     /// True after one session save, so a quit and a drop write one time
@@ -397,6 +405,8 @@ impl Root {
             retry_task: None,
             task_poll_active: false,
             task_walk: false,
+            events: handles.events,
+            events_poll_active: false,
             persist: handles.persist,
             session_saved: false,
             session_restore: handles.session_restore,

@@ -30,6 +30,8 @@ pub mod tabbar;
 pub mod tasks;
 pub mod undo;
 
+pub use root::ExternalEvent;
+
 pub use surface::{
     ResolvedBorder, ResolvedCaret, ResolvedFont, ResolvedHeading, ResolvedSeparator,
     ResolvedShadow, ResolvedShape, ResolvedSurface,
