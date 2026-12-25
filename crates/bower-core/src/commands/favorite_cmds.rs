@@ -17,7 +17,7 @@ fn favorite_at_cursor(state: &AppState) -> Option<(PlaceKind, usize, String)> {
     let place = state.sidebar.places.get(state.sidebar.cursor)?;
     let kind = match place.kind {
         PlaceKind::Favorite | PlaceKind::FavoriteFile => place.kind,
-        PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => return None,
+        PlaceKind::Fixed | PlaceKind::Server | PlaceKind::FavoriteFilesMore => return None,
     };
     let index = state.sidebar.places[..state.sidebar.cursor]
         .iter()
@@ -36,7 +36,7 @@ fn favorite_count(state: &AppState, kind: PlaceKind) -> usize {
             .filter(|place| place.kind == PlaceKind::Favorite)
             .count(),
         PlaceKind::FavoriteFile => state.sidebar.favorite_files.len(),
-        PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => 0,
+        PlaceKind::Fixed | PlaceKind::Server | PlaceKind::FavoriteFilesMore => 0,
     }
 }
 
@@ -184,7 +184,7 @@ impl Command for FavoriteRemove {
             PlaceKind::FavoriteFile => {
                 sidebar::remove_favorite_file(&mut cx.state.sidebar, index).is_some()
             }
-            PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => false,
+            PlaceKind::Fixed | PlaceKind::Server | PlaceKind::FavoriteFilesMore => false,
         };
         if removed {
             Outcome::Handled
@@ -224,7 +224,7 @@ impl Command for FavoriteRename {
             PlaceKind::FavoriteFile => {
                 sidebar::rename_favorite_file(&mut cx.state.sidebar, index, &name)
             }
-            PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => false,
+            PlaceKind::Fixed | PlaceKind::Server | PlaceKind::FavoriteFilesMore => false,
         };
         if renamed {
             Outcome::Handled
@@ -253,7 +253,7 @@ impl Command for FavoriteMoveUp {
             PlaceKind::FavoriteFile => {
                 sidebar::move_favorite_file(&mut cx.state.sidebar, index, to)
             }
-            PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => false,
+            PlaceKind::Fixed | PlaceKind::Server | PlaceKind::FavoriteFilesMore => false,
         };
         if moved {
             Outcome::Handled
@@ -288,7 +288,7 @@ impl Command for FavoriteMoveDown {
             PlaceKind::FavoriteFile => {
                 sidebar::move_favorite_file(&mut cx.state.sidebar, index, to)
             }
-            PlaceKind::Fixed | PlaceKind::FavoriteFilesMore => false,
+            PlaceKind::Fixed | PlaceKind::Server | PlaceKind::FavoriteFilesMore => false,
         };
         if moved {
             Outcome::Handled

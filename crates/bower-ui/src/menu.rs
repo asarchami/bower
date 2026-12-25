@@ -283,7 +283,7 @@ pub fn target_of_place(sidebar: &SidebarState, index: usize) -> MenuTarget {
         Some(PlaceKind::Favorite) => MenuTarget::SidebarFolder,
         Some(PlaceKind::FavoriteFile) => MenuTarget::SidebarFile,
         Some(PlaceKind::FavoriteFilesMore) => MenuTarget::SidebarMore,
-        Some(PlaceKind::Fixed) | None => MenuTarget::SidebarFixed,
+        Some(PlaceKind::Fixed) | Some(PlaceKind::Server) | None => MenuTarget::SidebarFixed,
     }
 }
 
@@ -1213,7 +1213,7 @@ mod tests {
     #[test]
     fn an_archive_place_hides_recursive_find_and_keeps_current_find() {
         let registry = full_registry();
-        let place = PaletteContext { in_archive: true };
+        let place = PaletteContext::archive();
         let context = target_context();
         for target in [
             MenuTarget::PaneFile,
@@ -1266,7 +1266,7 @@ mod tests {
     fn an_archive_place_hides_write_rows_and_drops_empty_sections() {
         let registry = full_registry();
         let context = target_context();
-        let place = PaletteContext { in_archive: true };
+        let place = PaletteContext::archive();
         let entries = rows_for_target(&registry, MenuTarget::PaneFile, &context, &place);
         assert_eq!(
             entry_ids(&entries),

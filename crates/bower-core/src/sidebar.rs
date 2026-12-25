@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use bower_fs::Mount;
-use bower_shared::{IconId, Location};
+use bower_shared::{IconId, Location, Scheme, UNBOUND};
 
 use crate::state::{Place, PlaceKind, SIDEBAR_FILE_ROWS, SidebarState};
 
@@ -92,13 +92,14 @@ fn fixed_row(name: &str, icon: &str, at: Location) -> Place {
     }
 }
 
-/// The section rank of one place row. Fixed places are 0, folder favorites
-/// are 1, and file favorites are 2.
+/// The section rank of one place row. Fixed places are 0, saved servers
+/// are 1, folder favorites are 2, and file favorites are 3.
 fn section_rank(kind: PlaceKind) -> u8 {
     match kind {
         PlaceKind::Fixed => 0,
-        PlaceKind::Favorite => 1,
-        PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore => 2,
+        PlaceKind::Server => 1,
+        PlaceKind::Favorite => 2,
+        PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore => 3,
     }
 }
 
@@ -156,16 +157,39 @@ pub fn mount_places(mounts: &[Mount]) -> Vec<Place> {
         .collect()
 }
 
+/// One row per saved server destination, in saved order (R-4, D-3).
+///
+/// A saved server row stays unbound at the remote root. The active tab
+/// resolves the remote home when it connects. A duplicate destination keeps
+/// the first row.
+pub fn server_places(destinations: &[String]) -> Vec<Place> {
+    let mut places: Vec<Place> = Vec::new();
+    for destination in destinations {
+        let at = Location::parse_stored(&format!("ssh://{destination}"));
+        if places.iter().any(|place| same_favorite(&place.at, &at)) {
+            continue;
+        }
+        places.push(Place {
+            name: destination.clone(),
+            icon: IconId::new("server"),
+            at,
+            kind: PlaceKind::Server,
+        });
+    }
+    places
+}
+
 /// Expand the stored file favorite rows into places (R-162).
 ///
 /// A path that is `~` or starts with `~/` expands from `home`. Other paths
 /// stay as given. The call reads no file system, so a missing path stays in
-/// the list. A duplicate location drops after the first row.
+/// the list. A duplicate location drops after the first row. A stored SSH
+/// row stays unbound.
 pub fn favorite_file_places(rows: &[(String, String)], home: &Path) -> Vec<Place> {
     let mut places: Vec<Place> = Vec::new();
     for (name, path) in rows {
-        let at = favorite_location(path, home);
-        if places.iter().any(|place| place.at == at) {
+        let at = unbound_location(&favorite_location(path, home));
+        if places.iter().any(|place| same_favorite(&place.at, &at)) {
             continue;
         }
         places.push(Place {
@@ -226,15 +250,21 @@ pub fn favorite_file_rows(state: &SidebarState) -> Vec<(String, String)> {
 
 /// Add one file favorite at the end of the list (R-161).
 ///
-/// A path that a file favorite row already holds gives `false`.
+/// A path that a file favorite row already holds gives `false`. The stored
+/// row stays unbound.
 pub fn add_favorite_file(state: &mut SidebarState, name: &str, at: &Location) -> bool {
-    if state.favorite_files.iter().any(|place| place.at == *at) {
+    let at = unbound_location(at);
+    if state
+        .favorite_files
+        .iter()
+        .any(|place| same_favorite(&place.at, &at))
+    {
         return false;
     }
     state.favorite_files.push(Place {
         name: name.to_string(),
         icon: IconId::new("file"),
-        at: at.clone(),
+        at,
         kind: PlaceKind::FavoriteFile,
     });
     sync_favorite_files(state);
@@ -281,10 +311,11 @@ pub fn move_favorite_file(state: &mut SidebarState, from: usize, to: usize) -> b
     true
 }
 
-/// Replace the fixed rows and the mount rows, and keep the favorite rows.
+/// Replace the fixed rows and the mount rows, and keep the server and
+/// favorite rows.
 ///
-/// A favorite row follows the fixed rows. The call clamps the cursor (design
-/// section 7).
+/// Saved servers follow the fixed rows and the favorites follow the servers.
+/// The call clamps the cursor (design section 7).
 pub fn load_into(
     state: &mut SidebarState,
     folders: &FixedFolders,
@@ -292,6 +323,13 @@ pub fn load_into(
     exists: impl Fn(&Location) -> bool,
 ) {
     let mut places = fixed_places(folders, mounts, exists);
+    places.extend(
+        state
+            .places
+            .iter()
+            .filter(|place| place.kind == PlaceKind::Server)
+            .cloned(),
+    );
     places.extend(
         state
             .places
@@ -316,13 +354,14 @@ pub fn favorite_rows(state: &SidebarState) -> Vec<(String, String)> {
 /// Expand the stored favorite rows into favorite places, in row order (R-154, R-157).
 ///
 /// A path that is `~` or starts with `~/` expands from `home`. Other paths
-/// stay as given. The call reads no file system, so a missing path stays in
-/// the list. A duplicate location drops after the first row (D-148).
+/// stay as given. An `ssh://<destination><path>` row gives an unbound SSH
+/// location. The call reads no file system, so a missing path stays in the
+/// list. A duplicate location drops after the first row (D-148).
 pub fn favorite_places(rows: &[(String, String)], home: &Path) -> Vec<Place> {
     let mut places: Vec<Place> = Vec::new();
     for (name, path) in rows {
-        let at = favorite_location(path, home);
-        if places.iter().any(|place| place.at == at) {
+        let at = unbound_location(&favorite_location(path, home));
+        if places.iter().any(|place| same_favorite(&place.at, &at)) {
             continue;
         }
         places.push(Place {
@@ -337,6 +376,9 @@ pub fn favorite_places(rows: &[(String, String)], home: &Path) -> Vec<Place> {
 
 /// Turn one stored favorite path into a location.
 fn favorite_location(path: &str, home: &Path) -> Location {
+    if path.starts_with("ssh://") {
+        return Location::parse_stored(path);
+    }
     if path == "~" {
         return Location::new_local(home);
     }
@@ -344,6 +386,37 @@ fn favorite_location(path: &str, home: &Path) -> Location {
         return Location::new_local(home.join(rest));
     }
     Location::new_local(path)
+}
+
+/// Drop the live SSH session id from one location for storage (D-3, D-12).
+fn unbound_location(at: &Location) -> Location {
+    match &at.scheme {
+        Scheme::Ssh { destination, .. } => Location::from_parts(
+            Scheme::Ssh {
+                destination: destination.clone(),
+                session: UNBOUND,
+            },
+            at.path.clone(),
+        ),
+        Scheme::Local | Scheme::Archive { .. } => at.clone(),
+    }
+}
+
+/// True when two locations hold the same canonical destination and path.
+fn same_favorite(left: &Location, right: &Location) -> bool {
+    match (&left.scheme, &right.scheme) {
+        (
+            Scheme::Ssh {
+                destination: left_destination,
+                ..
+            },
+            Scheme::Ssh {
+                destination: right_destination,
+                ..
+            },
+        ) => left_destination == right_destination && left.path == right.path,
+        _ => left == right,
+    }
 }
 
 /// The place index of each favorite row, in draw order.
@@ -360,11 +433,13 @@ fn favorite_positions(state: &SidebarState) -> Vec<usize> {
 /// Add one favorite row at the end of the list (R-7).
 ///
 /// A path that a favorite row already holds gives `false` (design section 7).
+/// The stored row stays unbound.
 pub fn add_favorite(state: &mut SidebarState, name: &str, at: &Location) -> bool {
+    let at = unbound_location(at);
     let known = state
         .places
         .iter()
-        .any(|place| place.kind == PlaceKind::Favorite && place.at == *at);
+        .any(|place| place.kind == PlaceKind::Favorite && same_favorite(&place.at, &at));
     if known {
         return false;
     }
@@ -383,7 +458,7 @@ pub fn add_favorite(state: &mut SidebarState, name: &str, at: &Location) -> bool
         Place {
             name: name.to_string(),
             icon: IconId::new("dir"),
-            at: at.clone(),
+            at,
             kind: PlaceKind::Favorite,
         },
     );
@@ -996,5 +1071,190 @@ mod tests {
         assert_eq!(section_step(&places, 1, -1), Some(0));
         assert_eq!(section_step(&places, 0, -1), None);
         assert_eq!(section_step(&places, 0, 0), None);
+    }
+
+    fn ssh_path(text: &str) -> Location {
+        Location::parse_stored(text)
+    }
+
+    fn session_of(at: &Location) -> Option<SessionView> {
+        match &at.scheme {
+            Scheme::Ssh {
+                destination,
+                session,
+            } => Some((destination.clone(), *session)),
+            _ => None,
+        }
+    }
+
+    type SessionView = (String, bower_shared::SshSession);
+
+    #[test]
+    fn ssh_sidebar_server_rows_keep_cursor_and_section_order_before_favorites() {
+        let server = Place {
+            name: "box".to_string(),
+            icon: IconId::new("server"),
+            at: ssh_path("ssh://box"),
+            kind: PlaceKind::Server,
+        };
+        let places = vec![
+            fixed_row("Home", "home", at("/home/ada")),
+            server.clone(),
+            favorite("Work", "/work"),
+            Place {
+                name: "Notes".to_string(),
+                icon: IconId::new("file"),
+                at: at("/home/ada/notes.txt"),
+                kind: PlaceKind::FavoriteFile,
+            },
+        ];
+        assert_eq!(section_step(&places, 0, 1), Some(1));
+        assert_eq!(section_step(&places, 1, 1), Some(2));
+        assert_eq!(section_step(&places, 2, 1), Some(3));
+        assert_eq!(section_step(&places, 3, 1), None);
+        assert_eq!(section_step(&places, 3, -1), Some(2));
+        assert_eq!(section_step(&places, 2, -1), Some(1));
+        assert_eq!(section_step(&places, 1, -1), Some(0));
+        assert_eq!(section_step(&places, 0, -1), None);
+
+        let servers =
+            server_places(&["box".to_string(), "box".to_string(), "ada@host".to_string()]);
+        assert_eq!(place_names(&servers), vec!["box", "ada@host"]);
+        assert!(servers.iter().all(|place| place.kind == PlaceKind::Server));
+        assert_eq!(servers[0].at, ssh_path("ssh://box"));
+        assert_eq!(
+            session_of(&servers[0].at),
+            Some(("box".to_string(), UNBOUND))
+        );
+
+        let mut state = SidebarState {
+            places: vec![
+                fixed_row("Old", "home", at("/old")),
+                server.clone(),
+                favorite("Work", "/work"),
+            ],
+            cursor: 99,
+            collapsed: false,
+            favorite_files: Vec::new(),
+        };
+        load_into(&mut state, &full_folders(), &[], |_| true);
+        assert_eq!(state.places.len(), 8);
+        assert_eq!(state.places[6], server);
+        assert_eq!(state.places[6].kind, PlaceKind::Server);
+        assert_eq!(state.places[7].kind, PlaceKind::Favorite);
+        assert_eq!(state.places[7].name, "Work");
+        assert_eq!(state.cursor, 7);
+    }
+
+    #[test]
+    fn ssh_sidebar_favorites_dedupe_by_canonical_destination_and_path() {
+        let folders = vec![
+            ("Work".to_string(), "ssh://box/home/ada".to_string()),
+            ("Again".to_string(), "ssh://box/home/./ada".to_string()),
+            ("Other".to_string(), "ssh://host/home/ada".to_string()),
+            ("Home".to_string(), "~".to_string()),
+            ("Home abs".to_string(), "/home/ada".to_string()),
+        ];
+        let places = favorite_places(&folders, Path::new("/home/ada"));
+        assert_eq!(place_names(&places), vec!["Work", "Other", "Home"]);
+        assert!(places.iter().all(|place| place.kind == PlaceKind::Favorite));
+        assert_eq!(
+            session_of(&places[0].at),
+            Some(("box".to_string(), UNBOUND))
+        );
+        assert_eq!(
+            session_of(&places[1].at),
+            Some(("host".to_string(), UNBOUND))
+        );
+        assert_eq!(places[2].at, at("/home/ada"));
+        let rows = favorite_rows(&SidebarState {
+            places: places.clone(),
+            ..Default::default()
+        });
+        assert_eq!(
+            rows,
+            vec![
+                ("Work".to_string(), "ssh://box/home/ada".to_string()),
+                ("Other".to_string(), "ssh://host/home/ada".to_string()),
+                ("Home".to_string(), "/home/ada".to_string()),
+            ]
+        );
+
+        let files = vec![
+            (
+                "Notes".to_string(),
+                "ssh://box/home/ada/notes.txt".to_string(),
+            ),
+            (
+                "Dup".to_string(),
+                "ssh://box/home/ada/./notes.txt".to_string(),
+            ),
+            (
+                "Other".to_string(),
+                "ssh://host/home/ada/notes.txt".to_string(),
+            ),
+            ("Local".to_string(), "~/notes.txt".to_string()),
+            ("Local abs".to_string(), "/home/ada/notes.txt".to_string()),
+        ];
+        let places = favorite_file_places(&files, Path::new("/home/ada"));
+        assert_eq!(place_names(&places), vec!["Notes", "Other", "Local"]);
+        assert!(
+            places
+                .iter()
+                .all(|place| place.kind == PlaceKind::FavoriteFile)
+        );
+        assert_eq!(
+            session_of(&places[0].at),
+            Some(("box".to_string(), UNBOUND))
+        );
+        assert_eq!(places[2].at, at("/home/ada/notes.txt"));
+    }
+
+    #[test]
+    fn ssh_sidebar_add_keeps_stored_remote_rows_unbound_and_dedupes_canonical() {
+        let mut state = SidebarState::default();
+        let live_folder = Location::from_parts(
+            Scheme::Ssh {
+                destination: "box".to_string(),
+                session: bower_shared::SshSession(7),
+            },
+            PathBuf::from("/home/ada"),
+        );
+        assert!(add_favorite(&mut state, "Work", &live_folder));
+        let other_session = Location::from_parts(
+            Scheme::Ssh {
+                destination: "box".to_string(),
+                session: bower_shared::SshSession(9),
+            },
+            PathBuf::from("/home/ada"),
+        );
+        assert!(!add_favorite(&mut state, "Again", &other_session));
+        assert_eq!(state.places.len(), 1);
+        assert_eq!(
+            session_of(&state.places[0].at),
+            Some(("box".to_string(), UNBOUND))
+        );
+
+        let live_file = Location::from_parts(
+            Scheme::Ssh {
+                destination: "box".to_string(),
+                session: bower_shared::SshSession(7),
+            },
+            PathBuf::from("/home/ada/notes.txt"),
+        );
+        assert!(add_favorite_file(&mut state, "Notes", &live_file));
+        let file_other_session = Location::from_parts(
+            Scheme::Ssh {
+                destination: "box".to_string(),
+                session: bower_shared::SshSession(10),
+            },
+            PathBuf::from("/home/ada/notes.txt"),
+        );
+        assert!(!add_favorite_file(&mut state, "Again", &file_other_session));
+        assert_eq!(state.favorite_files.len(), 1);
+        assert_eq!(
+            session_of(&state.favorite_files[0].at),
+            Some(("box".to_string(), UNBOUND))
+        );
     }
 }

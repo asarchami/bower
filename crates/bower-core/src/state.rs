@@ -29,6 +29,7 @@ pub use bower_shared::CancelToken;
 /// The kind of one sidebar row.
 pub enum PlaceKind {
     Fixed,
+    Server,
     Favorite,
     FavoriteFile,
     FavoriteFilesMore,
