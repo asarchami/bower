@@ -39,7 +39,7 @@ Shared interfaces: `Local::stat` corrected `link_to` (W2-T1) and `TaskEngine` `C
   - Done when: `cargo test -p bower-core -- nav operation` passes with all new tests.
   - Watch: Do not call `std::fs` directly in `bower-core` (C-3); resolve symlinks strictly through `cx.storage.stat`.
 
-- [ ] W3-T4 Wire `FileOpenWith::run` safely and POSIX-quote `opener_action` | files: crates/bower-core/src/commands/create_cmds.rs | test: cargo test -p bower-core -- create | commit: fix(core): dispatch file:open-with safely without shell injection
+- [x] W3-T4 Wire `FileOpenWith::run` safely and POSIX-quote `opener_action` | files: crates/bower-core/src/commands/create_cmds.rs | test: cargo test -p bower-core -- create | commit: fix(core): dispatch file:open-with safely without shell injection
   - Why: R-10, AG-3, D-4
   - Context: Read `crates/bower-core/src/commands/create_cmds.rs` (L215-255) and `crates/bower-core/src/commands/tests/create.rs`. `FileOpenWith::run` currently ignores `cx.answer` and always returns `Outcome::NeedsInput`. `opener_action` substitutes unquoted `{path}`.
   - Steps:
@@ -62,3 +62,5 @@ Shared interfaces: `Local::stat` corrected `link_to` (W2-T1) and `TaskEngine` `C
 | W3-T2 | Encoded a custom archive name in the compress conflict prompt | `CmdCtx` carries one answer per run, so the prompt text preserves the chosen custom name across the two prompts. |
 | W3-T3 | Added the nav and follow-link tests to `commands/tests/nav.rs` and `commands/tests/operation.rs` | The command tests live in those files. |
 | W3-T3 | Made the existing `operation_cmds::quote_path` visible to sibling commands | W3-T4 reuses the helper, so `create_cmds` holds no duplicate quoting function. |
+| W3-T4 | Added the `file:open-with` tests to `commands/tests/create.rs` | The create command tests live in that file. |
+| W3-T4 | Kept the existing `opener_action` signature | The four-argument public function is the opener contract. Codescan parameter-count reports it after the body edit. |

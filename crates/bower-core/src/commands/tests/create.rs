@@ -2,7 +2,18 @@
 
 use super::*;
 
+use crate::SpawnMode;
 use crate::commands::create_cmds::CreateSpec;
+
+/// The shell arguments that pass `path` to `cmd` as positional `$1`.
+fn positional_args(cmd: &str, path: String) -> Vec<String> {
+    vec![
+        "-c".to_string(),
+        format!("{cmd} \"$1\""),
+        "sh".to_string(),
+        path,
+    ]
+}
 
 /// One create spec over `dir`.
 fn create_spec<'a>(
@@ -42,7 +53,7 @@ fn the_create_and_opener_commands_hold_their_ids_and_groups() {
 #[test]
 fn each_create_command_asks_for_a_name() {
     let dir = tempfile::tempdir().expect("the pane directory");
-    let mut run = TestRun::new(pane_state(dir.path(), &[]));
+    let mut run = TestRun::new(pane_state(dir.path(), &["a.txt"]));
     let commands: Vec<Box<dyn Command>> = vec![
         Box::new(FileCreateDir),
         Box::new(FileCreateFile),
@@ -175,4 +186,101 @@ fn the_opener_action_takes_a_mime_rule_over_a_suffix_rule() {
         Some(OpenAction::SelfOpen)
     );
     assert_eq!(opener_action(&[], &file, &at, None), None);
+}
+
+#[test]
+fn the_opener_action_quotes_a_path_with_an_apostrophe() {
+    let rules = [OpenerRule {
+        mime: None,
+        suffix: Some("pdf".to_string()),
+        open: "evince {path}".to_string(),
+    }];
+    let at = Location::new_local("/tmp");
+    let file = Entry::file("O'Reilly.pdf");
+    assert_eq!(
+        opener_action(&rules, &file, &at, None),
+        Some(OpenAction::Run(
+            "evince '/tmp/O'\\''Reilly.pdf'".to_string()
+        ))
+    );
+}
+
+#[test]
+fn file_open_with_rejects_a_pane_without_an_entry() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let mut run = TestRun::new(pane_state(dir.path(), &[]));
+    assert_eq!(
+        run.run(&FileOpenWith),
+        Outcome::rejected("the pane holds no entry to act on")
+    );
+    assert!(run.state.open_request.is_none());
+}
+
+#[test]
+fn file_open_with_asks_then_sets_the_request() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let mut run = TestRun::new(pane_state(dir.path(), &["a.txt"]));
+    assert_eq!(
+        run.run(&FileOpenWith),
+        Outcome::NeedsInput(InputSpec::with_initial("Open with", ""))
+    );
+    assert!(run.state.open_request.is_none());
+    assert_eq!(
+        run.with_answer(&FileOpenWith, "Open with", "  mpv --loop  "),
+        Outcome::Handled
+    );
+    let spec = run.state.open_request.take().expect("the open request");
+    assert_eq!(spec.program, "sh");
+    assert_eq!(
+        spec.args,
+        positional_args(
+            "mpv --loop",
+            dir.path().join("a.txt").to_string_lossy().into_owned()
+        )
+    );
+    assert_eq!(spec.cwd, dir.path());
+    assert_eq!(spec.mode, SpawnMode::Detached);
+    assert_eq!(spec.temp_path, None);
+    assert_eq!(
+        run.run(&FileOpenWith),
+        Outcome::NeedsInput(InputSpec::with_initial("Open with", ""))
+    );
+}
+
+#[test]
+fn file_open_with_rejects_an_empty_command() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let mut run = TestRun::new(pane_state(dir.path(), &["a.txt"]));
+    assert_eq!(
+        run.with_answer(&FileOpenWith, "Open with", "   "),
+        Outcome::rejected("the command is empty")
+    );
+    assert!(run.state.open_request.is_none());
+}
+
+#[test]
+fn file_open_with_never_interpolates_the_filename() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    for name in ["a'b.txt", "a\"b.txt", "a$(whoami).txt"] {
+        let mut run = TestRun::new(pane_state(dir.path(), &[name]));
+        assert_eq!(
+            run.with_answer(&FileOpenWith, "Open with", "mpv --loop"),
+            Outcome::Handled
+        );
+        let raw = dir.path().join(name).to_string_lossy().into_owned();
+        let spec = run.state.open_request.as_ref().expect("the open request");
+        assert_eq!(spec.args, positional_args("mpv --loop", raw.clone()));
+        assert!(
+            !spec.args[1].contains(name),
+            "the template holds no filename"
+        );
+
+        assert_eq!(
+            run.with_answer(&FileOpenWith, "Open with", "mpv {path}"),
+            Outcome::Handled
+        );
+        let quoted = format!("'{}'", raw.replace('\'', "'\\''"));
+        let spec = run.state.open_request.as_ref().expect("the open request");
+        assert_eq!(spec.args, vec!["-c".to_string(), format!("mpv {quoted}")]);
+    }
 }

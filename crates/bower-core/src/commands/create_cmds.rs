@@ -8,10 +8,13 @@ use bower_fs::undo::{JournalItem, JournalKind, NewRecord};
 use bower_shared::{BowerError, Entry, ErrorKind, Location};
 
 use crate::opener::{self, OpenAction};
+use crate::process::{ProcessSpec, SpawnMode};
 use crate::task::{mtime_ns, wire_of};
-use crate::{CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
+use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::*;
+use super::nav_cmds::cursor_entry;
+use super::operation_cmds::quote_path;
 use super::undo_cmds::refresh_undo;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,10 +233,48 @@ impl Command for FileOpenWith {
     }
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        guarded(cx, |_| {
-            Outcome::NeedsInput(InputSpec::with_initial("Open with", ""))
-        })
+        guarded(cx, open_with)
     }
+}
+
+/// Ask for the program that opens the cursor entry (R-10, D-4).
+///
+/// A command with `{path}` gets the POSIX-quoted path substituted. Another
+/// command passes the raw path as positional `$1`, so the shell interpolates
+/// no filename text.
+fn open_with(cx: &mut CmdCtx) -> Outcome {
+    let Some((at, _)) = cursor_entry(cx.state) else {
+        return Outcome::rejected("the pane holds no entry to act on");
+    };
+    let cmd = match cx.ask("Open with", "") {
+        Ok(cmd) => cmd.trim().to_string(),
+        Err(need) => return need,
+    };
+    if cmd.is_empty() {
+        return Outcome::rejected("the command is empty");
+    }
+    let raw_path = at.to_string();
+    let args = if cmd.contains("{path}") {
+        vec![
+            "-c".to_string(),
+            cmd.replace("{path}", &quote_path(&raw_path)),
+        ]
+    } else {
+        vec![
+            "-c".to_string(),
+            format!("{cmd} \"$1\""),
+            "sh".to_string(),
+            raw_path,
+        ]
+    };
+    cx.state.open_request = Some(ProcessSpec {
+        program: "sh".to_string(),
+        args,
+        cwd: at.parent().unwrap_or_else(|| at.clone()).path,
+        mode: SpawnMode::Detached,
+        temp_path: None,
+    });
+    Outcome::Handled
 }
 
 /// Build the action of `file:open-with` for one entry (R-36).
@@ -250,6 +291,6 @@ pub fn opener_action(
         .extension()
         .and_then(|extension| extension.to_str());
     let open = opener::resolve(rules, suffix, mime)?;
-    let path = at.join(&entry.name).to_string();
+    let path = quote_path(&at.join(&entry.name).to_string());
     Some(OpenAction::of(&open, &path))
 }
