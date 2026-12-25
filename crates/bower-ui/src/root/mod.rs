@@ -28,12 +28,12 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bower_config::{ServerRow, Theme};
 use bower_core::command::PaletteContext;
-use bower_core::{AppState, FocusId, Notifier, TaskEngine, TaskId};
-use bower_fs::{ElevatedStorage, Storage};
+use bower_core::{AppState, FixedFolders, FocusId, Notifier, TaskEngine, TaskId};
+use bower_fs::{ElevatedStorage, Storage, WatcherHandle};
 use bower_shared::{Location, PaneId, SshSession, TabId};
 
 use crate::colour::token;
@@ -125,6 +125,10 @@ pub struct WindowHandles {
     pub search_prewarm_root: bool,
     /// The external event receiver of the window (R-2).
     pub events: Option<mpsc::Receiver<ExternalEvent>>,
+    /// The sidebar width share from `general.ratio[0]` (R-6).
+    pub sidebar_share: f32,
+    /// The fixed folder paths for a mount refresh (R-2, AG-1).
+    pub fixed_folders: FixedFolders,
 }
 
 /// The view tree of one window (design section 1).
@@ -245,6 +249,24 @@ pub struct Root {
     events: Option<mpsc::Receiver<ExternalEvent>>,
     /// True while the external event poll loop runs (A-10).
     events_poll_active: bool,
+    /// The sidebar width share from `general.ratio[0]` (R-6).
+    pub sidebar_share: f32,
+    /// The fixed folder paths for a mount refresh (R-2, AG-1).
+    fixed_folders: FixedFolders,
+    /// One live directory watch for each visible local pane (R-1).
+    pane_watchers: HashMap<Location, WatcherHandle>,
+    /// The sender of the internal watch events (R-1).
+    watch_events: Option<mpsc::Sender<ExternalEvent>>,
+    /// The receiver of the internal watch events (R-1).
+    watch_receiver: Option<mpsc::Receiver<ExternalEvent>>,
+    /// The sender into the debounce thread of the directory watches (R-1).
+    fs_signal_tx: Option<mpsc::Sender<Location>>,
+    /// The result slot of the one running mount read (R-2).
+    mount_slot: Arc<Mutex<Option<events::MountRead>>>,
+    /// True while a mount read runs on its worker (R-2).
+    mount_pending: bool,
+    /// The generation of the last mount read, so a stale result drops.
+    mount_generation: u64,
     /// The persistence hook of the window (R-152, R-155, D-150).
     persist: Arc<dyn Persist>,
     /// True after one session save, so a quit and a drop write one time
@@ -348,8 +370,11 @@ impl Root {
         let palette_context = palette_context_of(&state);
         let revision = revision_of(&state);
         let rows = row_count(&state);
-        let probe_storage = Arc::new(ElevatedStorage::new());
+        let timeout = (state.config.elevation_timeout_seconds > 0)
+            .then(|| Duration::from_secs(state.config.elevation_timeout_seconds));
+        let probe_storage = Arc::new(ElevatedStorage::with_timeout(timeout));
         let elevated: Arc<dyn Storage> = probe_storage.clone();
+        let (watch_tx, watch_rx) = mpsc::channel();
         let mut root = Self {
             state,
             theme,
@@ -407,6 +432,15 @@ impl Root {
             task_walk: false,
             events: handles.events,
             events_poll_active: false,
+            sidebar_share: handles.sidebar_share,
+            fixed_folders: handles.fixed_folders,
+            pane_watchers: HashMap::new(),
+            watch_events: Some(watch_tx),
+            watch_receiver: Some(watch_rx),
+            fs_signal_tx: None,
+            mount_slot: Arc::new(Mutex::new(None)),
+            mount_pending: false,
+            mount_generation: 0,
             persist: handles.persist,
             session_saved: false,
             session_restore: handles.session_restore,
@@ -447,6 +481,7 @@ impl Root {
             pending_drop: None,
         };
         root.arm_prewarm(Instant::now());
+        root.sync_pane_watchers();
         root
     }
 

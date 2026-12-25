@@ -22,14 +22,12 @@ use crate::surface;
 
 use super::Root;
 use super::drag::walk_drag;
+use super::events::walk_mount_refresh;
 use super::keys::{KeyPress, key_of_event, walk_hint};
 use super::model::{RETRY_LABEL, focus_pane, split_plan};
 use super::overlay::{apply_font, border_override_set};
 use super::root_mode::walk_root_mode;
 use super::search::walk_search;
-
-/// The width share of the sidebar (R-1).
-const SIDEBAR_SHARE: f32 = 0.18;
 
 /// The time between two task poll ticks (R-102, R-126).
 const TASK_POLL: Duration = Duration::from_millis(100);
@@ -600,6 +598,8 @@ impl Root {
         // The first frame builds the list one time. A later rebuild runs in
         // the key listener, because an entity build inside `render` starts a
         // second render and the loop never ends (design section 5).
+        let mounts_changed = self.poll_mount_refresh();
+        self.sync_pane_watchers();
         if self.root_focus.is_none() {
             let handle = cx.focus_handle();
             handle.focus(window, cx);
@@ -607,6 +607,8 @@ impl Root {
         }
         if !self.built {
             self.built = true;
+            self.rebuild_views(window, cx);
+        } else if mounts_changed && self.needs_rebuild() {
             self.rebuild_views(window, cx);
         }
         // The kit paints its own row hover from a near-white accent. One write
@@ -676,6 +678,7 @@ impl Root {
         if handled && self.needs_rebuild() {
             self.rebuild_views(window, cx);
         }
+        self.sync_pane_watchers();
         // The gpui focus follows the region. A focused list eats `Enter`
         // before the root listener sees it, so the sidebar blurs it and a
         // pane gives it back (R-8, R-72).
@@ -709,7 +712,7 @@ impl Root {
             .bg(surface)
             .child(region(
                 RegionSpec {
-                    share: SIDEBAR_SHARE,
+                    share: self.sidebar_share,
                     background: sidebar_bg,
                     border,
                     border_width,
@@ -777,6 +780,12 @@ impl Root {
             let entity = cx.entity();
             window.on_next_frame(move |window, cx| walk_root_mode(entity, window, cx));
         }
+        // A mount read waits on a worker, so the frame loop polls it too
+        // (R-2, N-2).
+        if self.mount_pending {
+            let entity = cx.entity();
+            window.on_next_frame(move |window, cx| walk_mount_refresh(entity, window, cx));
+        }
         // A search filter waits on a worker, and a stale snapshot needs a
         // refresh, so the frame loop polls it without a block (N-40).
         if self.search_walking() {
@@ -800,7 +809,7 @@ impl Root {
 
     /// Start the external event poll loop when one receiver is present.
     fn poll_events_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.events.is_some() && !self.events_poll_active {
+        if (self.events.is_some() || !self.pane_watchers.is_empty()) && !self.events_poll_active {
             self.start_event_poll(window, cx);
         }
     }

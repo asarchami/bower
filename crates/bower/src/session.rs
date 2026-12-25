@@ -8,7 +8,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use bower_core::layout::RATIO;
+use bower_core::layout::{PaneDefaults, RATIO};
 use bower_core::{AppState, Axis, FocusId, Node, Pane, Tab};
 use bower_shared::{Listing, Location, PaneId, Scheme, TabId};
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,7 @@ struct RestoreTab<'a, F> {
     next_pane: &'a mut u64,
     exists: &'a F,
     home: &'a Location,
+    defaults: PaneDefaults,
 }
 
 /// Take the session of the app (R-44, R-5, D-3).
@@ -159,8 +160,19 @@ fn stored_ratio(tab: &Tab) -> f32 {
 /// A pane whose directory no longer exists falls back to `home` (design
 /// section 6). A session with no tab gives one tab at `home`.
 pub fn to_state(session: &Session, exists: impl Fn(&Path) -> bool, home: &Location) -> AppState {
+    to_state_with_defaults(session, exists, home, PaneDefaults::default())
+}
+
+/// Build the app state of one session with the configured pane defaults
+/// (R-44, R-6).
+pub fn to_state_with_defaults(
+    session: &Session,
+    exists: impl Fn(&Path) -> bool,
+    home: &Location,
+    defaults: PaneDefaults,
+) -> AppState {
     if session.tabs.is_empty() {
-        return AppState::new(one_pane_tab(TabId(1), home.clone(), 0));
+        return AppState::new(one_pane_tab(TabId(1), home.clone(), 0, defaults));
     }
     let active = session.tabs.iter().position(|tab| tab.active).unwrap_or(0);
     let mut tabs = Vec::with_capacity(session.tabs.len());
@@ -173,6 +185,7 @@ pub fn to_state(session: &Session, exists: impl Fn(&Path) -> bool, home: &Locati
             next_pane: &mut next_pane,
             exists: &exists,
             home,
+            defaults,
         }));
     }
     let mut state = AppState::new(tabs.remove(0));
@@ -192,6 +205,7 @@ fn restore_tab<F: Fn(&Path) -> bool>(restore: RestoreTab<'_, F>) -> Tab {
         next_pane,
         exists,
         home,
+        defaults,
     } = restore;
     // `root` names the focused pane, so the pane records hold the same path.
     // Read `root` only when the tab holds no pane record.
@@ -199,7 +213,7 @@ fn restore_tab<F: Fn(&Path) -> bool>(restore: RestoreTab<'_, F>) -> Tab {
         Some(pane) => resolve(Some(pane.path.as_str()), exists, home),
         None => resolve(Some(stored.root.as_str()), exists, home),
     };
-    let mut tab = one_pane_tab(id, at, *next_pane);
+    let mut tab = one_pane_tab(id, at, *next_pane, defaults);
     *next_pane += 1;
     if !stored.title.is_empty() {
         tab.title = stored.title.clone();
@@ -228,8 +242,8 @@ fn restore_tab<F: Fn(&Path) -> bool>(restore: RestoreTab<'_, F>) -> Tab {
 }
 
 /// One tab with one empty pane at `at`.
-fn one_pane_tab(id: TabId, at: Location, pane_id: u64) -> Tab {
-    let pane = Pane::new(PaneId(pane_id), Listing::empty(at, 0));
+fn one_pane_tab(id: TabId, at: Location, pane_id: u64, defaults: PaneDefaults) -> Tab {
+    let pane = Pane::with_defaults(PaneId(pane_id), Listing::empty(at, 0), defaults);
     Tab::new(id, pane)
 }
 
@@ -359,6 +373,35 @@ mod tests {
         );
         let active_pane = restored.active_tab().expect("the active tab").focus;
         assert_eq!(restored.focus, FocusId::Pane(active_pane));
+    }
+
+    #[test]
+    fn session_restore_applies_the_pane_defaults() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let at = make_dir(&dir.path().join("defaults"));
+        let session = Session {
+            tabs: vec![SessionTab {
+                title: "defaults".to_string(),
+                active: true,
+                root: at.to_string_lossy().into_owned(),
+                panes: vec![SessionPane {
+                    path: at.to_string_lossy().into_owned(),
+                    cursor: 0,
+                }],
+                ..SessionTab::default()
+            }],
+        };
+        let home = Location::new_local(dir.path());
+        let defaults = PaneDefaults {
+            show_hidden: true,
+            sort: bower_fs::SortKey::Size,
+            reverse: true,
+        };
+        let state = to_state_with_defaults(&session, |path| path.is_dir(), &home, defaults);
+        let pane = state.tabs[0].focused().expect("the pane");
+        assert!(pane.show_hidden);
+        assert_eq!(pane.sort, bower_fs::SortKey::Size);
+        assert!(pane.reverse);
     }
 
     #[test]

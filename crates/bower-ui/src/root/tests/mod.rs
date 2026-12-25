@@ -118,6 +118,8 @@ fn handles() -> WindowHandles {
         search_prewarm: true,
         search_prewarm_root: false,
         events: None,
+        sidebar_share: 0.18,
+        fixed_folders: bower_core::FixedFolders::default(),
     }
 }
 
@@ -231,6 +233,7 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 struct TestStorage {
     inner: Local,
     deny_copy: Option<&'static str>,
+    mounts: Option<Vec<Mount>>,
     copies: Mutex<Vec<String>>,
     read_listing: Option<Listing>,
     read_entered: Option<Mutex<mpsc::Sender<()>>>,
@@ -242,11 +245,18 @@ impl TestStorage {
         Self {
             inner: Local::new(),
             deny_copy: None,
+            mounts: None,
             copies: Mutex::new(Vec::new()),
             read_listing: None,
             read_entered: None,
             read_release: None,
         }
+    }
+
+    fn with_mounts(mounts: Vec<Mount>) -> Self {
+        let mut storage = Self::new();
+        storage.mounts = Some(mounts);
+        storage
     }
 
     fn denying(name: &'static str) -> Self {
@@ -351,7 +361,10 @@ impl Storage for TestStorage {
     }
 
     fn mounts(&self) -> bower_shared::Result<Vec<Mount>> {
-        self.inner.mounts()
+        match &self.mounts {
+            Some(mounts) => Ok(mounts.clone()),
+            None => self.inner.mounts(),
+        }
     }
 
     fn watch(&self, at: &Location, sink: WatchSink) -> bower_shared::Result<WatcherHandle> {

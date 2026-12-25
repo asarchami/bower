@@ -22,8 +22,8 @@ use bower::{
 };
 use bower_config::{Config, Keymap, SearchEngine, ServerRow, Theme, defaults};
 use bower_core::{
-    AppState, Bindings, FocusId, Notifier, Pane, Registry, Tab, TaskEngine, build_keymap,
-    full_registry,
+    AppState, Bindings, FocusId, Notifier, Pane, PaneDefaults, Registry, RuntimeConfig, Tab,
+    TaskEngine, build_keymap, full_registry,
 };
 use bower_fs::elevated::{ElevatedOp, ElevatedStorage, Reply, Request, WireEntry};
 use bower_fs::trash::{empty_at, restore_at};
@@ -114,8 +114,7 @@ fn run_desktop(args: cli::Args) -> ExitCode {
     if let Err(code) = start_event_sources(&args, &cwd, &event_tx) {
         return code;
     }
-    drop(event_tx);
-    run_desktop_window(args, cwd, event_rx)
+    run_desktop_window(args, cwd, event_rx, event_tx)
 }
 
 fn start_event_sources(
@@ -146,6 +145,7 @@ fn run_desktop_window(
     args: cli::Args,
     cwd: PathBuf,
     event_rx: mpsc::Receiver<ExternalEvent>,
+    event_tx: mpsc::Sender<ExternalEvent>,
 ) -> ExitCode {
     let paths = BootPaths::resolve();
     let is_dir = |path: &Path| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir());
@@ -156,13 +156,22 @@ fn run_desktop_window(
         .skip(1)
         .map(|path| cli::first_tab(Some(path), &cwd, is_dir))
         .collect();
-    let (storage, listing) = boot_storage(&at);
-    print_meta(false);
     let dir = config_dir();
     if let Err(error) = bower_config::write_defaults(&dir) {
         eprintln!("the default config files do not write: {error}");
     }
-    let settings = load_settings(&storage);
+    let config = load_boot_config(&dir);
+    let (storage, listing) = boot_storage(&at, &config);
+    print_meta(false);
+    let settings = load_settings(&storage, &dir, config);
+    let loaded = bower_config::Loaded {
+        config: settings.config.clone(),
+        keymap: settings.keymap.clone(),
+        theme: settings.theme.clone(),
+    };
+    let reloader = Arc::new(bower_config::reload::Reloader::new(loaded));
+    let _config_watch = start_config_watch(&dir, reloader, event_tx.clone());
+    let _mount_watch = start_mount_watch(event_tx.clone());
     let theme = settings.theme.clone();
     let restore = settings.config.session.restore;
     let restored = load_session(restore, &paths.session_path);
@@ -188,6 +197,57 @@ fn run_desktop_window(
     // The window runs the event loop until the user closes it.
     run_window(state, theme, handles);
     ExitCode::SUCCESS
+}
+
+/// Read the boot config with the built-in fallback (R-5, AG-2).
+fn load_boot_config(dir: &Path) -> Config {
+    Config::from_path(&dir.join(defaults::CONFIG_FILE)).unwrap_or_else(|error| {
+        eprintln!("the config does not load: {error}");
+        Config::default()
+    })
+}
+
+/// Start the config watch and forward each result to the window channel (R-5).
+fn start_config_watch(
+    dir: &Path,
+    reloader: Arc<bower_config::reload::Reloader>,
+    events: mpsc::Sender<ExternalEvent>,
+) -> Option<bower_config::reload::ReloaderHandle> {
+    let sink_reloader = Arc::clone(&reloader);
+    let result = bower_config::reload::watch(dir, reloader, move |event| {
+        let event = match event {
+            bower_config::reload::ReloadEvent::Applied => {
+                let loaded = sink_reloader.current();
+                ExternalEvent::ConfigReloaded(Box::new((*loaded).clone()))
+            }
+            bower_config::reload::ReloadEvent::Failed(error) => {
+                ExternalEvent::ConfigReloadFailed(error.to_string())
+            }
+        };
+        let _ = events.send(event);
+    });
+    match result {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!("the config watch does not start: {error}");
+            None
+        }
+    }
+}
+
+/// Start the UDisks2 mount watch and forward each signal to the window
+/// channel (R-2).
+fn start_mount_watch(events: mpsc::Sender<ExternalEvent>) -> Option<bower_fs::WatcherHandle> {
+    let result = bower_fs::device::watch_mounts(move || {
+        let _ = events.send(ExternalEvent::MountsChanged);
+    });
+    match result {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!("the mount watch does not start: {error}");
+            None
+        }
+    }
 }
 
 /// Run the hidden helper mode from the elevated command line arguments.
@@ -238,10 +298,15 @@ fn print_meta(version: bool) {
 /// D-134).
 ///
 /// A failed read keeps the window with an empty listing.
-fn boot_storage(at: &Location) -> (Arc<dyn Storage>, Listing) {
-    let storage: Arc<dyn Storage> = Arc::new(Router::with_elevated(Some(Box::new(
-        ElevatedStorage::new(),
-    ))));
+fn boot_storage(at: &Location, config: &Config) -> (Arc<dyn Storage>, Listing) {
+    let elevated = if config.elevation.enabled {
+        let timeout = (config.elevation.timeout_seconds > 0)
+            .then(|| Duration::from_secs(config.elevation.timeout_seconds));
+        Some(Box::new(ElevatedStorage::with_timeout(timeout)) as Box<dyn Storage>)
+    } else {
+        None
+    };
+    let storage: Arc<dyn Storage> = Arc::new(Router::with_elevated(elevated));
     let listing = match storage.read_dir(at) {
         Ok(listing) => listing,
         Err(error) => {
@@ -486,14 +551,19 @@ fn cursor_of_name(listing: &Listing, name: Option<&str>) -> usize {
 }
 
 /// One fresh tab at the CLI path with its file cursor (R-159).
-fn cli_tab(listing: Listing, cursor_name: Option<&str>) -> Tab {
-    let mut pane = Pane::new(PaneId(1), listing);
+fn cli_tab(listing: Listing, cursor_name: Option<&str>, defaults: PaneDefaults) -> Tab {
+    let mut pane = Pane::with_defaults(PaneId(1), listing, defaults);
     pane.cursor = cursor_of_name(&pane.listing, cursor_name);
     Tab::new(TabId(1), pane)
 }
 
 /// Append one tab for one more CLI path (A-6).
-fn append_cli_tab(state: &mut AppState, listing: Listing, cursor_name: Option<&str>) {
+fn append_cli_tab(
+    state: &mut AppState,
+    listing: Listing,
+    cursor_name: Option<&str>,
+    defaults: PaneDefaults,
+) {
     let tab_id = TabId(state.tabs.iter().map(|tab| tab.id.0).max().unwrap_or(0) + 1);
     let pane_id = PaneId(
         state
@@ -505,16 +575,28 @@ fn append_cli_tab(state: &mut AppState, listing: Listing, cursor_name: Option<&s
             .unwrap_or(0)
             + 1,
     );
-    let mut pane = Pane::new(pane_id, listing);
+    let mut pane = Pane::with_defaults(pane_id, listing, defaults);
     pane.cursor = cursor_of_name(&pane.listing, cursor_name);
     state.tabs.push(Tab::new(tab_id, pane));
 }
 
 /// Replace the first tab with one pane at the CLI path and keep the rest
 /// (D-146, R-159).
+#[cfg(test)]
 fn replace_first_tab(state: &mut AppState, listing: Listing, cursor_name: Option<&str>) {
+    replace_first_tab_with_defaults(state, listing, cursor_name, PaneDefaults::default());
+}
+
+/// Replace the first tab with one pane at the CLI path using the config
+/// defaults (D-146, R-159, R-6).
+fn replace_first_tab_with_defaults(
+    state: &mut AppState,
+    listing: Listing,
+    cursor_name: Option<&str>,
+    defaults: PaneDefaults,
+) {
     let id = state.tabs.first().map_or(TabId(1), |tab| tab.id);
-    let mut pane = Pane::new(PaneId(1), listing);
+    let mut pane = Pane::with_defaults(PaneId(1), listing, defaults);
     pane.cursor = cursor_of_name(&pane.listing, cursor_name);
     let focus = pane.id;
     let tab = Tab::new(id, pane);
@@ -553,24 +635,20 @@ fn hydrate_restored(state: &mut AppState, storage: &Arc<dyn Storage>) {
 struct Settings {
     theme: Theme,
     config: Config,
+    keymap: Keymap,
     registry: Registry,
     bindings: Bindings,
     tasks: TaskEngine,
 }
 
-/// Load the theme, config, keymap, and undo journal.
+/// Load the theme, keymap, and undo journal over one loaded config.
 ///
 /// The theme falls back to the default values when the file is absent or bad.
 /// A bad journal gives one line and no undo.
-fn load_settings(storage: &Arc<dyn Storage>) -> Settings {
-    let dir = config_dir();
+fn load_settings(storage: &Arc<dyn Storage>, dir: &Path, config: Config) -> Settings {
     let theme = Theme::from_path(&dir.join(defaults::THEME_FILE)).unwrap_or_else(|error| {
         eprintln!("the theme file does not load: {error}");
         Theme::from_text(Path::new(defaults::THEME_FILE), defaults::THEME_TEXT).unwrap_or_default()
-    });
-    let config = Config::from_path(&dir.join(defaults::CONFIG_FILE)).unwrap_or_else(|error| {
-        eprintln!("the config does not load: {error}");
-        Config::default()
     });
     let keymap = Keymap::from_path(&dir.join(defaults::KEYMAP_FILE)).unwrap_or_else(|error| {
         eprintln!("the keymap file does not load: {error}");
@@ -586,9 +664,13 @@ fn load_settings(storage: &Arc<dyn Storage>) -> Settings {
             empty_bindings()
         }
     };
-    // The undo journal loads once at start, so a restart keeps the last
-    // operation (R-128). A bad journal gives one line and no undo.
-    let journal = bower_fs::undo::Journal::load(None);
+    // The undo journal loads once at start with the configured limits
+    // (R-128, R-6). A bad journal gives one line and no undo.
+    let journal = bower_fs::undo::Journal::load_with_limits(
+        None,
+        config.operations.undo_limit,
+        config.operations.undo_max_age_days,
+    );
     if let Err(error) = &journal {
         eprintln!("the undo journal does not load: {error}");
     }
@@ -599,6 +681,7 @@ fn load_settings(storage: &Arc<dyn Storage>) -> Settings {
     Settings {
         theme,
         config,
+        keymap,
         registry,
         bindings,
         tasks,
@@ -657,31 +740,49 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
         cli_cursor,
         extra_tabs,
     } = boot;
+    let config = settings.config.clone();
+    let runtime = RuntimeConfig::from_config(&config);
+    let pane_defaults = runtime.pane_defaults;
+    let dirs = user_dirs();
+    let folders = build_fixed_folders(&paths, &dirs);
     let handles = build_handles(
         storage,
         HandleParts {
             settings,
             paths: &paths,
             events,
+            fixed_folders: folders,
         },
     );
-    let places = build_places(storage, &paths, server_rows);
+    let places = build_places(storage, &paths, &dirs, server_rows);
     let mut state = match restored {
         Some(session) => {
             let exists_path = |path: &Path| path.is_dir();
-            let mut state = session::to_state(&session, exists_path, &paths.home);
+            let mut state =
+                session::to_state_with_defaults(&session, exists_path, &paths.home, pane_defaults);
             hydrate_restored(&mut state, storage);
             if cli_path {
-                replace_first_tab(&mut state, listing, cli_cursor.as_deref());
+                replace_first_tab_with_defaults(
+                    &mut state,
+                    listing,
+                    cli_cursor.as_deref(),
+                    pane_defaults,
+                );
             }
             state
         }
-        None => AppState::new(cli_tab(listing, cli_cursor.as_deref())),
+        None => AppState::new(cli_tab(listing, cli_cursor.as_deref(), pane_defaults)),
     };
-    append_extra_tabs(&mut state, extra_tabs, storage);
+    append_extra_tabs(&mut state, extra_tabs, storage, pane_defaults);
     state.sidebar.places = places;
     set_boot_favorites(&mut state.sidebar, &favorite_rows, &paths.home.path);
-    if let Err(error) = state.load_undo(None) {
+    state.linemode = config.general.linemode;
+    state.config = runtime;
+    if let Err(error) = state.load_undo_with_limits(
+        None,
+        config.operations.undo_limit,
+        config.operations.undo_max_age_days,
+    ) {
         eprintln!("the undo journal does not load: {error}");
     }
     (state, handles)
@@ -692,6 +793,7 @@ struct HandleParts<'a> {
     settings: Settings,
     paths: &'a BootPaths,
     events: Option<mpsc::Receiver<ExternalEvent>>,
+    fixed_folders: bower_core::FixedFolders,
 }
 
 /// Build the window handles from one loaded settings tree.
@@ -700,6 +802,7 @@ fn build_handles(storage: &Arc<dyn Storage>, parts: HandleParts<'_>) -> WindowHa
         settings,
         paths,
         events,
+        fixed_folders,
     } = parts;
     let restore = settings.config.session.restore;
     let disk = persist::DiskPersist {
@@ -727,6 +830,33 @@ fn build_handles(storage: &Arc<dyn Storage>, parts: HandleParts<'_>) -> WindowHa
         search_prewarm: settings.config.search.prewarm,
         search_prewarm_root: settings.config.search.prewarm_root,
         events,
+        sidebar_share: settings
+            .config
+            .general
+            .ratio
+            .first()
+            .copied()
+            .unwrap_or(0.18),
+        fixed_folders,
+    }
+}
+
+/// Build the fixed folder paths for a boot and a mount refresh (R-6, R-2).
+fn build_fixed_folders(paths: &BootPaths, dirs: &[(&str, PathBuf)]) -> bower_core::FixedFolders {
+    let folder = |name: &str| {
+        dirs.iter()
+            .find(|(dir, _)| *dir == name)
+            .map(|(_, path)| Location::new_local(path))
+    };
+    bower_core::FixedFolders {
+        home: Some(paths.home.clone()),
+        desktop: folder("Desktop"),
+        downloads: folder("Downloads"),
+        documents: folder("Documents"),
+        pictures: folder("Pictures"),
+        trash: Some(Location::new_local(
+            paths.data_home.join("Trash").join("files"),
+        )),
     }
 }
 
@@ -734,6 +864,7 @@ fn build_handles(storage: &Arc<dyn Storage>, parts: HandleParts<'_>) -> WindowHa
 fn build_places(
     storage: &Arc<dyn Storage>,
     paths: &BootPaths,
+    dirs: &[(&str, PathBuf)],
     server_rows: Vec<ServerRow>,
 ) -> Vec<bower_core::Place> {
     let mounts = storage.mounts().unwrap_or_default();
@@ -741,7 +872,7 @@ fn build_places(
     let mut places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
         home: &paths.home,
         data_home: &paths.data_home,
-        dirs: &user_dirs(),
+        dirs,
         mounts: &mounts,
         exists: &exists_location,
     });
@@ -754,6 +885,7 @@ fn append_extra_tabs(
     state: &mut AppState,
     extra_tabs: Vec<(Location, Option<String>)>,
     storage: &Arc<dyn Storage>,
+    defaults: PaneDefaults,
 ) {
     for (dir, cursor) in extra_tabs {
         let listing = match storage.read_dir(&dir) {
@@ -763,7 +895,7 @@ fn append_extra_tabs(
                 Listing::unreadable(dir.clone(), 0)
             }
         };
-        append_cli_tab(state, listing, cursor.as_deref());
+        append_cli_tab(state, listing, cursor.as_deref(), defaults);
     }
 }
 
