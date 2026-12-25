@@ -33,7 +33,7 @@ Shared interfaces: `design.md` Data and interfaces (`PaneDefaults`, `RuntimeConf
     3. Add unit tests in `mime.rs` covering `parse_globs2` weight precedence, multi-dot globs (`*.tar.gz` beating `*.gz`), case-insensitive vs `:cs` matching, and `detect_mime` returning a match from globs2 with `allow_subprocess_fallback = false`.
   - Done when: `cargo test -p bower-fs -- mime` passes cleanly.
 
-- [ ] W2-T3 Add `Mount`/`Unmount`/`Eject` to sidebar mount context menu and `Dispatcher::set_bindings` | files: crates/bower-ui/src/menu.rs, crates/bower-ui/src/root/tests/menu.rs, crates/bower-ui/src/dispatch.rs | test: cargo test -p bower-ui -- menu dispatch | commit: feat(ui): add Mount/Unmount/Eject rows to sidebar mount menu and Dispatcher::set_bindings
+- [x] W2-T3 Add `Mount`/`Unmount`/`Eject` to sidebar mount context menu and `Dispatcher::set_bindings` | files: crates/bower-ui/src/menu.rs, crates/bower-ui/src/root/tests/menu.rs, crates/bower-ui/src/dispatch.rs | test: cargo test -p bower-ui -- menu dispatch | commit: feat(ui): add Mount/Unmount/Eject rows to sidebar mount menu and Dispatcher::set_bindings
   - Why: R-3, R-5
   - Context: Read `crates/bower-ui/src/menu.rs` (L520-540, L595-610, L1070-1085, L1285-1315), `crates/bower-ui/src/root/tests/menu.rs` (L363-385), and `crates/bower-ui/src/dispatch.rs` (L20-50). Existing device commands `device:mount`, `device:unmount`, `device:eject` (`crates/bower-core/src/commands/operation_cmds.rs:395-472`) already read `cx.state.sidebar.current()` when `focus == FocusId::Sidebar`.
   - Steps:
@@ -66,3 +66,6 @@ Shared interfaces: `design.md` Data and interfaces (`PaneDefaults`, `RuntimeConf
 | W2-T1 | Recorded two `duplication.block` findings in the new `sidebar.rs` test. | The test reuses the existing place-building pattern of nearby tests. |
 | W2-T1 | Recorded `rust.panic` on the new tests in `state.rs` and `undo.rs`. | These are test-only panic-shaped calls that match the repository test style. |
 | W2-T2 | Recorded `rust.panic` on `detect_mime_matches_from_globs2_without_subprocess_fallback` in `crates/bower-fs/src/mime.rs`. | This is a test-only panic-shaped call that matches the repository test style. |
+| W2-T3 | Recorded `rust.panic` on the new menu and dispatch tests. | These are test-only panic-shaped calls that match the repository test style. |
+| W2-T3 | Recorded `complexity.cyclomatic` and `smells.function-length` on `menu::ids_for_target`. | This is the existing dispatch table. The new Device section adds one entry to it. |
+| W2-T3 | Recorded the `duplication.block` between the menu test and the root menu test. | Both tests check the same mount menu rows from the table and from the row path. |
