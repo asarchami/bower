@@ -74,8 +74,8 @@ pub use task_cmds::{TaskCancel, TaskList};
 pub(crate) use undo_cmds::undo_step_with_elevated;
 pub use undo_cmds::{FileRedo, FileUndo, UndoHistory, history_walk_ids};
 pub use view_cmds::{
-    CycleLinemode, SortExt, SortMtime, SortName, SortReverse, SortSize, ToggleHidden, ViewFilter,
-    apply_filter,
+    CycleLinemode, SortExt, SortMtime, SortName, SortReverse, SortSize, ToggleCaseInsensitive,
+    ToggleDirsFirst, ToggleHidden, ToggleNaturalSort, ViewFilter, apply_filter,
 };
 
 /// The app commands that wave 8 ships (design section 9.1).
@@ -197,6 +197,9 @@ pub fn view_commands() -> Vec<Box<dyn Command>> {
         Box::new(ViewFilter),
         Box::new(ToggleHidden),
         Box::new(CycleLinemode),
+        Box::new(ToggleDirsFirst),
+        Box::new(ToggleNaturalSort),
+        Box::new(ToggleCaseInsensitive),
     ]
 }
 

@@ -1,7 +1,7 @@
 //! Sort, filter, hidden, and line mode commands.
 
 use bower_config::LineMode;
-use bower_fs::{Glob, SortKey};
+use bower_fs::{Glob, SortKey, SortOptions};
 use bower_shared::{BowerError, ErrorKind};
 
 use crate::state::AppState;
@@ -84,6 +84,64 @@ impl Command for SortReverse {
     }
 }
 
+/// Toggle one sort behaviour of the focused pane and sort again (R-3).
+fn toggle_sort_option(cx: &mut CmdCtx, flip: impl FnOnce(&mut SortOptions)) -> Outcome {
+    let Some(pane) = focused_pane(cx.state) else {
+        return Outcome::rejected("the pane is gone");
+    };
+    flip(&mut pane.sort_options);
+    pane.resort();
+    Outcome::Handled
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Toggle the directories-first sort of the focused pane (R-3).
+pub struct ToggleDirsFirst;
+
+impl Command for ToggleDirsFirst {
+    command_meta!(
+        "view:toggle-dirs-first",
+        "Directories first",
+        Group::View,
+        &[]
+    );
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        toggle_sort_option(cx, |options| options.dirs_first = !options.dirs_first)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Toggle the natural sort of the focused pane (R-3).
+pub struct ToggleNaturalSort;
+
+impl Command for ToggleNaturalSort {
+    command_meta!("view:toggle-natural-sort", "Natural sort", Group::View, &[]);
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        toggle_sort_option(cx, |options| options.natural = !options.natural)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Toggle the case-insensitive sort of the focused pane (R-3).
+pub struct ToggleCaseInsensitive;
+
+impl Command for ToggleCaseInsensitive {
+    command_meta!(
+        "view:toggle-case-insensitive",
+        "Case-insensitive sort",
+        Group::View,
+        &[]
+    );
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        toggle_sort_option(cx, |options| {
+            options.case_insensitive = !options.case_insensitive
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 /// Ask for a glob pattern for the focused pane (R-33).
 pub struct ViewFilter;
@@ -156,7 +214,7 @@ impl Command for CycleLinemode {
             LineMode::Name => LineMode::Permissions,
             LineMode::Permissions => LineMode::Size,
             LineMode::Size => LineMode::Time,
-            LineMode::Time => LineMode::Name,
+            LineMode::Time => LineMode::All,
             LineMode::All => LineMode::Name,
         };
         Outcome::Handled

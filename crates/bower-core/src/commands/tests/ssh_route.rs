@@ -11,9 +11,11 @@ use bower_shared::{
 
 use super::*;
 use crate::CmdCtx;
+use crate::commands::common::conflict_label;
 use crate::io::{IoJob, IoReply, IoSubmit};
 use crate::layout::{Axis, Pane, Tab};
 use crate::notifier::Notifier;
+use crate::plan::ConflictPrompt;
 use crate::preview::PreviewRules;
 use crate::ssh::{SshSessionEntry, SshState};
 use crate::state::AppState;
@@ -673,7 +675,8 @@ fn ssh_route_stale_reply_is_dropped() {
 
 #[test]
 fn ask_each_is_not_a_conflict_policy() {
-    use crate::commands::common::conflict_policy_of;
+    use crate::commands::common::{conflict_choice_of, conflict_policy_of};
+    use crate::plan::ConflictChoice;
 
     assert_eq!(conflict_policy_of("replace"), Some(ConflictPolicy::Replace));
     assert_eq!(
@@ -687,14 +690,43 @@ fn ask_each_is_not_a_conflict_policy() {
     assert_eq!(conflict_policy_of("skip"), Some(ConflictPolicy::Skip));
     assert_eq!(conflict_policy_of("ask each"), None);
     assert_eq!(conflict_policy_of("ask-each"), None);
+    assert_eq!(
+        conflict_choice_of("replace"),
+        Some(ConflictChoice {
+            policy: ConflictPolicy::Replace,
+            apply_all: false,
+        })
+    );
+    assert_eq!(
+        conflict_choice_of("keep-both:all"),
+        Some(ConflictChoice {
+            policy: ConflictPolicy::KeepBoth,
+            apply_all: true,
+        })
+    );
+    assert_eq!(
+        conflict_choice_of("skip:all"),
+        Some(ConflictChoice {
+            policy: ConflictPolicy::Skip,
+            apply_all: true,
+        })
+    );
+    assert_eq!(
+        conflict_choice_of("replace:all"),
+        Some(ConflictChoice {
+            policy: ConflictPolicy::Replace,
+            apply_all: true,
+        })
+    );
+    assert_eq!(conflict_choice_of("ask each"), None);
 }
 
 #[test]
 fn ssh_route_remote_move_paste_prompts_before_submitting() {
     let source = tempfile::tempdir().expect("the source folder");
     let target = tempfile::tempdir().expect("the target folder");
-    let first = remote_at("box", SshSession(10), source.path().join("a.txt"));
-    let mut fixture = two_tab_fixture(&source, &target, (first, true));
+    let source_at = remote_at("box", SshSession(10), source.path().join("a.txt"));
+    let mut fixture = two_tab_fixture(&source, &target, (source_at.clone(), true));
     fixture
         .storage
         .write(&Location::new_local(source.path().join("a.txt")), b"a")
@@ -703,16 +735,22 @@ fn ssh_route_remote_move_paste_prompts_before_submitting() {
         .storage
         .write(&Location::new_local(target.path().join("a.txt")), b"b")
         .expect("write the target conflict");
-    let prompt = "If the target already holds a name (replace / keep both / skip)";
+    let expected = ConflictPrompt {
+        source: remote_at("box", SshSession(20), source.path().join("a.txt")),
+        target: remote_at("box", SshSession(20), target.path().join("a.txt")),
+        source_size: None,
+        source_mtime: None,
+        target_size: None,
+        target_mtime: None,
+        remaining: 1,
+    };
+    let prompt = conflict_label(&expected);
 
-    assert_eq!(
-        fixture.run(&FilePaste, None),
-        Outcome::NeedsInput(InputSpec::with_initial(prompt, "replace"))
-    );
+    assert_eq!(fixture.run(&FilePaste, None), Outcome::Conflict(expected));
     assert_eq!(fixture.storage.calls(), 0);
     assert!(fixture.io.take().is_empty());
 
-    let invalid = Answer::new(prompt, "ask each");
+    let invalid = Answer::new(&prompt, "ask each");
     assert_eq!(
         fixture.run(&FilePaste, Some(&invalid)),
         Outcome::rejected("the answer names no conflict policy")
@@ -720,7 +758,7 @@ fn ssh_route_remote_move_paste_prompts_before_submitting() {
     assert_eq!(fixture.storage.calls(), 0);
     assert!(fixture.io.take().is_empty());
 
-    let resolved = Answer::new(prompt, "keep both");
+    let resolved = Answer::new(&prompt, "keep-both:all");
     assert_eq!(fixture.run(&FilePaste, Some(&resolved)), Outcome::Handled);
     assert_eq!(fixture.storage.calls(), 0);
     let (job, tag) = fixture.take_job();

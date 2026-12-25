@@ -4,7 +4,7 @@ Depends on: W2
 Delivers: Core commands wired for sort toggles, `LineMode::All`, structured `Outcome::Conflict`, all 7 archive suffixes, and Trash `.trashinfo` metadata; `PaneView` & `StatusView` symlink `-> target`, broken styling, Trash metadata, and `LineMode::All` columns; and file-picker model/actions/keys parity (`size`/`modified`, `/` quick-filter, sort, New Folder in `Open { directory: true }`, context menu actions, preview toggle).
 Shared interfaces: W2 (`Outcome::Conflict`, `ConflictPrompt`, `SortOptions`, `AppState.trash_meta`).
 
-- [ ] W3-T1 Wire sort toggles, `LineMode::All`, `Outcome::Conflict`, 7 archive suffixes, and Trash metadata in `bower-core` commands | files: crates/bower-core/src/commands/view_cmds.rs, crates/bower-core/src/commands/common.rs, crates/bower-core/src/commands/file_cmds.rs, crates/bower-core/src/commands/nav_cmds.rs, crates/bower-core/src/commands/tests/view.rs, crates/bower-core/src/commands/tests/file.rs, crates/bower-core/src/commands/tests/nav.rs, crates/bower-core/src/commands/tests/ssh_route.rs | test: cargo test -p bower-core -- commands | commit: feat(core): wire sort toggles, Outcome::Conflict, archive suffixes, and Trash metadata
+- [x] W3-T1 Wire sort toggles, `LineMode::All`, `Outcome::Conflict`, 7 archive suffixes, and Trash metadata in `bower-core` commands | files: crates/bower-core/src/commands/view_cmds.rs, crates/bower-core/src/commands/common.rs, crates/bower-core/src/commands/file_cmds.rs, crates/bower-core/src/commands/nav_cmds.rs, crates/bower-core/src/commands/tests/view.rs, crates/bower-core/src/commands/tests/file.rs, crates/bower-core/src/commands/tests/nav.rs, crates/bower-core/src/commands/tests/ssh_route.rs | test: cargo test -p bower-core -- commands | commit: feat(core): wire sort toggles, Outcome::Conflict, archive suffixes, and Trash metadata
   - Why: R-3, R-4, R-6, R-8, R-9, A-5, A-8, D-3
   - Context: Read `crates/bower-core/src/commands/{view_cmds,common,file_cmds,nav_cmds}.rs` and `tests/{view,file,nav,ssh_route}.rs`. Update `the_linemode_command_walks_four_values` (`view.rs:125-142`) to 5 values (`Name -> Permissions -> Size -> Time -> All -> Name`).
   - Steps:
@@ -44,3 +44,26 @@ Shared interfaces: W2 (`Outcome::Conflict`, `ConflictPrompt`, `SortOptions`, `Ap
        - Bind `/` -> `OpenQuickFilter`, `Ctrl+Shift+N` -> `OpenNewFolder` when `model.allows_new_folder()`, `PointerGesture::Right` on `PickerTarget::Row { index }` -> `PickerAction::OpenRowMenu { index }`, and add `PickerTarget::{SortHeader(PickerSortKey), QuickFilterField, MenuRow(usize), PreviewToggle}`.
        - Update `new_folder_key_stays_inactive_outside_save_modes` (`keys.rs:539`) and `new_folder_is_ignored_outside_save_modes` (`actions.rs:2022`) to test `Open { directory: false }` stays inactive while `Open { directory: true }` enables New Folder; update `the_modal_has_no_right_click_menu_or_drop_action` (`keys.rs:889`) for row right-click opening the picker menu.
   - Done when: `cargo test -p bower-ui -- picker::model picker::actions picker::keys` passes cleanly.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W3-T1 | Added the three sort toggle exports to `crates/bower-core/src/commands/mod.rs` and updated the view command list test. | The new command structs need registration in `view_commands()` to reach the registry. |
+| W3-T1 | Added a `TrashListing` alias for the Trash listing return type. | Clippy rejects the inline nested tuple-map type. |
+| W3-T1 | Recorded `smells.parameter-count` on `resolve_compress_archive` in `crates/bower-core/src/commands/file_cmds.rs:725`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `rust.panic` on `a_name_that_the_target_holds_asks_for_the_whole_plan` in `crates/bower-core/src/commands/tests/file.rs:537`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `smells.function-length` on `extract_prompts_on_an_existing_target_and_respects_skip_and_keep_both` in `crates/bower-core/src/commands/tests/file.rs:1185`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `rust.panic` on `extract_prompts_on_an_existing_target_and_respects_skip_and_keep_both` in `crates/bower-core/src/commands/tests/file.rs:1185`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/file.rs:1192`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `rust.panic` on `compress_prompts_on_an_existing_archive_and_respects_skip_and_keep_both` in `crates/bower-core/src/commands/tests/file.rs:1251`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/file.rs:1258`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `rust.panic` on `compress_custom_conflict_keeps_the_chosen_archive_name` in `crates/bower-core/src/commands/tests/file.rs:1314`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/file.rs:1321`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/file.rs:1407`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `smells.parameter-count` on `copy` in `crates/bower-core/src/commands/tests/file.rs:1434`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `rust.panic` on `entering_an_archive_prompts_when_the_extract_target_exists` in `crates/bower-core/src/commands/tests/nav.rs:261`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/nav.rs:268`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `rust.panic` on `entering_an_existing_archive_target_replaces_on_answer` in `crates/bower-core/src/commands/tests/nav.rs:310`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/nav.rs:320`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `rust.panic` on `ssh_route_remote_move_paste_prompts_before_submitting` in `crates/bower-core/src/commands/tests/ssh_route.rs:725`. | Existing test or implementation style extended by this task. |
