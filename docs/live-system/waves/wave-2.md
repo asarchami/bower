@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: `RuntimeConfig`/`PaneDefaults` on `AppState`, `StatusInfo` disk space + `truncated`, `sidebar::load_into` preserving favorite files, `bower-fs::mime::detect_mime`, sidebar mount context-menu (`Mount`/`Unmount`/`Eject`) + `Dispatcher::set_bindings`, and `PickerRunner`/`PickerView` live `RefreshPlaces`.
 Shared interfaces: `design.md` Data and interfaces (`PaneDefaults`, `RuntimeConfig`, `mime::detect_mime`, `PickerRequestMessage::RefreshPlaces`).
 
-- [ ] W2-T1 Add `RuntimeConfig`/`PaneDefaults` on `AppState`, `StatusInfo` disk space + `truncated`, `UndoState::load_with_limits`, and `sidebar::load_into` favorite-files fix | files: crates/bower-core/src/layout.rs, crates/bower-core/src/state.rs, crates/bower-core/src/sidebar.rs, crates/bower-core/src/undo.rs, crates/bower-core/src/lib.rs | test: cargo test -p bower-core -- layout state sidebar undo | commit: feat(core): add RuntimeConfig, StatusInfo disk space/truncated, and preserve favorite files on mount refresh
+- [x] W2-T1 Add `RuntimeConfig`/`PaneDefaults` on `AppState`, `StatusInfo` disk space + `truncated`, `UndoState::load_with_limits`, and `sidebar::load_into` favorite-files fix | files: crates/bower-core/src/layout.rs, crates/bower-core/src/state.rs, crates/bower-core/src/sidebar.rs, crates/bower-core/src/undo.rs, crates/bower-core/src/lib.rs | test: cargo test -p bower-core -- layout state sidebar undo | commit: feat(core): add RuntimeConfig, StatusInfo disk space/truncated, and preserve favorite files on mount refresh
   - Why: R-2, R-4, R-6, R-7, AG-1, A-8
   - Context: Read `crates/bower-core/src/layout.rs` (L208-230), `crates/bower-core/src/state.rs` (L73-84, L180-260, L350-424), `crates/bower-core/src/sidebar.rs` (L319-341 `load_into`), and `crates/bower-core/src/undo.rs` (L43-55). Putting `RuntimeConfig` on `AppState` with `Default` matching `Config::default()` avoids modifying all 11 `CmdCtx` construction sites.
   - Steps:
@@ -57,3 +57,11 @@ Shared interfaces: `design.md` Data and interfaces (`PaneDefaults`, `RuntimeConf
        - On `PickerRequestMessage::RefreshPlaces(places)`, update `self.config.places = places.clone()` and update every live `WindowEntry` via `entry.window.update(cx, ...)` -> `entry.view.update(cx, |view, cx| { view.update_places(places.clone()); cx.notify(); })`.
     4. Add unit tests in `picker/model.rs` / `picker/run.rs` verifying `update_places` preserves selection on hotplug add/remove and clamps cleanly when the selected mount disappears.
   - Done when: `cargo test -p bower-ui -- picker` passes cleanly.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W2-T1 | Recorded `smells.parameter-count` on `sidebar::load_into` and `AppState::load_undo_with_limits`. | `load_into` keeps its existing five-parameter signature. `load_undo_with_limits` follows the wave contract with state home and two limits. |
+| W2-T1 | Recorded two `duplication.block` findings in the new `sidebar.rs` test. | The test reuses the existing place-building pattern of nearby tests. |
+| W2-T1 | Recorded `rust.panic` on the new tests in `state.rs` and `undo.rs`. | These are test-only panic-shaped calls that match the repository test style. |

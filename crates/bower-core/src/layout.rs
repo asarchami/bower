@@ -177,6 +177,37 @@ fn holds_pane(node: &Node, target: PaneId) -> bool {
     node.leaves().contains(&target)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The initial view flags of a new pane (R-6).
+pub struct PaneDefaults {
+    /// Show hidden entries.
+    pub show_hidden: bool,
+    /// The sort key.
+    pub sort: SortKey,
+    /// Reverse the sort order.
+    pub reverse: bool,
+}
+
+impl Default for PaneDefaults {
+    fn default() -> Self {
+        Self {
+            show_hidden: false,
+            sort: SortKey::Name,
+            reverse: false,
+        }
+    }
+}
+
+/// Map one config sort name to a pane sort key (R-6).
+pub fn sort_key_from(name: bower_config::SortName) -> SortKey {
+    match name {
+        bower_config::SortName::Name => SortKey::Name,
+        bower_config::SortName::Size => SortKey::Size,
+        bower_config::SortName::Mtime => SortKey::Mtime,
+        bower_config::SortName::Ext => SortKey::Ext,
+    }
+}
+
 #[derive(Clone, Debug)]
 /// The state of one pane (design section 3.4, R-12).
 pub struct Pane {
@@ -203,8 +234,8 @@ pub struct Pane {
 }
 
 impl Pane {
-    /// One pane with its id and initial listing.
-    pub fn new(id: PaneId, listing: Listing) -> Self {
+    /// One pane with its id, initial listing, and the view defaults (R-6).
+    pub fn with_defaults(id: PaneId, listing: Listing, defaults: PaneDefaults) -> Self {
         let full = Arc::clone(&listing.entries);
         let mut pane = Self {
             id,
@@ -213,10 +244,10 @@ impl Pane {
             full,
             cursor: 0,
             scroll: 0.0,
-            sort: SortKey::Name,
-            reverse: false,
+            sort: defaults.sort,
+            reverse: defaults.reverse,
             filter: None,
-            show_hidden: false,
+            show_hidden: defaults.show_hidden,
             history: DirHistory::default(),
             back_stack: Vec::new(),
             root: false,
@@ -225,6 +256,11 @@ impl Pane {
         // key reveals the hidden entries (R-35).
         pane.resort();
         pane
+    }
+
+    /// One pane with its id and initial listing.
+    pub fn new(id: PaneId, listing: Listing) -> Self {
+        Self::with_defaults(id, listing, PaneDefaults::default())
     }
 
     /// The entry under the cursor.
@@ -568,5 +604,39 @@ mod tests {
         pane.reverse = true;
         pane.resort();
         assert_eq!(names(&pane), ["b", "a"]);
+    }
+
+    #[test]
+    fn with_defaults_applies_hidden_sort_and_reverse() {
+        let mut small = Entry::file("small");
+        small.size = 1;
+        let mut big = Entry::file("big");
+        big.size = 3;
+        let hidden = Entry::file(".hidden");
+        let listing = Listing {
+            at: Location::new_local("/tmp"),
+            entries: Arc::from(vec![small, big, hidden]),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        };
+        let defaults = PaneDefaults {
+            show_hidden: true,
+            sort: SortKey::Size,
+            reverse: true,
+        };
+        let pane = Pane::with_defaults(PaneId(1), listing, defaults);
+        assert!(pane.show_hidden);
+        assert_eq!(pane.sort, SortKey::Size);
+        assert!(pane.reverse);
+        assert_eq!(names(&pane), ["big", "small", ".hidden"]);
+    }
+
+    #[test]
+    fn the_sort_name_maps_to_the_pane_sort_key() {
+        assert_eq!(sort_key_from(bower_config::SortName::Name), SortKey::Name);
+        assert_eq!(sort_key_from(bower_config::SortName::Size), SortKey::Size);
+        assert_eq!(sort_key_from(bower_config::SortName::Mtime), SortKey::Mtime);
+        assert_eq!(sort_key_from(bower_config::SortName::Ext), SortKey::Ext);
     }
 }

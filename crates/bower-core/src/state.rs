@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use bower_shared::{Kind, Location, PaneId, Result};
 
 use crate::focus::FocusId;
-use crate::layout::Tab;
+use crate::layout::{PaneDefaults, Tab, sort_key_from};
 use crate::process::ProcessSpec;
 use crate::register::Register;
 use crate::task::{TaskEngine, TaskId, TaskState, TaskView};
@@ -85,6 +85,56 @@ pub struct StatusInfo {
     pub marks: usize,
     pub items: usize,
     pub path: Location,
+    /// The free bytes of the pane file system (R-4).
+    pub free_space: Option<u64>,
+    /// The total bytes of the pane file system (R-4).
+    pub total_space: Option<u64>,
+    /// True when the listing stopped at its row cap (R-7).
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// The config values that the core reads at run time (R-6, A-6).
+pub struct RuntimeConfig {
+    /// The initial view flags of a new pane.
+    pub pane_defaults: PaneDefaults,
+    /// The delete confirm rule.
+    pub confirm_delete: bower_config::ConfirmDelete,
+    /// True when the config enables `pkexec` elevation.
+    pub elevation_enabled: bool,
+    /// The `pkexec` wait in seconds. Zero means no limit.
+    pub elevation_timeout_seconds: u64,
+    /// True when an archive extracts beside the archive file.
+    pub extract_beside: bool,
+    /// The largest count of records in the undo journal.
+    pub undo_limit: usize,
+    /// The largest age of an undo record in days.
+    pub undo_max_age_days: u64,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self::from_config(&bower_config::Config::default())
+    }
+}
+
+impl RuntimeConfig {
+    /// Read the run-time values from one config value (R-6).
+    pub fn from_config(config: &bower_config::Config) -> Self {
+        Self {
+            pane_defaults: PaneDefaults {
+                show_hidden: config.general.show_hidden,
+                sort: sort_key_from(config.general.sort),
+                reverse: config.general.reverse,
+            },
+            confirm_delete: config.general.confirm_delete,
+            elevation_enabled: config.elevation.enabled,
+            elevation_timeout_seconds: config.elevation.timeout_seconds,
+            extract_beside: config.archive.extract_beside,
+            undo_limit: config.operations.undo_limit,
+            undo_max_age_days: config.operations.undo_max_age_days,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -186,6 +236,10 @@ pub struct AppState {
     pub favorite_files_cursor: usize,
     /// The columns of every pane row (R-35).
     pub linemode: bower_config::LineMode,
+    /// The live config values of the core (R-6).
+    pub config: RuntimeConfig,
+    /// The disk space of the visible pane file systems (R-4).
+    pub disk_space: HashMap<PaneId, bower_fs::DiskSpace>,
     /// The visible row count of one page step (R-3).
     pub page_rows: usize,
     /// The first row of the range that `select:visual` opens (R-26).
@@ -249,6 +303,8 @@ impl Default for AppState {
             favorite_files_open: false,
             favorite_files_cursor: 0,
             linemode: bower_config::LineMode::default(),
+            config: RuntimeConfig::default(),
+            disk_space: HashMap::new(),
             page_rows: PAGE_ROWS,
             visual_start: None,
             open_request: None,
@@ -285,6 +341,17 @@ impl AppState {
     /// The active tab, if the state holds one.
     pub fn active_tab(&self) -> Option<&Tab> {
         self.tabs.get(self.active)
+    }
+
+    /// Load the undo journal with the configured limits (R-6, R-128).
+    pub fn load_undo_with_limits(
+        &mut self,
+        state_home: Option<PathBuf>,
+        max_records: usize,
+        max_age_days: u64,
+    ) -> Result<()> {
+        self.undo = UndoState::load_with_limits(state_home, max_records, max_age_days)?;
+        Ok(())
     }
 
     /// Keep the task cursor inside a list of `len` tasks.
@@ -403,6 +470,10 @@ impl AppState {
     /// keeps its path and its counts, with `-` in the entry fields.
     pub fn status(&self) -> Option<StatusInfo> {
         let pane = self.active_tab().and_then(Tab::focused)?;
+        let space = self.disk_space.get(&pane.id);
+        let free_space = space.map(|space| space.free);
+        let total_space = space.map(|space| space.total);
+        let truncated = pane.listing.truncated;
         let Some(entry) = pane.listing.get(pane.cursor) else {
             return Some(StatusInfo {
                 name: "-".to_string(),
@@ -414,6 +485,9 @@ impl AppState {
                 marks: self.marks.len(),
                 items: 0,
                 path: pane.at.clone(),
+                free_space,
+                total_space,
+                truncated,
             });
         };
         // The folder size belongs to the cursor directory, and the map holds
@@ -433,6 +507,9 @@ impl AppState {
             marks: self.marks.len(),
             items: pane.listing.entries.len(),
             path: pane.at.clone(),
+            free_space,
+            total_space,
+            truncated,
         })
     }
 
@@ -508,6 +585,49 @@ mod tests {
     }
 
     #[test]
+    fn the_default_runtime_config_matches_the_default_config() {
+        let defaults = RuntimeConfig::from_config(&bower_config::Config::default());
+        assert_eq!(RuntimeConfig::default(), defaults);
+        assert_eq!(
+            defaults.pane_defaults,
+            crate::layout::PaneDefaults {
+                show_hidden: false,
+                sort: bower_fs::SortKey::Name,
+                reverse: false,
+            }
+        );
+        assert_eq!(defaults.confirm_delete, bower_config::ConfirmDelete::Always);
+        assert!(defaults.elevation_enabled);
+        assert_eq!(defaults.elevation_timeout_seconds, 120);
+        assert!(defaults.extract_beside);
+        assert_eq!(defaults.undo_limit, 100);
+        assert_eq!(defaults.undo_max_age_days, 30);
+    }
+
+    #[test]
+    fn runtime_config_reads_the_fields_from_one_config() {
+        let text = "[general]\nshow_hidden = true\nsort = \"size\"\nreverse = true\nconfirm_delete = \"big\"\n\n[elevation]\nenabled = false\ntimeout_seconds = 7\n\n[operations]\nundo_limit = 12\nundo_max_age_days = 5\n\n[archive]\nextract_beside = false\n";
+        let config =
+            bower_config::Config::from_text(std::path::Path::new("/tmp/config.toml"), text)
+                .expect("the config text parses");
+        let runtime = RuntimeConfig::from_config(&config);
+        assert_eq!(
+            runtime.pane_defaults,
+            crate::layout::PaneDefaults {
+                show_hidden: true,
+                sort: bower_fs::SortKey::Size,
+                reverse: true,
+            }
+        );
+        assert_eq!(runtime.confirm_delete, bower_config::ConfirmDelete::Big);
+        assert!(!runtime.elevation_enabled);
+        assert_eq!(runtime.elevation_timeout_seconds, 7);
+        assert!(!runtime.extract_beside);
+        assert_eq!(runtime.undo_limit, 12);
+        assert_eq!(runtime.undo_max_age_days, 5);
+    }
+
+    #[test]
     fn a_mark_flips_and_survives_a_tab_change() {
         let mut marks = MarkSet::default();
         let at = Location::new_local("/tmp/a");
@@ -580,6 +700,55 @@ mod tests {
         assert_eq!(moved.name, "alpha");
         assert_eq!(moved.size, Some(0));
         assert_eq!(moved.mode, None);
+    }
+
+    #[test]
+    fn the_status_carries_the_disk_space_and_the_truncated_flag() {
+        let at = Location::new_local("/tmp");
+        let listing = Listing {
+            at,
+            entries: Arc::from(vec![Entry::file("alpha")]),
+            generation: 3,
+            readable: true,
+            truncated: true,
+        };
+        let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        let missing = state.status().expect("the pane holds a row");
+        assert_eq!(missing.free_space, None);
+        assert_eq!(missing.total_space, None);
+        assert!(missing.truncated);
+
+        state.disk_space.insert(
+            PaneId(1),
+            bower_fs::DiskSpace {
+                free: 4_096,
+                total: 16_384,
+            },
+        );
+        let info = state.status().expect("the pane holds a row");
+        assert_eq!(info.free_space, Some(4_096));
+        assert_eq!(info.total_space, Some(16_384));
+        assert!(info.truncated);
+    }
+
+    #[test]
+    fn a_status_without_disk_space_or_truncation_stays_empty() {
+        let mut state = two_pane_state();
+        let info = state.status().expect("the pane holds rows");
+        assert_eq!(info.free_space, None);
+        assert_eq!(info.total_space, None);
+        assert!(!info.truncated);
+
+        state.disk_space.insert(
+            PaneId(2),
+            bower_fs::DiskSpace {
+                free: 10,
+                total: 20,
+            },
+        );
+        let info = state.status().expect("the focused pane holds rows");
+        assert_eq!(info.free_space, None);
+        assert_eq!(info.total_space, None);
     }
 
     #[test]

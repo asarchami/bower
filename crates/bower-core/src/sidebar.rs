@@ -311,11 +311,12 @@ pub fn move_favorite_file(state: &mut SidebarState, from: usize, to: usize) -> b
     true
 }
 
-/// Replace the fixed rows and the mount rows, and keep the server and
-/// favorite rows.
+/// Replace the fixed rows and the mount rows, and keep the server, favorite,
+/// and file favorite rows.
 ///
 /// Saved servers follow the fixed rows and the favorites follow the servers.
-/// The call clamps the cursor (design section 7).
+/// The file favorite rows rebuild after the favorites, so they survive a
+/// mount refresh. The call clamps the cursor (design section 7).
 pub fn load_into(
     state: &mut SidebarState,
     folders: &FixedFolders,
@@ -338,6 +339,7 @@ pub fn load_into(
             .cloned(),
     );
     state.places = places;
+    sync_favorite_files(state);
     state.clamp_cursor();
 }
 
@@ -645,6 +647,49 @@ mod tests {
         assert_eq!(places[6].icon, IconId::new("mount"));
         assert_eq!(places[7].name, "backup");
         assert_eq!(places[7].at, at("/mnt/backup"));
+    }
+
+    #[test]
+    fn load_into_keeps_the_favorite_files_and_the_more_row() {
+        let mut state = sidebar(&[("Work", "/work")]);
+        for index in 0..6 {
+            assert!(add_favorite_file(
+                &mut state,
+                &format!("file{index}.txt"),
+                &at(&format!("/home/ada/file{index}.txt"))
+            ));
+        }
+        state.cursor = 99;
+        load_into(
+            &mut state,
+            &full_folders(),
+            &[mount("data", "/mnt/data")],
+            |_| true,
+        );
+        assert_eq!(
+            place_names(&state.places),
+            vec![
+                "Home",
+                "Desktop",
+                "Downloads",
+                "Documents",
+                "Pictures",
+                "Trash",
+                "data",
+                "Work",
+                "file0.txt",
+                "file1.txt",
+                "file2.txt",
+                "file3.txt",
+                "file4.txt",
+                "… 1 more"
+            ]
+        );
+        assert_eq!(state.places[8].kind, PlaceKind::FavoriteFile);
+        assert_eq!(state.places[12].kind, PlaceKind::FavoriteFile);
+        assert_eq!(state.places[13].kind, PlaceKind::FavoriteFilesMore);
+        assert_eq!(state.cursor, 13);
+        assert_eq!(state.favorite_files.len(), 6);
     }
 
     #[test]

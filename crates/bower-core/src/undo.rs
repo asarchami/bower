@@ -43,7 +43,25 @@ impl UndoState {
     /// The loader skips a bad line and drops the old records. The redo stack
     /// holds the undone records, with the oldest undone id at its end.
     pub fn load(state_home: Option<PathBuf>) -> Result<Self> {
-        let journal = Journal::load(state_home)?;
+        Self::load_with_limits(
+            state_home,
+            bower_fs::undo::KEEP_RECORDS,
+            bower_fs::undo::MAX_AGE_DAYS as u64,
+        )
+    }
+
+    /// Read the journal records with the given limits (R-6, R-128).
+    ///
+    /// The loader skips a bad line and drops the old records. Only the last
+    /// `max_records` records stay, and a record older than `max_age_days`
+    /// days drops. The redo stack holds the undone records, with the oldest
+    /// undone id at its end.
+    pub fn load_with_limits(
+        state_home: Option<PathBuf>,
+        max_records: usize,
+        max_age_days: u64,
+    ) -> Result<Self> {
+        let journal = Journal::load_with_limits(state_home, max_records, max_age_days)?;
         let records = journal.records().to_vec();
         let mut redos: Vec<u64> = records
             .iter()
@@ -808,6 +826,27 @@ mod tests {
         assert!(state.redos.is_empty());
         assert_eq!(state.records.len(), 2);
         assert_eq!(state.records[1].id, second);
+    }
+
+    #[test]
+    fn undo_state_load_with_limits_keeps_the_last_records() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = Some(dir.path().to_path_buf());
+        let mut journal = Journal::load(home.clone()).expect("the journal");
+        for index in 0..5 {
+            journal
+                .append(NewRecord::done(
+                    JournalKind::Move,
+                    vec![plain_item(&format!("/tmp/{index}"), None)],
+                ))
+                .expect("the record");
+        }
+        drop(journal);
+
+        let state = UndoState::load_with_limits(home, 2, 30).expect("the state");
+        assert_eq!(state.records.len(), 2);
+        assert_eq!(state.records[0].id, 4);
+        assert_eq!(state.records[1].id, 5);
     }
 
     #[test]

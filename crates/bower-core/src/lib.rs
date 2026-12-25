@@ -47,7 +47,7 @@ pub use history::DirHistory;
 pub use i18n::Bundle;
 pub use io::{InlineSubmit, IoJob, IoReply, IoSubmit};
 pub use keymap::{Bindings, KeymapError, Section, build as build_keymap};
-pub use layout::{Axis, Crossing, Node, Pane, Tab};
+pub use layout::{Axis, Crossing, Node, Pane, PaneDefaults, Tab, sort_key_from};
 pub use notifier::{Notice, NoticeKind, Notifier};
 pub use opener::{OpenAction, resolve};
 pub use picker::{
@@ -75,7 +75,9 @@ pub use sidebar::{
     set_favorite_files, sync_favorite_files,
 };
 pub use ssh::{SshSessionEntry, SshState, allocate_session, bind, bind_in_tab, rebind};
-pub use state::{AppState, MarkSet, Place, PlaceKind, SIDEBAR_FILE_ROWS, SidebarState};
+pub use state::{
+    AppState, MarkSet, Place, PlaceKind, RuntimeConfig, SIDEBAR_FILE_ROWS, SidebarState,
+};
 pub use tabs::{activate, close, duplicate, next, prev, rename, swap};
 pub use task::{Priority, TaskEngine, TaskId, TaskState, TaskView};
 pub use undo::{
