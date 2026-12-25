@@ -1,6 +1,6 @@
 # live-system: requirements
 
-**Status:** planned
+**Status:** done
 **Feature:** live-system
 **Builds on:** [initial](../initial/requirements.md), [mouse](../mouse/requirements.md), [hyprland-desktop](../hyprland-desktop/requirements.md)
 
