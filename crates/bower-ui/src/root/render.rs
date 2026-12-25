@@ -10,9 +10,9 @@ use crate::drag_ui::DragMods;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{
-    AnyElement, ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, Rgba, Role, ScrollEvent, ScrollStrategy, StatefulInteractiveElement, Styled,
+    AnyElement, ClickEvent, Context, Div, Entity, ExternalPaths, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Render, Rgba, Role, ScrollEvent, ScrollStrategy, StatefulInteractiveElement, Styled,
     TestSupportExt, Window, div, px, relative,
 };
 use crate::notification::{self, NotificationArea};
@@ -198,6 +198,11 @@ impl Root {
         let right_list = list.clone();
         let scroll_list = list.clone();
         body.id(("pane-box", pane_id.0))
+            .on_drop(
+                context.listener(move |root, paths: &ExternalPaths, window, cx| {
+                    root.drop_external_on_pane(pane_id, paths, window, cx);
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 context.listener(move |root, event: &MouseDownEvent, window, cx| {
@@ -503,6 +508,11 @@ impl Root {
                     chip
                 };
                 chip.id(("tab-chip", index))
+                    .on_drop(
+                        context.listener(move |root, paths: &ExternalPaths, window, cx| {
+                            root.drop_external_on_tab_bar(paths, window, cx);
+                        }),
+                    )
                     .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
                         root.click_tab(index);
                         if root.needs_rebuild() {
@@ -558,6 +568,9 @@ impl Root {
             },
             |bar| {
                 bar.id("tab-bar")
+                    .on_drop(context.listener(|root, paths: &ExternalPaths, window, cx| {
+                        root.drop_external_on_tab_bar(paths, window, cx);
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         context.listener(move |root, event: &MouseDownEvent, window, cx| {

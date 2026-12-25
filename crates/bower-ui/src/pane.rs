@@ -15,8 +15,9 @@ use crate::drag_ui::DragMods;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListState};
 use crate::gpui_prelude::{
-    App, AppContext, ClickEvent, Context, Entity, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Rgba, Styled, WeakEntity, Window, div, px,
+    App, AppContext, ClickEvent, Context, Empty, Entity, ExternalDragPayload, FontWeight,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Rgba,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use crate::root::Root;
 use crate::surface::ResolvedSurface;
@@ -231,6 +232,27 @@ fn single_segment(name: &str) -> Vec<(String, bool)> {
     } else {
         vec![(name.to_string(), false)]
     }
+}
+
+/// The dragged value of one pane row for the native drag hook (R-5).
+#[derive(Clone)]
+pub(crate) struct PaneDrag {
+    /// The pane that holds the dragged row.
+    pub pane: PaneId,
+    /// The location of the dragged row.
+    pub at: Location,
+    /// True when the dragged row is a directory.
+    pub is_dir: bool,
+}
+
+/// Resolve the native drag payload through the root entity (R-5).
+fn native_drag_payload(
+    root: WeakEntity<Root>,
+    drag: &PaneDrag,
+    cx: &mut App,
+) -> Option<ExternalDragPayload> {
+    let root = root.upgrade()?;
+    root.update(cx, |root, _| root.external_drag_payload_for(drag))
 }
 
 /// The root callback of one pane list row (R-175, R-176).
@@ -580,6 +602,17 @@ impl ListDelegate for PaneDelegate {
                     cx.notify();
                 });
             });
+            let drag_root = sink.root.clone();
+            let drag = PaneDrag {
+                pane: sink.pane,
+                at: self.source.at.join(&entry.name),
+                is_dir: entry.kind == Kind::Dir,
+            };
+            row = row
+                .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
+                .external_drag_payload::<PaneDrag>(move |drag, _window, cx| {
+                    native_drag_payload(drag_root.clone(), drag, cx)
+                });
             let right_sink = sink;
             let list = cx.weak_entity();
             row = row.on_mouse_down(

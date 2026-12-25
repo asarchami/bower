@@ -4,10 +4,11 @@
 //! The module holds the `Root` drag helpers. It reads and writes the state and
 //! calls the storage and task seams, so it makes no file system call (N-35).
 
+use std::ffi::OsString;
 use std::time::Instant;
 
 use bower_core::{
-    ConflictPolicy, DragAction, InputSpec, PlaceKind, Plan, PlanKind, PlanRequest, Priority,
+    ConflictPolicy, DragAction, InputSpec, Pane, PlaceKind, Plan, PlanKind, PlanRequest, Priority,
     build_plan,
 };
 use bower_shared::{Kind, Location, PaneId, Scheme};
@@ -15,8 +16,10 @@ use bower_shared::{Kind, Location, PaneId, Scheme};
 use crate::drag_ui::{DragHover, DragMods, DragUi};
 use crate::dropzone::{self, ZoneAnswer, plan_for};
 use crate::gpui_prelude::component::list::ListState;
-use crate::gpui_prelude::{App, Context, Entity, Pixels, Rgba, Window};
-use crate::pane::{DropLook, PaneDelegate};
+use crate::gpui_prelude::{
+    App, Context, Entity, ExternalDragPayload, ExternalPaths, Pixels, Rgba, Window,
+};
+use crate::pane::{DropLook, PaneDelegate, PaneDrag};
 use crate::surface::{self, ResolvedSurface};
 
 use super::Root;
@@ -27,6 +30,15 @@ pub(super) const DRAG_DROP_COMMAND: &str = "drag:drop";
 
 /// The prompt of the conflict row of a drop (R-27).
 const CONFLICT_PROMPT: &str = "The target holds an entry with this name";
+
+/// The one message of an external drop on an SSH pane (R-5).
+const SSH_DROP_MESSAGE: &str = "not supported inside an ssh pane";
+
+/// The sources and target of one external copy drop.
+struct ExternalCopy {
+    sources: Vec<Location>,
+    target: Location,
+}
 
 /// The drop target under the pointer during a drag (R-187, R-191).
 #[derive(Clone, Debug, PartialEq)]
@@ -248,6 +260,175 @@ impl Root {
         self.drag_frame_scheduled = false;
         self.sidebar.drag_leave();
         true
+    }
+
+    /// Resolve the native drag payload of one pane row drag (R-5).
+    ///
+    /// A drag of marked rows exports the mark set. An unmarked row exports
+    /// one entry. A local entry gives its path and its directory flag, and an
+    /// archive or SSH entry gives no payload.
+    pub(crate) fn external_drag_payload_for(
+        &mut self,
+        drag: &PaneDrag,
+    ) -> Option<ExternalDragPayload> {
+        let entries: Vec<(Location, bool)> = match self.drag.as_ref() {
+            Some(active) => active
+                .session
+                .entries
+                .iter()
+                .map(|at| (at.clone(), self.drag_entry_is_dir(at, drag)))
+                .collect(),
+            None => vec![(drag.at.clone(), drag.is_dir)],
+        };
+        let payload = crate::native_drag::external_drag_payload(&entries)?;
+        self.drag = None;
+        self.drag_target = None;
+        self.drag_answer = None;
+        self.drag_target_at = None;
+        self.drag_restore.clear();
+        self.sidebar.drag_leave();
+        self.drag_suppress_click = false;
+        Some(payload)
+    }
+
+    /// True when one dragged location is a directory.
+    fn drag_entry_is_dir(&self, at: &Location, drag: &PaneDrag) -> bool {
+        if *at == drag.at {
+            return drag.is_dir;
+        }
+        let entry_in = |pane: &Pane| {
+            pane.listing
+                .entries
+                .iter()
+                .find(|entry| pane.at.join(&entry.name) == *at)
+                .map(|entry| entry.kind == Kind::Dir)
+        };
+        let panes = || self.state.tabs.iter().flat_map(|tab| tab.panes.values());
+        if let Some(is_dir) = panes().find(|pane| pane.id == drag.pane).and_then(entry_in) {
+            return is_dir;
+        }
+        if let Some(is_dir) = panes()
+            .filter(|pane| pane.id != drag.pane)
+            .find_map(entry_in)
+        {
+            return is_dir;
+        }
+        matches!(at.scheme, Scheme::Local)
+            && self
+                .storage
+                .stat(at)
+                .is_ok_and(|entry| entry.kind == Kind::Dir)
+    }
+
+    /// Copy local dropped paths into one pane directory (R-5).
+    ///
+    /// An archive or SSH pane rejects the drop with a notice. A conflicting
+    /// target opens the same conflict prompt as an internal drop.
+    pub(super) fn drop_external_on_pane(
+        &mut self,
+        pane_id: PaneId,
+        paths: &ExternalPaths,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.pane_at_of(pane_id) else {
+            return;
+        };
+        if self.reject_nonlocal_drop(&target.scheme, cx) || paths.paths().is_empty() {
+            return;
+        }
+        let sources: Vec<Location> = paths
+            .paths()
+            .iter()
+            .map(|path| Location::new_local(path))
+            .collect();
+        self.submit_external_copy(ExternalCopy { sources, target }, cx);
+    }
+
+    /// Reject a drop onto an archive or SSH target with one notice.
+    fn reject_nonlocal_drop(&mut self, scheme: &Scheme, cx: &mut Context<Self>) -> bool {
+        let message = match scheme {
+            Scheme::Archive { .. } => dropzone::ARCHIVE_DROP_MESSAGE,
+            Scheme::Ssh { .. } => SSH_DROP_MESSAGE,
+            Scheme::Local => return false,
+        };
+        self.notify_error(message);
+        cx.notify();
+        true
+    }
+
+    /// Build and submit one external copy plan (R-5).
+    fn submit_external_copy(&mut self, copy: ExternalCopy, cx: &mut Context<Self>) {
+        let ExternalCopy { sources, target } = copy;
+        let request = PlanRequest {
+            kind: PlanKind::Copy,
+            sources: sources.clone(),
+            target: target.clone(),
+            policy: ConflictPolicy::Ask,
+            storage: self.storage.as_ref(),
+        };
+        let mut plan = match build_plan(&request) {
+            Ok(plan) if plan.is_empty() => return,
+            Ok(plan) => plan,
+            Err(error) => {
+                self.notify_error(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let conflict = plan
+            .items
+            .iter()
+            .any(|item| self.storage.stat(&item.to).is_ok());
+        if conflict {
+            self.start_drag_conflict(&sources, target, PlanKind::Copy);
+            self.stale = true;
+            cx.notify();
+            return;
+        }
+        clear_ask_policy(&mut plan);
+        self.tasks.submit(plan, Priority::User);
+        self.stale = true;
+        cx.notify();
+    }
+
+    /// Open each local path dropped on the tab bar in a new tab (R-5, A-11).
+    ///
+    /// A directory opens at itself. A file opens its parent with the cursor
+    /// on the file. A missing or unreadable path shows one notice.
+    pub(super) fn drop_external_on_tab_bar(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut opened = false;
+        for path in paths.paths() {
+            let at = Location::new_local(path);
+            let entry = match self.storage.stat(&at) {
+                Ok(entry) => entry,
+                Err(error) => {
+                    self.notify_error(error.to_string());
+                    continue;
+                }
+            };
+            let (dir, cursor) = if entry.kind == Kind::Dir {
+                (at, None)
+            } else {
+                let Some(parent) = at.parent() else {
+                    self.notify_error("the dropped path holds no parent");
+                    continue;
+                };
+                let cursor = at.file_name().map(|name| name.to_os_string());
+                (parent, cursor)
+            };
+            self.open_path_tab(dir, cursor.as_deref());
+            opened = true;
+        }
+        if opened {
+            self.rebuild_views(window, cx);
+        }
+        cx.notify();
     }
 
     /// The drop target of one pane body.
@@ -567,7 +748,7 @@ impl Root {
             .iter()
             .any(|item| self.storage.stat(&item.to).is_ok());
         if conflict {
-            self.start_drag_conflict(drag, answer, plan.kind);
+            self.start_drag_conflict(&drag.session.entries, answer.target.clone(), plan.kind);
             return false;
         }
         clear_ask_policy(&mut plan);
@@ -576,11 +757,11 @@ impl Root {
     }
 
     /// Open the conflict row for one drop (R-27, R-189).
-    fn start_drag_conflict(&mut self, drag: &DragUi, answer: &ZoneAnswer, kind: PlanKind) {
+    fn start_drag_conflict(&mut self, entries: &[Location], target: Location, kind: PlanKind) {
         self.pending_drop = Some(PendingDrop {
             kind,
-            entries: drag.session.entries.clone(),
-            target: answer.target.clone(),
+            entries: entries.to_vec(),
+            target,
         });
         let spec = InputSpec::with_initial(CONFLICT_PROMPT, "replace");
         self.input_text = spec.initial.clone();

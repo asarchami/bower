@@ -1,12 +1,15 @@
+use super::overlays::live_window;
 use super::*;
 
 use crate::colour::token;
 use crate::drag_ui::{DragMods, SPRING_LOAD_DELAY};
-use crate::gpui_prelude::test::TestWindowExt;
+use crate::gpui_prelude::test::{TestEventExt, TestWindowExt};
 use crate::gpui_prelude::{
-    AppContext, Bounds, TestAppContext, WindowBounds, WindowOptions, point, px,
+    App, AppContext, Bounds, ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent,
+    InputEvent, MouseButton, Pixels, Point, TestAppContext, Window, WindowBounds, WindowOptions,
+    point, px,
 };
-use crate::pane::DropLook;
+use crate::pane::{DropLook, PaneDrag};
 use bower_core::TaskView;
 
 fn no_mods() -> DragMods {
@@ -678,4 +681,369 @@ fn a_live_pane_drag_drops_on_the_other_pane_body(cx: &mut TestAppContext) {
         assert!(bower_fs::Local::new().stat(&dst_at.join("a.txt")).is_ok());
     })
     .unwrap();
+}
+
+macro_rules! expect_ok {
+    ($result:expr) => {
+        match $result {
+            Ok(item) => item,
+            Err(cause) => {
+                assert!(false, "unexpected error: {cause:?}");
+                return;
+            }
+        }
+    };
+}
+
+macro_rules! dropped_source {
+    () => {{
+        let source = expect_ok!(tempfile::tempdir());
+        let dropped = source.path().join("dropped.txt");
+        expect_ok!(std::fs::write(&dropped, b"drop"));
+        (source, dropped)
+    }};
+}
+
+struct ExternalDrop {
+    at: Point<Pixels>,
+    paths: Vec<std::path::PathBuf>,
+}
+
+fn external_paths(paths: Vec<std::path::PathBuf>) -> ExternalPaths {
+    ExternalPaths(paths.into_iter().collect())
+}
+
+fn dispatch_external_drop(window: &mut Window, drop: ExternalDrop, cx: &mut App) {
+    window.dispatch_event(
+        FileDropEvent::Entered {
+            position: drop.at,
+            paths: external_paths(drop.paths),
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
+    window.dispatch_event(
+        FileDropEvent::Submit { position: drop.at }.to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
+fn nonlocal_root(at: Location) -> Root {
+    let listing = Listing {
+        at: at.clone(),
+        entries: Arc::from(vec![Entry::file("a.txt")]),
+        generation: 0,
+        readable: true,
+        truncated: false,
+    };
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    Root::new(state, Theme::default(), handles())
+}
+
+fn pane_center(window: &Window) -> Point<Pixels> {
+    let size = window.viewport_size();
+    point(
+        px(size.width.as_f32() * 0.6),
+        px(size.height.as_f32() * 0.5),
+    )
+}
+
+fn dispatch_on_pane_center(window: &mut Window, path: std::path::PathBuf, cx: &mut App) {
+    window.render_frame(cx);
+    let at = pane_center(window);
+    dispatch_external_drop(
+        window,
+        ExternalDrop {
+            at,
+            paths: vec![path],
+        },
+        cx,
+    );
+}
+
+fn drop_on_tab_chip(window: &mut Window, paths: Vec<std::path::PathBuf>, cx: &mut App) {
+    window.render_frame(cx);
+    let chip = window.find(("tab-chip", 0usize)).bounds().center();
+    dispatch_external_drop(window, ExternalDrop { at: chip, paths }, cx);
+}
+
+#[gpui_kit::test]
+fn external_drag_in_on_a_local_pane_copies_the_dropped_file(cx: &mut TestAppContext) {
+    let target = expect_ok!(tempfile::tempdir());
+    let root = single_file_root(&target);
+    let (_source, dropped) = dropped_source!();
+    let (window, view) = live_window(root, cx);
+    expect_ok!(cx.update_window(window, |_, window, cx| {
+        dispatch_on_pane_center(window, dropped, cx);
+        let task = view.read_with(cx, |root, _| {
+            let tasks = root.tasks.snapshot();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].kind, bower_core::PlanKind::Copy);
+            tasks[0].id
+        });
+        let done = view.read_with(cx, |root, _| {
+            match root.tasks.wait(task, Duration::from_secs(2)) {
+                Some(view) => view.state,
+                None => TaskState::Failed("the wait fails".to_string()),
+            }
+        });
+        assert_eq!(done, TaskState::Done);
+        assert!(target.path().join("dropped.txt").is_file());
+    }));
+}
+
+fn assert_external_drag_in_rejected(cx: &mut TestAppContext, at: Location, fragment: &str) {
+    let root = nonlocal_root(at);
+    let (_source, dropped) = dropped_source!();
+    let (window, view) = live_window(root, cx);
+    expect_ok!(cx.update_window(window, |_, window, cx| {
+        dispatch_on_pane_center(window, dropped, cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.tasks.snapshot().is_empty());
+            let notices = root.notifier.snapshot();
+            assert_eq!(notices.len(), 1);
+            assert!(
+                notices[0].text.contains(fragment),
+                "unexpected notice: {}",
+                notices[0].text
+            );
+        });
+    }));
+}
+
+#[gpui_kit::test]
+fn external_drag_in_on_an_archive_pane_is_rejected_with_a_notice(cx: &mut TestAppContext) {
+    let archive = Location::from_parts(
+        Scheme::Archive {
+            container: std::path::PathBuf::from("/tmp/a.zip"),
+        },
+        std::path::PathBuf::from("/inner"),
+    );
+    assert_external_drag_in_rejected(cx, archive, "archive");
+}
+
+#[gpui_kit::test]
+fn external_drag_in_on_an_ssh_pane_is_rejected_with_a_notice(cx: &mut TestAppContext) {
+    let ssh = Location::from_parts(
+        Scheme::Ssh {
+            destination: "host".to_string(),
+            session: bower_shared::UNBOUND,
+        },
+        std::path::PathBuf::from("/remote"),
+    );
+    assert_external_drag_in_rejected(cx, ssh, "ssh");
+}
+
+#[gpui_kit::test]
+fn external_drag_in_on_the_tab_bar_opens_directories_and_file_parents(cx: &mut TestAppContext) {
+    let start = expect_ok!(tempfile::tempdir());
+    let root = single_file_root(&start);
+    let dropped_dir = expect_ok!(tempfile::tempdir());
+    expect_ok!(std::fs::write(dropped_dir.path().join("inside.txt"), b"x"));
+    let dropped_file_dir = expect_ok!(tempfile::tempdir());
+    let dropped_file = dropped_file_dir.path().join("note.txt");
+    expect_ok!(std::fs::write(&dropped_file, b"y"));
+    let (window, view) = live_window(root, cx);
+    expect_ok!(cx.update_window(window, |_, window, cx| {
+        drop_on_tab_chip(window, vec![dropped_dir.path().to_path_buf()], cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.state.tabs.len(), 2);
+            let dir_at = Location::new_local(dropped_dir.path());
+            assert!(
+                root.state
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.focused().is_some_and(|pane| pane.at == dir_at))
+            );
+        });
+
+        window.render_frame(cx);
+        let chip = window.find(("tab-chip", 0usize)).bounds();
+        let size = window.viewport_size();
+        let bar_at = point(px(size.width.as_f32() * 0.95), chip.center().y);
+        dispatch_external_drop(
+            window,
+            ExternalDrop {
+                at: bar_at,
+                paths: vec![dropped_file],
+            },
+            cx,
+        );
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.state.tabs.len(), 3);
+            let parent_at = Location::new_local(dropped_file_dir.path());
+            let file_pane = root
+                .state
+                .tabs
+                .iter()
+                .find_map(|tab| tab.focused().filter(|pane| pane.at == parent_at).cloned());
+            let Some(pane) = file_pane else {
+                assert!(false, "the file parent opens in a new tab");
+                return;
+            };
+            assert_eq!(pane.listing.entries[pane.cursor].name_lossy(), "note.txt");
+        });
+    }));
+}
+
+#[gpui_kit::test]
+fn external_drag_in_on_the_tab_bar_rejects_a_missing_path(cx: &mut TestAppContext) {
+    let start = expect_ok!(tempfile::tempdir());
+    let root = single_file_root(&start);
+    let missing = start.path().join("missing.txt");
+    let (window, view) = live_window(root, cx);
+    expect_ok!(cx.update_window(window, |_, window, cx| {
+        drop_on_tab_chip(window, vec![missing], cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.state.tabs.len(), 1);
+            assert!(root.tasks.snapshot().is_empty());
+            assert_eq!(root.notifier.snapshot().len(), 1);
+        });
+    }));
+}
+
+#[test]
+fn external_drag_out_exports_marked_rows_and_clears_the_drag() {
+    let dir = expect_ok!(tempfile::tempdir());
+    let mut root = single_file_root(&dir);
+    let at = Location::new_local(dir.path());
+    expect_ok!(Local::new().write(&at.join("b.txt"), b"b"));
+    let a = at.join("a.txt");
+    let b = at.join("b.txt");
+    root.state.marks.insert(a.clone());
+    root.state.marks.insert(b.clone());
+    let index = row_index(&root, PaneId(1), "a.txt");
+    assert!(root.begin_pane_drag(PaneId(1), index, (10.0, 10.0), no_mods()));
+    let drag = PaneDrag {
+        pane: PaneId(1),
+        at: b.clone(),
+        is_dir: false,
+    };
+    let Some(payload) = root.external_drag_payload_for(&drag) else {
+        assert!(false, "a local payload");
+        return;
+    };
+    assert_eq!(
+        payload,
+        ExternalDragPayload::Files(FileDragPaths::new([
+            (a.path.clone(), false),
+            (b.path.clone(), false),
+        ]))
+    );
+    assert!(root.drag.is_none());
+    assert!(!root.drag_suppress_click);
+    assert_eq!(
+        root.external_drag_payload_for(&drag),
+        Some(ExternalDragPayload::Files(FileDragPaths::new([(
+            b.path.clone(),
+            false
+        )])))
+    );
+}
+
+#[test]
+fn external_drag_out_refuses_archive_and_ssh_rows() {
+    let archive = Location::from_parts(
+        Scheme::Archive {
+            container: std::path::PathBuf::from("/tmp/a.zip"),
+        },
+        std::path::PathBuf::from("/inner"),
+    );
+    let ssh = Location::from_parts(
+        Scheme::Ssh {
+            destination: "host".to_string(),
+            session: bower_shared::UNBOUND,
+        },
+        std::path::PathBuf::from("/remote"),
+    );
+    for at in [archive, ssh] {
+        let mut root = nonlocal_root(at.clone());
+        assert!(root.begin_pane_drag(PaneId(1), 0, (10.0, 10.0), no_mods()));
+        let drag = PaneDrag {
+            pane: PaneId(1),
+            at: at.join("a.txt"),
+            is_dir: false,
+        };
+        assert_eq!(root.external_drag_payload_for(&drag), None);
+        assert!(root.drag.is_some(), "a refused row keeps the internal drag");
+    }
+}
+
+fn assert_live_drag_out_does_not_clear(root: Root, cx: &mut TestAppContext) {
+    let (window, view) = live_window(root, cx);
+    expect_ok!(cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let center = window.find(("row", 0usize)).bounds().center();
+        window.pointer_down(center, MouseButton::Left, cx);
+        window.pointer_move(
+            point(center.x + px(12.0), center.y),
+            Some(MouseButton::Left),
+            cx,
+        );
+        window.pointer_move(point(px(-1.0), px(-1.0)), Some(MouseButton::Left), cx);
+        view.read_with(cx, |root, _| {
+            assert!(
+                root.drag.is_some(),
+                "a refused drag out keeps the internal drag"
+            );
+        });
+    }));
+}
+
+#[gpui_kit::test]
+fn a_live_archive_drag_out_is_refused(cx: &mut TestAppContext) {
+    let archive = Location::from_parts(
+        Scheme::Archive {
+            container: std::path::PathBuf::from("/tmp/a.zip"),
+        },
+        std::path::PathBuf::from("/inner"),
+    );
+    assert_live_drag_out_does_not_clear(nonlocal_root(archive), cx);
+}
+
+#[gpui_kit::test]
+fn a_live_ssh_drag_out_is_refused(cx: &mut TestAppContext) {
+    let ssh = Location::from_parts(
+        Scheme::Ssh {
+            destination: "host".to_string(),
+            session: bower_shared::UNBOUND,
+        },
+        std::path::PathBuf::from("/remote"),
+    );
+    assert_live_drag_out_does_not_clear(nonlocal_root(ssh), cx);
+}
+
+#[gpui_kit::test]
+fn a_live_local_drag_out_produces_a_payload_and_clears_the_drag(cx: &mut TestAppContext) {
+    let dir = expect_ok!(tempfile::tempdir());
+    let root = single_file_root(&dir);
+    let a = Location::new_local(dir.path()).join("a.txt");
+    let index = row_index(&root, PaneId(1), "a.txt");
+    let (window, view) = live_window(root, cx);
+    expect_ok!(cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let center = window.find(("row", index)).bounds().center();
+        window.pointer_down(center, MouseButton::Left, cx);
+        window.pointer_move(
+            point(center.x + px(12.0), center.y),
+            Some(MouseButton::Left),
+            cx,
+        );
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                root.drag.as_ref().map(|drag| drag.session.entries.clone()),
+                Some(vec![a.clone()])
+            );
+        });
+        window.pointer_move(point(px(-1.0), px(-1.0)), Some(MouseButton::Left), cx);
+        view.read_with(cx, |root, _| {
+            assert!(
+                root.drag.is_none(),
+                "the external drag out clears the internal drag"
+            );
+            assert!(!root.drag_suppress_click);
+        });
+    }));
 }

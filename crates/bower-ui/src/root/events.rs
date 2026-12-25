@@ -138,7 +138,7 @@ impl Root {
     }
 
     /// Load one directory and append a tab at it.
-    fn open_path_tab(&mut self, dir: Location, cursor: Option<&OsStr>) {
+    pub(super) fn open_path_tab(&mut self, dir: Location, cursor: Option<&OsStr>) {
         let listing = match self.storage.read_dir(&dir) {
             Ok(listing) => listing,
             Err(error) => {

@@ -4,7 +4,7 @@ Depends on: W3
 Delivers: Native Wayland external Drag-IN (`on_drop::<ExternalPaths>` on pane body & tab bar) and external Drag-OUT (`on_drag` + `external_drag_payload` on pane rows with archive/SSH rejection and Wayland stuck-drag cleanup), proven by headless GPUI pointer/drag tests.
 Shared interfaces: W2-T5 `native_drag::external_drag_payload`, `gpui_prelude::{Empty, ExternalDragPayload, ExternalPaths}`.
 
-- [ ] W4-T1 Wire native Wayland Drag-IN and Drag-OUT with headless GPUI pointer/drag tests | files: crates/bower-ui/src/pane.rs, crates/bower-ui/src/root/drag.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests/drag.rs | test: cargo test -p bower-ui -- drag | commit: feat(ui): wire native Wayland external Drag-IN and Drag-OUT
+- [x] W4-T1 Wire native Wayland Drag-IN and Drag-OUT with headless GPUI pointer/drag tests | files: crates/bower-ui/src/pane.rs, crates/bower-ui/src/root/drag.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests/drag.rs | test: cargo test -p bower-ui -- drag | commit: feat(ui): wire native Wayland external Drag-IN and Drag-OUT
   - Why: R-5, C-2, A-11, D-1
   - Context: Read `crates/bower-ui/src/pane.rs` (L423-544 `PaneDelegate::render_item`), `crates/bower-ui/src/root/drag.rs`, `crates/bower-ui/src/root/render.rs` (L163-242 `pane_box`, L490-577 `tab_bar_element`, L822-857 `Render::render`), `crates/bower-ui/src/native_drag.rs`, and `crates/bower-ui/src/root/tests/drag.rs`.
   - Steps:
@@ -25,3 +25,10 @@ Shared interfaces: W2-T5 `native_drag::external_drag_payload`, `gpui_prelude::{E
        - External Drag-OUT from a local pane row (including marked multi-select) produces expected `external_drag_files()` entries and clears `root.drag`; archive and SSH rows produce empty `external_drag_files()`.
   - Done when: `cargo test -p bower-ui -- drag` passes with all new headless Drag-IN and Drag-OUT pointer tests green.
   - Watch: GPUI enforces via `debug_assert!` that `.external_drag_payload::<PaneDrag>(...)` is chained *after* `.on_drag(PaneDrag { ... }, ...)` on the exact same element with the exact same type `T`. Also verify internal drag-and-drop tests in `tests/drag.rs` remain green (`on_drag` uses a 2 px threshold and calls `cx.stop_propagation()` on that single threshold-crossing move event).
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T1 | Made `Root::open_path_tab` `pub(super)` and reused it for tab-bar drops. | This shares tab creation with external events and removes duplicate code. |
+| W4-T1 | Left `PaneDelegate::render_item`, `pane_box`, and `tab_bar_element` over the length or parameter limit and recorded the codescan findings. | These functions were already over the limits before this feature. The drag hooks add no new branch in `pane_box` or `tab_bar_element`. |
