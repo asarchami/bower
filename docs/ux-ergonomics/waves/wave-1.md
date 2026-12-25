@@ -48,7 +48,7 @@ Shared interfaces: `design.md` Data and interfaces (`SortOptions`, `TrashItem.de
     4. Add unit tests for `parse_rg_vimgrep_null` (paths with colons/spaces, multi-line snippets, malformed lines) and `ContentSearchJob` returning `Err(NotFound)` / clean error if `rg` is missing.
   - Done when: `cargo test -p bower-fs -- find` passes cleanly.
 
-- [ ] W1-T5 Add `[general]` sort flags and `LineMode::All` in `bower-config` | files: crates/bower-config/src/config.rs, crates/bower-config/src/defaults.rs | test: cargo test -p bower-config | commit: feat(config): add dirs_first, natural_sort, case_insensitive, and LineMode::All
+- [x] W1-T5 Add `[general]` sort flags and `LineMode::All` in `bower-config` | files: crates/bower-config/src/config.rs, crates/bower-config/src/defaults.rs | test: cargo test -p bower-config | commit: feat(config): add dirs_first, natural_sort, case_insensitive, and LineMode::All
   - Why: R-3, R-4, A-1, A-5
   - Context: Read `crates/bower-config/src/config.rs` (L58-68 `LineMode`, L101-140 `General`, L492-495) and `crates/bower-config/src/defaults.rs` (L13-70 `CONFIG_TEXT`). `the_default_text_parses_to_the_default_value` and `write_defaults.rs` assert `CONFIG_TEXT` parses to `Config::default()`.
   - Steps:
@@ -111,3 +111,6 @@ Shared interfaces: `design.md` Data and interfaces (`SortOptions`, `TrashItem.de
 | W1-T4 | Recorded `smells.parameter-count` on `run_content_search` in `crates/bower-fs/src/find.rs:521`. | Existing test or implementation style extended by this task. |
 | W1-T4 | Recorded `rust.panic` on `content_search_job_reports_a_missing_program` in `crates/bower-fs/src/find.rs:917`. | Existing test or implementation style extended by this task. |
 | W1-T4 | Recorded `rust.panic` on `content_search_job_sends_ripgrep_matches` in `crates/bower-fs/src/find.rs:929`. | Existing test or implementation style extended by this task. |
+| W1-T5 | Recorded `rust.panic` on `linemode_all_parses_and_round_trips` in `crates/bower-config/src/config.rs:509`. | Existing test or implementation style extended by this task. |
+| W1-T5 | Recorded `rust.panic` on `the_sort_flags_default_to_true_and_parse` in `crates/bower-config/src/config.rs:519`. | Existing test or implementation style extended by this task. |
+| W1-T5 | Recorded `rust.panic` on `the_default_config_general_table_holds_the_sort_flags` in `crates/bower-config/src/defaults.rs:568`. | Existing test or implementation style extended by this task. |

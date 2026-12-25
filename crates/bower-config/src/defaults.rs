@@ -17,8 +17,11 @@ show_hidden     = false
 # preview_delay is accepted and ignored (C-18, D-129)
 sort            = "name"       # name | size | mtime | ext  (R-32)
 reverse         = false
+dirs_first      = true         # directories before files (R-3, A-1)
+natural_sort    = true         # file2 before file10 (R-3, A-1)
+case_insensitive = true        # compare names without letter case (R-3, A-1)
 ratio           = [0.18, 0.82] # sidebar, main; a third part joins main  (R-1)
-linemode        = "name"       # name | permissions | size | time  (R-35)
+linemode        = "name"       # name | permissions | size | time | all  (R-35)
 follow_symlinks = false
 confirm_delete  = "always"     # always | big | never  (R-27)
 hint_delay      = 300          # ms, chord hint panel (R-67)
@@ -557,6 +560,31 @@ mod tests {
             config.favorites,
             crate::config::Favorites::default(),
             "the legacy default rows serve the migration"
+        );
+    }
+
+    /// The default config text sets the three sort flags (R-3, A-1).
+    #[test]
+    fn the_default_config_general_table_holds_the_sort_flags() {
+        let value: toml::Value =
+            toml::from_str(CONFIG_TEXT).expect("the default config text parses");
+        let general = value
+            .get("general")
+            .and_then(toml::Value::as_table)
+            .expect("the default config holds the general table");
+        assert_eq!(
+            general.get("dirs_first").and_then(toml::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            general.get("natural_sort").and_then(toml::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            general
+                .get("case_insensitive")
+                .and_then(toml::Value::as_bool),
+            Some(true)
         );
     }
 
