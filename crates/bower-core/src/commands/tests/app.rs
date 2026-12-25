@@ -2,6 +2,8 @@
 
 use super::*;
 
+use crate::commands::app_cmds::{FALLBACK_TERMINALS, resolve_terminal};
+
 #[test]
 fn the_app_commands_hold_their_ids_and_groups() {
     let commands = app_commands();
@@ -103,14 +105,10 @@ fn the_ask_helper_answers_its_prompt_and_asks_without_one() {
 }
 
 #[test]
-fn an_empty_template_is_rejected() {
+fn an_empty_shell_template_is_rejected() {
     let mut run = TestRun::new(state());
     assert_eq!(
         run.run(&AppShell),
-        Outcome::rejected("the config holds no command")
-    );
-    assert_eq!(
-        run.run(&AppTerminal),
         Outcome::rejected("the config holds no command")
     );
 }
@@ -119,6 +117,76 @@ fn an_empty_template_is_rejected() {
 fn a_terminal_starts_the_child_and_returns() {
     let mut run = TestRun::new(state()).templates("", "true");
     assert_eq!(run.run(&AppTerminal), Outcome::Handled);
+}
+
+#[test]
+fn resolve_terminal_uses_an_explicit_template() {
+    assert_eq!(
+        resolve_terminal("kitty --single-instance", Some("foot"), |_| false),
+        Some("kitty --single-instance".to_string())
+    );
+    assert_eq!(
+        resolve_terminal("  foot  ", Some("kitty"), |_| true),
+        Some("foot".to_string())
+    );
+}
+
+#[test]
+fn resolve_terminal_treats_auto_as_automatic() {
+    assert_eq!(
+        resolve_terminal("auto", Some("wezterm"), |_| false),
+        Some("wezterm".to_string())
+    );
+    assert_eq!(
+        resolve_terminal(" AUTO ", None, |name| name == "kitty"),
+        Some("kitty".to_string())
+    );
+}
+
+#[test]
+fn resolve_terminal_uses_the_env_value_with_arguments() {
+    assert_eq!(
+        resolve_terminal("", Some("kitty --single-instance"), |_| false),
+        Some("kitty --single-instance".to_string())
+    );
+    assert_eq!(
+        resolve_terminal("", Some("  "), |name| name == "wezterm"),
+        Some("wezterm".to_string())
+    );
+}
+
+#[test]
+fn resolve_terminal_prefers_the_fallback_order() {
+    assert_eq!(
+        FALLBACK_TERMINALS,
+        &["ghostty", "kitty", "alacritty", "wezterm", "foot"][..]
+    );
+    assert_eq!(
+        resolve_terminal("", None, |_| true),
+        Some("ghostty".to_string())
+    );
+    assert_eq!(
+        resolve_terminal("", None, |name| name != "ghostty"),
+        Some("kitty".to_string())
+    );
+    assert_eq!(
+        resolve_terminal("", None, |name| !matches!(name, "ghostty" | "kitty")),
+        Some("alacritty".to_string())
+    );
+    assert_eq!(
+        resolve_terminal("", None, |name| matches!(name, "wezterm" | "foot")),
+        Some("wezterm".to_string())
+    );
+    assert_eq!(
+        resolve_terminal("", None, |name| name == "foot"),
+        Some("foot".to_string())
+    );
+}
+
+#[test]
+fn resolve_terminal_returns_none_when_no_terminal_exists() {
+    assert_eq!(resolve_terminal("", None, |_| false), None);
+    assert_eq!(resolve_terminal("auto", Some("   "), |_| false), None);
 }
 
 #[test]

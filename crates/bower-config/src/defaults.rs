@@ -43,7 +43,7 @@ undo_max_age_days = 30         # A-23, D-91
 restore = true                 # R-44, D-26
 
 [terminal]
-command = "foot"               # started by app:terminal (R-37, D-16)
+command = ""                   # empty or "auto" resolves $TERMINAL (R-37, D-16)
 
 [shell]
 command = "$SHELL -l"          # run by app:shell in the pane directory (R-37)

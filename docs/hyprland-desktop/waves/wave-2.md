@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: `$TERMINAL` + Wayland terminal auto-detection, dynamic portal `OpenFile` `"writable"` + picker `app_id`/headless guard, CLI `--new-window`/`%U` + `user-dirs.dirs` parser + non-blocking `Instance` acceptor, PID-scoped preview stale-PID & exit cleanup in `bower-ui`, and `native_drag.rs` SSH rejection + `FileDragPaths` helper.
 Shared interfaces: W1 helpers (`parse_file_uri`, `program_on_path`, `is_writable`, `runtime_root_dir`, `runtime_dir`).
 
-- [ ] W2-T1 Auto-resolve `$TERMINAL` and Wayland terminals when `[terminal].command` is empty or `"auto"` | files: crates/bower-config/src/config.rs, crates/bower-config/src/defaults.rs, crates/bower-core/src/commands/app_cmds.rs, crates/bower-core/src/commands/tests/app.rs | test: cargo test -p bower-config -p bower-core -- terminal app | commit: feat(core): resolve $TERMINAL and Wayland terminals in app:terminal
+- [x] W2-T1 Auto-resolve `$TERMINAL` and Wayland terminals when `[terminal].command` is empty or `"auto"` | files: crates/bower-config/src/config.rs, crates/bower-config/src/defaults.rs, crates/bower-core/src/commands/app_cmds.rs, crates/bower-core/src/commands/tests/app.rs | test: cargo test -p bower-config -p bower-core -- terminal app | commit: feat(core): resolve $TERMINAL and Wayland terminals in app:terminal
   - Why: R-8, A-3, C-3
   - Context: Read `crates/bower-config/src/config.rs` (L256-270, L452-456), `crates/bower-config/src/defaults.rs` (L45-46), `crates/bower-core/src/commands/app_cmds.rs` (L105-128), and `crates/bower-core/src/commands/tests/app.rs` (L105-123). `bower_fs::program_on_path` is exported from W1-T1. Rust 2024 makes `env::set_var` unsafe, so keep resolution pure and injectable for tests.
   - Steps:

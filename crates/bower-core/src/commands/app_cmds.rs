@@ -101,11 +101,46 @@ impl Command for AppShell {
     }
 }
 
+/// The terminals that `app:terminal` tries when the configuration and
+/// `$TERMINAL` are empty (R-8).
+pub(crate) const FALLBACK_TERMINALS: &[&str] =
+    &["ghostty", "kitty", "alacritty", "wezterm", "foot"];
+
+/// Resolve the terminal command from the template, `$TERMINAL`, and `PATH`.
+///
+/// A template other than `"auto"` selects the terminal command directly, so
+/// an existing `command = "foot"` keeps its meaning. An empty template or
+/// `"auto"` tries `terminal_env` first and then `FALLBACK_TERMINALS` through
+/// `on_path` (R-8, A-3).
+pub(crate) fn resolve_terminal(
+    template: &str,
+    terminal_env: Option<&str>,
+    on_path: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let template = template.trim();
+    if !template.is_empty() && !template.eq_ignore_ascii_case("auto") {
+        return Some(template.to_string());
+    }
+    if let Some(terminal) = terminal_env
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(terminal.to_string());
+    }
+    FALLBACK_TERMINALS
+        .iter()
+        .copied()
+        .find(|name| on_path(name))
+        .map(str::to_string)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 /// Start the user terminal in the pane directory (R-37, D-16).
 ///
 /// The call takes the template from the `[terminal]` section of `config.toml`.
-/// It starts the child and waits for nothing (design section 21).
+/// An empty value or `"auto"` resolves `$TERMINAL` and then a known Wayland
+/// terminal on `PATH` (R-8). It starts the child and waits for nothing (design
+/// section 21).
 pub struct AppTerminal;
 
 impl Command for AppTerminal {
@@ -115,13 +150,17 @@ impl Command for AppTerminal {
         if root_mode_pane(cx.state) {
             return Outcome::rejected("root mode refuses a terminal");
         }
-        if cx.terminal_template.is_empty() {
-            return Outcome::rejected("the config holds no command");
-        }
+        let Some(command) = resolve_terminal(
+            cx.terminal_template,
+            std::env::var("TERMINAL").ok().as_deref(),
+            bower_fs::program_on_path,
+        ) else {
+            return Outcome::rejected("no terminal found; set [terminal].command or $TERMINAL");
+        };
         let Some(dir) = target_dir(cx.state, false) else {
             return Outcome::rejected("the tab holds no focused pane");
         };
-        match process::spawn(&process::spec_of(cx.terminal_template, &working_dir(&dir))) {
+        match process::spawn(&process::spec_of(&command, &working_dir(&dir))) {
             Ok(()) => Outcome::Handled,
             Err(error) => Outcome::rejected(error.to_string()),
         }
