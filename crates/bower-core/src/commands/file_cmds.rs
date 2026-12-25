@@ -404,14 +404,13 @@ impl Command for TrashBrowse {
 }
 
 /// One Trash listing and the metadata of each item (R-9).
-type TrashListing = (Listing, HashMap<Location, (Option<Location>, Option<SystemTime>)>);
+type TrashListing = (
+    Listing,
+    HashMap<Location, (Option<Location>, Option<SystemTime>)>,
+);
 
 /// Merge every trash root into one listing and keep the item metadata (R-9).
-fn trash_listing(
-    storage: &dyn Storage,
-    at: &Location,
-    mut listing: Listing,
-) -> TrashListing {
+fn trash_listing(storage: &dyn Storage, at: &Location, mut listing: Listing) -> TrashListing {
     let items = storage.trash_items().unwrap_or_default();
     let mut meta = HashMap::new();
     let mut entries: Vec<Entry> = listing.entries.iter().cloned().collect();
