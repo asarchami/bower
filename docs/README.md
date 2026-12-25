@@ -20,6 +20,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | fs-hardening | done | [requirements.md](fs-hardening/requirements.md) | [design.md](fs-hardening/design.md) | [tasks.md](fs-hardening/tasks.md) |
 | hyprland-desktop | done | [requirements.md](hyprland-desktop/requirements.md) | [design.md](hyprland-desktop/design.md) | [tasks.md](hyprland-desktop/tasks.md) |
 | live-system | done | [requirements.md](live-system/requirements.md) | [design.md](live-system/design.md) | [tasks.md](live-system/tasks.md) |
+| ux-ergonomics | draft | [requirements.md](ux-ergonomics/requirements.md) | [design.md](ux-ergonomics/design.md) | — |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
