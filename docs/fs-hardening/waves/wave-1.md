@@ -4,7 +4,7 @@ Depends on: none
 Delivers: `ErrorKind::CrossDevice` wired across shared/elevated/SSH error mappers, hardened cancellable archive extract/compress with zip-bomb and symlink guards, and bounded-timeout `process::run_feed`/`run_read`.
 Shared interfaces: `design.md` Data and interfaces (`ErrorKind::CrossDevice`, `ARCHIVE_EXTRACT_MAX_BYTES`, `archive::extract_with`, `archive::compress_with`, `CLIPBOARD_TIMEOUT`, `process::run_feed_timeout`, `process::run_read_timeout`).
 
-- [ ] W1-T1 Add `ErrorKind::CrossDevice` and update exhaustive error mappers | files: crates/bower-shared/src/error.rs, crates/bower-fs/src/elevated.rs, crates/bower-fs/src/ssh/backend.rs | test: cargo test -p bower-shared -p bower-fs -- error | commit: feat(shared): add ErrorKind::CrossDevice for EXDEV mapping
+- [x] W1-T1 Add `ErrorKind::CrossDevice` and update exhaustive error mappers | files: crates/bower-shared/src/error.rs, crates/bower-fs/src/elevated.rs, crates/bower-fs/src/ssh/backend.rs | test: cargo test -p bower-shared -p bower-fs -- error | commit: feat(shared): add ErrorKind::CrossDevice for EXDEV mapping
   - Why: R-3, R-5, D-1
   - Context: Read `crates/bower-shared/src/error.rs` (L11-45, L102-113), `crates/bower-fs/src/elevated.rs` (L271-295: `error_kind_to_u8` and `error_kind_from_u8`), and `crates/bower-fs/src/ssh/backend.rs` (L1468-1490: `bower_to_io`, `io_to_bower`).
   - Steps:

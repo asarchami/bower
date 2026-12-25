@@ -18,6 +18,8 @@ pub enum ErrorKind {
     NotSupported,
     /// An input or output call failed.
     Io,
+    /// The move crosses two file systems (EXDEV).
+    CrossDevice,
     /// The item conflicts with another item.
     Conflict,
     /// The input text has an invalid form.
@@ -34,6 +36,7 @@ impl ErrorKind {
             ErrorKind::Denied => "denied",
             ErrorKind::NotSupported => "not supported",
             ErrorKind::Io => "input or output",
+            ErrorKind::CrossDevice => "cross-device",
             ErrorKind::Conflict => "conflict",
             ErrorKind::Parse => "parse",
             ErrorKind::Cancelled => "cancelled",
@@ -102,6 +105,8 @@ impl From<std::io::Error> for BowerError {
     fn from(value: std::io::Error) -> Self {
         use std::io::ErrorKind as Io;
         let kind = match value.kind() {
+            Io::CrossesDevices => ErrorKind::CrossDevice,
+            _ if value.raw_os_error() == Some(18) => ErrorKind::CrossDevice,
             Io::NotFound => ErrorKind::NotFound,
             Io::PermissionDenied => ErrorKind::Denied,
             Io::Unsupported | Io::Other => ErrorKind::NotSupported,
@@ -128,5 +133,16 @@ mod tests {
         let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
         assert_eq!(BowerError::from(missing).kind, ErrorKind::NotFound);
         assert_eq!(BowerError::cancelled().kind, ErrorKind::Cancelled);
+    }
+
+    #[test]
+    fn a_cross_device_error_maps_to_its_class() {
+        assert_eq!(ErrorKind::CrossDevice.label(), "cross-device");
+        let error = BowerError::new(ErrorKind::CrossDevice, "cannot move");
+        assert_eq!(error.to_string(), "cannot move (cross-device)");
+        let from_kind = std::io::Error::from(std::io::ErrorKind::CrossesDevices);
+        assert_eq!(BowerError::from(from_kind).kind, ErrorKind::CrossDevice);
+        let raw = std::io::Error::from_raw_os_error(18);
+        assert_eq!(BowerError::from(raw).kind, ErrorKind::CrossDevice);
     }
 }

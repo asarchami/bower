@@ -1472,6 +1472,7 @@ fn bower_to_io(error: BowerError) -> io::Error {
         ErrorKind::NotSupported => io::ErrorKind::Unsupported,
         ErrorKind::Parse => io::ErrorKind::InvalidData,
         ErrorKind::Cancelled => io::ErrorKind::Interrupted,
+        ErrorKind::CrossDevice => io::ErrorKind::CrossesDevices,
         ErrorKind::Io | ErrorKind::Conflict => io::ErrorKind::Other,
     };
     io::Error::new(kind, error.message)
@@ -1484,6 +1485,7 @@ fn io_to_bower(error: &io::Error, at: &Location) -> BowerError {
         io::ErrorKind::PermissionDenied => ErrorKind::Denied,
         io::ErrorKind::Unsupported => ErrorKind::NotSupported,
         io::ErrorKind::InvalidData => ErrorKind::Parse,
+        io::ErrorKind::CrossesDevices => ErrorKind::CrossDevice,
         _ => ErrorKind::Io,
     };
     BowerError::at(kind, error.to_string(), at.clone())
@@ -1503,7 +1505,10 @@ mod ssh_read {
         BowerError, CancelToken, ErrorKind, Kind, Location, OwnerNames, Perms, Scheme, SshSession,
     };
 
-    use super::{HARDLINK_UNSUPPORTED, LSETSTAT_UNSUPPORTED, REMOTE_TRASH, SshStorage};
+    use super::{
+        HARDLINK_UNSUPPORTED, LSETSTAT_UNSUPPORTED, REMOTE_TRASH, SshStorage, bower_to_io,
+        io_to_bower,
+    };
     use crate::ssh::client::ProcessControl;
     use crate::ssh::extensions::{Extension, Limits};
     use crate::ssh::fake::FakeServer;
@@ -3728,5 +3733,17 @@ mod ssh_read {
         assert!(!fake.nodes.contains_key(&b"/srv/hard"[..]));
         drop(fake);
         backend.stop();
+    }
+
+    #[test]
+    fn a_cross_device_error_maps_both_ways() {
+        let io_error = bower_to_io(BowerError::new(ErrorKind::CrossDevice, "crosses a mount"));
+        assert_eq!(io_error.kind(), std::io::ErrorKind::CrossesDevices);
+        let at = Location::new_local("/srv");
+        let back = io_to_bower(
+            &std::io::Error::from(std::io::ErrorKind::CrossesDevices),
+            &at,
+        );
+        assert_eq!(back.kind, ErrorKind::CrossDevice);
     }
 }

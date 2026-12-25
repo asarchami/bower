@@ -274,6 +274,7 @@ pub fn error_kind_to_u8(kind: ErrorKind) -> u8 {
         ErrorKind::Denied => 1,
         ErrorKind::NotSupported => 2,
         ErrorKind::Io => 3,
+        ErrorKind::CrossDevice => 7,
         ErrorKind::Conflict => 4,
         ErrorKind::Parse => 5,
         ErrorKind::Cancelled => 6,
@@ -290,6 +291,7 @@ pub fn error_kind_from_u8(value: u8) -> ErrorKind {
         4 => ErrorKind::Conflict,
         5 => ErrorKind::Parse,
         6 => ErrorKind::Cancelled,
+        7 => ErrorKind::CrossDevice,
         _ => ErrorKind::Io,
     }
 }
@@ -1398,5 +1400,22 @@ mod tests {
         assert_eq!(time_request.op, ElevatedOp::SetTimes);
         assert_eq!(time_request.atime, Some((1_000_000, 0)));
         assert_eq!(time_request.mtime, Some((1_000_000, 0)));
+    }
+
+    #[test]
+    fn a_cross_device_error_kind_round_trips_through_the_wire() {
+        for kind in [
+            ErrorKind::NotFound,
+            ErrorKind::Denied,
+            ErrorKind::NotSupported,
+            ErrorKind::Io,
+            ErrorKind::CrossDevice,
+            ErrorKind::Conflict,
+            ErrorKind::Parse,
+            ErrorKind::Cancelled,
+        ] {
+            assert_eq!(error_kind_from_u8(error_kind_to_u8(kind)), kind);
+        }
+        assert_eq!(error_kind_to_u8(ErrorKind::CrossDevice), 7);
     }
 }
