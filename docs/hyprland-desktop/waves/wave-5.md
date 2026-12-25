@@ -4,7 +4,7 @@ Depends on: W4
 Delivers: Verified workspace passing all automated quality, security, and packaging gates (`N-1`), plus live Hyprland manual verification checklist recorded for desktop sign-off.
 Shared interfaces: none.
 
-- [ ] W5-T1 Run full workspace verification gate, desktop/script validation, and finalize docs | files: docs/hyprland-desktop/requirements.md, docs/hyprland-desktop/tasks.md, docs/README.md | test: cargo test --workspace && cargo check -p bower --no-default-features && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check && cargo deny check && bash -n scripts/install-file-picker.sh | commit: docs(hyprland-desktop): mark hyprland-desktop done after verification gate
+- [x] W5-T1 Run full workspace verification gate, desktop/script validation, and finalize docs | files: docs/hyprland-desktop/requirements.md, docs/hyprland-desktop/tasks.md, docs/README.md | test: cargo test --workspace && cargo check -p bower --no-default-features && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check && cargo deny check && bash -n scripts/install-file-picker.sh | commit: docs(hyprland-desktop): mark hyprland-desktop done after verification gate
   - Why: N-1, C-1, C-2, C-3
   - Context: Read `docs/hyprland-desktop/requirements.md`, `docs/hyprland-desktop/tasks.md`, and `docs/README.md`. Confirm `gpui-kit = "=0.12.0"` in `Cargo.toml` is unchanged (`C-2`) and `clippy.toml` `disallowed-methods` passes (`C-3`).
   - Steps:
@@ -32,3 +32,9 @@ Run on a live Hyprland session after W5-T1 passes:
 - [ ] Copying/cutting files between Bower and Nautilus/Dolphin/Thunar preserves `copy` vs `cut` semantics (`R-6`).
 - [ ] `<leader>t` (`app:terminal`) opens `$TERMINAL` (or installed Wayland terminal) when `[terminal].command = ""` (`R-8`).
 - [ ] Two concurrent Bower windows previewing archive files do not delete each other's temp files on startup or exit (`R-12`).
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W5-T1 | Fixed the clippy `collapsible_if` in `elevated.rs`, the needless borrows in `main.rs` and `portal_install.rs`, and the test `std::fs` calls in `drag.rs`. | The full workspace gate and the layer test require clean builds. |

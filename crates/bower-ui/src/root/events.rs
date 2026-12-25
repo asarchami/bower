@@ -206,7 +206,7 @@ impl Root {
                 self.open_path_tab(parent, at.file_name());
             }
         }
-        let items: Vec<Location> = paths.iter().map(|path| Location::new_local(path)).collect();
+        let items: Vec<Location> = paths.iter().map(Location::new_local).collect();
         let rest = items.len().saturating_sub(PROPERTIES_CAP);
         self.state.properties = items.into_iter().take(PROPERTIES_CAP).collect();
         self.state.properties_rest = rest;

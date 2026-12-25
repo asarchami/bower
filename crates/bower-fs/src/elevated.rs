@@ -737,10 +737,10 @@ fn finish_exchange(state: FinishState<'_>) -> Result<Vec<Reply>> {
 
 /// Append the captured helper stderr text to one error message.
 fn append_stderr(mut error: BowerError, receiver: &mpsc::Receiver<String>) -> BowerError {
-    if let Ok(text) = receiver.recv_timeout(STDERR_WAIT) {
-        if !text.is_empty() {
-            error.message = format!("{}: {text}", error.message);
-        }
+    if let Ok(text) = receiver.recv_timeout(STDERR_WAIT)
+        && !text.is_empty()
+    {
+        error.message = format!("{}: {text}", error.message);
     }
     error
 }

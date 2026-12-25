@@ -378,36 +378,58 @@ fn paste_files_with(
     mut read_type: impl FnMut(&str) -> std::io::Result<Vec<u8>>,
     fallback: impl FnOnce() -> Result<Option<String>>,
 ) -> Result<Option<ClipboardFiles>> {
-    let types = match probe() {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(error) if is_absent_or_empty_clipboard(&error) => return Ok(None),
-        Err(error) => {
-            return Err(BowerError::new(
-                ErrorKind::Io,
-                format!("{PASTE_PROGRAM} fails: {error}"),
-            ));
-        }
+    let Some(types) = probe_clipboard_types(probe)? else {
+        return Ok(None);
     };
     if has_mime_type(&types, GNOME_COPIED_FILES_MIME) {
-        let Some(text) = read_clipboard_type(&mut read_type, GNOME_COPIED_FILES_MIME)? else {
-            return Ok(None);
-        };
-        return Ok(Some(match parse_gnome_copied_files(&text) {
-            Some((cut, items, skipped)) => ClipboardFiles {
-                items,
-                skipped,
-                cut,
-            },
-            None => files_from_text(&text),
-        }));
+        return read_gnome_files(&mut read_type);
     }
     if has_mime_type(&types, URI_LIST_MIME) {
-        let Some(text) = read_clipboard_type(&mut read_type, URI_LIST_MIME)? else {
-            return Ok(None);
-        };
-        return Ok(Some(files_from_text(&text)));
+        return read_uri_list_files(&mut read_type);
     }
     let Some(text) = fallback()? else {
+        return Ok(None);
+    };
+    Ok(Some(files_from_text(&text)))
+}
+
+/// List the clipboard MIME types, or `None` for a missing program or an
+/// empty clipboard.
+fn probe_clipboard_types(
+    probe: impl FnOnce() -> std::io::Result<Vec<u8>>,
+) -> Result<Option<String>> {
+    match probe() {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(error) if is_absent_or_empty_clipboard(&error) => Ok(None),
+        Err(error) => Err(BowerError::new(
+            ErrorKind::Io,
+            format!("{PASTE_PROGRAM} fails: {error}"),
+        )),
+    }
+}
+
+/// Read one GNOME copied-files MIME payload.
+fn read_gnome_files(
+    read_type: &mut impl FnMut(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<Option<ClipboardFiles>> {
+    let Some(text) = read_clipboard_type(read_type, GNOME_COPIED_FILES_MIME)? else {
+        return Ok(None);
+    };
+    Ok(Some(match parse_gnome_copied_files(&text) {
+        Some((cut, items, skipped)) => ClipboardFiles {
+            items,
+            skipped,
+            cut,
+        },
+        None => files_from_text(&text),
+    }))
+}
+
+/// Read one URI-list MIME payload without a cut flag.
+fn read_uri_list_files(
+    read_type: &mut impl FnMut(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<Option<ClipboardFiles>> {
+    let Some(text) = read_clipboard_type(read_type, URI_LIST_MIME)? else {
         return Ok(None);
     };
     Ok(Some(files_from_text(&text)))

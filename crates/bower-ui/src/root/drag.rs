@@ -4,7 +4,6 @@
 //! The module holds the `Root` drag helpers. It reads and writes the state and
 //! calls the storage and task seams, so it makes no file system call (N-35).
 
-use std::ffi::OsString;
 use std::time::Instant;
 
 use bower_core::{
@@ -337,11 +336,7 @@ impl Root {
         if self.reject_nonlocal_drop(&target.scheme, cx) || paths.paths().is_empty() {
             return;
         }
-        let sources: Vec<Location> = paths
-            .paths()
-            .iter()
-            .map(|path| Location::new_local(path))
-            .collect();
+        let sources: Vec<Location> = paths.paths().iter().map(Location::new_local).collect();
         self.submit_external_copy(ExternalCopy { sources, target }, cx);
     }
 

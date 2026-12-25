@@ -149,12 +149,12 @@ fn run_desktop_window(
 ) -> ExitCode {
     let paths = BootPaths::resolve();
     let is_dir = |path: &Path| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir());
-    let (at, cli_cursor) = cli::first_tab(args.path.as_deref(), &cwd, &is_dir);
+    let (at, cli_cursor) = cli::first_tab(args.path.as_deref(), &cwd, is_dir);
     let extra_tabs = args
         .paths
         .iter()
         .skip(1)
-        .map(|path| cli::first_tab(Some(path), &cwd, &is_dir))
+        .map(|path| cli::first_tab(Some(path), &cwd, is_dir))
         .collect();
     let (storage, listing) = boot_storage(&at);
     print_meta(false);

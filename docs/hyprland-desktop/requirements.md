@@ -1,6 +1,6 @@
 # hyprland-desktop: requirements
 
-**Status:** planned
+**Status:** done
 **Feature:** hyprland-desktop
 **Builds on:** [initial](../initial/requirements.md), [file-picker](../file-picker/requirements.md), [fs-hardening](../fs-hardening/requirements.md)
 

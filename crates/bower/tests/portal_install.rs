@@ -319,7 +319,7 @@ fn portal_install_splits_colon_separated_desktop_tokens() {
         config_dir.join("wlroots-portals.conf"),
         format!("{wlroots_original}{FILE_CHOOSER_LINE}\n"),
     );
-    fixture.assert_file(&fixture.portals_conf(), base_original);
+    fixture.assert_file(fixture.portals_conf(), base_original);
     assert!(!config_dir.join("hyprland-portals.conf").exists());
     fixture.assert_file(
         config_dir.join("wlroots-portals.conf.bak"),
@@ -333,7 +333,7 @@ fn portal_install_splits_colon_separated_desktop_tokens() {
     );
     assert_success(&output);
     fixture.assert_file(config_dir.join("wlroots-portals.conf"), wlroots_original);
-    fixture.assert_file(&fixture.portals_conf(), base_original);
+    fixture.assert_file(fixture.portals_conf(), base_original);
     assert!(fixture.backup_paths().is_empty());
 }
 

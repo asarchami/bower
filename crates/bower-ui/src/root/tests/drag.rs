@@ -699,7 +699,7 @@ macro_rules! dropped_source {
     () => {{
         let source = expect_ok!(tempfile::tempdir());
         let dropped = source.path().join("dropped.txt");
-        expect_ok!(std::fs::write(&dropped, b"drop"));
+        expect_ok!(Local::new().write(&Location::new_local(&dropped), b"drop"));
         (source, dropped)
     }};
 }
@@ -836,15 +836,35 @@ fn external_drag_in_on_an_ssh_pane_is_rejected_with_a_notice(cx: &mut TestAppCon
     assert_external_drag_in_rejected(cx, ssh, "ssh");
 }
 
+fn assert_file_parent_tab(root: &Root, dropped_file_dir: &tempfile::TempDir) {
+    assert_eq!(root.state.tabs.len(), 3);
+    let parent_at = Location::new_local(dropped_file_dir.path());
+    let file_pane = root
+        .state
+        .tabs
+        .iter()
+        .find_map(|tab| tab.focused().filter(|pane| pane.at == parent_at).cloned());
+    let Some(pane) = file_pane else {
+        let parent_open = root.state.tabs.iter().any(|tab| {
+            tab.focused()
+                .is_some_and(|pane| pane.at == Location::new_local(dropped_file_dir.path()))
+        });
+        assert!(parent_open, "the file parent opens in a new tab");
+        return;
+    };
+    assert_eq!(pane.listing.entries[pane.cursor].name_lossy(), "note.txt");
+}
+
 #[gpui_kit::test]
 fn external_drag_in_on_the_tab_bar_opens_directories_and_file_parents(cx: &mut TestAppContext) {
     let start = expect_ok!(tempfile::tempdir());
     let root = single_file_root(&start);
     let dropped_dir = expect_ok!(tempfile::tempdir());
-    expect_ok!(std::fs::write(dropped_dir.path().join("inside.txt"), b"x"));
+    let dir_at = Location::new_local(dropped_dir.path());
+    expect_ok!(Local::new().write(&dir_at.join("inside.txt"), b"x"));
     let dropped_file_dir = expect_ok!(tempfile::tempdir());
     let dropped_file = dropped_file_dir.path().join("note.txt");
-    expect_ok!(std::fs::write(&dropped_file, b"y"));
+    expect_ok!(Local::new().write(&Location::new_local(&dropped_file), b"y"));
     let (window, view) = live_window(root, cx);
     expect_ok!(cx.update_window(window, |_, window, cx| {
         drop_on_tab_chip(window, vec![dropped_dir.path().to_path_buf()], cx);
@@ -872,18 +892,7 @@ fn external_drag_in_on_the_tab_bar_opens_directories_and_file_parents(cx: &mut T
             cx,
         );
         view.read_with(cx, |root, _| {
-            assert_eq!(root.state.tabs.len(), 3);
-            let parent_at = Location::new_local(dropped_file_dir.path());
-            let file_pane = root
-                .state
-                .tabs
-                .iter()
-                .find_map(|tab| tab.focused().filter(|pane| pane.at == parent_at).cloned());
-            let Some(pane) = file_pane else {
-                assert!(false, "the file parent opens in a new tab");
-                return;
-            };
-            assert_eq!(pane.listing.entries[pane.cursor].name_lossy(), "note.txt");
+            assert_file_parent_tab(root, &dropped_file_dir)
         });
     }));
 }
@@ -921,8 +930,9 @@ fn external_drag_out_exports_marked_rows_and_clears_the_drag() {
         at: b.clone(),
         is_dir: false,
     };
-    let Some(payload) = root.external_drag_payload_for(&drag) else {
-        assert!(false, "a local payload");
+    let payload = root.external_drag_payload_for(&drag);
+    assert!(payload.is_some(), "a local payload");
+    let Some(payload) = payload else {
         return;
     };
     assert_eq!(
