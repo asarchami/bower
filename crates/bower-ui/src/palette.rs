@@ -173,6 +173,8 @@ pub struct Palette {
     pub first: usize,
     /// The matched rows, in display order.
     pub rows: Vec<PaletteRow>,
+    /// The row under the pointer, when one row draws a hover tint (R-14).
+    pub hover: Option<usize>,
 }
 
 impl Palette {
@@ -184,6 +186,7 @@ impl Palette {
             cursor: 0,
             first: 0,
             rows: rows(commands, "", ctx),
+            hover: None,
         }
     }
 
@@ -193,6 +196,7 @@ impl Palette {
         self.query = query.to_string();
         self.rows = rows(commands, query, ctx);
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+        self.hover = None;
         self.follow();
     }
 
@@ -235,6 +239,13 @@ impl Palette {
         }
         self.cursor = (self.cursor + self.rows.len() - 1) % self.rows.len();
         self.follow();
+    }
+
+    /// Set the palette row under the pointer, or clear it (R-14).
+    ///
+    /// A missing row index clears the hover state.
+    pub fn hover(&mut self, index: Option<usize>) {
+        self.hover = index.filter(|index| *index < self.rows.len());
     }
 
     /// The command name and the arguments of the query as a `:` line.
@@ -333,6 +344,7 @@ mod tests {
             cursor: 0,
             first: 0,
             rows,
+            hover: None,
         }
     }
 
@@ -735,6 +747,7 @@ mod tests {
             is_executable: false,
             is_trash_place: false,
             is_mount_place: false,
+            remote_lost: false,
         };
         for place in [PaletteContext::local(), PaletteContext::archive()] {
             let mut palette_ids: Vec<&str> = rows(&registry, "", &place)
@@ -754,5 +767,71 @@ mod tests {
             menu_ids.sort_unstable();
             assert_eq!(menu_ids, palette_ids, "the lists disagree in {place:?}");
         }
+    }
+
+    fn full_ids(place: &PaletteContext) -> Vec<&'static str> {
+        let registry = bower_core::catalog::full_registry();
+        Palette::new(&registry, place)
+            .rows
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+    }
+
+    #[test]
+    fn ssh_pointer_palette_rows_follow_scheme_availability() {
+        let local = full_ids(&PaletteContext::local());
+        assert!(local.contains(&"ssh:add"));
+        assert!(!local.contains(&"ssh:reconnect"));
+        assert!(!local.contains(&"file:delete"));
+        assert!(local.contains(&"file:trash"));
+
+        let archive = full_ids(&PaletteContext::archive());
+        assert!(archive.contains(&"ssh:add"));
+        assert!(!archive.contains(&"ssh:reconnect"));
+        assert!(!archive.contains(&"file:delete"));
+        assert!(!archive.contains(&"file:trash"));
+
+        let ssh = full_ids(&PaletteContext::ssh());
+        assert!(ssh.contains(&"ssh:add"));
+        assert!(ssh.contains(&"ssh:reconnect"));
+        assert!(ssh.contains(&"file:delete"));
+        assert!(!ssh.contains(&"file:trash"));
+        assert!(!ssh.contains(&"find:current"));
+        assert!(!ssh.contains(&"find:recursive"));
+        assert!(!ssh.contains(&"archive:browse"));
+        assert!(!ssh.contains(&"ssh:remove"));
+    }
+
+    #[test]
+    fn ssh_pointer_palette_rows_hold_their_command_titles() {
+        let registry = bower_core::catalog::full_registry();
+        let rows = rows(&registry, "", &PaletteContext::ssh());
+        let titles: Vec<(&str, &str)> = rows
+            .iter()
+            .filter(|row| matches!(row.id, "ssh:add" | "ssh:reconnect" | "file:delete"))
+            .map(|row| (row.id, row.title.as_str()))
+            .collect();
+        assert_eq!(
+            titles,
+            vec![
+                ("ssh:add", "Add SSH server"),
+                ("file:delete", "Delete permanently"),
+                ("ssh:reconnect", "Reconnect"),
+            ]
+        );
+    }
+
+    #[test]
+    fn ssh_pointer_palette_hover_tracks_a_valid_row_and_clears() {
+        let registry = three_commands();
+        let mut palette = Palette::new(&registry, &PaletteContext::local());
+        palette.hover(Some(1));
+        assert_eq!(palette.hover, Some(1));
+        palette.hover(Some(9));
+        assert_eq!(palette.hover, None);
+        palette.hover(Some(0));
+        palette.set_query("tc", &registry, &PaletteContext::local());
+        assert_eq!(palette.hover, None);
     }
 }

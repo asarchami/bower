@@ -374,6 +374,7 @@ impl Root {
         let style = surface::resolve(&self.theme, "palette");
         let accent = style.accent;
         let cursor = style.active_bg;
+        let hover = style.hover_bg;
         let meta = style.muted_fg;
         let mut column = self.panel_with(&style);
         column = column.child(
@@ -409,6 +410,8 @@ impl Root {
                 .child(div().text_color(meta).child(row.group.label()));
             if absolute == self.palette.cursor {
                 line = line.bg(cursor);
+            } else if self.palette.hover == Some(absolute) {
+                line = line.bg(hover);
             }
             if let Some(context) = cx.as_mut() {
                 let context: &mut Context<Self> = context;
@@ -419,6 +422,10 @@ impl Root {
                             if root.needs_rebuild() {
                                 root.rebuild_views(window, cx);
                             }
+                            cx.notify();
+                        }))
+                        .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                            root.hover_palette_row(absolute, *hovered);
                             cx.notify();
                         }))
                         .test_support(),

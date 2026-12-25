@@ -594,6 +594,14 @@ const ROWS: &[CommandRow] = &[
         "R-15",
     ),
     row(
+        "ssh:remove",
+        "Remove saved server",
+        Group::File,
+        "mgr",
+        &[],
+        "R-4, R-14",
+    ),
+    row(
         "trash:browse",
         "Browse the trash",
         Group::File,

@@ -302,19 +302,27 @@ impl Root {
                 });
                 (false, is_trash, is_mount)
             }
+            MenuTarget::SidebarServer => (false, false, false),
             MenuTarget::SidebarFolder | MenuTarget::SidebarFile => (true, false, false),
             _ => (false, false, false),
         };
         let pane = tab.and_then(|tab| tab.focused());
+        let remote_lost = pane.is_some_and(|pane| match &pane.at.scheme {
+            bower_shared::Scheme::Ssh { session, .. } => tab
+                .and_then(|tab| tab.ssh_sessions.get(session))
+                .is_some_and(|entry| super::model::ssh_retry_state(&entry.state)),
+            _ => false,
+        });
         let entry = pane.and_then(|pane| pane.listing.entries.get(pane.cursor));
         let at = pane
             .zip(entry)
             .map(|(pane, entry)| pane.at.join(&entry.name));
         let cursor_kind = match target {
             MenuTarget::SidebarFile => Kind::File,
-            MenuTarget::SidebarFixed | MenuTarget::SidebarFolder | MenuTarget::SidebarMore => {
-                Kind::Dir
-            }
+            MenuTarget::SidebarFixed
+            | MenuTarget::SidebarServer
+            | MenuTarget::SidebarFolder
+            | MenuTarget::SidebarMore => Kind::Dir,
             MenuTarget::PaneFile | MenuTarget::PaneArchive | MenuTarget::PaneExecutable => {
                 Kind::File
             }
@@ -325,7 +333,10 @@ impl Root {
         };
         let is_archive = matches!(target, MenuTarget::PaneArchive)
             || (entry.is_some_and(|entry| entry.kind == Kind::File)
-                && at.as_ref().is_some_and(bower_core::preview::is_archive));
+                && at.as_ref().is_some_and(|at| {
+                    !matches!(at.scheme, bower_shared::Scheme::Ssh { .. })
+                        && bower_core::preview::is_archive(at)
+                }));
         let is_executable = matches!(target, MenuTarget::PaneExecutable)
             || entry.is_some_and(|entry| {
                 entry.kind == Kind::File && entry.perms.is_some_and(|perms| perms.mode & 0o111 != 0)
@@ -342,6 +353,7 @@ impl Root {
             is_executable,
             is_trash_place,
             is_mount_place,
+            remote_lost,
         }
     }
 
@@ -438,6 +450,15 @@ impl Root {
             self.menu_hover = Some(entry);
         } else if self.menu_hover == Some(entry) {
             self.menu_hover = None;
+        }
+    }
+
+    /// Point the palette at a row under the pointer (R-14).
+    pub(super) fn hover_palette_row(&mut self, index: usize, hovered: bool) {
+        if hovered {
+            self.palette.hover(Some(index));
+        } else if self.palette.hover == Some(index) {
+            self.palette.hover(None);
         }
     }
 

@@ -14,6 +14,9 @@ use crate::gpui_prelude::{
 };
 use crate::surface::{self, ResolvedSurface};
 
+/// The marker text of a tab that holds a remote pane or SSH session (R-6, R-15).
+pub const REMOTE_MARKER: &str = "SSH";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// One drawn chip of the tab bar.
 pub struct TabChip {
@@ -25,6 +28,8 @@ pub struct TabChip {
     pub active: bool,
     /// True when a task runs in the tab.
     pub task: bool,
+    /// True when the tab holds a remote pane or an SSH session (R-6, R-15).
+    pub remote: bool,
 }
 
 /// The text of one chip: the index, the title, and a dot for a task.
@@ -35,6 +40,10 @@ pub fn chip_text(chip: &TabChip) -> String {
     if !chip.title.is_empty() {
         text.push(' ');
         text.push_str(&chip.title);
+    }
+    if chip.remote {
+        text.push(' ');
+        text.push_str(REMOTE_MARKER);
     }
     if chip.task {
         text.push_str(" *");
@@ -54,6 +63,15 @@ fn tab_title(tab: &Tab) -> String {
     }
 }
 
+/// True when one tab shows the remote marker (R-6, R-15).
+fn tab_remote(tab: &Tab) -> bool {
+    !tab.ssh_sessions.is_empty()
+        || matches!(
+            tab.focused().map(|pane| &pane.at.scheme),
+            Some(Scheme::Ssh { .. })
+        )
+}
+
 /// One chip for each tab, in tab order.
 ///
 /// The index starts at 1. A tab without an entry in `task_tabs` shows no dot.
@@ -65,6 +83,7 @@ pub fn chips(tabs: &[Tab], active: usize, task_tabs: &[bool]) -> Vec<TabChip> {
             title: tab_title(tab),
             active: index == active,
             task: task_tabs.get(index).copied().unwrap_or(false),
+            remote: tab_remote(tab),
         })
         .collect()
 }
@@ -301,6 +320,7 @@ mod tests {
             title: String::new(),
             active: false,
             task: false,
+            remote: false,
         };
         assert_eq!(chip_text(&chip), "1");
     }
@@ -375,6 +395,46 @@ mod tests {
         );
         assert_eq!(seen, vec![0, 1, 2]);
         assert!(bar_seen);
+    }
+
+    fn remote_tab(id: u64, destination: &str, path: &str) -> Tab {
+        let at = Location::from_parts(
+            Scheme::Ssh {
+                destination: destination.to_string(),
+                session: bower_shared::SshSession(1),
+            },
+            PathBuf::from(path),
+        );
+        let pane = Pane::new(PaneId(id), Listing::empty(at, 0));
+        Tab::new(TabId(id), pane)
+    }
+
+    #[test]
+    fn ssh_pointer_tab_chip_marks_a_remote_tab() {
+        let mut remote = remote_tab(2, "box", "/home/ada");
+        remote.title = "remote".to_string();
+        let local = tab(1, "/tmp/one");
+        let chips = chips(&[local, remote], 0, &[]);
+        assert!(!chips[0].remote);
+        assert!(chips[1].remote);
+        assert_eq!(chip_text(&chips[0]), "1 one");
+        assert_eq!(chip_text(&chips[1]), "2 remote SSH");
+        assert_eq!(REMOTE_MARKER, "SSH");
+    }
+
+    #[test]
+    fn ssh_pointer_tab_marker_stays_when_a_remote_session_tab_shows_a_local_pane() {
+        let mut local = tab(1, "/tmp/one");
+        local.ssh_sessions.insert(
+            bower_shared::SshSession(3),
+            bower_core::SshSessionEntry {
+                destination: "box".to_string(),
+                state: bower_core::SshState::Ready,
+            },
+        );
+        let chips = chips(&[local], 0, &[]);
+        assert!(chips[0].remote);
+        assert!(chip_text(&chips[0]).contains(REMOTE_MARKER));
     }
 
     #[test]

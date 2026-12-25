@@ -111,6 +111,33 @@ fn connect_root(cx: &mut CmdCtx, destination: &str) -> Outcome {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+/// Remove one saved server row without a live connection change (R-4).
+///
+/// The command has no default chord. The sidebar server menu runs it (R-14).
+pub struct SshRemove;
+
+impl Command for SshRemove {
+    command_meta!("ssh:remove", "Remove saved server", Group::File, &[]);
+
+    fn in_palette(&self) -> bool {
+        false
+    }
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let cursor = cx.state.sidebar.cursor;
+        let Some(place) = cx.state.sidebar.places.get(cursor) else {
+            return Outcome::rejected("the sidebar holds no row");
+        };
+        if place.kind != PlaceKind::Server {
+            return Outcome::rejected("the sidebar row is not a saved server");
+        }
+        cx.state.sidebar.places.remove(cursor);
+        cx.state.sidebar.clamp_cursor();
+        Outcome::Handled
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 /// Reconnect one lost SSH tab session (R-15).
 ///
 /// The command has no default chord. The palette row, the sidebar server menu,
@@ -331,4 +358,59 @@ fn delete_hosts(items: &[Location]) -> String {
         }
     }
     hosts.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use bower_fs::{Local, Storage};
+    use bower_shared::{Listing, Location, PaneId, TabId};
+
+    use super::*;
+    use crate::io::InlineSubmit;
+    use crate::layout::{Pane, Tab};
+    use crate::notifier::Notifier;
+    use crate::preview::PreviewRules;
+    use crate::task::TaskEngine;
+
+    #[test]
+    fn ssh_remove_drops_only_the_saved_server_row() {
+        let at = Location::new_local("/tmp");
+        let mut state = AppState::new(Tab::new(
+            TabId(1),
+            Pane::new(PaneId(1), Listing::empty(at, 0)),
+        ));
+        state.sidebar.places = crate::sidebar::server_places(&["box".to_string()]);
+        state.sidebar.places.push(crate::state::Place {
+            name: "Work".to_string(),
+            icon: bower_shared::IconId::new("dir"),
+            at: Location::new_local("/work"),
+            kind: PlaceKind::Favorite,
+        });
+        state.sidebar.cursor = 0;
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let tasks = TaskEngine::new(1, Arc::clone(&storage));
+        let notify = Notifier::new();
+        let preview = PreviewRules::default();
+        let io = InlineSubmit::new();
+        let mut cx = CmdCtx {
+            state: &mut state,
+            storage: &storage,
+            tasks: &tasks,
+            notify: &notify,
+            target: FocusId::Sidebar,
+            shell_template: "",
+            terminal_template: "",
+            opener_rules: &[],
+            preview: &preview,
+            favorite_prompt_dir: false,
+            favorite_prompt_file: false,
+            answer: None,
+            io: &io,
+        };
+        assert_eq!(SshRemove.run(&mut cx), Outcome::Handled);
+        assert_eq!(state.sidebar.places.len(), 1);
+        assert_eq!(state.sidebar.places[0].kind, PlaceKind::Favorite);
+    }
 }

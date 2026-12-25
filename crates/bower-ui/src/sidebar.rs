@@ -12,9 +12,12 @@ use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    Styled, TestSupportExt, Window, div, px,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
 };
 use crate::surface::{self, ResolvedSurface};
+
+/// The badge text of one remote favorite or saved server row (R-11, R-14).
+pub const SSH_BADGE: &str = "SSH";
 
 #[derive(Clone, Debug, PartialEq)]
 /// One drawn row of the sidebar.
@@ -29,6 +32,8 @@ pub struct SidebarRow {
     pub favorite: bool,
     /// True when the place is a file favorite.
     pub file_favorite: bool,
+    /// True when the row is a remote favorite or a saved server (R-11).
+    pub remote: bool,
     /// The location of the place.
     pub at: Location,
 }
@@ -85,6 +90,7 @@ impl SidebarView {
                 icon: place.icon.clone(),
                 favorite: matches!(place.kind, PlaceKind::Favorite | PlaceKind::FavoriteFile),
                 file_favorite: place.kind == PlaceKind::FavoriteFile,
+                remote: matches!(place.at.scheme, Scheme::Ssh { .. }),
                 at: place.at.clone(),
             })
             .collect()
@@ -299,6 +305,20 @@ impl SidebarView {
                         .test_support()
                         .child(row.name),
                 );
+            if row.remote {
+                // The badge sits inside the row, so it keeps the row hover and
+                // focus styles (R-11, R-14).
+                line = line.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(style.heading.size))
+                        .text_color(style.accent)
+                        .id(("sidebar-badge", row.index))
+                        .aria_label(SSH_BADGE)
+                        .test_support()
+                        .child(SSH_BADGE),
+                );
+            }
             if self.highlight == Some(row.index) {
                 line = line.bg(style.marked_bg);
             } else if current {
@@ -668,6 +688,7 @@ mod tests {
         assert_eq!(view.heading_highlight, None);
     }
 
+    #[test]
     fn a_drag_over_a_row_sets_the_highlight_and_a_leave_clears_it() {
         let mut view = view();
         assert_eq!(view.highlight, None);
@@ -708,5 +729,73 @@ mod tests {
         let unfocused = SidebarView::new(state(), false, Theme::default());
         assert_eq!(focused.rows(), unfocused.rows());
         assert_eq!(focused.state.cursor, unfocused.state.cursor);
+    }
+
+    fn remote_place(name: &str, icon: &str, path: &str, kind: PlaceKind) -> Place {
+        Place {
+            name: name.to_string(),
+            icon: IconId::new(icon),
+            at: Location::parse_stored(path),
+            kind,
+        }
+    }
+
+    #[test]
+    fn ssh_pointer_remote_badge_marks_server_and_favorite_rows_only() {
+        let state = SidebarState {
+            places: vec![
+                remote_place("Home", "home", "/home/ada", PlaceKind::Fixed),
+                remote_place("box", "server", "ssh://box", PlaceKind::Server),
+                remote_place("Remote", "dir", "ssh://box/home/ada", PlaceKind::Favorite),
+                remote_place("Notes", "dir", "/home/ada/notes", PlaceKind::Favorite),
+                remote_place(
+                    "remote.txt",
+                    "file",
+                    "ssh://box/home/ada/remote.txt",
+                    PlaceKind::FavoriteFile,
+                ),
+            ],
+            cursor: 0,
+            collapsed: false,
+            favorite_files: Vec::new(),
+        };
+        let rows = SidebarView::new(state, true, Theme::default()).rows();
+        let remote: Vec<bool> = rows.iter().map(|row| row.remote).collect();
+        assert_eq!(remote, vec![false, true, true, false, true]);
+        assert_eq!(SSH_BADGE, "SSH");
+    }
+
+    #[test]
+    fn ssh_pointer_remote_badge_reuses_the_row_hover_and_focus_style() {
+        let theme = Theme::default();
+        let state = SidebarState {
+            places: vec![
+                remote_place("box", "server", "ssh://box", PlaceKind::Server),
+                remote_place("Remote", "dir", "ssh://box/home/ada", PlaceKind::Favorite),
+                remote_place("Notes", "dir", "/home/ada/notes", PlaceKind::Favorite),
+            ],
+            cursor: 0,
+            collapsed: false,
+            favorite_files: Vec::new(),
+        };
+        let mut view = SidebarView::new(state, true, theme.clone());
+        view.hover = Some(1);
+        let captured = capture(&view);
+        let current = &captured.rows[0].1;
+        assert_eq!(
+            current.background,
+            Some(token(&theme, "row", "cursor_bg").into())
+        );
+        assert_eq!(
+            current.border_color,
+            Some(token(&theme, "palette", "accent").into())
+        );
+        let hovered = &captured.rows[1].1;
+        assert_eq!(
+            hovered.background,
+            Some(token(&theme, "row", "hover_bg").into())
+        );
+        let idle = &captured.rows[2].1;
+        assert_eq!(idle.background, None);
     }
 }

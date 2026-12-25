@@ -480,11 +480,15 @@ pub fn wheel_row_steps(delta: ScrollDelta, row_height: f32) -> i32 {
 }
 
 /// The context-menu target of one pane row (R-176, R-182).
+///
+/// A remote file keeps the plain file target. The remote menu offers no
+/// archive entry (R-14, NG-2).
 pub(super) fn target_of_entry(entry: &Entry, at: &Location) -> MenuTarget {
     if entry.kind == Kind::Dir {
         return MenuTarget::PaneFolder;
     }
-    if entry.kind == Kind::File && bower_core::preview::is_archive(at) {
+    let archive_allowed = !matches!(at.scheme, Scheme::Ssh { .. });
+    if entry.kind == Kind::File && archive_allowed && bower_core::preview::is_archive(at) {
         return MenuTarget::PaneArchive;
     }
     if entry.kind == Kind::File && entry.perms.is_some_and(|perms| perms.mode & 0o111 != 0) {

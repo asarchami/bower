@@ -65,7 +65,7 @@ pub use select_cmds::{
     SelectToggle, SelectVisual,
 };
 pub use sidebar_cmds::{SidebarCursorDown, SidebarCursorUp, SidebarGoto};
-pub use ssh_cmds::{FileDelete, SshAdd, SshReconnect};
+pub use ssh_cmds::{FileDelete, SshAdd, SshReconnect, SshRemove};
 pub use tab_cmds::{
     TabClose, TabCloseOthers, TabNew, TabNext, TabPrev, TabRename, TabSelect, TabSwap,
 };
@@ -240,6 +240,7 @@ pub fn search_commands() -> Vec<Box<dyn Command>> {
 pub fn ssh_commands() -> Vec<Box<dyn Command>> {
     vec![
         Box::new(SshAdd),
+        Box::new(SshRemove),
         Box::new(SshReconnect),
         Box::new(FileDelete),
     ]

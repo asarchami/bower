@@ -16,7 +16,7 @@ Shared interfaces: `docs/ssh/design.md` sections 3 to 5, Data and interfaces, De
   - Done when: The test command passes. Two tabs never reuse one session backend for `copy-data`.
   - Watch: Do not compare only the destination string for a direct rename or copy-data call.
 
-- [ ] W6-T2 Add remote badge, menu rows, palette rows, and tab marker. | files: crates/bower-ui/src/{sidebar,menu,palette,tabbar}.rs, crates/bower-ui/src/root/{list,keys,model,render}.rs | test: `cargo test -p bower-ui ssh_pointer && cargo test -p bower-ui menu` | commit: `feat(ui): add ssh pointer surfaces`
+- [x] W6-T2 Add remote badge, menu rows, palette rows, and tab marker. | files: crates/bower-ui/src/{sidebar,menu,palette,tabbar}.rs, crates/bower-ui/src/root/{list,keys,model,render}.rs | test: `cargo test -p bower-ui ssh_pointer && cargo test -p bower-ui menu` | commit: `feat(ui): add ssh pointer surfaces`
   - Why: R-4, R-6, R-11, R-14, R-15, D-12
   - Context: Read SidebarView, menu rows, palette rows, tab title, root click handlers, and the Mouse support table.
   - Steps:
@@ -46,3 +46,5 @@ Shared interfaces: `docs/ssh/design.md` sections 3 to 5, Data and interfaces, De
 | Task | Decision | Why |
 | --- | --- | --- |
 | W6-T1 | Routed SSH backends by full session scheme and streamed same-host cross-session copies | Only one tab session can use `copy-data`, while another tab needs a stream |
+| W6-T2 | Added `ssh:remove` with no default chord and updated command availability for SSH panes | No existing command removed one saved server row without touching a live connection |
+| W6-T2 | Added the remote lost menu context and arrowed server rows to SSH hover/focus styles | Reconnect must appear only for a lost session and every new row needs hover feedback |

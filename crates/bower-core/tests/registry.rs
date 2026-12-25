@@ -72,6 +72,7 @@ const ADDED_IDS: &[&str] = &[
     "file:favorite-add",
     "ssh:add",
     "ssh:reconnect",
+    "ssh:remove",
 ];
 
 /// The ids of the table in design section 9.1, in table order.

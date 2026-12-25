@@ -453,6 +453,7 @@ impl Root {
                             cx.notify();
                         }
                     }))
+                    .test_support()
                     .into_any_element()
             },
             |anchor, heading| {
@@ -549,6 +550,7 @@ impl Root {
                             cx.notify();
                         }
                     }))
+                    .test_support()
                     .into_any_element()
             },
             |bar| {

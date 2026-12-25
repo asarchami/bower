@@ -363,6 +363,7 @@ fn remote_inapplicable(id: CommandId) -> bool {
             | "file:compress"
             | "file:extract"
             | "file:open-with"
+            | "archive:browse"
             | "app:terminal"
             | "app:shell"
             | "find:current"

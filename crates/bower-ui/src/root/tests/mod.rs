@@ -41,6 +41,7 @@ mod preview;
 mod root_mode;
 mod search;
 mod ssh_connect;
+mod ssh_pointer;
 mod tasks;
 
 /// One persistence hook that writes nothing.

@@ -63,6 +63,8 @@ pub enum MenuTarget {
     PaneEmpty,
     /// One fixed place row in the sidebar.
     SidebarFixed,
+    /// One saved server row in the sidebar (R-4, R-14).
+    SidebarServer,
     /// One folder favorite row in the sidebar.
     SidebarFolder,
     /// One file favorite row in the sidebar.
@@ -118,6 +120,8 @@ pub struct MenuContext {
     pub is_trash_place: bool,
     /// True when the sidebar row is a mount place.
     pub is_mount_place: bool,
+    /// True when the focused SSH pane shows the lost state (R-15).
+    pub remote_lost: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -263,6 +267,7 @@ pub fn can_run(id: &str, context: &MenuContext) -> bool {
         return tab_ready(id, context.tabs);
     }
     match id {
+        "ssh:reconnect" => context.remote_lost,
         "paste:copy" | "paste:move" | "pane:close" | "pane:swap" => context.has_second_pane,
         "view:split-v" | "view:split-h" => !context.has_second_pane,
         "sidebar:favorite-remove"
@@ -280,10 +285,11 @@ pub fn can_run(id: &str, context: &MenuContext) -> bool {
 /// menu target.
 pub fn target_of_place(sidebar: &SidebarState, index: usize) -> MenuTarget {
     match sidebar.places.get(index).map(|place| place.kind) {
+        Some(PlaceKind::Server) => MenuTarget::SidebarServer,
         Some(PlaceKind::Favorite) => MenuTarget::SidebarFolder,
         Some(PlaceKind::FavoriteFile) => MenuTarget::SidebarFile,
         Some(PlaceKind::FavoriteFilesMore) => MenuTarget::SidebarMore,
-        Some(PlaceKind::Fixed) | Some(PlaceKind::Server) | None => MenuTarget::SidebarFixed,
+        Some(PlaceKind::Fixed) | None => MenuTarget::SidebarFixed,
     }
 }
 
@@ -296,7 +302,12 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
         MenuTarget::PaneFile => vec![
             MenuSection {
                 title: "Open",
-                ids: &["pane:enter", "file:open-with", "preview:open"],
+                ids: &[
+                    "pane:enter",
+                    "file:open-with",
+                    "preview:open",
+                    "ssh:reconnect",
+                ],
             },
             MenuSection {
                 title: "Edit",
@@ -306,6 +317,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "file:duplicate",
                     "file:rename",
                     "file:trash",
+                    "file:delete",
                     "file:compress",
                 ],
             },
@@ -334,7 +346,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
         MenuTarget::PaneFolder => vec![
             MenuSection {
                 title: "Open",
-                ids: &["pane:enter"],
+                ids: &["pane:enter", "ssh:reconnect"],
             },
             MenuSection {
                 title: "Edit",
@@ -344,6 +356,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "file:duplicate",
                     "file:rename",
                     "file:trash",
+                    "file:delete",
                     "file:compress",
                 ],
             },
@@ -377,6 +390,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "file:open-with",
                     "preview:open",
                     "archive:browse",
+                    "ssh:reconnect",
                 ],
             },
             MenuSection {
@@ -387,6 +401,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "file:duplicate",
                     "file:rename",
                     "file:trash",
+                    "file:delete",
                     "file:extract",
                     "file:compress",
                 ],
@@ -421,6 +436,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "file:open-with",
                     "preview:open",
                     "file:execute",
+                    "ssh:reconnect",
                 ],
             },
             MenuSection {
@@ -431,6 +447,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "file:duplicate",
                     "file:rename",
                     "file:trash",
+                    "file:delete",
                     "file:compress",
                 ],
             },
@@ -494,6 +511,7 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "view:split-h",
                     "pane:swap",
                     "pane:close",
+                    "ssh:reconnect",
                     "app:terminal",
                     "app:shell",
                 ],
@@ -513,6 +531,10 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                 ids: &["trash:empty"],
             },
         ],
+        MenuTarget::SidebarServer => vec![MenuSection {
+            title: "Remote servers",
+            ids: &["sidebar:goto", "ssh:reconnect", "ssh:remove", "ssh:add"],
+        }],
         MenuTarget::SidebarFolder | MenuTarget::SidebarFile => vec![
             MenuSection {
                 title: "Open",
@@ -547,6 +569,16 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
             ids: &["tab:new"],
         }],
     }
+}
+
+/// Whether one menu target keeps the id.
+///
+/// A saved server menu always offers Reconnect (R-4, R-14).
+fn target_can_run(target: MenuTarget, id: &str, context: &MenuContext) -> bool {
+    if target == MenuTarget::SidebarServer && id == "ssh:reconnect" {
+        return true;
+    }
+    can_run(id, context)
 }
 
 /// Whether the target state keeps the id (R-182, D-183, D-184, R-196).
@@ -584,6 +616,13 @@ pub fn rows_for_target(
     context: &MenuContext,
     place: &PaletteContext,
 ) -> Vec<MenuEntry> {
+    // A saved server row is always a remote place. Its menu keeps the SSH
+    // commands while a local pane holds the focus (R-4, R-14).
+    let place = if target == MenuTarget::SidebarServer {
+        PaletteContext::ssh()
+    } else {
+        *place
+    };
     let mut entries = Vec::new();
     for section in ids_for_target(target) {
         let mut rows = Vec::new();
@@ -591,18 +630,23 @@ pub fn rows_for_target(
             if !context_allows_row(target, id, context) {
                 continue;
             }
-            if !can_run(id, context) {
+            if !target_can_run(target, id, context) {
                 continue;
             }
             let Some(command) = registry.get(CommandId(id)) else {
                 continue;
             };
-            if !command.available(place) {
+            if !command.available(&place) {
                 continue;
             }
+            let title = match (target, id) {
+                (MenuTarget::SidebarServer, "sidebar:goto") => "Connect".to_string(),
+                (MenuTarget::SidebarServer, "ssh:remove") => "Remove".to_string(),
+                _ => command.title().to_string(),
+            };
             rows.push(MenuEntry::Row(MenuRow {
                 id: command.id().as_str(),
-                title: command.title().to_string(),
+                title,
                 group: command.group(),
                 shortcut: None,
             }));
@@ -684,6 +728,7 @@ mod tests {
             is_executable: false,
             is_trash_place: false,
             is_mount_place: false,
+            remote_lost: false,
         }
     }
 
@@ -955,6 +1000,7 @@ mod tests {
             is_executable: false,
             is_trash_place: false,
             is_mount_place: false,
+            remote_lost: false,
         }
     }
 
@@ -1027,6 +1073,7 @@ mod tests {
                 vec!["Create", "View", "Sort", "Pane", "History"],
             ),
             (MenuTarget::SidebarFixed, vec!["Open", "Trash"]),
+            (MenuTarget::SidebarServer, vec!["Remote servers"]),
             (MenuTarget::SidebarFolder, vec!["Open", "Manage"]),
             (MenuTarget::SidebarFile, vec!["Open", "Manage"]),
             (MenuTarget::SidebarMore, vec!["Open"]),
@@ -1054,6 +1101,7 @@ mod tests {
             "file:duplicate",
             "file:rename",
             "file:trash",
+            "file:delete",
             "file:compress",
         ];
         let file_info: &[&'static str] = &[
@@ -1084,6 +1132,7 @@ mod tests {
             "file:duplicate",
             "file:rename",
             "file:trash",
+            "file:delete",
             "file:extract",
             "file:compress",
         ];
@@ -1117,6 +1166,8 @@ mod tests {
         let pane_two: &[&'static str] = &["pane:swap", "pane:close", "app:terminal", "app:shell"];
         let history: &[&'static str] = &["file:undo", "file:redo", "undo:history"];
         let open_goto: &[&'static str] = &["sidebar:goto"];
+        let server_rows: &[&'static str] =
+            &["sidebar:goto", "ssh:reconnect", "ssh:remove", "ssh:add"];
         let manage: &[&'static str] = &[
             "sidebar:favorite-rename",
             "sidebar:favorite-move-up",
@@ -1167,6 +1218,7 @@ mod tests {
                 expected(&[create, view, sort, pane_two, history]),
             ),
             (MenuTarget::SidebarFixed, expected(&[open_goto])),
+            (MenuTarget::SidebarServer, expected(&[server_rows])),
             (MenuTarget::SidebarFolder, expected(&[open_goto, manage])),
             (MenuTarget::SidebarFile, expected(&[open_goto, manage])),
             (MenuTarget::SidebarMore, expected(&[open_goto])),
@@ -1560,6 +1612,7 @@ mod tests {
         let sidebar = SidebarState {
             places: vec![
                 place(PlaceKind::Fixed),
+                place(PlaceKind::Server),
                 place(PlaceKind::Favorite),
                 place(PlaceKind::FavoriteFile),
                 place(PlaceKind::FavoriteFilesMore),
@@ -1569,9 +1622,10 @@ mod tests {
             favorite_files: Vec::new(),
         };
         assert_eq!(target_of_place(&sidebar, 0), MenuTarget::SidebarFixed);
-        assert_eq!(target_of_place(&sidebar, 1), MenuTarget::SidebarFolder);
-        assert_eq!(target_of_place(&sidebar, 2), MenuTarget::SidebarFile);
-        assert_eq!(target_of_place(&sidebar, 3), MenuTarget::SidebarMore);
+        assert_eq!(target_of_place(&sidebar, 1), MenuTarget::SidebarServer);
+        assert_eq!(target_of_place(&sidebar, 2), MenuTarget::SidebarFolder);
+        assert_eq!(target_of_place(&sidebar, 3), MenuTarget::SidebarFile);
+        assert_eq!(target_of_place(&sidebar, 4), MenuTarget::SidebarMore);
         assert_eq!(target_of_place(&sidebar, 9), MenuTarget::SidebarFixed);
     }
 
@@ -1669,5 +1723,99 @@ mod tests {
         assert_eq!(panel.cursor, 11);
         assert_eq!(panel.first, 2);
         assert_eq!(panel.selected().map(|row| row.id), Some("r9"));
+    }
+
+    #[test]
+    fn ssh_pointer_server_menu_offers_connect_reconnect_remove_and_add() {
+        let registry = full_registry();
+        let entries = rows_for_target(
+            &registry,
+            MenuTarget::SidebarServer,
+            &target_context(),
+            &PaletteContext::local(),
+        );
+        assert_eq!(
+            entry_ids(&entries),
+            vec!["sidebar:goto", "ssh:reconnect", "ssh:remove", "ssh:add"]
+        );
+        let titles: Vec<&str> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Row(row) => Some(row.title.as_str()),
+                MenuEntry::Separator => None,
+            })
+            .collect();
+        assert_eq!(
+            titles,
+            vec!["Connect", "Reconnect", "Remove", "Add SSH server"]
+        );
+    }
+
+    #[test]
+    fn ssh_pointer_remote_pane_menu_keeps_only_allowed_rows() {
+        let registry = full_registry();
+        let context = MenuContext {
+            remote_lost: true,
+            ..target_context()
+        };
+        let entries = rows_for_target(
+            &registry,
+            MenuTarget::PaneFile,
+            &context,
+            &PaletteContext::ssh(),
+        );
+        let ids = entry_ids(&entries);
+        for allowed in ["pane:enter", "ssh:reconnect", "file:delete", "file:rename"] {
+            assert!(ids.contains(&allowed), "{allowed} stays in the remote menu");
+        }
+        for hidden in [
+            "file:trash",
+            "file:compress",
+            "file:extract",
+            "file:open-with",
+            "preview:open",
+            "archive:browse",
+            "find:current",
+            "find:recursive",
+            "app:terminal",
+            "app:shell",
+            "pane:elevate",
+            "device:mount",
+        ] {
+            assert!(!ids.contains(&hidden), "{hidden} leaves the remote menu");
+        }
+    }
+
+    #[test]
+    fn ssh_pointer_ready_remote_pane_hides_reconnect_and_local_menus_stay_the_same() {
+        let registry = full_registry();
+        let ready = rows_for_target(
+            &registry,
+            MenuTarget::PaneFile,
+            &target_context(),
+            &PaletteContext::ssh(),
+        );
+        assert!(!entry_ids(&ready).contains(&"ssh:reconnect"));
+        let local = rows_for_target(
+            &registry,
+            MenuTarget::PaneFile,
+            &target_context(),
+            &PaletteContext::local(),
+        );
+        let local_ids = entry_ids(&local);
+        assert!(local_ids.contains(&"file:trash"));
+        assert!(!local_ids.contains(&"file:delete"));
+        assert!(!local_ids.contains(&"ssh:reconnect"));
+        let archive = rows_for_target(
+            &registry,
+            MenuTarget::PaneFile,
+            &target_context(),
+            &PaletteContext::archive(),
+        );
+        let archive_ids = entry_ids(&archive);
+        assert!(archive_ids.contains(&"file:yank"));
+        assert!(!archive_ids.contains(&"file:trash"));
+        assert!(!archive_ids.contains(&"file:delete"));
+        assert!(!archive_ids.contains(&"ssh:reconnect"));
     }
 }
