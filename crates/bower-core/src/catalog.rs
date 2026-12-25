@@ -570,6 +570,30 @@ const ROWS: &[CommandRow] = &[
         "R-130",
     ),
     row(
+        "file:delete",
+        "Delete permanently",
+        Group::File,
+        "mgr",
+        &[],
+        "R-10, D-5",
+    ),
+    row(
+        "ssh:add",
+        "Add SSH server",
+        Group::File,
+        "mgr",
+        &[],
+        "R-1, R-4, R-14",
+    ),
+    row(
+        "ssh:reconnect",
+        "Reconnect",
+        Group::File,
+        "mgr",
+        &[],
+        "R-15",
+    ),
+    row(
         "trash:browse",
         "Browse the trash",
         Group::File,
@@ -901,6 +925,7 @@ pub fn full_registry() -> Registry {
         .chain(commands::create_commands())
         .chain(commands::metadata_commands())
         .chain(commands::trash_commands())
+        .chain(commands::ssh_commands())
         .chain(commands::app_commands())
         .chain(commands::root_commands())
         .chain(commands::search_commands())
@@ -955,9 +980,25 @@ mod tests {
     }
 
     #[test]
-    fn the_file_delete_row_leaves_the_table() {
-        assert!(!rows().iter().any(|row| row.id == "file:delete"));
-        assert!(full_registry().get(CommandId("file:delete")).is_none());
+    fn the_file_delete_row_holds_no_chord() {
+        let row = rows()
+            .iter()
+            .find(|row| row.id == "file:delete")
+            .expect("the table holds the permanent delete row");
+        assert!(row.chords.is_empty());
+        assert!(full_registry().get(CommandId("file:delete")).is_some());
+    }
+
+    #[test]
+    fn the_ssh_rows_hold_no_chord() {
+        for id in ["ssh:add", "ssh:reconnect"] {
+            let row = rows()
+                .iter()
+                .find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("the table holds no row for {id}"));
+            assert!(row.chords.is_empty(), "{id}");
+            assert!(full_registry().get(CommandId(id)).is_some(), "{id}");
+        }
     }
 
     #[test]

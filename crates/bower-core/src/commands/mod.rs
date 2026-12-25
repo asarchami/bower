@@ -14,6 +14,7 @@ mod operation_cmds;
 mod search_cmds;
 mod select_cmds;
 mod sidebar_cmds;
+mod ssh_cmds;
 mod tab_cmds;
 mod task_cmds;
 mod undo_cmds;
@@ -64,6 +65,7 @@ pub use select_cmds::{
     SelectToggle, SelectVisual,
 };
 pub use sidebar_cmds::{SidebarCursorDown, SidebarCursorUp, SidebarGoto};
+pub use ssh_cmds::{FileDelete, SshAdd, SshReconnect};
 pub use tab_cmds::{
     TabClose, TabCloseOthers, TabNew, TabNext, TabPrev, TabRename, TabSelect, TabSwap,
 };
@@ -229,6 +231,14 @@ pub fn trash_commands() -> Vec<Box<dyn Command>> {
 /// before dispatch, so each run answers `Outcome::Handled`.
 pub fn search_commands() -> Vec<Box<dyn Command>> {
     vec![Box::new(FindCurrent), Box::new(FindRecursive)]
+}
+
+/// The SSH, reconnect, and permanent delete commands (R-1, R-10, R-15).
+///
+/// The list stays apart from `file_commands`, so each earlier list keeps its
+/// size. The catalog holds the empty chord row of each id.
+pub fn ssh_commands() -> Vec<Box<dyn Command>> {
+    vec![Box::new(SshAdd), Box::new(SshReconnect), Box::new(FileDelete)]
 }
 
 /// The metadata and operation commands that wave 6 ships (R-113 to R-127).

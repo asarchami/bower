@@ -16,7 +16,7 @@ Shared interfaces: `docs/ssh/design.md` sections 1 to 4, Data and interfaces, De
   - Done when: The test command passes. Split panes share one child and two tabs get two children.
   - Watch: Pass the destination as one argv item. Do not run a shell.
 
-- [ ] W3-T2 Add saved server and remote favorite rows to the sidebar core. | files: crates/bower-core/src/{sidebar,state,commands/sidebar_cmds}.rs | test: `cargo test -p bower-core ssh_sidebar` | commit: `feat(core): add remote sidebar rows`
+- [x] W3-T2 Add saved server and remote favorite rows to the sidebar core. | files: crates/bower-core/src/{sidebar,state,commands/sidebar_cmds}.rs | test: `cargo test -p bower-core ssh_sidebar` | commit: `feat(core): add remote sidebar rows`
   - Why: R-4, R-11, R-14, A-5, A-9, D-12
   - Context: Read `crates/bower-core/src/sidebar.rs`, `sidebar:goto`, `PlaceKind`, and `docs/ssh/design.md` section 5.
   - Steps:
@@ -28,7 +28,7 @@ Shared interfaces: `docs/ssh/design.md` sections 1 to 4, Data and interfaces, De
   - Done when: The test command passes. A stored favorite never holds a live session id.
   - Watch: Keep the local `~` expansion and favorite string format unchanged.
 
-- [ ] W3-T3 Add the SSH, reconnect, and permanent delete commands. | files: crates/bower-core/src/{command.rs,catalog.rs,commands/{mod,ssh_cmds,file_cmds,common}.rs} | test: `cargo test -p bower-core ssh_command && cargo test -p bower-core file_delete` | commit: `feat(core): add ssh and remote delete commands`
+- [x] W3-T3 Add the SSH, reconnect, and permanent delete commands. | files: crates/bower-core/src/{command.rs,catalog.rs,commands/{mod,ssh_cmds,file_cmds,common}.rs} | test: `cargo test -p bower-core ssh_command && cargo test -p bower-core file_delete` | commit: `feat(core): add ssh and remote delete commands`
   - Why: R-1, R-4, R-10, R-14, R-15, A-8, NG-1, NG-2, Q-3, D-5, D-15
   - Context: Read `commands/file_cmds.rs`, `commands/common.rs`, `Command::available`, catalog rows, and `docs/ssh/design.md` section 4.
   - Steps:
@@ -40,3 +40,11 @@ Shared interfaces: `docs/ssh/design.md` sections 1 to 4, Data and interfaces, De
     6. Test prompt text, host and no-undo wording, mixed marks, ready reconnect, and availability.
   - Done when: The two test commands pass. The command never deletes a local file under a remote prompt.
   - Watch: Do not give `file:delete` a default chord. Keep the `d` and `D` bindings local.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W3-T2 | Made minimal exhaustive-match updates in `favorite_cmds.rs`, `bower-ui/src/menu.rs`, and `bower-ui/src/root/list.rs` | Adding `PlaceKind::Server` requires every match to compile |
+| W3-T3 | Replaced `PaletteContext` with a scheme class and updated affected test literals | Scheme availability must distinguish local, archive, and SSH panes |
+| W3-T3 | Included the `bower-ui` palette, model, and test literal updates | The scheme class change requires callers and tests to compile and reflect SSH availability |

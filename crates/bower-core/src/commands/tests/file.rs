@@ -363,7 +363,7 @@ fn a_duplicate_is_hidden_and_rejected_inside_an_archive() {
     set_focused_at(&mut run.state, archive_root("/tmp/a.zip"));
     let command = FileDuplicate;
     assert!(!command.archive_ok());
-    assert!(!command.available(&crate::command::PaletteContext { in_archive: true }));
+    assert!(!command.available(&crate::command::PaletteContext::archive()));
     assert_eq!(
         run.run(&command),
         Outcome::rejected("not supported inside an archive")
@@ -713,7 +713,7 @@ fn extract_and_compress_are_hidden_and_rejected_inside_an_archive() {
         set_focused_at(&mut run.state, archive_root("/tmp/a.zip"));
         assert!(!command.archive_ok(), "{id}");
         assert!(
-            !command.available(&crate::command::PaletteContext { in_archive: true }),
+            !command.available(&crate::command::PaletteContext::archive()),
             "{id}"
         );
         assert_eq!(

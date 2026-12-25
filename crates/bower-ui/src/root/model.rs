@@ -80,11 +80,11 @@ pub(super) fn focus_pane_mut(state: &mut AppState) -> Option<&mut Pane> {
 
 /// The palette context of the focused pane (R-132).
 ///
-/// The archive scheme is the one condition. A local pane answers false.
+/// The scheme class of the focused pane picks the available rows.
 pub(super) fn palette_context_of(state: &AppState) -> PaletteContext {
-    let in_archive =
-        focus_pane(state).is_some_and(|pane| matches!(pane.at.scheme, Scheme::Archive { .. }));
-    PaletteContext { in_archive }
+    focus_pane(state).map_or(PaletteContext::local(), |pane| {
+        PaletteContext::of_location(&pane.at)
+    })
 }
 
 /// The leaf of the active tab that the focus does not hold (R-11).

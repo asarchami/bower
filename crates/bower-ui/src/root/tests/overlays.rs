@@ -158,7 +158,7 @@ fn esc_closes_the_context_menu() {
 #[test]
 fn an_archive_context_hides_a_rejected_menu_row_and_keeps_an_allowed_row() {
     let mut root = root();
-    root.palette_context = PaletteContext { in_archive: true };
+    root.palette_context = PaletteContext::archive();
     open_menu(&mut root);
     let ids: Vec<&str> = root.menu_rows().iter().map(|row| row.id).collect();
     assert!(!ids.contains(&"file:trash"));

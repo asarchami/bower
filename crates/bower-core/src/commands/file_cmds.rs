@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use bower_fs::Storage;
 use bower_shared::{ErrorKind, Kind, Location, Scheme};
 
+use crate::command::SchemeClass;
 use crate::notifier::{Notice, NoticeKind};
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan};
 use crate::preview;
@@ -16,6 +17,7 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 use super::common::*;
 use super::nav_cmds::extract_target;
 use super::operation_cmds::item_plan;
+use super::ssh_cmds::{MIXED_SCHEMES, REMOTE_TRASH};
 
 #[derive(Clone, Copy, Debug, Default)]
 /// Copy the item list into the register (R-109, D-83).
@@ -107,11 +109,28 @@ impl Command for FileTrash {
 }
 
 /// Ask the trash confirm row and submit the trash plan (R-27, R-130).
+///
+/// The trash takes local entries only. A remote entry gives the permanent
+/// Delete command (R-10, D-5), and a mixed-scheme mark set rejects the whole
+/// set (D-15).
 fn trash_items(cx: &mut CmdCtx) -> Outcome {
-    let count = item_list(cx.state).len();
-    if count == 0 {
+    let items = item_list(cx.state);
+    if items.is_empty() {
         return Outcome::rejected("the pane holds no entry to act on");
     }
+    if mixed_scheme(&items) {
+        return Outcome::rejected(MIXED_SCHEMES);
+    }
+    if items
+        .iter()
+        .any(|item| matches!(item.scheme, Scheme::Ssh { .. }))
+    {
+        return Outcome::rejected(REMOTE_TRASH);
+    }
+    if !all_scheme(&items, SchemeClass::Local) {
+        return Outcome::rejected("the trash works on local entries only");
+    }
+    let count = items.len();
     // A delete asks one centered yes/no question (R-130).
     let prompt = trash_prompt(count);
     let answer = match cx.confirm(&prompt, false) {

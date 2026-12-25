@@ -67,10 +67,7 @@ fn the_palette_context_reads_the_scheme_of_the_focused_pane() {
         },
         path: "/tmp/one.zip/alpha.txt".into(),
     };
-    assert_eq!(
-        palette_context_of(&state),
-        PaletteContext { in_archive: true }
-    );
+    assert_eq!(palette_context_of(&state), PaletteContext::archive());
 }
 
 #[test]

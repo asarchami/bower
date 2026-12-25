@@ -26,7 +26,6 @@ const REMOVED_IDS: &[&str] = &[
     "preview:toggle",
     "file:copy",
     "file:move",
-    "file:delete",
     "app:command-line",
     "file:copy-uri",
 ];
@@ -71,6 +70,8 @@ const ADDED_IDS: &[&str] = &[
     "trash:restore",
     "trash:empty",
     "file:favorite-add",
+    "ssh:add",
+    "ssh:reconnect",
 ];
 
 /// The ids of the table in design section 9.1, in table order.
@@ -112,6 +113,7 @@ fn real_commands() -> Vec<Box<dyn Command>> {
     commands.extend(commands::tab_commands());
     commands.extend(commands::sidebar_commands());
     commands.extend(commands::search_commands());
+    commands.extend(commands::ssh_commands());
     commands
 }
 
@@ -203,7 +205,7 @@ fn the_find_commands_are_ready_in_the_full_registry() {
     let registry = full_registry();
     let rows = rows();
     let local = bower_core::command::PaletteContext::local();
-    let archive = bower_core::command::PaletteContext { in_archive: true };
+    let archive = bower_core::command::PaletteContext::archive();
     let storage: Arc<dyn bower_fs::Storage> = Arc::new(bower_fs::Local::new());
     let tasks = TaskEngine::new(1, Arc::clone(&storage));
     let notify = Notifier::new();

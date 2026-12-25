@@ -2,6 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bower_fs::Storage;
+use bower_shared::{Location, Scheme};
 
 use crate::FocusId;
 use crate::io::IoSubmit;
@@ -121,19 +122,79 @@ impl InputSpec {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The scheme class of one place (design section 4).
+///
+/// The palette and the context menu filter a command on the scheme class of
+/// the focused pane. An archive is local but read-only, and SSH has its own
+/// command set (D-106, R-132).
+pub enum SchemeClass {
+    #[default]
+    Local,
+    Archive,
+    Ssh,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 /// The place of the focused pane that a palette row reads (R-131, R-132).
 ///
 /// An archive holds read-only data, so the palette must hide a command that
-/// writes inside it (D-106). The context keeps that rule out of the view.
+/// writes inside it (D-106). A remote pane hides a command that applies only
+/// to local data. The context keeps both rules out of the view.
 pub struct PaletteContext {
-    /// True when the focused pane shows an archive (R-132).
-    pub in_archive: bool,
+    /// The scheme class of the focused pane.
+    pub scheme: SchemeClass,
 }
 
 impl PaletteContext {
     /// The context of a local directory.
     pub fn local() -> Self {
-        Self { in_archive: false }
+        Self {
+            scheme: SchemeClass::Local,
+        }
+    }
+
+    /// The context of an archive pane (R-132).
+    pub fn archive() -> Self {
+        Self {
+            scheme: SchemeClass::Archive,
+        }
+    }
+
+    /// The context of an SSH pane.
+    pub fn ssh() -> Self {
+        Self {
+            scheme: SchemeClass::Ssh,
+        }
+    }
+
+    /// The context of one backend scheme.
+    pub fn from_scheme(scheme: &Scheme) -> Self {
+        let scheme = match scheme {
+            Scheme::Local => SchemeClass::Local,
+            Scheme::Archive { .. } => SchemeClass::Archive,
+            Scheme::Ssh { .. } => SchemeClass::Ssh,
+        };
+        Self { scheme }
+    }
+
+    /// The context of one location.
+    pub fn of_location(at: &Location) -> Self {
+        Self::from_scheme(&at.scheme)
+    }
+
+    /// True when the context is a local pane.
+    pub fn is_local(self) -> bool {
+        self.scheme == SchemeClass::Local
+    }
+
+    /// True when the context is an archive pane.
+    pub fn is_archive(self) -> bool {
+        self.scheme == SchemeClass::Archive
+    }
+
+    /// True when the context is an SSH pane.
+    pub fn is_ssh(self) -> bool {
+        self.scheme == SchemeClass::Ssh
     }
 }
 
@@ -255,9 +316,17 @@ pub trait Command: Send + Sync {
     /// (R-131, R-132, D-106).
     ///
     /// A command that cannot run today gives no row. Inside an archive, a
-    /// command that answers false from `archive_ok` gives no row either.
+    /// command that answers false from `archive_ok` gives no row either. On
+    /// an SSH pane, a command that answers false from `ssh_ok` gives no row.
     fn available(&self, ctx: &PaletteContext) -> bool {
-        self.is_ready() && (!ctx.in_archive || self.archive_ok())
+        if !self.is_ready() {
+            return false;
+        }
+        match ctx.scheme {
+            SchemeClass::Local => true,
+            SchemeClass::Archive => self.archive_ok(),
+            SchemeClass::Ssh => self.ssh_ok(),
+        }
     }
     /// True when the command can run inside an archive (R-132, D-107).
     ///
@@ -267,8 +336,44 @@ pub trait Command: Send + Sync {
     fn archive_ok(&self) -> bool {
         true
     }
+    /// True when the command is listed on an SSH pane (design section 4).
+    ///
+    /// A remote-inapplicable row stays out of the palette and the context
+    /// menu (NG-2). The id list keeps the rule in one place for the commands
+    /// of the earlier waves.
+    fn ssh_ok(&self) -> bool {
+        !remote_inapplicable(self.id())
+    }
     /// Run the command over `cx` and give the outcome.
     fn run(&self, cx: &mut CmdCtx) -> Outcome;
+}
+
+/// True when a command applies only to local data (design section 4, NG-2).
+///
+/// The list holds the commands that an SSH pane hides: trash, compress,
+/// extract, open-with, terminal, shell, search, preview, root elevation,
+/// mount, and device actions.
+fn remote_inapplicable(id: CommandId) -> bool {
+    matches!(
+        id.as_str(),
+        "file:trash"
+            | "trash:browse"
+            | "trash:restore"
+            | "trash:empty"
+            | "file:compress"
+            | "file:extract"
+            | "file:open-with"
+            | "app:terminal"
+            | "app:shell"
+            | "find:current"
+            | "find:recursive"
+            | "preview:open"
+            | "pane:elevate"
+            | "pane:drop-elevation"
+            | "device:mount"
+            | "device:unmount"
+            | "device:eject"
+    )
 }
 
 #[cfg(test)]
@@ -358,7 +463,7 @@ mod tests {
             archive_allowed: false,
         };
         assert!(command.in_palette());
-        assert!(!command.available(&PaletteContext { in_archive: true }));
+        assert!(!command.available(&PaletteContext::archive()));
     }
 
     #[test]
@@ -370,6 +475,52 @@ mod tests {
         };
         assert!(command.available(&PaletteContext::local()));
         assert!(command.available(&PaletteContext::default()));
-        assert!(!command.available(&PaletteContext { in_archive: true }));
+        assert!(!command.available(&PaletteContext::archive()));
+    }
+
+    #[test]
+    fn a_remote_palette_hides_a_local_only_row() {
+        let trash = StubCommand {
+            id: "file:trash",
+            group: Group::File,
+            archive_allowed: false,
+        };
+        assert!(!trash.ssh_ok());
+        assert!(!trash.available(&PaletteContext::ssh()));
+        let yank = StubCommand {
+            id: "file:yank",
+            group: Group::File,
+            archive_allowed: true,
+        };
+        assert!(yank.ssh_ok());
+        assert!(yank.available(&PaletteContext::ssh()));
+    }
+
+    #[test]
+    fn a_palette_context_reads_each_scheme_class() {
+        assert_eq!(
+            PaletteContext::from_scheme(&Scheme::Local),
+            PaletteContext::local()
+        );
+        assert_eq!(
+            PaletteContext::from_scheme(&Scheme::Archive {
+                container: "/tmp/a.zip".into()
+            }),
+            PaletteContext::archive()
+        );
+        let remote = Location::from_parts(
+            Scheme::Ssh {
+                destination: "box".to_string(),
+                session: bower_shared::UNBOUND,
+            },
+            "/home/ada".into(),
+        );
+        assert_eq!(
+            PaletteContext::of_location(&remote),
+            PaletteContext::ssh()
+        );
+        assert!(PaletteContext::ssh().is_ssh());
+        assert!(PaletteContext::archive().is_archive());
+        assert!(PaletteContext::local().is_local());
     }
 }

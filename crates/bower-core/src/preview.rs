@@ -910,7 +910,7 @@ mod tests {
             let id = command.id();
             assert!(!command.archive_ok(), "{id} keeps the archive");
             assert!(
-                !command.available(&crate::command::PaletteContext { in_archive: true }),
+                !command.available(&crate::command::PaletteContext::archive()),
                 "{id} keeps a palette row"
             );
             let mut app = PreviewRun::at(&root, Arc::clone(&storage));

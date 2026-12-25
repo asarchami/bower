@@ -650,7 +650,8 @@ mod tests {
         // root-mode rows join the view group (R-103, R-104).
         //
         // The file favorite add row joins the file group (R-161). The two
-        // find rows join the palette in Navigate (R-216, D-201).
+        // find rows join the palette in Navigate (R-216, D-201). The Add SSH
+        // server row joins the file group (R-1).
         let add_favorites: Vec<&str> = palette
             .rows
             .iter()
@@ -658,7 +659,7 @@ mod tests {
             .map(|row| row.id)
             .collect();
         assert_eq!(add_favorites, vec!["file:favorite-add"]);
-        assert_eq!(palette.rows.len(), 82);
+        assert_eq!(palette.rows.len(), 83);
     }
 
     #[test]
@@ -668,7 +669,7 @@ mod tests {
         let local_ids: Vec<&str> = local.rows.iter().map(|row| row.id).collect();
         assert!(local_ids.contains(&"find:current"));
         assert!(local_ids.contains(&"find:recursive"));
-        let archive = Palette::new(&registry, &PaletteContext { in_archive: true });
+        let archive = Palette::new(&registry, &PaletteContext::archive());
         let archive_ids: Vec<&str> = archive.rows.iter().map(|row| row.id).collect();
         assert!(archive_ids.contains(&"find:current"));
         assert!(!archive_ids.contains(&"find:recursive"));
@@ -700,7 +701,7 @@ mod tests {
     #[test]
     fn an_archive_hides_the_write_row_and_keeps_an_allowed_row() {
         let registry = archive_registry();
-        let rows = rows(&registry, "", &PaletteContext { in_archive: true });
+        let rows = rows(&registry, "", &PaletteContext::archive());
         assert_eq!(row_ids(&rows), ["file:copy"]);
     }
 
@@ -735,7 +736,7 @@ mod tests {
             is_trash_place: false,
             is_mount_place: false,
         };
-        for place in [PaletteContext::local(), PaletteContext { in_archive: true }] {
+        for place in [PaletteContext::local(), PaletteContext::archive()] {
             let mut palette_ids: Vec<&str> = rows(&registry, "", &place)
                 .into_iter()
                 .filter(|row| {

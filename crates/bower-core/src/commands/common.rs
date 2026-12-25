@@ -6,6 +6,7 @@ use bower_fs::Storage;
 use bower_shared::{Kind, Location, Scheme};
 
 use crate::FocusId;
+use crate::command::SchemeClass;
 use crate::layout::{Pane, Tab};
 use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan};
 use crate::register::item_list;
@@ -80,6 +81,33 @@ pub(super) fn guarded(cx: &mut CmdCtx, run: impl FnOnce(&mut CmdCtx) -> Outcome)
         return outcome;
     }
     run(cx)
+}
+
+/// The scheme class of one location (design section 4).
+pub(super) fn scheme_class_of(at: &Location) -> SchemeClass {
+    match &at.scheme {
+        Scheme::Local => SchemeClass::Local,
+        Scheme::Archive { .. } => SchemeClass::Archive,
+        Scheme::Ssh { .. } => SchemeClass::Ssh,
+    }
+}
+
+/// True when the item list holds more than one scheme class (D-15).
+pub(super) fn mixed_scheme(items: &[Location]) -> bool {
+    let Some(first) = items.first().map(scheme_class_of) else {
+        return false;
+    };
+    items
+        .iter()
+        .any(|item| scheme_class_of(item) != first)
+}
+
+/// True when every item of the list holds the scheme class `class`.
+pub(super) fn all_scheme(items: &[Location], class: SchemeClass) -> bool {
+    !items.is_empty()
+        && items
+            .iter()
+            .all(|item| scheme_class_of(item) == class)
 }
 
 /// Submit one metadata worker and answer at once (R-137).

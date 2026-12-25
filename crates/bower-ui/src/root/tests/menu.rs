@@ -339,7 +339,7 @@ fn menu_archive_context_hides_write_rows_and_keeps_read_rows() {
     let mut root = kind_menu_root();
     let archive = pane_row(&root, "bundle.zip");
     assert!(root.right_click_pane_row(PaneId(1), archive, (10.0, 20.0)));
-    root.palette_context = PaletteContext { in_archive: true };
+    root.palette_context = PaletteContext::archive();
     let ids = row_ids(&root);
     assert!(!ids.contains(&"file:trash"));
     assert!(!ids.contains(&"file:rename"));
