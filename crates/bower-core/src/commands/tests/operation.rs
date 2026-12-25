@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Assert that one pane changed to `dir` with `name` at the cursor.
+fn assert_focus(run: &TestRun, dir: &std::path::Path, name: &str) {
+    let pane = active_pane(&run.state);
+    assert_eq!(pane.at, Location::new_local(dir));
+    assert_eq!(
+        pane.current().map(|entry| entry.name_lossy().into_owned()),
+        Some(name.to_string())
+    );
+}
+
 #[test]
 fn metadata_25_mark_properties_view() {
     let mut run = TestRun::new(state());
@@ -101,12 +111,37 @@ fn metadata_symlink_file_target_opens_the_parent_with_the_cursor() {
     storage.symlink(&real, &link).expect("make the link");
     let mut run = cursor_run(&sub.path, storage, "link.txt");
     assert_eq!(run.run(&PaneFollowLink), Outcome::Handled);
+    assert_focus(&run, dir.path(), "real.txt");
+}
+
+#[test]
+fn metadata_relative_symlink_directory_target_enters() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let real = Location::new_local(dir.path().join("real"));
+    storage.create_dir(&real).expect("make the real folder");
+    let link = Location::new_local(dir.path().join("link"));
+    let relative = Location::from_parts(Scheme::Local, PathBuf::from("real"));
+    storage.symlink(&relative, &link).expect("make the link");
+    let mut run = cursor_run(dir.path(), storage, "link");
+    assert_eq!(run.run(&PaneFollowLink), Outcome::Handled);
     let pane = active_pane(&run.state);
-    assert_eq!(pane.at, Location::new_local(dir.path()));
-    assert_eq!(
-        pane.current().map(|entry| entry.name_lossy().into_owned()),
-        Some("real.txt".to_string())
-    );
+    assert_eq!(pane.at, real);
+}
+
+#[test]
+fn metadata_relative_symlink_file_target_opens_the_parent_with_the_cursor() {
+    let dir = tempfile::tempdir().expect("the test directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    write_file(&*storage, dir.path(), "real.txt", 3);
+    let sub = Location::new_local(dir.path().join("sub"));
+    storage.create_dir(&sub).expect("make the sub folder");
+    let link = sub.join("link.txt");
+    let relative = Location::from_parts(Scheme::Local, PathBuf::from("../real.txt"));
+    storage.symlink(&relative, &link).expect("make the link");
+    let mut run = cursor_run(&sub.path, storage, "link.txt");
+    assert_eq!(run.run(&PaneFollowLink), Outcome::Handled);
+    assert_focus(&run, dir.path(), "real.txt");
 }
 
 #[test]

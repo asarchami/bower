@@ -154,7 +154,7 @@ pub(crate) fn copy_paths(cx: &mut CmdCtx, clipboard: &dyn Clipboard) -> Outcome 
 ///
 /// A path with only safe characters stays plain. Any other path takes single
 /// quotes, and a single quote inside becomes `'\''`.
-fn quote_path(path: &str) -> String {
+pub(super) fn quote_path(path: &str) -> String {
     let safe = !path.is_empty()
         && path
             .chars()
@@ -310,17 +310,17 @@ fn focus_link_file(cx: &mut CmdCtx, target: &Location) -> Outcome {
     }
 }
 
-/// The parent-relative target of a relative symlink (R-120).
+/// The parent-relative target of a raw relative symlink target (R-120).
 ///
-/// `Local::stat` joins a relative target to the link path. This call turns
-/// that path into the path below the parent folder.
+/// `Local::stat` joins a relative target to the parent folder. A test fake
+/// can still give the raw relative text, so this fallback joins it to the
+/// parent folder.
 fn relative_link_target(link: &Location, target: &Location) -> Option<Location> {
-    let rest = target.path.strip_prefix(&link.path).ok()?;
-    if rest.as_os_str().is_empty() {
+    if !target.path.is_relative() {
         return None;
     }
     let parent = link.parent()?;
-    Some(parent.join(rest))
+    Some(parent.join(&target.path))
 }
 
 #[derive(Clone, Copy, Debug, Default)]

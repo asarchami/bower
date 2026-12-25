@@ -85,15 +85,227 @@ fn a_text_entry_asks_for_an_open_request() {
 }
 
 #[test]
-fn a_path_with_a_single_quote_is_rejected() {
+fn an_apostrophe_path_is_passed_to_xdg_open_as_one_argument() {
     let dir = tempfile::tempdir().expect("the pane directory");
-    let mut run = TestRun::new(pane_state(dir.path(), &["a'b.txt"]));
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let name = "O'Reilly's book.pdf";
+    touch_row(&*storage, &dir.path().join(name));
+    let mut run = cursor_run(dir.path(), storage, name);
     let rules = bower_config::config::Opener::default().rules;
+    assert_eq!(run.with_rules(&PaneEnter, &rules), Outcome::Handled);
+    let path = Location::new_local(dir.path()).join(name).to_string();
+    let request = run.state.open_request.as_ref().expect("the open request");
+    assert_eq!(request.program, "sh");
     assert_eq!(
-        run.with_rules(&PaneEnter, &rules),
-        Outcome::rejected("the path holds a quote character")
+        request.args,
+        vec![
+            "-c".to_string(),
+            "xdg-open \"$1\"".to_string(),
+            "sh".to_string(),
+            path,
+        ]
     );
+    assert_eq!(pane_of(&run.state).at, Location::new_local(dir.path()));
+}
+
+#[test]
+fn an_apostrophe_path_is_single_quoted_for_an_opener_rule() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let name = "O'Reilly's book.pdf";
+    touch_row(&*storage, &dir.path().join(name));
+    let mut run = cursor_run(dir.path(), storage, name);
+    let rules = [OpenerRule {
+        mime: None,
+        suffix: Some("pdf".to_string()),
+        open: "view {path}".to_string(),
+    }];
+    assert_eq!(run.with_rules(&PaneEnter, &rules), Outcome::Handled);
+    let path = Location::new_local(dir.path()).join(name).to_string();
+    let quoted = format!("'{}'", path.replace('\'', "'\\''"));
+    assert_eq!(open_text(&run.state), format!("-c view {quoted}"));
+}
+
+#[test]
+fn entering_a_symlink_to_a_file_asks_for_an_open_request() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let real = write_file(&*storage, dir.path(), "real.txt", 3);
+    let link = Location::new_local(dir.path().join("link.txt"));
+    storage.symlink(&real, &link).expect("make the link");
+    let mut run = cursor_run(dir.path(), storage, "link.txt");
+    assert_eq!(run.run(&PaneEnter), Outcome::Handled);
+    let request = run.state.open_request.as_ref().expect("the open request");
+    let link_text = link.to_string();
+    assert_eq!(
+        request.args.last().map(String::as_str),
+        Some(link_text.as_str())
+    );
+    assert_eq!(pane_of(&run.state).at, Location::new_local(dir.path()));
+}
+
+#[test]
+fn entering_a_symlink_to_a_directory_moves_the_pane() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let real = sub_dir(&*storage, dir.path(), "real");
+    storage
+        .write(&Location::new_local(real.join("inside.txt")), b"x")
+        .expect("write the inner file");
+    let link = Location::new_local(dir.path().join("link"));
+    storage
+        .symlink(&Location::new_local(&real), &link)
+        .expect("make the link");
+    let mut run = cursor_run(dir.path(), storage, "link");
+    assert_eq!(run.run(&PaneEnter), Outcome::Handled);
+    assert_eq!(pane_of(&run.state).at, link);
+    assert_eq!(rows_of(&run.state), ["inside.txt"]);
+}
+
+#[test]
+fn entering_a_broken_symlink_is_rejected() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let missing = Location::new_local(dir.path().join("missing.txt"));
+    let link = Location::new_local(dir.path().join("broken"));
+    storage.symlink(&missing, &link).expect("make the link");
+    let mut run = cursor_run(dir.path(), storage, "broken");
+    assert_eq!(
+        run.run(&PaneEnter),
+        Outcome::rejected("the symlink target is missing or loops")
+    );
+    assert_eq!(pane_of(&run.state).at, Location::new_local(dir.path()));
     assert!(run.state.open_request.is_none());
+}
+
+#[test]
+fn entering_a_symlink_loop_is_rejected() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let first = Location::new_local(dir.path().join("first"));
+    let second = Location::new_local(dir.path().join("second"));
+    storage
+        .symlink(
+            &Location::from_parts(Scheme::Local, PathBuf::from("second")),
+            &first,
+        )
+        .expect("make the first link");
+    storage
+        .symlink(
+            &Location::from_parts(Scheme::Local, PathBuf::from("first")),
+            &second,
+        )
+        .expect("make the second link");
+    let mut run = cursor_run(dir.path(), storage, "first");
+    assert_eq!(
+        run.run(&PaneEnter),
+        Outcome::rejected("the symlink target is missing or loops")
+    );
+    assert_eq!(pane_of(&run.state).at, Location::new_local(dir.path()));
+}
+
+/// One archive `one.zip` holding `alpha.txt` in the pane directory.
+fn archive_fixture(dir: &tempfile::TempDir) -> (Arc<dyn Storage>, Location) {
+    let storage: Arc<dyn Storage> = Arc::new(Local::new());
+    let source = Location::new_local(dir.path().join("alpha.txt"));
+    storage
+        .write(&source, b"alpha")
+        .expect("write the archive source");
+    let archive = Location::new_local(dir.path().join("one.zip"));
+    bower_fs::archive::compress(&archive, std::slice::from_ref(&source)).expect("make the archive");
+    storage.remove(&source).expect("remove the archive source");
+    (storage, archive)
+}
+
+#[test]
+fn entering_an_archive_extracts_to_a_fresh_target() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let (storage, _archive) = archive_fixture(&dir);
+    let mut run = cursor_run(dir.path(), storage, "one.zip");
+    assert_eq!(run.run(&PaneEnter), Outcome::Handled);
+    wait_plan_done_local(&run);
+    let target = Location::new_local(dir.path().join("one"));
+    assert_eq!(
+        run.storage
+            .read_prefix(&target.join("alpha.txt"), 64)
+            .expect("the extracted entry"),
+        b"alpha"
+    );
+}
+
+#[test]
+fn entering_an_archive_prompts_when_the_extract_target_exists() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let (storage, _archive) = archive_fixture(&dir);
+    let mut fresh = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
+    assert_eq!(fresh.run(&PaneEnter), Outcome::Handled);
+    wait_plan_done_local(&fresh);
+
+    let prompt = "The target holds an entry with this name";
+    let mut ask = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
+    assert_eq!(
+        ask.run(&PaneEnter),
+        Outcome::NeedsInput(InputSpec::with_initial(prompt, "replace"))
+    );
+    assert!(ask.tasks.snapshot().is_empty());
+    let mut skip = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
+    assert_eq!(
+        skip.with_answer(&PaneEnter, prompt, "skip"),
+        Outcome::Handled
+    );
+    assert!(skip.tasks.snapshot().is_empty());
+    let mut keep = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
+    assert_eq!(
+        keep.with_answer(&PaneEnter, prompt, "keep both"),
+        Outcome::Handled
+    );
+    let views = keep.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Extract);
+    wait_plan_done_local(&keep);
+    let kept = Location::new_local(dir.path().join("one (1)"));
+    assert_eq!(
+        keep.storage
+            .read_prefix(&kept.join("alpha.txt"), 64)
+            .expect("the kept archive entry"),
+        b"alpha"
+    );
+}
+
+#[test]
+fn entering_an_existing_archive_target_replaces_on_answer() {
+    let dir = tempfile::tempdir().expect("the pane directory");
+    let (storage, _archive) = archive_fixture(&dir);
+    let prompt = "The target holds an entry with this name";
+    let mut replace = cursor_run(dir.path(), storage, "one.zip");
+    assert_eq!(replace.run(&PaneEnter), Outcome::Handled);
+    wait_plan_done_local(&replace);
+    let mut ask = cursor_run(dir.path(), Arc::clone(&replace.storage), "one.zip");
+    assert_eq!(
+        ask.run(&PaneEnter),
+        Outcome::NeedsInput(InputSpec::with_initial(prompt, "replace"))
+    );
+    assert_eq!(
+        ask.with_answer(&PaneEnter, prompt, "replace"),
+        Outcome::Handled
+    );
+    wait_plan_done_local(&ask);
+    let target = Location::new_local(dir.path().join("one"));
+    assert_eq!(
+        ask.storage
+            .read_prefix(&target.join("alpha.txt"), 64)
+            .expect("the replaced archive entry"),
+        b"alpha"
+    );
+}
+
+/// Wait for the one extract task of a pane test and assert that it is done.
+fn wait_plan_done_local(run: &TestRun) {
+    let views = run.tasks.snapshot();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].kind, PlanKind::Extract);
+    let view = run.tasks.wait(views[0].id, TIMEOUT).expect("the task ends");
+    assert_eq!(view.state, TaskState::Done);
 }
 
 #[test]

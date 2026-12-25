@@ -1,5 +1,6 @@
 //! Cursor, pane, focus, split, swap, and root commands.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use bower_shared::{Kind, Location, PaneId, Scheme};
@@ -7,7 +8,7 @@ use bower_shared::{Kind, Location, PaneId, Scheme};
 use crate::FocusId;
 use crate::layout::{Axis, Crossing, Tab};
 use crate::opener::{self, OpenAction};
-use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind};
+use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind, keep_both_name};
 use crate::preview::{self};
 use crate::process::{ProcessSpec, SpawnMode};
 use crate::state::AppState;
@@ -198,16 +199,17 @@ fn history_move(cx: &mut CmdCtx, to: Location) -> Outcome {
 
 /// The shell text of one path. A path outside the plain set takes single quotes.
 ///
-/// The call takes no path with a single quote. The caller rejects that path
-/// first, so the quoted text holds no quote character.
+/// A single quote inside the path becomes `'\''` in the quoted text (R-11,
+/// AG-3).
 fn shell_path(path: &str) -> String {
-    let plain = path
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-+@,:%=".contains(c));
+    let plain = !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+@,:%=".contains(c));
     if plain {
         path.to_string()
     } else {
-        format!("'{path}'")
+        format!("'{}'", path.replace('\'', "'\\''"))
     }
 }
 
@@ -219,9 +221,6 @@ fn shell_path(path: &str) -> String {
 /// when `at` is the runtime temp file of an archive entry (R-124).
 fn open_entry(cx: &mut CmdCtx, at: &Location, temp: bool) -> Outcome {
     let path = at.to_string();
-    if path.contains('\'') {
-        return Outcome::rejected("the path holds a quote character");
-    }
     let cwd = at.parent().unwrap_or_else(|| at.clone()).path;
     let suffix = at.path.extension().and_then(|extension| extension.to_str());
     let mut request = match opener::resolve(cx.opener_rules, suffix, None) {
@@ -269,12 +268,39 @@ fn open_archive_entry(cx: &mut CmdCtx, at: &Location) -> Outcome {
 
 /// Submit one `Extract` plan for the archive file `at` (R-98, D-103).
 ///
-/// The call starts no child. The task engine runs the plan. The `[archive]`
-/// table names the top of the archive in a later wave.
+/// The call starts no child. The task engine runs the plan. When the target
+/// folder exists, the call asks for the conflict policy first (R-8, A-6).
 fn extract_archive(cx: &mut CmdCtx, at: Location) -> Outcome {
+    let mut to = extract_target(&at);
+    if cx.storage.stat(&to).is_ok() {
+        let value = match cx.ask("The target holds an entry with this name", "replace") {
+            Ok(value) => value,
+            Err(outcome) => return outcome,
+        };
+        let Some(policy) = conflict_policy_of(&value) else {
+            return Outcome::rejected("the answer names no conflict policy");
+        };
+        match policy {
+            ConflictPolicy::Replace => {}
+            ConflictPolicy::KeepBoth => {
+                let Some(parent) = to.parent() else {
+                    return Outcome::rejected("the extract target has no parent folder");
+                };
+                let Some(name) = to.file_name().map(|name| name.to_os_string()) else {
+                    return Outcome::rejected("the extract target has no name");
+                };
+                let taken = |candidate: &OsStr| cx.storage.stat(&parent.join(candidate)).is_ok();
+                to = parent.join(keep_both_name(&name, &taken));
+            }
+            ConflictPolicy::Skip => return Outcome::Handled,
+            ConflictPolicy::Ask => {
+                return Outcome::rejected("the answer names no conflict policy");
+            }
+        }
+    }
     let item = PlanItem {
-        from: at.clone(),
-        to: extract_target(&at),
+        from: at,
+        to,
         policy: ConflictPolicy::Replace,
     };
     let plan = Plan {
@@ -329,14 +355,35 @@ impl Command for PaneEnter {
     }
 }
 
-/// Enter the entry under the cursor of the focused pane (R-4, R-36, R-98).
-fn enter_pane(cx: &mut CmdCtx) -> Outcome {
-    let Some((at, kind)) = cursor_entry(cx.state) else {
-        return Outcome::rejected("the pane holds no entry at the cursor");
-    };
-    if matches!(kind, Kind::Dir | Kind::Symlink) {
-        return move_pane(cx, at);
+/// The most symlink hops that an `Enter` follows before a loop (R-9).
+const MAX_SYMLINK_HOPS: usize = 16;
+
+/// Follow the symlink chain at `at` through the storage seam (D-3).
+///
+/// The call answers the kind of the final target. A missing target, a link
+/// without a target, or more than 16 hops gives one rejection.
+fn symlink_target_kind(cx: &CmdCtx, at: &Location) -> std::result::Result<Kind, Outcome> {
+    let missing = || Outcome::rejected("the symlink target is missing or loops");
+    let mut current = at.clone();
+    let mut hops = 0;
+    loop {
+        let entry = cx.storage.stat(&current).map_err(|_| missing())?;
+        if entry.kind != Kind::Symlink {
+            return Ok(entry.kind);
+        }
+        let Some(link_to) = entry.link_to else {
+            return Err(missing());
+        };
+        hops += 1;
+        if hops > MAX_SYMLINK_HOPS {
+            return Err(missing());
+        }
+        current = link_to;
     }
+}
+
+/// Open one file entry at `at`, and extract it when it is an archive (R-36, R-98).
+fn open_file_entry(cx: &mut CmdCtx, at: Location) -> Outcome {
     // An entry inside an archive has no real path, so the open goes
     // through a runtime temp file (R-124, R-138).
     if in_archive(cx.state) {
@@ -346,6 +393,26 @@ fn enter_pane(cx: &mut CmdCtx) -> Outcome {
         return extract_archive(cx, at);
     }
     open_entry(cx, &at, false)
+}
+
+/// Enter the entry under the cursor of the focused pane (R-4, R-36, R-98).
+fn enter_pane(cx: &mut CmdCtx) -> Outcome {
+    let Some((at, kind)) = cursor_entry(cx.state) else {
+        return Outcome::rejected("the pane holds no entry at the cursor");
+    };
+    if kind == Kind::Dir {
+        return move_pane(cx, at);
+    }
+    if kind == Kind::Symlink {
+        let target_kind = match symlink_target_kind(cx, &at) {
+            Ok(kind) => kind,
+            Err(outcome) => return outcome,
+        };
+        if target_kind == Kind::Dir {
+            return move_pane(cx, at);
+        }
+    }
+    open_file_entry(cx, at)
 }
 
 #[derive(Clone, Copy, Debug, Default)]

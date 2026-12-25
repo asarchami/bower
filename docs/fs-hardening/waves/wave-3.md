@@ -24,7 +24,7 @@ Shared interfaces: `Local::stat` corrected `link_to` (W2-T1) and `TaskEngine` `C
   - Done when: `cargo test -p bower-core -- file` passes with conflict tests for extract and compress.
   - Watch: For `compress_items`, `cx.ask` is already called once for `"Archive name"`. Make sure a second prompt only fires when the chosen archive path already exists (if `cx.answer` matches the conflict prompt, handle both cleanly — or distinguish by prompt text via `Answer.prompt`).
 
-- [ ] W3-T3 Fix symlink-to-file `enter_pane`, POSIX `shell_path`, `extract_archive` conflict, and `relative_link_target` | files: crates/bower-core/src/commands/nav_cmds.rs, crates/bower-core/src/commands/operation_cmds.rs | test: cargo test -p bower-core -- nav operation | commit: fix(core): fix symlink Enter, apostrophe opener, and follow-link target
+- [x] W3-T3 Fix symlink-to-file `enter_pane`, POSIX `shell_path`, `extract_archive` conflict, and `relative_link_target` | files: crates/bower-core/src/commands/nav_cmds.rs, crates/bower-core/src/commands/operation_cmds.rs | test: cargo test -p bower-core -- nav operation | commit: fix(core): fix symlink Enter, apostrophe opener, and follow-link target
   - Why: R-8, R-9, R-11, AG-3, D-3, C-3
   - Context: Read `crates/bower-core/src/commands/nav_cmds.rs` (L200-355) and `crates/bower-core/src/commands/operation_cmds.rs` (L285-330). `enter_pane` routes all `Kind::Symlink` to `move_pane`. `open_entry` rejects `'`. `relative_link_target` in `operation_cmds.rs` worked around the old `Local::stat` bug.
   - Steps:
@@ -60,3 +60,5 @@ Shared interfaces: `Local::stat` corrected `link_to` (W2-T1) and `TaskEngine` `C
 | W3-T1 | Added the conflict-policy tests to the existing `commands/tests/ssh_route.rs` file | The command test module lives there, and the task block does not name a separate test file. |
 | W3-T2 | Added the archive conflict tests to `commands/tests/file.rs` | The archive command tests live in that file. |
 | W3-T2 | Encoded a custom archive name in the compress conflict prompt | `CmdCtx` carries one answer per run, so the prompt text preserves the chosen custom name across the two prompts. |
+| W3-T3 | Added the nav and follow-link tests to `commands/tests/nav.rs` and `commands/tests/operation.rs` | The command tests live in those files. |
+| W3-T3 | Made the existing `operation_cmds::quote_path` visible to sibling commands | W3-T4 reuses the helper, so `create_cmds` holds no duplicate quoting function. |
