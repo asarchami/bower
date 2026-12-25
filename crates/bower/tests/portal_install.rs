@@ -87,6 +87,15 @@ impl Fixture {
             .expect("the install script runs")
     }
 
+    /// Run the script with an explicit BOWER_BIN and desktop value.
+    fn run_with_desktop(&self, args: &[&str], binary: &Path, desktop: &str) -> Output {
+        self.command(args)
+            .env("BOWER_BIN", binary)
+            .env("XDG_CURRENT_DESKTOP", desktop)
+            .output()
+            .expect("the script runs")
+    }
+
     /// Create one executable fake bower binary under the fixture root.
     fn binary(&self, name: &str) -> PathBuf {
         let path = self.bin.join(name);
@@ -210,7 +219,7 @@ fn expected_dbus_service(binary: &Path) -> String {
 
 fn expected_unit(binary: &Path) -> String {
     format!(
-        "[Unit]\nDescription=Bower file chooser portal backend\n[Service]\nType=dbus\nBusName={DBUS_NAME}\nExecStart={} __portal\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=Bower file chooser portal backend\nPartOf=graphical-session.target\nAfter=graphical-session.target\n[Service]\nType=dbus\nBusName={DBUS_NAME}\nExecStart={} __portal\n[Install]\nWantedBy=default.target\n",
         binary.display()
     )
 }
@@ -290,6 +299,63 @@ fn portal_install_keeps_other_portal_keys_comments_and_one_backup() {
     let backups = fixture.backup_paths();
     assert_eq!(backups.len(), 1, "the backups are {backups:?}");
     assert_installed(&fixture, &binary);
+}
+
+#[test]
+fn portal_install_splits_colon_separated_desktop_tokens() {
+    let fixture = Fixture::new();
+    let config_dir = fixture.portal_config_dir();
+    let wlroots_original = "# wlroots portal config.\n[preferred]\ndefault=wlroots\n";
+    let base_original = "# Base config stays.\n[preferred]\ndefault=gtk\n";
+    fixture.write_file(&config_dir.join("wlroots-portals.conf"), wlroots_original);
+    fixture.write_file(&fixture.portals_conf(), base_original);
+    let binary = fixture.binary("bower");
+
+    let output =
+        fixture.run_with_desktop(&["--install", "--no-restart"], &binary, "Hyprland:wlroots");
+    assert_success(&output);
+
+    fixture.assert_file(
+        config_dir.join("wlroots-portals.conf"),
+        format!("{wlroots_original}{FILE_CHOOSER_LINE}\n"),
+    );
+    fixture.assert_file(&fixture.portals_conf(), base_original);
+    assert!(!config_dir.join("hyprland-portals.conf").exists());
+    fixture.assert_file(
+        config_dir.join("wlroots-portals.conf.bak"),
+        wlroots_original,
+    );
+
+    let output = fixture.run_with_desktop(
+        &["--uninstall", "--no-restart"],
+        &binary,
+        "Hyprland:wlroots",
+    );
+    assert_success(&output);
+    fixture.assert_file(config_dir.join("wlroots-portals.conf"), wlroots_original);
+    fixture.assert_file(&fixture.portals_conf(), base_original);
+    assert!(fixture.backup_paths().is_empty());
+}
+
+#[test]
+fn portal_install_prefers_first_existing_desktop_token_config() {
+    let fixture = Fixture::new();
+    let config_dir = fixture.portal_config_dir();
+    let hyprland_original = "# Hyprland portal config.\n[preferred]\ndefault=hyprland\n";
+    let wlroots_original = "# wlroots portal config.\n[preferred]\ndefault=wlroots\n";
+    fixture.write_file(&config_dir.join("hyprland-portals.conf"), hyprland_original);
+    fixture.write_file(&config_dir.join("wlroots-portals.conf"), wlroots_original);
+    let binary = fixture.binary("bower");
+
+    let output =
+        fixture.run_with_desktop(&["--install", "--no-restart"], &binary, "Hyprland:wlroots");
+    assert_success(&output);
+
+    fixture.assert_file(
+        config_dir.join("hyprland-portals.conf"),
+        format!("{hyprland_original}{FILE_CHOOSER_LINE}\n"),
+    );
+    fixture.assert_file(config_dir.join("wlroots-portals.conf"), wlroots_original);
 }
 
 #[test]

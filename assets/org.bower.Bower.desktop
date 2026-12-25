@@ -8,5 +8,5 @@ Terminal=false
 Categories=System;FileManager;
 MimeType=inode/directory;
 StartupNotify=true
-DBusActivatable=true
+DBusActivatable=false
 Keywords=files;file manager;

@@ -40,7 +40,7 @@ Shared interfaces: `design.md` Data and interfaces (`parse_file_uri`, `program_o
   - Done when: Failing `pkexec`/helper invocations include stderr text in the error message and timeout tests remain fast and deadlock-free.
   - Watch: Do NOT join the stderr thread inside `std::thread::scope`, or a grandchild holding stderr open during timeout will block exit. A detached thread + `recv_timeout(100ms)` avoids both pipe-buffer deadlock and grandchild hangs.
 
-- [ ] W1-T4 Set `DBusActivatable=false`, split `XDG_CURRENT_DESKTOP` on `:`, and add systemd graphical-session target | files: assets/org.bower.Bower.desktop, crates/bower-portal/src/check.rs, scripts/install-file-picker.sh, crates/bower/tests/portal_install.rs | test: cargo test -p bower-portal -- check && cargo test -p bower --test portal_install && bash -n scripts/install-file-picker.sh | commit: fix(portal): fix desktop activation, colon-separated XDG_CURRENT_DESKTOP, and systemd target
+- [x] W1-T4 Set `DBusActivatable=false`, split `XDG_CURRENT_DESKTOP` on `:`, and add systemd graphical-session target | files: assets/org.bower.Bower.desktop, crates/bower-portal/src/check.rs, scripts/install-file-picker.sh, crates/bower/tests/portal_install.rs | test: cargo test -p bower-portal -- check && cargo test -p bower --test portal_install && bash -n scripts/install-file-picker.sh | commit: fix(portal): fix desktop activation, colon-separated XDG_CURRENT_DESKTOP, and systemd target
   - Why: R-7, R-9, A-2, A-5
   - Context: Read `assets/org.bower.Bower.desktop` (L1-12), `crates/bower-portal/src/check.rs` (L58-87), `scripts/install-file-picker.sh` (L22-37, L152-169, L660-665 `run_uninstall`), and `crates/bower/tests/portal_install.rs` (L211-216 `expected_unit`).
   - Steps:
