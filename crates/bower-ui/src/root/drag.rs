@@ -404,6 +404,8 @@ impl Root {
     }
 
     /// Handle a pointer move over one favorites heading (R-223, R-224).
+    ///
+    /// The SSH heading takes no favorite drop.
     pub fn drag_sidebar_heading(
         &mut self,
         anchor: usize,
@@ -412,6 +414,15 @@ impl Root {
         now: Instant,
     ) -> bool {
         if self.drag.is_none() {
+            return false;
+        }
+        let favorite_heading = self.state.sidebar.places.get(anchor).is_some_and(|place| {
+            matches!(
+                place.kind,
+                bower_core::PlaceKind::Favorite | bower_core::PlaceKind::FavoriteFile
+            )
+        });
+        if !favorite_heading {
             return false;
         }
         self.drag_target_at = Some(at);

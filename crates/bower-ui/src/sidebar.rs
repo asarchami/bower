@@ -174,14 +174,24 @@ impl SidebarView {
         }
     }
 
-    /// The heading rows before the favorite blocks (R-7, R-162).
+    /// The heading rows before the favorite blocks (R-4, R-7, R-162).
     ///
-    /// The folder favorites follow the fixed rows and the file favorites
-    /// follow the folder favorites (design section 7). Each block with a row
-    /// holds one heading.
+    /// The saved server rows hold their own SSH section before the favorites
+    /// (design section 7). The folder favorites follow it, and the file
+    /// favorites follow the folder favorites. Each block with a row holds one
+    /// heading.
     pub fn headings(&self) -> Vec<(usize, &'static str)> {
         let rows = self.rows();
         let mut headings = Vec::new();
+        if let Some((index, _)) = self
+            .state
+            .places
+            .iter()
+            .enumerate()
+            .find(|(_, place)| place.kind == PlaceKind::Server)
+        {
+            headings.push((index, "SSH"));
+        }
         if let Some(row) = rows.iter().find(|row| row.favorite && !row.file_favorite) {
             headings.push((row.index, "★ Favorites"));
         }
@@ -630,6 +640,22 @@ mod tests {
     fn the_folder_and_file_rows_take_two_headings() {
         let headings = file_view().headings();
         assert_eq!(headings, vec![(1, "★ Favorites"), (2, "★ Favorite files")]);
+    }
+
+    #[test]
+    fn the_saved_server_rows_take_their_own_ssh_heading() {
+        let state = SidebarState {
+            places: vec![
+                place("Home", "home", "/home/ada", PlaceKind::Fixed),
+                remote_place("box", "server", "ssh://box", PlaceKind::Server),
+                place("Work", "dir", "/home/ada/work", PlaceKind::Favorite),
+            ],
+            cursor: 0,
+            collapsed: false,
+            favorite_files: Vec::new(),
+        };
+        let headings = SidebarView::new(state, true, Theme::default()).headings();
+        assert_eq!(headings, vec![(1, "SSH"), (2, "★ Favorites")]);
     }
 
     #[test]
