@@ -77,7 +77,9 @@ impl Root {
     pub(super) fn on_key_press(&mut self, press: KeyPress<'_>) -> bool {
         let now = Instant::now();
         self.note_search_activity(now);
+        self.poll_path_completion();
         let handled = self.on_key_press_inner(press);
+        self.record_frecency_visits();
         self.sync_prewarm_change(now);
         handled
     }
@@ -85,6 +87,12 @@ impl Root {
     /// Run one parsed key press after the idle activity hook (R-217).
     fn on_key_press_inner(&mut self, press: KeyPress<'_>) -> bool {
         if search_key(self, &press) {
+            return true;
+        }
+        if path_bar_combo(self, &press) {
+            return true;
+        }
+        if self.path_bar.active && !press.ctrl && !press.alt && self.path_bar_key(press.key) {
             return true;
         }
         if press.key == "Esc" && !press.ctrl && !press.alt && self.drag.is_some() {
@@ -199,6 +207,7 @@ impl Root {
             Overlay::Menu => self.menu_key(key),
             Overlay::Hints => self.hint_key(key),
             Overlay::Input => self.input_key(key),
+            Overlay::Frecency => self.frecency_key(key),
             // W5 routes the current search keys before this fallback.
             Overlay::CurrentSearch => None,
             // W7 routes the recursive modal keys before this fallback.
@@ -292,7 +301,9 @@ impl Root {
             return;
         };
         self.stale = true;
-        self.run_command(id, None);
+        if !self.run_nav_ux_command(id, None) {
+            self.run_command(id, None);
+        }
         self.overlay = self.derive_overlay();
     }
 
@@ -816,11 +827,15 @@ impl Root {
         // The palette closes before the command draws its own view (R-83).
         self.state.palette_open = false;
         self.overlay = self.derive_overlay();
+        let args = line.as_ref().map(|(_, arguments)| arguments.clone());
         let Some(id) = run else {
             self.notify_error("the command line names no command");
             return;
         };
         self.stale = true;
+        if self.run_nav_ux_command(id, args.as_deref()) {
+            return;
+        }
         match line {
             Some((_, arguments)) if !arguments.is_empty() => {
                 let text = arguments.join(" ");
@@ -1084,6 +1099,27 @@ fn clear_marks_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
     false
 }
 
+/// Open the editable path bar on `Ctrl+L` in a one-pane tab (R-1).
+///
+/// A split tab keeps the `focus:right` chord so the two panes stay reachable
+/// by keyboard.
+fn path_bar_combo(root: &mut Root, press: &KeyPress<'_>) -> bool {
+    if !press.ctrl || press.alt || press.shift || press.key != "l" {
+        return false;
+    }
+    let split = root
+        .state
+        .active_tab()
+        .is_some_and(|tab| tab.panes.len() >= 2);
+    if split {
+        return false;
+    }
+    if !root.path_bar.active {
+        root.enter_path_bar(None);
+    }
+    true
+}
+
 /// Press one chord on the dispatcher of the focus section (design section 9,
 /// D-32).
 fn press_chord(root: &mut Root, press: &KeyPress<'_>) -> Option<(Step, Option<u32>)> {
@@ -1132,6 +1168,9 @@ fn apply_step(root: &mut Root, step: Step, key_digit: Option<u32>) -> bool {
             // (R-181, D-174).
             if id.as_str() == "input:context-menu" {
                 root.open_keyboard_menu();
+            }
+            if root.run_nav_ux_command(id, None) {
+                return true;
             }
             root.run_command(id, None)
         }

@@ -75,6 +75,8 @@ pub enum Overlay {
     CurrentSearch,
     /// The recursive search modal (R-208).
     RecursiveSearch,
+    /// The recent-folder jump overlay (R-2).
+    Frecency,
 }
 
 impl Overlay {
@@ -111,6 +113,8 @@ impl Root {
         self.menu_anchor = None;
         self.menu_hover = None;
         self.menu_first = 0;
+        self.frecency.open = false;
+        self.nav_menu = None;
         self.overlay = self.derive_overlay();
     }
 
@@ -124,6 +128,9 @@ impl Root {
         }
         if self.input.is_some() {
             return Overlay::Input;
+        }
+        if self.frecency.open {
+            return Overlay::Frecency;
         }
         if self.state.menu_open {
             return Overlay::Menu;
@@ -240,7 +247,160 @@ impl Root {
             Overlay::Input => Some(self.input_overlay_element(cx)),
             Overlay::CurrentSearch => Some(self.current_search_element(cx)),
             Overlay::RecursiveSearch => Some(self.recursive_search_element(cx)),
+            Overlay::Frecency => Some(self.frecency_overlay_element(cx)),
         }
+    }
+
+    /// The recent-folder overlay with its filter field and pointer rows
+    /// (R-2).
+    fn frecency_overlay_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let style = surface::resolve(&self.theme, "favorite_files");
+        let meta = style.muted_fg;
+        let cursor = style.active_bg;
+        let hover = style.hover_bg;
+        let field_style = surface::resolve(&self.theme, "input_field");
+        let mut column = self.panel_with(&style);
+        column = column.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(style.shape.item_gap)
+                .text_color(meta)
+                .child("Recent folders")
+                .child(format!("{} rows", self.frecency.rows.len())),
+        );
+        let query_chars: Vec<char> = self.frecency.query.chars().collect();
+        let query_cursor = query_chars.len();
+        let before: String = query_chars[..query_cursor].iter().collect();
+        let field = field_element(
+            div().flex().flex_row().items_center().w_full(),
+            &field_style,
+        )
+        .child(div().child(before))
+        .child(caret_element(&field_style));
+        column = column.child(
+            field
+                .id("frecency-filter")
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .test_support(),
+        );
+        if self.frecency.rows.is_empty() {
+            column = column.child(
+                div()
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
+                    .text_color(meta)
+                    .child("No recent folders"),
+            );
+        } else {
+            for (index, row) in self.frecency.rows.iter().enumerate() {
+                let mut line = div()
+                    .flex()
+                    .flex_row()
+                    .gap(style.shape.item_gap)
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
+                    .child(row.path.to_string_lossy().into_owned());
+                if index == self.frecency.cursor {
+                    line = line.bg(cursor);
+                } else if self.frecency.hover == Some(index) {
+                    line = line.bg(hover);
+                }
+                if let Some(context) = cx.as_mut() {
+                    let context: &mut Context<Self> = context;
+                    column = column.child(
+                        line.id(("frecency-row", index))
+                            .role(Role::ListItem)
+                            .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                                root.click_frecency_row(index);
+                                if root.needs_rebuild() {
+                                    root.rebuild_views(window, cx);
+                                }
+                                cx.notify();
+                            }))
+                            .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                                root.hover_frecency_row(index, *hovered);
+                                cx.notify();
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                context.listener(
+                                    move |root, event: &MouseDownEvent, _window, cx| {
+                                        cx.stop_propagation();
+                                        root.right_click_frecency_row(
+                                            index,
+                                            (event.position.x.as_f32(), event.position.y.as_f32()),
+                                        );
+                                        cx.notify();
+                                    },
+                                ),
+                            )
+                            .test_support(),
+                    );
+                } else {
+                    column = column.child(line);
+                }
+            }
+        }
+        overlay_layer(column, style.shape.width_share, cx)
+    }
+
+    /// The small navigation context menu over the panes (R-1, R-2).
+    pub(super) fn nav_menu_element_for(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let menu = self.nav_menu.as_ref()?;
+        let style = surface::resolve(&self.theme, "menu");
+        let cursor = style.active_bg;
+        let hover = style.hover_bg;
+        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
+        for (index, action) in menu.actions().iter().enumerate() {
+            let mut line = div()
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(action.label());
+            if index == menu.cursor {
+                line = line.bg(cursor);
+            } else if menu.hover == Some(index) {
+                line = line.bg(hover);
+            }
+            column = column.child(
+                line.id(("nav-menu-row", index))
+                    .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        root.click_nav_menu_row(index);
+                        if root.needs_rebuild() {
+                            root.rebuild_views(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                        root.hover_nav_menu_row(index, *hovered);
+                        cx.notify();
+                    }))
+                    .test_support(),
+            );
+        }
+        let anchor = menu.anchor;
+        let anchored_menu = anchored()
+            .position(point(px(anchor.0), px(anchor.1)))
+            .snap_to_window_with_margin(px(crate::menu::MENU_WINDOW_MARGIN))
+            .child(stop_pointer(column).id("nav-menu-panel").test_support());
+        let layer = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, _window, cx| {
+                    root.close_nav_menu();
+                    cx.notify();
+                }),
+            )
+            .child(deferred(anchored_menu));
+        Some(layer)
     }
 
     /// Draw the open input row as a centered element (R-70).
@@ -297,7 +457,7 @@ fn panel_element(style: &ResolvedSurface) -> Div {
 }
 
 /// Style one text field from its resolved surface (R-257, R-258).
-fn field_element(field: Div, style: &ResolvedSurface) -> Div {
+pub(super) fn field_element(field: Div, style: &ResolvedSurface) -> Div {
     let field = field
         .min_h(style.shape.min_height)
         .px(style.shape.padding_x)
@@ -313,7 +473,7 @@ fn field_element(field: Div, style: &ResolvedSurface) -> Div {
 }
 
 /// The caret box of one text field (R-258).
-fn caret_element(style: &ResolvedSurface) -> Div {
+pub(super) fn caret_element(style: &ResolvedSurface) -> Div {
     div()
         .w(style.caret.width)
         .h(style.caret.height)

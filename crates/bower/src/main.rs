@@ -17,8 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "portal")]
 use bower::portal;
 use bower::{
-    cli, config_dir, favorites, file_manager, home_dir, instance, persist, servers, session,
-    user_dirs,
+    cli, config_dir, favorites, file_manager, frecency, home_dir, instance, persist, servers,
+    session, user_dirs,
 };
 use bower_config::{Config, Keymap, SearchEngine, ServerRow, Theme, defaults};
 use bower_core::{
@@ -178,11 +178,13 @@ fn run_desktop_window(
     let favorite_rows =
         favorites::load_or_migrate(&paths.favorites_path, &settings.config.favorites.items);
     let server_rows = servers::load_servers(&paths.servers_path);
+    let frecency_rows = frecency::load(&paths.frecency_path);
     let boot = Boot {
         paths,
         restored,
         favorite_rows,
         server_rows,
+        frecency_rows,
         cli_path: args.path.is_some(),
         cli_cursor,
         extra_tabs,
@@ -467,6 +469,7 @@ struct Boot {
     restored: Option<session::Session>,
     favorite_rows: favorites::FavoriteRows,
     server_rows: Vec<ServerRow>,
+    frecency_rows: Vec<bower_core::FrecencyRow>,
     cli_path: bool,
     cli_cursor: Option<String>,
     extra_tabs: Vec<(Location, Option<String>)>,
@@ -479,6 +482,7 @@ struct BootPaths {
     session_path: PathBuf,
     favorites_path: PathBuf,
     servers_path: PathBuf,
+    frecency_path: PathBuf,
 }
 
 impl BootPaths {
@@ -488,11 +492,13 @@ impl BootPaths {
         let home = Location::new_local(home_dir());
         let data_home = bower_shared::paths::data_home(None);
         let state_home = bower_shared::paths::state_home(None);
+        let frecency_path = frecency::frecency_path(Some(&state_home), &home.path);
         Self {
             home,
             session_path: session::session_path(Some(state_home)),
             favorites_path: favorites::favorites_path(Some(data_home.clone())),
             servers_path: servers::servers_path(Some(data_home.clone())),
+            frecency_path,
             data_home,
         }
     }
@@ -703,6 +709,10 @@ impl Persist for AppPersist {
     fn servers(&self, rows: &[ServerRow]) {
         self.0.servers(rows);
     }
+
+    fn frecency(&self, rows: &[bower_core::FrecencyRow]) {
+        self.0.frecency(rows);
+    }
 }
 
 /// Map the config engine onto the file system runner engine (R-210).
@@ -736,6 +746,7 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
         restored,
         favorite_rows,
         server_rows,
+        frecency_rows,
         cli_path,
         cli_cursor,
         extra_tabs,
@@ -752,6 +763,7 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
             paths: &paths,
             events,
             fixed_folders: folders,
+            frecency_rows,
         },
     );
     let places = build_places(storage, &paths, &dirs, server_rows);
@@ -799,6 +811,7 @@ struct HandleParts<'a> {
     paths: &'a BootPaths,
     events: Option<mpsc::Receiver<ExternalEvent>>,
     fixed_folders: bower_core::FixedFolders,
+    frecency_rows: Vec<bower_core::FrecencyRow>,
 }
 
 /// Build the window handles from one loaded settings tree.
@@ -808,12 +821,14 @@ fn build_handles(storage: &Arc<dyn Storage>, parts: HandleParts<'_>) -> WindowHa
         paths,
         events,
         fixed_folders,
+        frecency_rows,
     } = parts;
     let restore = settings.config.session.restore;
     let disk = persist::DiskPersist {
         session_path: paths.session_path.clone(),
         favorites_path: paths.favorites_path.clone(),
         servers_path: paths.servers_path.clone(),
+        frecency_path: paths.frecency_path.clone(),
         home: paths.home.path.clone(),
     };
     WindowHandles {
@@ -844,6 +859,8 @@ fn build_handles(storage: &Arc<dyn Storage>, parts: HandleParts<'_>) -> WindowHa
             .unwrap_or(0.18),
         fixed_folders,
         async_local_reads: true,
+        frecency_rows,
+        home: paths.home.path.clone(),
     }
 }
 
@@ -911,6 +928,7 @@ fn run_window(state: AppState, theme: Theme, handles: WindowHandles) {
         .with_assets(bower_ui::gpui_prelude::assets::AllAssets)
         .run(move |cx| {
             init(cx);
+            bower_ui::root::install_key_bindings(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: point(px(200.0), px(200.0)),

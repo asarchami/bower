@@ -63,6 +63,9 @@ impl Root {
 impl Root {
     /// Run one command and answer true when it took the key (design section 9).
     pub fn run_command(&mut self, id: bower_core::CommandId, answer: Option<&Answer>) -> bool {
+        if self.run_nav_ux_command(id, None) {
+            return true;
+        }
         if self.run_search_command(id) {
             return true;
         }

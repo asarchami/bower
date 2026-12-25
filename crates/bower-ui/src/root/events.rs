@@ -315,6 +315,7 @@ impl Root {
             self.state.tabs.len(),
         );
         self.sidebar_share = config.general.ratio.first().copied().unwrap_or(0.18);
+        self.sidebar_default_share = self.sidebar_share;
         self.state.linemode = config.general.linemode;
         self.state.config = bower_core::RuntimeConfig::from_config(&config);
         self.opener_rules = config.opener.rules;

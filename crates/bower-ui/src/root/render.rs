@@ -21,11 +21,12 @@ use crate::status::StatusView;
 use crate::surface;
 
 use super::Root;
-use super::drag::walk_drag;
+use super::drag::{RESIZE_GUTTER_WIDTH, ResizeTarget, walk_drag};
 use super::events::walk_mount_refresh;
+use super::frecency::{PATH_BAR_KEY_CONTEXT, PathBarComplete};
 use super::keys::{KeyPress, key_of_event, walk_hint};
 use super::model::{RETRY_LABEL, focus_pane, split_plan};
-use super::overlay::{apply_font, border_override_set};
+use super::overlay::{apply_font, border_override_set, caret_element, field_element};
 use super::root_mode::walk_root_mode;
 use super::search::walk_search;
 
@@ -120,6 +121,247 @@ struct RegionSpec {
 }
 
 impl Root {
+    /// Add the clickable breadcrumb bar or the editable path bar above one
+    /// pane (R-1).
+    fn add_breadcrumb_header(
+        &self,
+        boxed: Div,
+        pane_id: Option<PaneId>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(pane_id) = pane_id else {
+            return boxed;
+        };
+        let Some(tab) = self.state.active_tab() else {
+            return boxed;
+        };
+        if !tab.panes.contains_key(&pane_id) {
+            return boxed;
+        }
+        if self.path_bar.active && self.path_bar.pane == Some(pane_id) {
+            return boxed.child(self.path_bar_element(pane_id));
+        }
+        boxed.child(self.breadcrumb_element(pane_id, cx))
+    }
+
+    /// Build one clickable breadcrumb bar from the resolved `pane_header`
+    /// surface (R-1).
+    fn breadcrumb_element(
+        &self,
+        pane_id: PaneId,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let style = surface::resolve(&self.theme, "pane_header");
+        let mut bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(style.shape.item_gap)
+            .px(style.shape.padding_x)
+            .py(style.shape.padding_y)
+            .bg(style.bg)
+            .rounded(style.radius)
+            .opacity(style.opacity)
+            .shadow(style.shadow.boxes.clone())
+            .text_color(style.fg);
+        if border_override_set(&self.theme, "pane_header") {
+            bar = bar
+                .border(style.border.width)
+                .border_color(style.border.color);
+        }
+        let mut bar = apply_font(bar, &style);
+        let segments = self.breadcrumb_segments(pane_id);
+        for (index, segment) in segments.into_iter().enumerate() {
+            let mut line = div()
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(segment.label.clone());
+            if self.breadcrumb_hover == Some((pane_id, index)) {
+                line = line.bg(style.hover_bg);
+            }
+            bar = bar.child(
+                line.id(format!("breadcrumb-{}-{}", pane_id.0, index))
+                    .role(Role::Button)
+                    .on_click(cx.listener(move |root, event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        if event.click_count() >= 2 {
+                            root.enter_path_bar(Some(pane_id));
+                        } else {
+                            root.click_breadcrumb_segment(pane_id, index);
+                        }
+                        if root.needs_rebuild() {
+                            root.rebuild_views(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                        root.hover_breadcrumb_segment(pane_id, index, *hovered);
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |root, event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            root.right_click_breadcrumb_segment(
+                                pane_id,
+                                index,
+                                (event.position.x.as_f32(), event.position.y.as_f32()),
+                            );
+                            cx.notify();
+                        }),
+                    )
+                    .test_support(),
+            );
+        }
+        let mut empty = div().flex_1().h_full();
+        if self.breadcrumb_bar_hover == Some(pane_id) {
+            empty = empty.bg(style.hover_bg);
+        }
+        bar = bar.child(
+            empty
+                .id(format!("breadcrumb-empty-{}", pane_id.0))
+                .on_click(cx.listener(move |root, _: &ClickEvent, _window, cx| {
+                    root.enter_path_bar(Some(pane_id));
+                    cx.notify();
+                }))
+                .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                    root.hover_breadcrumb_bar(pane_id, *hovered);
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |root, event: &MouseDownEvent, _window, cx| {
+                        cx.stop_propagation();
+                        root.right_click_breadcrumb_bar(
+                            pane_id,
+                            (event.position.x.as_f32(), event.position.y.as_f32()),
+                        );
+                        cx.notify();
+                    }),
+                )
+                .test_support(),
+        );
+        bar.id(format!("breadcrumb-bar-{}", pane_id.0))
+            .on_click(cx.listener(move |root, _: &ClickEvent, _window, cx| {
+                root.enter_path_bar(Some(pane_id));
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |root, event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    root.right_click_breadcrumb_bar(
+                        pane_id,
+                        (event.position.x.as_f32(), event.position.y.as_f32()),
+                    );
+                    cx.notify();
+                }),
+            )
+            .test_support()
+    }
+
+    /// Build the editable path bar from the resolved `pane_header` and
+    /// `input_field` surfaces (R-1).
+    fn path_bar_element(&self, pane_id: PaneId) -> impl IntoElement + use<> {
+        let style = surface::resolve(&self.theme, "pane_header");
+        let field_style = surface::resolve(&self.theme, "input_field");
+        let mut bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(style.shape.item_gap)
+            .px(style.shape.padding_x)
+            .py(style.shape.padding_y)
+            .bg(style.bg)
+            .rounded(style.radius)
+            .opacity(style.opacity)
+            .shadow(style.shadow.boxes.clone())
+            .text_color(style.fg);
+        if border_override_set(&self.theme, "pane_header") {
+            bar = bar
+                .border(style.border.width)
+                .border_color(style.border.color);
+        }
+        let bar = apply_font(bar, &style);
+        let chars: Vec<char> = self.path_bar.text.chars().collect();
+        let cursor = self.path_bar.cursor.min(chars.len());
+        let before: String = chars[..cursor].iter().collect();
+        let after: String = chars[cursor..].iter().collect();
+        let field = field_element(
+            div().flex().flex_row().items_center().w_full(),
+            &field_style,
+        )
+        .child(div().child(before))
+        .child(caret_element(&field_style))
+        .child(div().child(after));
+        bar.child(
+            field
+                .id(format!("path-bar-field-{}", pane_id.0))
+                .test_support(),
+        )
+        .id(format!("path-bar-{}", pane_id.0))
+        .test_support()
+    }
+
+    /// The colour of one resize gutter from the resolved `pane` surface
+    /// (R-5).
+    pub(super) fn resize_gutter_colour(&self, target: ResizeTarget) -> Rgba {
+        let style = surface::resolve(&self.theme, "pane");
+        let hovered = match target {
+            ResizeTarget::Sidebar => self.sidebar_gutter_hover,
+            ResizeTarget::Split(_) => self.split_gutter_hover,
+        };
+        if hovered {
+            style.accent
+        } else {
+            style.border.color
+        }
+    }
+
+    /// Build one draggable resize gutter with its hover accent (R-5).
+    fn resize_gutter_element(
+        &self,
+        target: ResizeTarget,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colour = self.resize_gutter_colour(target);
+        let mut gutter = match target {
+            ResizeTarget::Sidebar | ResizeTarget::Split(Axis::Horizontal) => {
+                div().w(px(RESIZE_GUTTER_WIDTH)).h_full()
+            }
+            ResizeTarget::Split(Axis::Vertical) => div().h(px(RESIZE_GUTTER_WIDTH)).w_full(),
+        };
+        let id = match target {
+            ResizeTarget::Sidebar => "sidebar-gutter",
+            ResizeTarget::Split(_) => "split-gutter",
+        };
+        gutter = gutter.bg(colour);
+        gutter
+            .id(id)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |root, event: &MouseDownEvent, window, cx| {
+                    if event.click_count >= 2 {
+                        root.reset_resize(target);
+                        cx.notify();
+                        return;
+                    }
+                    let viewport = window.viewport_size();
+                    root.begin_resize(
+                        target,
+                        anchor_of(event.position),
+                        (viewport.width.as_f32(), viewport.height.as_f32()),
+                    );
+                    cx.notify();
+                }),
+            )
+            .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                root.set_resize_hover(target, *hovered);
+                cx.notify();
+            }))
+            .test_support()
+    }
+
     /// Add the archive, root, or remote header row to one pane box (R-125,
     /// R-103, R-15).
     fn add_pane_header(&self, boxed: Div, pane_id: Option<PaneId>, cx: &mut Context<Self>) -> Div {
@@ -186,6 +428,7 @@ impl Root {
         {
             boxed = boxed.border(width).border_color(colour);
         }
+        let boxed = self.add_breadcrumb_header(boxed, pane_id, cx);
         let body = self
             .add_pane_header(boxed, pane_id, cx)
             .child(PaneView::element(list));
@@ -309,7 +552,6 @@ impl Root {
             (list, second)
         };
         let near = relative(ratio);
-        let far = relative(1.0 - ratio);
         let near_pane = self.pane_state_of_leaf(0);
         let far_pane = self.pane_state_of_leaf(1);
         let horizontal = axis == Axis::Horizontal;
@@ -319,9 +561,9 @@ impl Root {
             div().flex().flex_col().h(near).w_full()
         };
         let far_box = if horizontal {
-            div().flex().flex_col().w(far).h_full()
+            div().flex().flex_col().flex_1().h_full()
         } else {
-            div().flex().flex_col().h(far).w_full()
+            div().flex().flex_col().flex_1().w_full()
         };
         let split = div().flex().flex_1();
         let split = if horizontal {
@@ -331,6 +573,7 @@ impl Root {
         };
         split
             .child(self.pane_box(near_box, near_pane, near_list, cx))
+            .child(self.resize_gutter_element(ResizeTarget::Split(axis), cx))
             .child(self.pane_box(far_box, far_pane, far_list, cx))
     }
 
@@ -589,6 +832,9 @@ impl Root {
     /// Sync the frame prerequisites before the window draws (design section 5,
     /// R-42, D-56, D-57).
     fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::frecency::install_key_bindings(cx);
+        self.poll_path_completion();
+        self.record_frecency_visits();
         // The quit command sets one flag, and the window closes (R-42). The
         // session saves before the window closes (R-152, D-149).
         if self.state.quit_requested {
@@ -720,6 +966,7 @@ impl Root {
                 },
                 sidebar,
             ))
+            .child(self.resize_gutter_element(ResizeTarget::Sidebar, cx))
             .child(main);
         // The status bar is the bottom row of the window (R-135, D-110).
         let content = div()
@@ -753,6 +1000,9 @@ impl Root {
         // The overlay sits above the regions and holds no layout space (R-82).
         if let Some(overlay) = self.overlay_element_for(cx) {
             root = root.child(overlay);
+        }
+        if let Some(menu) = self.nav_menu_element_for(cx) {
+            root = root.child(menu);
         }
         root
     }
@@ -798,6 +1048,20 @@ impl Root {
             self.start_task_poll(cx);
         }
         self.poll_events_if_needed(window, cx);
+        // A path completion waits on a worker, so the frame loop polls it
+        // without a block (R-1, N-2).
+        if self.path_completion_pending() {
+            let entity = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                entity.update(cx, |root, cx| {
+                    root.poll_path_completion();
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    cx.notify();
+                });
+            });
+        }
         // A directory hover waits on the frame loop for the spring-load delay
         // (R-187, D-178).
         if self.drag_walking() && !self.drag_frame_scheduled {
@@ -905,8 +1169,24 @@ impl Render for Root {
         });
         let root = self.frame_element(sidebar, main, cx);
         self.schedule_frames(window, cx);
+        let root = if self.path_bar.active {
+            root.key_context(PATH_BAR_KEY_CONTEXT)
+                .on_action(cx.listener(|root, _: &PathBarComplete, window, cx| {
+                    root.start_path_completion();
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    cx.notify();
+                }))
+        } else {
+            root
+        };
         root.on_key_down(keys)
             .on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _window, cx| {
+                if root.resize.is_some() {
+                    root.resize_move(anchor_of(event.position));
+                    cx.notify();
+                }
                 if root.drag.is_none() {
                     return;
                 }
@@ -922,6 +1202,9 @@ impl Render for Root {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|root, event: &MouseUpEvent, _window, cx| {
+                    if root.resize_release() {
+                        cx.notify();
+                    }
                     if root.drag.is_none() {
                         return;
                     }

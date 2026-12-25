@@ -7,8 +7,8 @@
 use std::time::Instant;
 
 use bower_core::{
-    ConflictPolicy, DragAction, InputSpec, Pane, PlaceKind, Plan, PlanKind, PlanRequest, Priority,
-    build_plan,
+    Axis, ConflictPolicy, DragAction, InputSpec, Node, Pane, PlaceKind, Plan, PlanKind,
+    PlanRequest, Priority, build_plan,
 };
 use bower_shared::{Kind, Location, PaneId, Scheme};
 
@@ -22,7 +22,7 @@ use crate::pane::{DropLook, PaneDelegate, PaneDrag};
 use crate::surface::{self, ResolvedSurface};
 
 use super::Root;
-use super::model::{focus_pane, pane_mut_by_id};
+use super::model::{focus_pane, pane_mut_by_id, split_plan};
 
 /// The command id of the drag drop conflict row (R-27).
 pub(super) const DRAG_DROP_COMMAND: &str = "drag:drop";
@@ -32,6 +32,42 @@ const CONFLICT_PROMPT: &str = "The target holds an entry with this name";
 
 /// The one message of an external drop on an SSH pane (R-5).
 const SSH_DROP_MESSAGE: &str = "not supported inside an ssh pane";
+
+/// The width of one resize gutter (R-5).
+pub(super) const RESIZE_GUTTER_WIDTH: f32 = 4.0;
+
+/// The minimum sidebar share (R-5).
+const SIDEBAR_MIN_SHARE: f32 = 0.10;
+
+/// The maximum sidebar share (R-5).
+const SIDEBAR_MAX_SHARE: f32 = 0.45;
+
+/// The minimum split ratio (R-5).
+const SPLIT_MIN_RATIO: f32 = 0.15;
+
+/// The maximum split ratio (R-5).
+const SPLIT_MAX_RATIO: f32 = 0.85;
+
+/// The reset split ratio of a double click (R-5).
+const SPLIT_RESET_RATIO: f32 = 0.5;
+
+/// One resize gutter of the window (R-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResizeTarget {
+    /// The gutter between the sidebar and the main column.
+    Sidebar,
+    /// The gutter between the two split panes on one axis.
+    Split(Axis),
+}
+
+/// The active resize gutter drag (R-5).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ResizeDrag {
+    target: ResizeTarget,
+    start_ratio: f32,
+    start_at: f32,
+    span: f32,
+}
 
 /// The sources and target of one external copy drop.
 struct ExternalCopy {
@@ -211,6 +247,137 @@ fn answer_for(drag: &DragUi, target: &DragTarget) -> ZoneAnswer {
     }
     answer.duplicate = answer.accepts && !archive && drag.duplicate(&answer.target);
     answer
+}
+
+impl Root {
+    /// Start dragging one resize gutter (R-5).
+    pub(super) fn begin_resize(
+        &mut self,
+        target: ResizeTarget,
+        at: (f32, f32),
+        viewport: (f32, f32),
+    ) -> bool {
+        let (start_ratio, start_at, span) = match target {
+            ResizeTarget::Sidebar => (self.sidebar_share, at.0, viewport.0.max(1.0)),
+            ResizeTarget::Split(axis) => {
+                let Some((_, ratio)) = split_plan(&self.state) else {
+                    return false;
+                };
+                let (start_at, span) = match axis {
+                    Axis::Horizontal => (
+                        at.0,
+                        (viewport.0 * (1.0 - self.sidebar_share) - RESIZE_GUTTER_WIDTH).max(1.0),
+                    ),
+                    Axis::Vertical => (at.1, (viewport.1 - RESIZE_GUTTER_WIDTH).max(1.0)),
+                };
+                (ratio, start_at, span)
+            }
+        };
+        self.resize = Some(ResizeDrag {
+            target,
+            start_ratio,
+            start_at,
+            span,
+        });
+        true
+    }
+
+    /// Move the active resize gutter with the pointer (R-5).
+    pub(super) fn resize_move(&mut self, at: (f32, f32)) -> bool {
+        let Some(resize) = self.resize else {
+            return false;
+        };
+        let coordinate = match resize.target {
+            ResizeTarget::Sidebar => at.0,
+            ResizeTarget::Split(Axis::Horizontal) => at.0,
+            ResizeTarget::Split(Axis::Vertical) => at.1,
+        };
+        let raw = resize.start_ratio + (coordinate - resize.start_at) / resize.span.max(1.0);
+        match resize.target {
+            ResizeTarget::Sidebar => {
+                let next = raw.clamp(SIDEBAR_MIN_SHARE, SIDEBAR_MAX_SHARE);
+                if (next - self.sidebar_share).abs() <= f32::EPSILON {
+                    return false;
+                }
+                self.sidebar_share = next;
+                self.stale = true;
+                true
+            }
+            ResizeTarget::Split(axis) => {
+                let next = raw.clamp(SPLIT_MIN_RATIO, SPLIT_MAX_RATIO);
+                self.set_split_ratio_on(axis, next)
+            }
+        }
+    }
+
+    /// End the active resize gutter drag (R-5).
+    pub(super) fn resize_release(&mut self) -> bool {
+        self.resize.take().is_some()
+    }
+
+    /// Reset one resize gutter with a double click (R-5).
+    pub(super) fn reset_resize(&mut self, target: ResizeTarget) -> bool {
+        self.resize = None;
+        match target {
+            ResizeTarget::Sidebar => {
+                self.sidebar_share = self.sidebar_default_share;
+                self.stale = true;
+                true
+            }
+            ResizeTarget::Split(_) => self.set_split_ratio(SPLIT_RESET_RATIO),
+        }
+    }
+
+    /// Set the split ratio of the active tab on one axis (R-5).
+    pub(super) fn set_split_ratio(&mut self, ratio: f32) -> bool {
+        let Some((axis, _)) = split_plan(&self.state) else {
+            return false;
+        };
+        let next = ratio.clamp(SPLIT_MIN_RATIO, SPLIT_MAX_RATIO);
+        self.set_split_ratio_on(axis, next)
+    }
+
+    /// Set the split ratio on one axis and report a change (R-5).
+    fn set_split_ratio_on(&mut self, axis: Axis, ratio: f32) -> bool {
+        let Some(tab) = self.state.active_tab_mut() else {
+            return false;
+        };
+        if !set_node_ratio(&mut tab.root, axis, ratio) {
+            return false;
+        }
+        self.stale = true;
+        true
+    }
+
+    /// Set the hover state of one resize gutter (R-5).
+    pub(super) fn set_resize_hover(&mut self, target: ResizeTarget, hovered: bool) {
+        match target {
+            ResizeTarget::Sidebar => self.sidebar_gutter_hover = hovered,
+            ResizeTarget::Split(_) => self.split_gutter_hover = hovered,
+        }
+    }
+}
+
+/// Set the ratio of the first split on one axis and report a change (R-5).
+fn set_node_ratio(node: &mut Node, axis: Axis, ratio: f32) -> bool {
+    match node {
+        Node::Leaf(_) => false,
+        Node::Split {
+            axis: node_axis,
+            ratio: node_ratio,
+            first,
+            second,
+        } => {
+            if *node_axis == axis {
+                if (*node_ratio - ratio).abs() <= f32::EPSILON {
+                    return false;
+                }
+                *node_ratio = ratio;
+                return true;
+            }
+            set_node_ratio(first, axis, ratio) || set_node_ratio(second, axis, ratio)
+        }
+    }
 }
 
 impl Root {

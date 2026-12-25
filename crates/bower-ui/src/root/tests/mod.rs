@@ -36,6 +36,7 @@ mod history;
 mod keys;
 mod lists;
 mod menu;
+mod nav_ux;
 mod overlays;
 mod persistence;
 mod preview;
@@ -54,6 +55,8 @@ impl Persist for NoopPersist {
     fn favorites(&self, _folders: &[(String, String)], _files: &[(String, String)]) {}
 
     fn servers(&self, _rows: &[bower_config::ServerRow]) {}
+
+    fn frecency(&self, _rows: &[bower_core::frecency::FrecencyRow]) {}
 }
 
 /// One clipboard stub with fixed paste text and no child process.
@@ -121,6 +124,11 @@ fn handles() -> WindowHandles {
         sidebar_share: 0.18,
         fixed_folders: bower_core::FixedFolders::default(),
         async_local_reads: false,
+        frecency_rows: Vec::new(),
+        home: std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/")),
     }
 }
 

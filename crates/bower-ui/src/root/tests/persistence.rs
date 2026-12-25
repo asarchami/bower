@@ -1,6 +1,7 @@
 use super::*;
 
 use bower_config::ServerRow;
+use bower_core::frecency::FrecencyRow;
 use bower_core::{
     CmdCtx, Command, CommandId, Group, Outcome, PlaceKind, SshSessionEntry, SshState,
 };
@@ -15,6 +16,7 @@ struct RecordingPersist {
     sessions: Mutex<Vec<AppState>>,
     favorites: Mutex<Vec<FavoriteSave>>,
     servers: Mutex<Vec<Vec<ServerRow>>>,
+    frecency: Mutex<Vec<Vec<FrecencyRow>>>,
 }
 
 impl RecordingPersist {
@@ -28,6 +30,10 @@ impl RecordingPersist {
 
     fn server_saves(&self) -> Vec<Vec<ServerRow>> {
         lock_value(&self.servers).clone()
+    }
+
+    fn frecency_saves(&self) -> Vec<Vec<FrecencyRow>> {
+        lock_value(&self.frecency).clone()
     }
 
     fn last_favorites(&self) -> Option<FavoriteSave> {
@@ -46,6 +52,10 @@ impl Persist for RecordingPersist {
 
     fn servers(&self, rows: &[ServerRow]) {
         lock_value(&self.servers).push(rows.to_vec());
+    }
+
+    fn frecency(&self, rows: &[FrecencyRow]) {
+        lock_value(&self.frecency).push(rows.to_vec());
     }
 }
 
@@ -517,4 +527,26 @@ fn a_saved_server_remove_keeps_a_remote_live_pane_and_its_favorite() {
         favorite_before
     );
     assert!(persist.favorite_saves().is_empty());
+}
+
+#[test]
+fn a_local_navigation_saves_the_frecency_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    let sub_text = sub.to_string_lossy().into_owned();
+    let (persist, mut root) = recording_root(entered_state(&dir), true);
+    assert!(
+        persist.frecency_saves().is_empty(),
+        "a fresh root saves no frecency row"
+    );
+    assert!(root.goto_path(&sub_text));
+    let saves = persist.frecency_saves();
+    assert_eq!(saves.len(), 1, "one navigation saves one row list");
+    let visited = saves[0]
+        .iter()
+        .find(|row| row.path == sub)
+        .expect("the visited directory");
+    assert_eq!(visited.score, 1.0);
+    assert!(visited.last_visit > 0);
+    assert!(persist.sessions().is_empty());
 }
