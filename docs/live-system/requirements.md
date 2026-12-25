@@ -1,6 +1,6 @@
 # live-system: requirements
 
-**Status:** draft
+**Status:** planned
 **Feature:** live-system
 **Builds on:** [initial](../initial/requirements.md), [mouse](../mouse/requirements.md), [hyprland-desktop](../hyprland-desktop/requirements.md)
 
@@ -65,3 +65,5 @@ Override any row by telling me the ID and what you want instead.
 | A-5 | Zero-crate MIME detection strategy | Parse `/usr/share/mime/globs2` once (`OnceLock`) in `bower-fs::mime`; fall back to `xdg-mime query filetype` (bounded timeout) only when globs2 has no match and `[opener]` defines MIME rules. | Zero new crates (`C-2`), zero subprocesses on common extensions (`N-3`), and keeps `bower-core` free of `std::fs` (`C-3`). |
 | A-6 | Hot-reload effect on per-pane view flags | Apply `theme`, `keymap`, `ratio`, `linemode`, `confirm_delete`, `elevation`, `extract_beside`, `opener`, `terminal`, `shell`, `preview`, `search`, `favorites` live; apply updated `show_hidden`/`sort`/`reverse` defaults to newly opened tabs/panes without clobbering manual per-pane toggles in open tabs. | Matches user expectations when tweaking config without disrupting the current browsing state. |
 | A-7 | Off-UI-thread local `read_dir` architecture | Generalize `Root`'s existing `read_slot` + `read_generation` + `background_pending()` + `window.on_next_frame` pattern to all local/archive pane reads (replacing synchronous UI-thread reads). | Reuses a proven, already-tested GPUI pattern in `root/root_mode.rs` with minimal new machinery. |
+| A-8 | Where runtime config keys live in `bower-core` | Store `RuntimeConfig` (`pane_defaults`, `confirm_delete`, `elevation_enabled`, `elevation_timeout_seconds`, `extract_beside`, `undo_limit`) on `AppState` with `Default` matching `Config::default()`. | Avoids modifying all 11 `CmdCtx` construction sites while letting hot-reload update one struct on `Root`. |
+| A-9 | Synchronous `bower-ui` tests vs async local `read_dir` | Add `WindowHandles.async_local_reads: bool` (`true` in production `main.rs`, `false` in `root/tests/mod.rs:handles()`, `true` in dedicated async-read tests). | Production always reads local/archive dirs off the UI thread without breaking dozens of existing synchronous unit tests that assert immediately without a frame loop. |
