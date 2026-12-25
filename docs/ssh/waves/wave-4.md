@@ -18,7 +18,7 @@ Shared interfaces: `docs/ssh/design.md` sections 3 and 5, Data and interfaces, D
   - Done when: The test command passes against the fake server. No UI code calls the backend directly.
   - Watch: Do not convert names with `to_string_lossy` except at display edges.
 
-- [ ] W4-T2 Skip SSH backup and cancel session tasks on close. | files: crates/bower-core/src/{task.rs,plan.rs,commands/tab_cmds.rs} | test: `cargo test -p bower-core ssh_task` | commit: `feat(core): skip ssh backup and cancel tab tasks`
+- [x] W4-T2 Skip SSH backup and cancel session tasks on close. | files: crates/bower-core/src/{task.rs,plan.rs,commands/tab_cmds.rs} | test: `cargo test -p bower-core ssh_task` | commit: `feat(core): skip ssh backup and cancel tab tasks`
   - Why: R-5, R-9, R-10, N-2, A-8, D-11
   - Context: Read `backup_of_item`, `journal_item`, `SubmitPlan`, `Entry`, and tab close commands.
   - Steps:
@@ -47,3 +47,4 @@ Shared interfaces: `docs/ssh/design.md` sections 3 and 5, Data and interfaces, D
 | Task | Decision | Why |
 | --- | --- | --- |
 | W4-T1 | Made the test-only `pool::attach_io` cursor helper `pub(crate)` | Backend tests live in a sibling module and need the fake server seam |
+| W4-T2 | Added `PlanItem::touches_ssh`, `Plan::ssh_sessions`, and session task cancellation in the task engine | Remote plans need task tracking and cancel ordering before connection close |

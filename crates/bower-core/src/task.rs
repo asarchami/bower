@@ -19,7 +19,7 @@ use bower_fs::undo::{
 };
 use bower_fs::{Progress, ProgressMsg, Storage, folder_size, sha256_stream};
 pub(crate) use bower_shared::time::mtime_ns;
-use bower_shared::{BowerError, CancelToken, ErrorKind, Location, Result, Scheme};
+use bower_shared::{BowerError, CancelToken, ErrorKind, Location, Result, Scheme, SshSession};
 
 use crate::notifier::{Notice, NoticeKind};
 use crate::plan::{self, ConflictPolicy, Plan, PlanItem, PlanKind};
@@ -92,6 +92,8 @@ struct Entry {
     token: CancelToken,
     /// True when the plan appends a journal record (R-128).
     record: bool,
+    /// The SSH session ids of the plan paths (R-5, D-13).
+    sessions: Vec<SshSession>,
     /// The failed and unstarted items of a denied task (R-102, D-111).
     failed_items: Vec<PlanItem>,
 }
@@ -217,7 +219,7 @@ impl TaskEngine {
     ) -> TaskId {
         // A TaskView names a PlanKind. A blocking call runs no plan, so the
         // row takes the first kind and tells its state through the notice.
-        let (id, token) = self.start_task(PlanKind::Copy, false);
+        let (id, token) = self.start_task(PlanKind::Copy, false, Vec::new());
         let job = Job {
             id,
             token,
@@ -230,7 +232,12 @@ impl TaskEngine {
     }
 
     /// Insert one running task and give its id and cancel token.
-    fn start_task(&self, kind: PlanKind, record: bool) -> (TaskId, CancelToken) {
+    fn start_task(
+        &self,
+        kind: PlanKind,
+        record: bool,
+        sessions: Vec<SshSession>,
+    ) -> (TaskId, CancelToken) {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let token = CancelToken::new();
         let view = TaskView {
@@ -248,6 +255,7 @@ impl TaskEngine {
                     view,
                     token: token.clone(),
                     record,
+                    sessions,
                     failed_items: Vec::new(),
                 },
             );
@@ -273,7 +281,8 @@ impl TaskEngine {
             record,
             storage,
         } = submit;
-        let (id, token) = self.start_task(plan.kind, record);
+        let sessions = plan.ssh_sessions();
+        let (id, token) = self.start_task(plan.kind, record, sessions);
         self.shared.clear_results(&plan);
         let job = Job {
             id,
@@ -338,6 +347,18 @@ impl TaskEngine {
         let tasks = lock(&self.shared.tasks);
         if let Some(entry) = tasks.get(&id) {
             entry.token.cancel();
+        }
+    }
+
+    /// Cancel every task that uses `session` (R-5, N-1).
+    ///
+    /// A task that uses another session stays active.
+    pub fn cancel_session(&self, session: SshSession) {
+        let tasks = lock(&self.shared.tasks);
+        for entry in tasks.values() {
+            if entry.sessions.contains(&session) {
+                entry.token.cancel();
+            }
         }
     }
 
@@ -514,6 +535,9 @@ impl Shared {
     /// A record that does not write leaves the task state alone, because the
     /// operation itself completed.
     fn record(&self, entry: PlanRecord) {
+        if entry.items.is_empty() {
+            return;
+        }
         let Some(kind) = journal_kind(entry.plan.kind) else {
             return;
         };
@@ -1016,10 +1040,13 @@ fn backup_of_item(
 }
 
 /// True when one plan item replaces an existing target (R-141).
+///
+/// An item with an SSH path keeps no undo backup (D-11).
 fn needs_backup(kind: PlanKind, item: &PlanItem) -> bool {
     matches!(kind, PlanKind::Copy | PlanKind::Move)
         && item.policy == ConflictPolicy::Replace
         && item.from != item.to
+        && !item.touches_ssh()
 }
 
 /// One journal item of a plan item that completed (R-128, R-141, R-142).
@@ -1028,10 +1055,15 @@ fn needs_backup(kind: PlanKind, item: &PlanItem) -> bool {
 /// remote path gives no journal item, because the journal holds no alias. The
 /// size and the mtime belong to the path that the undo checks (D-99).
 fn journal_item(step: &ItemStep, backup: Option<&Location>) -> Option<JournalItem> {
-    if matches!(
-        step.kind,
-        PlanKind::Checksum | PlanKind::FolderSize | PlanKind::RestoreTrash | PlanKind::EmptyTrash
-    ) {
+    if step.item.touches_ssh()
+        || matches!(
+            step.kind,
+            PlanKind::Checksum
+                | PlanKind::FolderSize
+                | PlanKind::RestoreTrash
+                | PlanKind::EmptyTrash
+        )
+    {
         return None;
     }
     let from = wire_of(&step.item.from)?;
@@ -1191,7 +1223,7 @@ mod tests {
     use std::time::Duration;
 
     use bower_fs::{BoxReader, Local, Mount, Progress, Storage, WatchSink, WatcherHandle};
-    use bower_shared::{Entry, Listing, Location, Result};
+    use bower_shared::{Entry, Listing, Location, Result, Scheme, SshSession};
 
     use super::*;
     use crate::plan::ConflictPolicy;
@@ -2110,5 +2142,280 @@ mod tests {
         let next = engine.submit(many_items(dir.path(), 1), Priority::User);
         let view = engine.wait(next, TIMEOUT).expect("the next task starts");
         assert_eq!(view.state, TaskState::Failed(WORKER_PANIC.to_string()));
+    }
+
+    /// One SSH location with the given destination and session.
+    fn ssh_location(destination: &str, session: SshSession, path: PathBuf) -> Location {
+        Location::from_parts(
+            Scheme::Ssh {
+                destination: destination.to_string(),
+                session,
+            },
+            path,
+        )
+    }
+
+    #[test]
+    fn ssh_task_remote_replace_leaves_no_backup_and_no_record() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage = local_storage();
+        let engine = engine_with_journal(&storage, home.path());
+        let from = Location::new_local(dir.path().join("source.bin"));
+        let to = ssh_location("box", SshSession(4), dir.path().join("target.bin"));
+        storage.write(&from, b"new").expect("write the source");
+        storage.write(&to, b"old").expect("write the target");
+
+        let id = engine.submit(one_item(PlanKind::Copy, from, to.clone()), Priority::User);
+        let view = engine.wait(id, TIMEOUT).expect("the copy task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(
+            storage.read_prefix(&to, 64).expect("the copied bytes"),
+            b"new"
+        );
+        let records = engine.journal_records().expect("the journal records");
+        assert!(records.is_empty(), "the SSH item appends no record");
+        let backup_root = Location::new_local(
+            bower_fs::undo::undo_dir(Some(home.path().to_path_buf())).join("backup"),
+        );
+        assert!(
+            storage.stat(&backup_root).is_err(),
+            "the SSH target leaves no backup file"
+        );
+    }
+
+    #[test]
+    fn ssh_task_remote_source_replace_leaves_no_backup_and_no_record() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage = local_storage();
+        let engine = engine_with_journal(&storage, home.path());
+        let from = ssh_location("box", SshSession(5), dir.path().join("source.bin"));
+        let to = Location::new_local(dir.path().join("target.bin"));
+        storage.write(&from, b"new").expect("write the source");
+        storage.write(&to, b"old").expect("write the target");
+
+        let id = engine.submit(one_item(PlanKind::Copy, from, to.clone()), Priority::User);
+        let view = engine.wait(id, TIMEOUT).expect("the copy task ends");
+        assert_eq!(view.state, TaskState::Done);
+        assert_eq!(
+            storage.read_prefix(&to, 64).expect("the copied bytes"),
+            b"new"
+        );
+        let records = engine.journal_records().expect("the journal records");
+        assert!(records.is_empty(), "the SSH item appends no record");
+        let backup_root = Location::new_local(
+            bower_fs::undo::undo_dir(Some(home.path().to_path_buf())).join("backup"),
+        );
+        assert!(
+            storage.stat(&backup_root).is_err(),
+            "the SSH source leaves no backup file"
+        );
+    }
+
+    #[test]
+    fn ssh_task_mixed_plan_records_only_the_local_item() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let home = tempfile::tempdir().expect("the state home");
+        let storage = local_storage();
+        let engine = engine_with_journal(&storage, home.path());
+        let local_from = Location::new_local(dir.path().join("local-source.bin"));
+        let local_to = Location::new_local(dir.path().join("local-target.bin"));
+        let remote_from = ssh_location("box", SshSession(2), dir.path().join("remote-source.bin"));
+        let remote_to = ssh_location("box", SshSession(2), dir.path().join("remote-target.bin"));
+        storage
+            .write(&local_from, b"local new")
+            .expect("write local source");
+        storage
+            .write(&local_to, b"local old")
+            .expect("write local target");
+        storage
+            .write(&remote_from, b"remote new")
+            .expect("write remote source");
+        storage
+            .write(&remote_to, b"remote old")
+            .expect("write remote target");
+        let plan = Plan {
+            kind: PlanKind::Copy,
+            items: vec![
+                PlanItem {
+                    from: local_from.clone(),
+                    to: local_to.clone(),
+                    policy: ConflictPolicy::Replace,
+                },
+                PlanItem {
+                    from: remote_from,
+                    to: remote_to.clone(),
+                    policy: ConflictPolicy::Replace,
+                },
+            ],
+            total_bytes: None,
+        };
+
+        let id = engine.submit(plan, Priority::User);
+        let view = engine.wait(id, TIMEOUT).expect("the copy task ends");
+        assert_eq!(view.state, TaskState::Done);
+        let records = engine.journal_records().expect("the journal records");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].items.len(), 1);
+        assert_eq!(
+            records[0].items[0].from,
+            wire_of(&local_from).expect("local")
+        );
+        let backup = records[0].items[0]
+            .backup
+            .as_ref()
+            .expect("the local backup path");
+        let backup_at = Location::new_local(PathBuf::from(OsString::from_vec(backup.path.clone())));
+        assert_eq!(
+            storage
+                .read_prefix(&backup_at, 64)
+                .expect("the backup bytes"),
+            b"local old"
+        );
+        assert_eq!(
+            storage
+                .read_prefix(&remote_to, 64)
+                .expect("the remote bytes"),
+            b"remote new"
+        );
+    }
+
+    /// One storage that holds each copy until the test cancels or releases it.
+    struct HoldStorage {
+        inner: Local,
+        entered: Mutex<usize>,
+        entered_wake: Condvar,
+        release: Mutex<bool>,
+        release_wake: Condvar,
+        tokens: Mutex<Vec<(SshSession, CancelToken)>>,
+    }
+
+    impl HoldStorage {
+        fn new() -> Self {
+            Self {
+                inner: Local::new(),
+                entered: Mutex::new(0),
+                entered_wake: Condvar::new(),
+                release: Mutex::new(false),
+                release_wake: Condvar::new(),
+                tokens: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn wait_entered(&self, count: usize) {
+            let mut entered = lock(&self.entered);
+            while *entered < count {
+                entered = self
+                    .entered_wake
+                    .wait(entered)
+                    .unwrap_or_else(|error| error.into_inner());
+            }
+        }
+
+        fn release(&self) {
+            *lock(&self.release) = true;
+            self.release_wake.notify_all();
+        }
+    }
+
+    impl Storage for HoldStorage {
+        delegate_storage!(inner);
+
+        fn copy(
+            &self,
+            from: &Location,
+            to: &Location,
+            watch: Progress,
+            cancel: &CancelToken,
+        ) -> Result<()> {
+            let session = match &to.scheme {
+                Scheme::Ssh { session, .. } => *session,
+                Scheme::Local | Scheme::Archive { .. } => match &from.scheme {
+                    Scheme::Ssh { session, .. } => *session,
+                    Scheme::Local | Scheme::Archive { .. } => SshSession(0),
+                },
+            };
+            lock(&self.tokens).push((session, cancel.clone()));
+            {
+                let mut entered = lock(&self.entered);
+                *entered += 1;
+                self.entered_wake.notify_all();
+            }
+            let mut release = lock(&self.release);
+            while !*release && !cancel.is_cancelled() {
+                let (guard, _) = self
+                    .release_wake
+                    .wait_timeout(release, Duration::from_millis(2))
+                    .unwrap_or_else(|error| error.into_inner());
+                release = guard;
+            }
+            drop(release);
+            if cancel.is_cancelled() {
+                return Err(BowerError::new(
+                    ErrorKind::Cancelled,
+                    "the transfer stopped",
+                ));
+            }
+            self.inner.copy(from, to, watch, cancel)
+        }
+    }
+
+    #[test]
+    fn ssh_task_cancel_session_cancels_matching_copies_and_keeps_others() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let hold = Arc::new(HoldStorage::new());
+        let storage: Arc<dyn Storage> = hold.clone();
+        let engine = TaskEngine::new(3, Arc::clone(&storage));
+        let remote_source = ssh_location("box", SshSession(4), dir.path().join("source.bin"));
+        let local_target = Location::new_local(dir.path().join("target.bin"));
+        let local_source = Location::new_local(dir.path().join("source2.bin"));
+        let remote_target = ssh_location("box", SshSession(4), dir.path().join("target2.bin"));
+        let other_source = Location::new_local(dir.path().join("source3.bin"));
+        let other_target = ssh_location("box", SshSession(5), dir.path().join("target3.bin"));
+        storage
+            .write(&remote_source, b"four")
+            .expect("write source one");
+        storage
+            .write(&local_source, b"four")
+            .expect("write source two");
+        storage
+            .write(&other_source, b"five")
+            .expect("write source three");
+
+        let from_remote = engine.submit(
+            one_item(PlanKind::Copy, remote_source, local_target.clone()),
+            Priority::User,
+        );
+        let to_remote = engine.submit(
+            one_item(PlanKind::Copy, local_source, remote_target),
+            Priority::User,
+        );
+        let other = engine.submit(
+            one_item(PlanKind::Copy, other_source, other_target.clone()),
+            Priority::User,
+        );
+        hold.wait_entered(3);
+        engine.cancel_session(SshSession(4));
+        hold.release();
+
+        let from_remote_view = engine
+            .wait(from_remote, TIMEOUT)
+            .expect("the first copy task ends");
+        let to_remote_view = engine
+            .wait(to_remote, TIMEOUT)
+            .expect("the second copy task ends");
+        let other_view = engine.wait(other, TIMEOUT).expect("the other task ends");
+        assert_eq!(from_remote_view.state, TaskState::Cancelled);
+        assert_eq!(to_remote_view.state, TaskState::Cancelled);
+        assert_eq!(other_view.state, TaskState::Done);
+        assert!(
+            storage.stat(&local_target).is_err(),
+            "the cancelled copy wrote no local target"
+        );
+        assert!(
+            storage.stat(&other_target).is_ok(),
+            "the other session copy finished"
+        );
     }
 }

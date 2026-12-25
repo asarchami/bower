@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use bower_fs::Storage;
-use bower_shared::{Location, Result};
+use bower_shared::{Location, Result, Scheme, SshSession};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// The operation of one plan.
@@ -67,6 +67,14 @@ pub struct PlanItem {
     pub policy: ConflictPolicy,
 }
 
+impl PlanItem {
+    /// True when either path of the item uses SSH (D-11).
+    pub fn touches_ssh(&self) -> bool {
+        matches!(&self.from.scheme, Scheme::Ssh { .. })
+            || matches!(&self.to.scheme, Scheme::Ssh { .. })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 /// One operation over a list of items (design section 3.5).
 ///
@@ -95,6 +103,21 @@ impl Plan {
     /// source, so a retry does not run an item that completed before.
     pub fn retry(kind: PlanKind, items: Vec<PlanItem>) -> Self {
         plan_with(kind, items)
+    }
+
+    /// The distinct SSH session ids that the plan paths use (R-5, D-13).
+    pub fn ssh_sessions(&self) -> Vec<SshSession> {
+        let mut sessions = Vec::new();
+        for item in &self.items {
+            for at in [&item.from, &item.to] {
+                if let Scheme::Ssh { session, .. } = &at.scheme
+                    && !sessions.contains(session)
+                {
+                    sessions.push(*session);
+                }
+            }
+        }
+        sessions
     }
 }
 
@@ -157,16 +180,17 @@ pub fn keep_both_name(name: &OsStr, taken: &dyn Fn(&OsStr) -> bool) -> OsString 
 
 /// Move one replaced target into the undo backup (R-141, D-123).
 ///
-/// The call answers the backup path. A plan kind, a policy, or a missing
-/// target that needs no backup gives `Ok(None)`. A failed move gives the
-/// error, so the caller stops before the write.
+/// The call answers the backup path. A plan kind, a policy, an SSH path, or a
+/// missing target that needs no backup gives `Ok(None)`. A failed move gives
+/// the error, so the caller stops before the write.
 pub fn backup_target(
     storage: &dyn Storage,
     kind: PlanKind,
     item: &PlanItem,
     backup_dir: &Location,
 ) -> Result<Option<Location>> {
-    if !matches!(kind, PlanKind::Copy | PlanKind::Move)
+    if item.touches_ssh()
+        || !matches!(kind, PlanKind::Copy | PlanKind::Move)
         || item.policy != ConflictPolicy::Replace
         || item.from == item.to
     {
@@ -368,6 +392,103 @@ mod tests {
             None
         );
         assert!(storage.stat(&item.to).is_ok(), "the target stayed");
+    }
+
+    #[test]
+    fn ssh_task_backup_skips_an_ssh_target() {
+        let (target, sources, storage) = fixture();
+        let backup_dir = Location::new_local(sources.path().join("backup"));
+        storage
+            .create_dir(&backup_dir)
+            .expect("make the backup directory");
+        let item = PlanItem {
+            from: Location::new_local(sources.path().join("a.txt")),
+            to: Location::from_parts(
+                Scheme::Ssh {
+                    destination: "box".to_string(),
+                    session: SshSession(3),
+                },
+                target.path().join("a.txt"),
+            ),
+            policy: ConflictPolicy::Replace,
+        };
+        assert_eq!(
+            backup_target(&storage, PlanKind::Copy, &item, &backup_dir).expect("no backup"),
+            None
+        );
+        assert!(storage.stat(&item.to).is_ok(), "the remote target stayed");
+        assert!(
+            storage.stat(&backup_dir.join("a.txt")).is_err(),
+            "the call made no backup file"
+        );
+    }
+
+    #[test]
+    fn ssh_task_backup_skips_an_ssh_source() {
+        let (target, sources, storage) = fixture();
+        let backup_dir = Location::new_local(sources.path().join("backup"));
+        storage
+            .create_dir(&backup_dir)
+            .expect("make the backup directory");
+        let item = PlanItem {
+            from: Location::from_parts(
+                Scheme::Ssh {
+                    destination: "box".to_string(),
+                    session: SshSession(3),
+                },
+                sources.path().join("a.txt"),
+            ),
+            to: Location::new_local(target.path().join("a.txt")),
+            policy: ConflictPolicy::Replace,
+        };
+        assert_eq!(
+            backup_target(&storage, PlanKind::Copy, &item, &backup_dir).expect("no backup"),
+            None
+        );
+        assert!(storage.stat(&item.to).is_ok(), "the local target stayed");
+        assert!(
+            storage.stat(&backup_dir.join("a.txt")).is_err(),
+            "the call made no backup file"
+        );
+    }
+
+    #[test]
+    fn ssh_task_plan_lists_each_ssh_session_once() {
+        let ssh = |session: u64, path: &str| {
+            Location::from_parts(
+                Scheme::Ssh {
+                    destination: "box".to_string(),
+                    session: SshSession(session),
+                },
+                Path::new(path).to_path_buf(),
+            )
+        };
+        let local = Location::new_local("/tmp/local.txt");
+        let plan = Plan {
+            kind: PlanKind::Copy,
+            items: vec![
+                PlanItem {
+                    from: local.clone(),
+                    to: ssh(3, "/home/one.txt"),
+                    policy: ConflictPolicy::Replace,
+                },
+                PlanItem {
+                    from: ssh(4, "/home/two.txt"),
+                    to: ssh(3, "/home/three.txt"),
+                    policy: ConflictPolicy::Replace,
+                },
+                PlanItem {
+                    from: local.clone(),
+                    to: Location::new_local("/tmp/other.txt"),
+                    policy: ConflictPolicy::Replace,
+                },
+            ],
+            total_bytes: None,
+        };
+        assert_eq!(plan.ssh_sessions(), vec![SshSession(3), SshSession(4)]);
+        assert!(plan.items[0].touches_ssh());
+        assert!(plan.items[1].touches_ssh());
+        assert!(!plan.items[2].touches_ssh());
     }
 
     #[test]
