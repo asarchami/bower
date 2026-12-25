@@ -176,6 +176,8 @@ pub struct Root {
     input_text: String,
     /// The caret position of the input row, in characters (R-70).
     input_cursor: usize,
+    /// The system clipboard seam for paste in the input row.
+    clipboard: Arc<dyn bower_core::Clipboard>,
     /// The time of the prefix press, while the hint timer runs (D-60).
     hint_start: Option<Instant>,
     hint_delay: u64,
@@ -364,6 +366,7 @@ impl Root {
             input_origin: None,
             input_text: String::new(),
             input_cursor: 0,
+            clipboard: Arc::new(bower_core::WaylandClipboard),
             hint_start: None,
             hint_delay,
             storage: handles.storage,

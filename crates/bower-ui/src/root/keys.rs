@@ -1,5 +1,6 @@
 //! Key entry, overlay dispatch, key maps, and input edit handlers.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use bower_core::{Answer, Chord, FocusId, Group, IoJob, IoReply, IoSubmit, Mods};
@@ -8,7 +9,7 @@ use bower_shared::{Kind, PlatformKey, Scheme, SshSession};
 use crate::dispatch::Step;
 use crate::gpui_prelude::{App, Entity, KeyDownEvent, Window};
 use crate::hints::HintPanel;
-use crate::input::edit_text;
+use crate::input::{edit_text, insert_pasted};
 use crate::menu::{self, MenuContext, MenuEntry, MenuPanel, MenuRow, MenuTarget};
 use crate::palette;
 use crate::properties::{ChecksumPanel, PropertiesPanel};
@@ -92,6 +93,14 @@ impl Root {
         }
         if close_preview_key(self, &press) {
             return true;
+        }
+        if self.overlay == Overlay::Input
+            && press.ctrl
+            && !press.alt
+            && matches!(press.key, "v" | "V")
+            && self.input.as_ref().is_some_and(|spec| !spec.confirm)
+        {
+            return self.input_key("Paste").unwrap_or(true);
         }
         if let Some(taken) = self.overlay_key(press.key, press.ctrl, press.alt) {
             return taken;
@@ -852,10 +861,38 @@ impl Root {
         if key == "Enter" {
             return Some(self.submit_enter(false));
         }
+        if key == "Paste" {
+            self.paste_input();
+            return Some(true);
+        }
         let (text, cursor) = edit_text(&self.input_text, self.input_cursor, key)?;
         self.input_text = text;
         self.input_cursor = cursor;
         Some(true)
+    }
+
+    /// Insert the system clipboard text at the caret (R-70).
+    ///
+    /// A missing `wl-paste` program or a clipboard error shows one notice.
+    /// Line breaks drop, because the input row holds one line.
+    fn paste_input(&mut self) {
+        let clipboard = Arc::clone(&self.clipboard);
+        match clipboard.paste() {
+            Ok(Some(text)) => {
+                let clean: String = text
+                    .chars()
+                    .filter(|ch| *ch != '\r' && *ch != '\n')
+                    .collect();
+                if clean.is_empty() {
+                    return;
+                }
+                let (new_text, cursor) = insert_pasted(&self.input_text, self.input_cursor, &clean);
+                self.input_text = new_text;
+                self.input_cursor = cursor;
+            }
+            Ok(None) => self.notify_error("the desktop holds no wl-paste program"),
+            Err(error) => self.notify_error(error.to_string()),
+        }
     }
 
     /// Close the input row without an answer (R-70).

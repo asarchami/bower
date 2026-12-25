@@ -485,6 +485,34 @@ fn ssh_pointer_delete_buttons_have_hover_and_click(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+#[gpui_kit::test]
+fn ssh_pointer_input_paste_button_has_hover_and_click(cx: &mut TestAppContext) {
+    let mut root = root();
+    root.input = Some(bower_core::InputSpec::with_initial("SSH destination", ""));
+    root.input_origin = Some(CommandId("ssh:add"));
+    root.overlay = Overlay::Input;
+    root.clipboard = Arc::new(StubClipboard {
+        text: Some("ada@192.0.2.10".to_string()),
+    });
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("input-paste").label(), Some("Paste"));
+        window.hover("input-paste", cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.input_hover, Some("input-paste"));
+        });
+        window.click("input-paste", cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.input_text, "ada@192.0.2.10");
+            assert_eq!(root.input_cursor, 14);
+            assert!(root.input.is_some());
+        });
+    })
+    .unwrap();
+}
+
 struct TestRemote {
     inner: Local,
     listing: Listing,

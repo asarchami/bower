@@ -30,6 +30,9 @@ const NO_LABEL: &str = "Cancel";
 /// The label of the accept button of a text input row (R-70).
 const OK_LABEL: &str = "OK";
 
+/// The label of the paste button of a text input row (R-70).
+const PASTE_LABEL: &str = "Paste";
+
 /// The fixed top offset of the search bar layer.
 const SEARCH_BAR_TOP: Pixels = px(8.0);
 
@@ -685,6 +688,16 @@ impl Root {
             &style,
             cx,
         );
+        let paste = self.input_button(
+            InputButton {
+                label: PASTE_LABEL,
+                id: "input-paste",
+                key: "Paste",
+                accent: false,
+            },
+            &style,
+            cx,
+        );
         let panel = self
             .panel_with(&style)
             .child(div().text_color(accent).child(spec.prompt.clone()))
@@ -695,7 +708,8 @@ impl Root {
                     .flex_row()
                     .gap(style.shape.control_gap)
                     .child(ok)
-                    .child(cancel),
+                    .child(cancel)
+                    .child(paste),
             );
         overlay_layer(panel, style.shape.width_share, Some(cx))
     }

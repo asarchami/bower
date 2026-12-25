@@ -64,6 +64,71 @@ fn a_keysym_name_gives_the_character_of_the_key() {
 }
 
 #[test]
+fn ctrl_v_pastes_the_clipboard_into_the_input_row_at_the_caret() {
+    let mut root = root();
+    root.input = Some(bower_core::InputSpec::with_initial("SSH destination", ""));
+    root.input_origin = Some(bower_core::CommandId("ssh:add"));
+    root.input_text = "ada@".to_string();
+    root.input_cursor = 4;
+    root.overlay = Overlay::Input;
+    root.clipboard = Arc::new(StubClipboard {
+        text: Some("192.0.2.10\n".to_string()),
+    });
+    assert!(root.on_key("v", true, false, false));
+    assert_eq!(root.input_text, "ada@192.0.2.10");
+    assert_eq!(root.input_cursor, 14);
+    assert!(root.notifier.is_empty());
+}
+
+#[test]
+fn ctrl_v_pastes_in_the_middle_and_keeps_the_caret_after_the_text() {
+    let mut root = root();
+    root.input = Some(bower_core::InputSpec::with_initial("Rename", ""));
+    root.input_origin = Some(bower_core::CommandId("file:rename"));
+    root.input_text = "ab".to_string();
+    root.input_cursor = 1;
+    root.overlay = Overlay::Input;
+    root.clipboard = Arc::new(StubClipboard {
+        text: Some("XY".to_string()),
+    });
+    assert!(root.on_key("v", true, false, false));
+    assert_eq!(root.input_text, "aXYb");
+    assert_eq!(root.input_cursor, 3);
+}
+
+#[test]
+fn a_confirm_row_ignores_ctrl_v() {
+    let mut root = root();
+    root.input = Some(bower_core::InputSpec {
+        prompt: "Delete these entries?".to_string(),
+        initial: "no".to_string(),
+        confirm: true,
+    });
+    root.input_origin = Some(bower_core::CommandId("file:delete"));
+    root.input_text = "no".to_string();
+    root.overlay = Overlay::Input;
+    root.clipboard = Arc::new(StubClipboard {
+        text: Some("yes".to_string()),
+    });
+    assert!(!root.on_key("v", true, false, false));
+    assert_eq!(root.input_text, "no");
+}
+
+#[test]
+fn ctrl_v_without_wl_paste_shows_one_error_notice() {
+    let mut root = root();
+    root.input = Some(bower_core::InputSpec::with_initial("SSH destination", ""));
+    root.input_origin = Some(bower_core::CommandId("ssh:add"));
+    root.overlay = Overlay::Input;
+    root.clipboard = Arc::new(StubClipboard { text: None });
+    assert!(root.on_key("v", true, false, false));
+    let notices = root.notifier.snapshot();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].text.contains("wl-paste"));
+    assert!(root.input_text.is_empty());
+}
+
+#[test]
 fn the_input_caret_moves_and_edits_in_the_middle() {
     let mut root = root();
     root.input = Some(bower_core::InputSpec::with_initial("Rename", "abc"));

@@ -148,6 +148,18 @@ pub(crate) fn edit_text(text: &str, cursor: usize, key: &str) -> Option<(String,
     }
 }
 
+/// Insert one pasted text at the caret (R-70).
+///
+/// The helper is pure. It returns the new text and caret position.
+pub(crate) fn insert_pasted(text: &str, cursor: usize, pasted: &str) -> (String, usize) {
+    let mut chars: Vec<char> = text.chars().collect();
+    let cursor = cursor.min(chars.len());
+    let inserted: Vec<char> = pasted.chars().collect();
+    let count = inserted.len();
+    chars.splice(cursor..cursor, inserted);
+    (chars.into_iter().collect(), cursor + count)
+}
+
 /// Remove the character before the caret (R-70).
 fn backspace_text(text: &str, cursor: usize) -> (String, usize) {
     let mut chars: Vec<char> = text.chars().collect();

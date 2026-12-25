@@ -55,6 +55,21 @@ impl Persist for NoopPersist {
     fn servers(&self, _rows: &[bower_config::ServerRow]) {}
 }
 
+/// One clipboard stub with fixed paste text and no child process.
+pub(super) struct StubClipboard {
+    pub(super) text: Option<String>,
+}
+
+impl bower_core::Clipboard for StubClipboard {
+    fn copy(&self, _text: &str) -> bower_shared::Result<Option<()>> {
+        Ok(Some(()))
+    }
+
+    fn paste(&self) -> bower_shared::Result<Option<String>> {
+        Ok(self.text.clone())
+    }
+}
+
 /// One tab with three entries.
 fn state() -> AppState {
     let at = Location::new_local("/tmp/one");
