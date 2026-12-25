@@ -34,6 +34,14 @@ pub enum ArchiveFormat {
     Tar,
     /// A gzip-compressed tar archive.
     TarGz,
+    /// A zstd-compressed tar archive.
+    TarZst,
+    /// An xz-compressed tar archive.
+    TarXz,
+    /// A bzip2-compressed tar archive.
+    TarBz2,
+    /// A 7z archive.
+    SevenZ,
 }
 
 /// Read the format from the file suffix.
@@ -43,6 +51,14 @@ pub fn format_of(path: &Path) -> Option<ArchiveFormat> {
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
     if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         Some(ArchiveFormat::TarGz)
+    } else if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
+        Some(ArchiveFormat::TarZst)
+    } else if name.ends_with(".tar.xz") || name.ends_with(".txz") {
+        Some(ArchiveFormat::TarXz)
+    } else if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") {
+        Some(ArchiveFormat::TarBz2)
+    } else if name.ends_with(".7z") {
+        Some(ArchiveFormat::SevenZ)
     } else if name.ends_with(".zip") {
         Some(ArchiveFormat::Zip)
     } else if name.ends_with(".tar") {
@@ -57,7 +73,12 @@ pub fn list(archive: &Location) -> Result<Vec<String>> {
     let format = format_or_error(archive)?;
     match format {
         ArchiveFormat::Zip => list_zip(archive),
-        ArchiveFormat::Tar | ArchiveFormat::TarGz => list_tar(archive, format),
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => list_tar(archive, format),
+        ArchiveFormat::SevenZ => list_sevenz(archive),
     }
 }
 
@@ -98,7 +119,12 @@ pub fn extract_with(
     }
     let outcome = match format {
         ArchiveFormat::Zip => extract_zip(archive, &mut state),
-        ArchiveFormat::Tar | ArchiveFormat::TarGz => extract_tar(archive, &mut state, format),
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => extract_tar(archive, &mut state, format),
+        ArchiveFormat::SevenZ => extract_sevenz(archive, &mut state),
     };
     let outcome = outcome.and_then(|count| {
         state.finish()?;
@@ -151,6 +177,15 @@ fn format_and_existence(
     Ok((format, existed))
 }
 
+/// The compression codec of one tar archive (R-8).
+#[derive(Clone, Copy)]
+enum TarCompression {
+    Gz,
+    Zstd,
+    Xz,
+    Bz2,
+}
+
 /// One archive writer with its progress, cancel, and byte base (R-6).
 struct Compressor<'a> {
     archive: &'a Location,
@@ -174,13 +209,26 @@ impl<'a> Compressor<'a> {
         let count = match format {
             ArchiveFormat::Zip => self.zip(&entries)?,
             ArchiveFormat::Tar => {
-                self.tar(&entries, false)?;
+                self.tar(&entries, None)?;
                 entries.len()
             }
             ArchiveFormat::TarGz => {
-                self.tar(&entries, true)?;
+                self.tar(&entries, Some(TarCompression::Gz))?;
                 entries.len()
             }
+            ArchiveFormat::TarZst => {
+                self.tar(&entries, Some(TarCompression::Zstd))?;
+                entries.len()
+            }
+            ArchiveFormat::TarXz => {
+                self.tar(&entries, Some(TarCompression::Xz))?;
+                entries.len()
+            }
+            ArchiveFormat::TarBz2 => {
+                self.tar(&entries, Some(TarCompression::Bz2))?;
+                entries.len()
+            }
+            ArchiveFormat::SevenZ => self.sevenz(&entries)?,
         };
         self.progress.send(ProgressMsg::Done);
         Ok(count)
@@ -229,19 +277,119 @@ impl<'a> Compressor<'a> {
         Ok(())
     }
 
-    fn tar(&self, entries: &[Entry], gzip: bool) -> Result<()> {
+    fn tar(&self, entries: &[Entry], compression: Option<TarCompression>) -> Result<()> {
         let file =
             File::create(&self.archive.path).map_err(|error| io_error(self.archive, error))?;
-        if gzip {
-            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
-            let encoder = self.tar_with(encoder, entries)?;
-            encoder
-                .finish()
-                .map_err(|error| io_error(self.archive, error))?;
-        } else {
-            self.tar_with(file, entries)?;
+        match compression {
+            None => {
+                self.tar_with(file, entries)?;
+            }
+            Some(TarCompression::Gz) => {
+                let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+                let encoder = self.tar_with(encoder, entries)?;
+                encoder
+                    .finish()
+                    .map_err(|error| io_error(self.archive, error))?;
+            }
+            Some(TarCompression::Zstd) => {
+                let encoder = zstd::stream::write::Encoder::new(file, 0)
+                    .map_err(|error| io_error(self.archive, error))?;
+                let encoder = self.tar_with(encoder, entries)?;
+                encoder
+                    .finish()
+                    .map_err(|error| io_error(self.archive, error))?;
+            }
+            Some(TarCompression::Xz) => {
+                let encoder = xz2::write::XzEncoder::new(file, 6);
+                let encoder = self.tar_with(encoder, entries)?;
+                encoder
+                    .finish()
+                    .map_err(|error| io_error(self.archive, error))?;
+            }
+            Some(TarCompression::Bz2) => {
+                let encoder = bzip2::write::BzEncoder::new(file, bzip2::Compression::default());
+                let encoder = self.tar_with(encoder, entries)?;
+                encoder
+                    .finish()
+                    .map_err(|error| io_error(self.archive, error))?;
+            }
         }
         Ok(())
+    }
+
+    fn sevenz(&self, entries: &[Entry]) -> Result<usize> {
+        let file =
+            File::create(&self.archive.path).map_err(|error| io_error(self.archive, error))?;
+        let mut writer = sevenz_rust2::ArchiveWriter::new(file)
+            .map_err(|error| self.sevenz_write_error(error))?;
+        for entry in entries {
+            check_cancel(self.cancel)?;
+            self.append_sevenz_entry(&mut writer, entry)?;
+        }
+        writer
+            .finish()
+            .map_err(|error| self.sevenz_write_error(error))?;
+        Ok(entries.len())
+    }
+
+    fn append_sevenz_entry(
+        &self,
+        writer: &mut sevenz_rust2::ArchiveWriter<File>,
+        entry: &Entry,
+    ) -> Result<()> {
+        let archive_entry = match &entry.kind {
+            EntryKind::Dir | EntryKind::File => {
+                sevenz_rust2::ArchiveEntry::from_path(&entry.path, entry.name.clone())
+            }
+            EntryKind::Symlink(_) => sevenz_rust2::ArchiveEntry::new_file(&entry.name),
+        };
+        match &entry.kind {
+            EntryKind::Dir => {
+                writer
+                    .push_archive_entry(archive_entry, Option::<std::io::Empty>::None)
+                    .map_err(|error| self.sevenz_write_error(error))?;
+            }
+            EntryKind::Symlink(link) => {
+                let target = link.as_os_str().as_encoded_bytes().to_vec();
+                let reader = CountingReader {
+                    inner: Cursor::new(target),
+                    cancel: self.cancel,
+                    progress: self.progress,
+                    base: self.base.get(),
+                    done: 0,
+                };
+                let size = writer
+                    .push_archive_entry(archive_entry, Some(reader))
+                    .map_err(|error| self.sevenz_write_error(error))?
+                    .size();
+                self.base.set(self.base.get() + size);
+            }
+            EntryKind::File => {
+                let source =
+                    File::open(&entry.path).map_err(|error| io_error(self.archive, error))?;
+                let reader = CountingReader {
+                    inner: source,
+                    cancel: self.cancel,
+                    progress: self.progress,
+                    base: self.base.get(),
+                    done: 0,
+                };
+                let size = writer
+                    .push_archive_entry(archive_entry, Some(reader))
+                    .map_err(|error| self.sevenz_write_error(error))?
+                    .size();
+                self.base.set(self.base.get() + size);
+            }
+        }
+        Ok(())
+    }
+
+    fn sevenz_write_error(&self, error: impl std::fmt::Display) -> BowerError {
+        if self.cancel.is_cancelled() {
+            cancelled_error()
+        } else {
+            write_error(self.archive, error)
+        }
     }
 
     fn tar_with<W: Write>(&self, writer: W, entries: &[Entry]) -> Result<W> {
@@ -335,6 +483,18 @@ fn list_tar(archive: &Location, format: ArchiveFormat) -> Result<Vec<String>> {
     Ok(names)
 }
 
+fn list_sevenz(archive: &Location) -> Result<Vec<String>> {
+    let file = File::open(&archive.path).map_err(|error| io_error(archive, error))?;
+    let reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
+        .map_err(|error| parse_error(archive, error))?;
+    Ok(reader
+        .archive()
+        .files
+        .iter()
+        .map(|entry| entry.name().to_string())
+        .collect())
+}
+
 /// Open the zip container at `container`.
 fn open_zip(container: &Path, at: &Location) -> Result<zip::ZipArchive<File>> {
     let file = File::open(container).map_err(|error| io_error(at, error))?;
@@ -364,7 +524,7 @@ fn open_tar(
     at: &Location,
 ) -> Result<tar::Archive<Box<dyn std::io::Read>>> {
     let file = File::open(container).map_err(|error| io_error(at, error))?;
-    Ok(tar::Archive::new(tar_reader(file, format)))
+    Ok(tar::Archive::new(tar_reader(file, format, at)?))
 }
 
 /// The name of one tar entry.
@@ -772,6 +932,58 @@ fn extract_tar(
     Ok(count)
 }
 
+fn extract_sevenz(archive: &Location, state: &mut ExtractState<'_>) -> Result<usize> {
+    let file = File::open(&archive.path).map_err(|error| io_error(archive, error))?;
+    let mut seven = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
+        .map_err(|error| parse_error(archive, error))?;
+    let mut count = 0;
+    let mut failure: Option<BowerError> = None;
+    let result = seven.for_each_entries(|entry, input| {
+        if let Err(error) = extract_sevenz_entry(entry, input, &mut *state) {
+            failure = Some(error);
+            return Err(sevenz_rust2::Error::Other(std::borrow::Cow::Borrowed(
+                "the 7z extraction stopped",
+            )));
+        }
+        count += 1;
+        Ok(true)
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    result.map_err(|error| parse_error(archive, error))?;
+    Ok(count)
+}
+
+fn extract_sevenz_entry(
+    entry: &sevenz_rust2::ArchiveEntry,
+    input: &mut dyn Read,
+    state: &mut ExtractState<'_>,
+) -> Result<()> {
+    state.check_cancel()?;
+    let relative = safe_name(&sevenz_name(entry.name()))?;
+    let mode = sevenz_perms(entry);
+    if entry.is_directory() {
+        state.create_dir(&relative, mode)?;
+    } else {
+        state.write_file(&relative, mode, input)?;
+    }
+    Ok(())
+}
+
+/// The masked Unix mode of one 7z entry, when the archive stores it.
+fn sevenz_perms(entry: &sevenz_rust2::ArchiveEntry) -> Option<u32> {
+    if entry.has_windows_attributes && entry.windows_attributes & 0x8000 != 0 {
+        Some((entry.windows_attributes >> 16) & 0o0777)
+    } else {
+        None
+    }
+}
+
+/// A 7z entry name with Windows separators turned into `/`.
+fn sevenz_name(name: &str) -> String {
+    name.replace('\\', "/")
+}
 /// Stream one source file with cancel checks and byte progress (R-6).
 struct CountingReader<'a, R: Read> {
     inner: R,
@@ -897,10 +1109,17 @@ fn entry_metadata(path: &Path, source: &Location) -> Result<(EntryKind, u32)> {
     }
 }
 
-fn tar_reader(file: File, format: ArchiveFormat) -> Box<dyn std::io::Read> {
+fn tar_reader(file: File, format: ArchiveFormat, at: &Location) -> Result<Box<dyn std::io::Read>> {
     match format {
-        ArchiveFormat::TarGz => Box::new(flate2::read::GzDecoder::new(file)),
-        ArchiveFormat::Zip | ArchiveFormat::Tar => Box::new(file),
+        ArchiveFormat::TarGz => Ok(Box::new(flate2::read::GzDecoder::new(file))),
+        ArchiveFormat::TarZst => {
+            let decoder =
+                zstd::stream::read::Decoder::new(file).map_err(|error| parse_error(at, error))?;
+            Ok(Box::new(decoder))
+        }
+        ArchiveFormat::TarXz => Ok(Box::new(xz2::read::XzDecoder::new(file))),
+        ArchiveFormat::TarBz2 => Ok(Box::new(bzip2::read::BzDecoder::new(file))),
+        ArchiveFormat::Zip | ArchiveFormat::Tar | ArchiveFormat::SevenZ => Ok(Box::new(file)),
     }
 }
 
@@ -975,7 +1194,12 @@ impl ArchiveStorage {
         let (container, format) = Self::container(at)?;
         match format {
             ArchiveFormat::Zip => read_zip(&container, at),
-            ArchiveFormat::Tar | ArchiveFormat::TarGz => read_tar(&container, format, at),
+            ArchiveFormat::Tar
+            | ArchiveFormat::TarGz
+            | ArchiveFormat::TarZst
+            | ArchiveFormat::TarXz
+            | ArchiveFormat::TarBz2 => read_tar(&container, format, at),
+            ArchiveFormat::SevenZ => read_sevenz(&container, at),
         }
     }
 }
@@ -1221,7 +1445,12 @@ fn read_entry(at: &Location, limit: u64) -> Result<Vec<u8>> {
     };
     match format {
         ArchiveFormat::Zip => read_zip_entry(&read),
-        ArchiveFormat::Tar | ArchiveFormat::TarGz => read_tar_entry(&read, format),
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => read_tar_entry(&read, format),
+        ArchiveFormat::SevenZ => read_sevenz_entry(&read),
     }
 }
 
@@ -1261,6 +1490,36 @@ fn read_tar_entry(read: &TarRead, format: ArchiveFormat) -> Result<Vec<u8>> {
     Err(not_found(read.at))
 }
 
+fn read_sevenz_entry(read: &TarRead) -> Result<Vec<u8>> {
+    let file = File::open(read.container).map_err(|error| io_error(read.at, error))?;
+    let mut seven = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
+        .map_err(|error| parse_error(read.at, error))?;
+    let mut found: Option<Vec<u8>> = None;
+    let mut failure: Option<BowerError> = None;
+    let result = seven.for_each_entries_with_decision(|entry, input| {
+        if !names_match(&sevenz_name(entry.name()), read.parts) {
+            return Ok(sevenz_rust2::EntryDecision::Continue);
+        }
+        match read_limited(input, read.limit, read.at) {
+            Ok(bytes) => {
+                found = Some(bytes);
+                Ok(sevenz_rust2::EntryDecision::Stop)
+            }
+            Err(error) => {
+                failure = Some(error);
+                Err(sevenz_rust2::Error::Other(std::borrow::Cow::Borrowed(
+                    "the 7z read stopped",
+                )))
+            }
+        }
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    result.map_err(|error| parse_error(read.at, error))?;
+    found.ok_or_else(|| not_found(read.at))
+}
+
 fn read_zip(container: &Path, at: &Location) -> Result<Node> {
     let mut zip = open_zip(container, at)?;
     let mut root = Node::dir();
@@ -1285,6 +1544,22 @@ fn read_tar(container: &Path, format: ArchiveFormat, at: &Location) -> Result<No
         let name = tar_entry_name(&entry, at)?;
         let kind = kind_of_tar(entry.header().entry_type());
         insert(&mut root, &name, kind, entry.size());
+    }
+    Ok(root)
+}
+
+fn read_sevenz(container: &Path, at: &Location) -> Result<Node> {
+    let file = File::open(container).map_err(|error| io_error(at, error))?;
+    let reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
+        .map_err(|error| parse_error(at, error))?;
+    let mut root = Node::dir();
+    for entry in &reader.archive().files {
+        let kind = if entry.is_directory() {
+            Kind::Dir
+        } else {
+            Kind::File
+        };
+        insert(&mut root, &sevenz_name(entry.name()), kind, entry.size());
     }
     Ok(root)
 }
@@ -1346,6 +1621,16 @@ mod tests {
     const FIRST: &[u8] = b"the first file";
     const SECOND: &[u8] = b"the second file";
 
+    const ALL_FORMATS: [ArchiveFormat; 7] = [
+        ArchiveFormat::Zip,
+        ArchiveFormat::Tar,
+        ArchiveFormat::TarGz,
+        ArchiveFormat::TarZst,
+        ArchiveFormat::TarXz,
+        ArchiveFormat::TarBz2,
+        ArchiveFormat::SevenZ,
+    ];
+
     /// Build a tar stream of plain files.
     fn tar_bytes(data: &[(&str, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
@@ -1359,6 +1644,52 @@ mod tests {
         builder.into_inner().unwrap()
     }
 
+    /// Compress one tar stream with the codec of `format`.
+    fn encode_tar(bytes: &[u8], format: ArchiveFormat) -> Vec<u8> {
+        match format {
+            ArchiveFormat::Tar => bytes.to_vec(),
+            ArchiveFormat::TarGz => {
+                let mut encoder =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                encoder.write_all(bytes).unwrap();
+                encoder.finish().unwrap()
+            }
+            ArchiveFormat::TarZst => {
+                let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 0).unwrap();
+                encoder.write_all(bytes).unwrap();
+                encoder.finish().unwrap()
+            }
+            ArchiveFormat::TarXz => {
+                let mut encoder = xz2::write::XzEncoder::new(Vec::new(), 6);
+                encoder.write_all(bytes).unwrap();
+                encoder.finish().unwrap()
+            }
+            ArchiveFormat::TarBz2 => {
+                let mut encoder =
+                    bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::default());
+                encoder.write_all(bytes).unwrap();
+                encoder.finish().unwrap()
+            }
+            ArchiveFormat::Zip | ArchiveFormat::SevenZ => panic!("not a tar format"),
+        }
+    }
+
+    /// Build one tar stream with a raw entry name that `tar::Builder` rejects.
+    fn raw_tar_bytes(name: &str, bytes: &[u8]) -> Vec<u8> {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_entry_type(tar::EntryType::Regular);
+        {
+            let old = header.as_old_mut();
+            old.name[..name.len()].copy_from_slice(name.as_bytes());
+        }
+        header.set_cksum();
+        let mut builder = tar::Builder::new(Vec::new());
+        builder.append(&header, bytes).unwrap();
+        builder.into_inner().unwrap()
+    }
+
     /// The entries of one archive fixture.
     type Entries<'a> = &'a [(&'a str, &'a [u8])];
 
@@ -1368,6 +1699,10 @@ mod tests {
             ArchiveFormat::Zip => dir.join(format!("{stem}.zip")),
             ArchiveFormat::Tar => dir.join(format!("{stem}.tar")),
             ArchiveFormat::TarGz => dir.join(format!("{stem}.tar.gz")),
+            ArchiveFormat::TarZst => dir.join(format!("{stem}.tar.zst")),
+            ArchiveFormat::TarXz => dir.join(format!("{stem}.tar.xz")),
+            ArchiveFormat::TarBz2 => dir.join(format!("{stem}.tar.bz2")),
+            ArchiveFormat::SevenZ => dir.join(format!("{stem}.7z")),
         };
         match format {
             ArchiveFormat::Zip => {
@@ -1379,13 +1714,23 @@ mod tests {
                 }
                 zip.finish().unwrap();
             }
-            ArchiveFormat::Tar => std::fs::write(&path, tar_bytes(data)).unwrap(),
-            ArchiveFormat::TarGz => {
+            ArchiveFormat::Tar
+            | ArchiveFormat::TarGz
+            | ArchiveFormat::TarZst
+            | ArchiveFormat::TarXz
+            | ArchiveFormat::TarBz2 => {
+                std::fs::write(&path, encode_tar(&tar_bytes(data), format)).unwrap();
+            }
+            ArchiveFormat::SevenZ => {
                 let file = File::create(&path).unwrap();
-                let mut encoder =
-                    flate2::write::GzEncoder::new(file, flate2::Compression::default());
-                encoder.write_all(&tar_bytes(data)).unwrap();
-                encoder.finish().unwrap();
+                let mut writer = sevenz_rust2::ArchiveWriter::new(file).unwrap();
+                for &(name, bytes) in data {
+                    let entry = sevenz_rust2::ArchiveEntry::new_file(name);
+                    writer
+                        .push_archive_entry(entry, Some(Cursor::new(bytes.to_vec())))
+                        .unwrap();
+                }
+                writer.finish().unwrap();
             }
         }
         path
@@ -1425,17 +1770,48 @@ mod tests {
             format_of(Path::new("/tmp/A.TAR.GZ")),
             Some(ArchiveFormat::TarGz)
         );
+        assert_eq!(
+            format_of(Path::new("/tmp/a.tar.zst")),
+            Some(ArchiveFormat::TarZst)
+        );
+        assert_eq!(
+            format_of(Path::new("/tmp/a.tzst")),
+            Some(ArchiveFormat::TarZst)
+        );
+        assert_eq!(
+            format_of(Path::new("/tmp/a.tar.xz")),
+            Some(ArchiveFormat::TarXz)
+        );
+        assert_eq!(
+            format_of(Path::new("/tmp/a.txz")),
+            Some(ArchiveFormat::TarXz)
+        );
+        assert_eq!(
+            format_of(Path::new("/tmp/a.tar.bz2")),
+            Some(ArchiveFormat::TarBz2)
+        );
+        assert_eq!(
+            format_of(Path::new("/tmp/a.tbz2")),
+            Some(ArchiveFormat::TarBz2)
+        );
+        assert_eq!(
+            format_of(Path::new("/tmp/a.7z")),
+            Some(ArchiveFormat::SevenZ)
+        );
+        assert_eq!(
+            format_of(Path::new("/tmp/A.7Z")),
+            Some(ArchiveFormat::SevenZ)
+        );
         assert_eq!(format_of(Path::new("/tmp/a.txt")), None);
     }
 
     #[test]
     fn each_format_extracts_its_two_files() {
         let dir = tempdir().unwrap();
-        for format in [ArchiveFormat::Zip, ArchiveFormat::Tar, ArchiveFormat::TarGz] {
+        for format in ALL_FORMATS {
             let archive = sample(dir.path(), format);
-            let target = dir.path().join("out");
+            let target = dir.path().join(format!("out-{format:?}"));
             assert_two_files(&archive, &target);
-            std::fs::remove_dir_all(&target).unwrap();
         }
     }
 
@@ -1443,9 +1819,13 @@ mod tests {
     fn list_answers_both_names_for_each_format() {
         let dir = tempdir().unwrap();
         let want = vec!["one.txt".to_string(), "two.txt".to_string()];
-        for format in [ArchiveFormat::Zip, ArchiveFormat::Tar, ArchiveFormat::TarGz] {
+        for format in ALL_FORMATS {
             let archive = sample(dir.path(), format);
-            assert_eq!(list(&Location::new_local(&archive)).unwrap(), want);
+            assert_eq!(
+                list(&Location::new_local(&archive)).unwrap(),
+                want,
+                "{format:?}"
+            );
         }
     }
 
@@ -1458,10 +1838,21 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             sources.push(Location::new_local(path));
         }
-        for name in ["out.zip", "out.tar", "out.tar.gz"] {
+        for name in [
+            "out.zip",
+            "out.tar",
+            "out.tar.gz",
+            "out.tar.zst",
+            "out.tzst",
+            "out.tar.xz",
+            "out.txz",
+            "out.tar.bz2",
+            "out.tbz2",
+            "out.7z",
+        ] {
             let archive = dir.path().join(name);
             let count = compress(&Location::new_local(&archive), &sources).unwrap();
-            assert_eq!(count, 2);
+            assert_eq!(count, 2, "{name}");
             let target = dir.path().join(format!("into-{name}"));
             assert_two_files(&archive, &target);
         }
@@ -1470,32 +1861,81 @@ mod tests {
     #[test]
     fn a_bad_archive_reports_a_parse_error() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("bad.zip");
         let noise = [0x9eu8, 0x37, 0x4b, 0x00, 0xd1, 0x62, 0x8c, 0x75];
-        std::fs::write(&path, noise).unwrap();
-        let archive = Location::new_local(&path);
-        let error = list(&archive).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Parse);
-        assert!(error.message.contains("bad.zip"));
-        let target = Location::new_local(dir.path().join("out"));
-        let error = extract(&archive, &target).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Parse);
+        for name in [
+            "bad.zip",
+            "bad.tar",
+            "bad.tar.gz",
+            "bad.tar.zst",
+            "bad.tar.xz",
+            "bad.tar.bz2",
+            "bad.7z",
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, noise).unwrap();
+            let archive = Location::new_local(&path);
+            let error = list(&archive).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Parse, "{name}");
+            assert!(error.message.contains(name), "{name}");
+            let target = Location::new_local(dir.path().join(format!("out-{name}")));
+            let error = extract(&archive, &target).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Parse, "{name}");
+        }
     }
 
     #[test]
     fn an_entry_name_that_leaves_the_target_is_denied() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("escape.zip");
-        let file = File::create(&path).unwrap();
-        let mut zip = zip::ZipWriter::new(file);
-        zip.start_file("../escape.txt", SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(b"no").unwrap();
-        zip.finish().unwrap();
-        let target = Location::new_local(dir.path().join("out"));
-        let error = extract(&Location::new_local(&path), &target).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Denied);
-        assert!(error.message.contains("../escape.txt"));
+        for format in ALL_FORMATS {
+            let path = match format {
+                ArchiveFormat::Zip => {
+                    let path = dir.path().join("escape.zip");
+                    let file = File::create(&path).unwrap();
+                    let mut zip = zip::ZipWriter::new(file);
+                    zip.start_file("../escape.txt", SimpleFileOptions::default())
+                        .unwrap();
+                    zip.write_all(b"no").unwrap();
+                    zip.finish().unwrap();
+                    path
+                }
+                ArchiveFormat::Tar
+                | ArchiveFormat::TarGz
+                | ArchiveFormat::TarZst
+                | ArchiveFormat::TarXz
+                | ArchiveFormat::TarBz2 => {
+                    let name = match format {
+                        ArchiveFormat::Tar => "escape.tar",
+                        ArchiveFormat::TarGz => "escape.tar.gz",
+                        ArchiveFormat::TarZst => "escape.tar.zst",
+                        ArchiveFormat::TarXz => "escape.tar.xz",
+                        ArchiveFormat::TarBz2 => "escape.tar.bz2",
+                        _ => unreachable!(),
+                    };
+                    let path = dir.path().join(name);
+                    std::fs::write(
+                        &path,
+                        encode_tar(&raw_tar_bytes("../escape.txt", b"no"), format),
+                    )
+                    .unwrap();
+                    path
+                }
+                ArchiveFormat::SevenZ => {
+                    let path = dir.path().join("escape.7z");
+                    let file = File::create(&path).unwrap();
+                    let mut writer = sevenz_rust2::ArchiveWriter::new(file).unwrap();
+                    let entry = sevenz_rust2::ArchiveEntry::new_file("../escape.txt");
+                    writer
+                        .push_archive_entry(entry, Some(Cursor::new(b"no".to_vec())))
+                        .unwrap();
+                    writer.finish().unwrap();
+                    path
+                }
+            };
+            let target = Location::new_local(dir.path().join(format!("out-{format:?}")));
+            let error = extract(&Location::new_local(&path), &target).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Denied, "{format:?}");
+            assert!(error.message.contains("../escape.txt"), "{format:?}");
+        }
     }
 
     // The read-only backend (R-121 to R-125, R-138).
@@ -1537,23 +1977,27 @@ mod tests {
     #[test]
     fn the_backend_lists_one_level_of_each_format() {
         let dir = tempdir().unwrap();
-        for format in [ArchiveFormat::Zip, ArchiveFormat::Tar, ArchiveFormat::TarGz] {
+        for format in ALL_FORMATS {
             let archive = nested(dir.path(), format);
             let root = ArchiveStorage.read_dir(&archive_at(&archive, "/")).unwrap();
-            assert_eq!(names_of(&root), vec![".dot", "dir", "top.txt"]);
+            assert_eq!(
+                names_of(&root),
+                vec![".dot", "dir", "top.txt"],
+                "{format:?}"
+            );
             assert!(root.entries[0].hidden);
             assert_eq!(root.entries[1].kind, Kind::Dir);
 
             let inner = ArchiveStorage
                 .read_dir(&archive_at(&archive, "/dir"))
                 .unwrap();
-            assert_eq!(names_of(&inner), vec!["one.txt", "sub"]);
+            assert_eq!(names_of(&inner), vec!["one.txt", "sub"], "{format:?}");
             assert_eq!(inner.entries[1].kind, Kind::Dir);
 
             let deep = ArchiveStorage
                 .read_dir(&archive_at(&archive, "/dir/sub"))
                 .unwrap();
-            assert_eq!(names_of(&deep), vec!["two.txt"]);
+            assert_eq!(names_of(&deep), vec!["two.txt"], "{format:?}");
             assert_eq!(deep.entries[0].kind, Kind::File);
         }
     }
@@ -1561,21 +2005,25 @@ mod tests {
     #[test]
     fn the_backend_reads_one_entry_and_its_range() {
         let dir = tempdir().unwrap();
-        for format in [ArchiveFormat::Zip, ArchiveFormat::Tar, ArchiveFormat::TarGz] {
+        for format in ALL_FORMATS {
             let archive = nested(dir.path(), format);
             let at = archive_at(&archive, "/dir/sub/two.txt");
 
             let mut reader = ArchiveStorage.read(&at, 0..u64::MAX).unwrap();
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes).unwrap();
-            assert_eq!(bytes, NESTED);
+            assert_eq!(bytes, NESTED, "{format:?}");
 
             let mut reader = ArchiveStorage.read(&at, 4..10).unwrap();
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes).unwrap();
-            assert_eq!(bytes, &NESTED[4..10]);
+            assert_eq!(bytes, &NESTED[4..10], "{format:?}");
 
-            assert_eq!(ArchiveStorage.read_prefix(&at, 3).unwrap(), &NESTED[..3]);
+            assert_eq!(
+                ArchiveStorage.read_prefix(&at, 3).unwrap(),
+                &NESTED[..3],
+                "{format:?}"
+            );
         }
     }
 
@@ -1608,7 +2056,16 @@ mod tests {
     fn a_damaged_container_gives_a_parse_error() {
         let dir = tempdir().unwrap();
         let noise = [0x9eu8, 0x37, 0x4b, 0x00, 0xd1, 0x62, 0x8c, 0x75];
-        for name in ["bad.zip", "bad.tar", "bad.tar.gz", "bad.rar"] {
+        for name in [
+            "bad.zip",
+            "bad.tar",
+            "bad.tar.gz",
+            "bad.tar.zst",
+            "bad.tar.xz",
+            "bad.tar.bz2",
+            "bad.7z",
+            "bad.rar",
+        ] {
             let path = dir.path().join(name);
             std::fs::write(&path, noise).unwrap();
             let error = ArchiveStorage
@@ -1761,7 +2218,15 @@ mod tests {
         let payload = b"the deepest file";
         std::fs::write(deep.join("deep.txt"), payload).unwrap();
         let relative = deep.strip_prefix(dir.path()).unwrap();
-        for name in ["deep.zip", "deep.tar", "deep.tar.gz"] {
+        for name in [
+            "deep.zip",
+            "deep.tar",
+            "deep.tar.gz",
+            "deep.tar.zst",
+            "deep.tar.xz",
+            "deep.tar.bz2",
+            "deep.7z",
+        ] {
             let archive = dir.path().join(name);
             let count = compress(
                 &Location::new_local(&archive),
@@ -1786,7 +2251,15 @@ mod tests {
         let source = dir.path().join("run.sh");
         std::fs::write(&source, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
-        for name in ["mode.zip", "mode.tar"] {
+        for name in [
+            "mode.zip",
+            "mode.tar",
+            "mode.tar.gz",
+            "mode.tar.zst",
+            "mode.tar.xz",
+            "mode.tar.bz2",
+            "mode.7z",
+        ] {
             let archive = dir.path().join(name);
             compress(
                 &Location::new_local(&archive),
@@ -1857,31 +2330,31 @@ mod tests {
     #[test]
     fn a_preexisting_symlink_in_the_target_is_denied() {
         let dir = tempdir().unwrap();
-        let outside = dir.path().join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        let target = dir.path().join("out");
-        std::fs::create_dir_all(&target).unwrap();
-        std::os::unix::fs::symlink(&outside, target.join("escape")).unwrap();
-        let archive = write_fixture(
-            dir.path(),
-            "through",
-            ArchiveFormat::Zip,
-            &[("escape/file.txt", FIRST)],
-        );
-        let error = extract(
-            &Location::new_local(&archive),
-            &Location::new_local(&target),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Denied);
-        assert!(!outside.join("file.txt").exists());
-        assert!(target.exists());
-        assert!(
-            std::fs::symlink_metadata(target.join("escape"))
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        for format in ALL_FORMATS {
+            let base = dir.path().join(format!("case-{format:?}"));
+            std::fs::create_dir_all(&base).unwrap();
+            let outside = base.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            let target = base.join("out");
+            std::fs::create_dir_all(&target).unwrap();
+            std::os::unix::fs::symlink(&outside, target.join("escape")).unwrap();
+            let archive = write_fixture(&base, "through", format, &[("escape/file.txt", FIRST)]);
+            let error = extract(
+                &Location::new_local(&archive),
+                &Location::new_local(&target),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Denied, "{format:?}");
+            assert!(!outside.join("file.txt").exists(), "{format:?}");
+            assert!(target.exists(), "{format:?}");
+            assert!(
+                std::fs::symlink_metadata(target.join("escape"))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "{format:?}"
+            );
+        }
     }
 
     #[test]
@@ -1890,21 +2363,25 @@ mod tests {
         let big = vec![b'x'; 64 * 1024];
         let big_bytes: &[u8] = &big;
         let entries: &[(&str, &[u8])] = &[("small.txt", b"ok"), ("big.txt", big_bytes)];
-        let archive = write_fixture(dir.path(), "bomb", ArchiveFormat::Zip, entries);
-        let target = dir.path().join("out");
-        std::fs::create_dir_all(&target).unwrap();
-        let error = extract_with(
-            &Location::new_local(&archive),
-            &Location::new_local(&target),
-            1024,
-            Progress::none(),
-            &CancelToken::new(),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Denied);
-        assert!(target.exists());
-        assert!(!target.join("small.txt").exists());
-        assert!(!target.join("big.txt").exists());
+        for format in ALL_FORMATS {
+            let base = dir.path().join(format!("case-{format:?}"));
+            std::fs::create_dir_all(&base).unwrap();
+            let archive = write_fixture(&base, "bomb", format, entries);
+            let target = base.join("out");
+            std::fs::create_dir_all(&target).unwrap();
+            let error = extract_with(
+                &Location::new_local(&archive),
+                &Location::new_local(&target),
+                1024,
+                Progress::none(),
+                &CancelToken::new(),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Denied, "{format:?}");
+            assert!(target.exists(), "{format:?}");
+            assert!(!target.join("small.txt").exists(), "{format:?}");
+            assert!(!target.join("big.txt").exists(), "{format:?}");
+        }
     }
 
     #[test]
@@ -1913,27 +2390,31 @@ mod tests {
         let big = vec![7u8; crate::copy_stream::CHUNK + 64 * 1024];
         let big_bytes: &[u8] = &big;
         let entries: &[(&str, &[u8])] = &[("big.bin", big_bytes)];
-        let archive = write_fixture(dir.path(), "cancel-extract", ArchiveFormat::Zip, entries);
-        let target = dir.path().join("out");
-        std::fs::create_dir_all(&target).unwrap();
-        let token = CancelToken::new();
-        let trigger = token.clone();
-        let progress = Progress::new(move |message| {
-            if matches!(message, ProgressMsg::Bytes(_)) {
-                trigger.cancel();
-            }
-        });
-        let error = extract_with(
-            &Location::new_local(&archive),
-            &Location::new_local(&target),
-            ARCHIVE_EXTRACT_MAX_BYTES,
-            progress,
-            &token,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Cancelled);
-        assert!(target.exists());
-        assert!(!target.join("big.bin").exists());
+        for format in ALL_FORMATS {
+            let base = dir.path().join(format!("case-{format:?}"));
+            std::fs::create_dir_all(&base).unwrap();
+            let archive = write_fixture(&base, "cancel-extract", format, entries);
+            let target = base.join("out");
+            std::fs::create_dir_all(&target).unwrap();
+            let token = CancelToken::new();
+            let trigger = token.clone();
+            let progress = Progress::new(move |message| {
+                if matches!(message, ProgressMsg::Bytes(_)) {
+                    trigger.cancel();
+                }
+            });
+            let error = extract_with(
+                &Location::new_local(&archive),
+                &Location::new_local(&target),
+                ARCHIVE_EXTRACT_MAX_BYTES,
+                progress,
+                &token,
+            )
+            .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Cancelled, "{format:?}");
+            assert!(target.exists(), "{format:?}");
+            assert!(!target.join("big.bin").exists(), "{format:?}");
+        }
     }
 
     #[test]
@@ -1941,7 +2422,15 @@ mod tests {
         let dir = tempdir().unwrap();
         let source = dir.path().join("big.bin");
         std::fs::write(&source, vec![7u8; crate::copy_stream::CHUNK + 64 * 1024]).unwrap();
-        for name in ["cancel.zip", "cancel.tar", "cancel.tar.gz"] {
+        for name in [
+            "cancel.zip",
+            "cancel.tar",
+            "cancel.tar.gz",
+            "cancel.tar.zst",
+            "cancel.tar.xz",
+            "cancel.tar.bz2",
+            "cancel.7z",
+        ] {
             let archive = dir.path().join(name);
             let token = CancelToken::new();
             let trigger = token.clone();

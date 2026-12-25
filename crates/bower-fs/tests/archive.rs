@@ -3,7 +3,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,28 @@ use tempfile::tempdir;
 const TOP: &[u8] = b"the top file";
 /// The bytes of the nested file of each fixture.
 const NESTED: &[u8] = b"the nested file";
+
+const ALL_FORMATS: [ArchiveFormat; 7] = [
+    ArchiveFormat::Zip,
+    ArchiveFormat::Tar,
+    ArchiveFormat::TarGz,
+    ArchiveFormat::TarZst,
+    ArchiveFormat::TarXz,
+    ArchiveFormat::TarBz2,
+    ArchiveFormat::SevenZ,
+];
+
+fn format_extension(format: ArchiveFormat) -> &'static str {
+    match format {
+        ArchiveFormat::Zip => "zip",
+        ArchiveFormat::Tar => "tar",
+        ArchiveFormat::TarGz => "tar.gz",
+        ArchiveFormat::TarZst => "tar.zst",
+        ArchiveFormat::TarXz => "tar.xz",
+        ArchiveFormat::TarBz2 => "tar.bz2",
+        ArchiveFormat::SevenZ => "7z",
+    }
+}
 
 /// One location inside the archive at `container`.
 fn archive_at(container: &Path, inner: &str) -> Location {
@@ -117,13 +139,75 @@ fn build_fixture(dir: &Path, format: ArchiveFormat) -> PathBuf {
             encoder.finish().expect("finish the tar.gz fixture");
             path
         }
+        ArchiveFormat::TarZst => {
+            let path = dir.join("fixture.tar.zst");
+            let file = File::create(&path).expect("create the tar.zst fixture");
+            let mut encoder =
+                zstd::stream::write::Encoder::new(file, 0).expect("create the zstd encoder");
+            encoder
+                .write_all(&tar_bytes())
+                .expect("write the tar.zst fixture");
+            encoder.finish().expect("finish the tar.zst fixture");
+            path
+        }
+        ArchiveFormat::TarXz => {
+            let path = dir.join("fixture.tar.xz");
+            let file = File::create(&path).expect("create the tar.xz fixture");
+            let mut encoder = xz2::write::XzEncoder::new(file, 6);
+            encoder
+                .write_all(&tar_bytes())
+                .expect("write the tar.xz fixture");
+            encoder.finish().expect("finish the tar.xz fixture");
+            path
+        }
+        ArchiveFormat::TarBz2 => {
+            let path = dir.join("fixture.tar.bz2");
+            let file = File::create(&path).expect("create the tar.bz2 fixture");
+            let mut encoder = bzip2::write::BzEncoder::new(file, bzip2::Compression::default());
+            encoder
+                .write_all(&tar_bytes())
+                .expect("write the tar.bz2 fixture");
+            encoder.finish().expect("finish the tar.bz2 fixture");
+            path
+        }
+        ArchiveFormat::SevenZ => {
+            let path = dir.join("fixture.7z");
+            let mut writer =
+                sevenz_rust2::ArchiveWriter::create(&path).expect("create the 7z fixture");
+            writer
+                .push_archive_entry::<Cursor<&[u8]>>(
+                    sevenz_rust2::ArchiveEntry::new_directory("dir"),
+                    None,
+                )
+                .expect("add the 7z directory");
+            writer
+                .push_archive_entry(
+                    sevenz_rust2::ArchiveEntry::new_file("dir/one.txt"),
+                    Some(Cursor::new(NESTED)),
+                )
+                .expect("add the nested 7z file");
+            writer
+                .push_archive_entry(
+                    sevenz_rust2::ArchiveEntry::new_file("dir/link"),
+                    Some(Cursor::new(b"one.txt".as_slice())),
+                )
+                .expect("add the 7z symlink");
+            writer
+                .push_archive_entry(
+                    sevenz_rust2::ArchiveEntry::new_file("top.txt"),
+                    Some(Cursor::new(TOP)),
+                )
+                .expect("add the top 7z file");
+            writer.finish().expect("finish the 7z fixture");
+            path
+        }
     }
 }
 
 #[test]
 fn archive_fixtures_open_list_read_and_copy_out() {
     let dir = tempdir().expect("the fixture folder");
-    for format in [ArchiveFormat::Zip, ArchiveFormat::Tar, ArchiveFormat::TarGz] {
+    for format in ALL_FORMATS {
         let container = build_fixture(dir.path(), format);
 
         let root = ArchiveStorage
@@ -184,7 +268,7 @@ fn archive_fixtures_open_list_read_and_copy_out() {
 #[test]
 fn archive_write_calls_keep_the_container() {
     let dir = tempdir().expect("the fixture folder");
-    for format in [ArchiveFormat::Zip, ArchiveFormat::Tar, ArchiveFormat::TarGz] {
+    for format in ALL_FORMATS {
         let container = build_fixture(dir.path(), format);
         let before = std::fs::read(&container).expect("read the container");
         let at = archive_at(&container, "/top.txt");
@@ -206,6 +290,38 @@ fn archive_write_calls_keep_the_container() {
         assert_eq!(
             std::fs::read(&container).expect("read the container"),
             before,
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
+fn archive_round_trips_compress_list_and_extract_every_format() {
+    let dir = tempdir().expect("the round trip folder");
+    let source = dir.path().join("top.txt");
+    std::fs::write(&source, TOP).expect("write the source file");
+    for format in ALL_FORMATS {
+        let container = dir
+            .path()
+            .join(format!("roundtrip.{}", format_extension(format)));
+        let count = bower_fs::compress(
+            &Location::new_local(&container),
+            &[Location::new_local(&source)],
+        )
+        .expect("compress the archive");
+        assert_eq!(count, 1, "{format:?}");
+        let names = bower_fs::list(&Location::new_local(&container)).expect("list the archive");
+        assert_eq!(names, vec!["top.txt".to_string()], "{format:?}");
+        let target = dir.path().join(format!("roundtrip-out-{format:?}"));
+        let extracted = bower_fs::extract(
+            &Location::new_local(&container),
+            &Location::new_local(&target),
+        )
+        .expect("extract the archive");
+        assert_eq!(extracted, 1, "{format:?}");
+        assert_eq!(
+            std::fs::read(target.join("top.txt")).expect("read the extracted file"),
+            TOP,
             "{format:?}"
         );
     }
@@ -245,7 +361,15 @@ fn archive_perf_lists_ten_thousand_zip_entries_under_500_ms() {
 fn archive_damaged_container_gives_a_parse_error() {
     let dir = tempdir().expect("the damaged archive folder");
     let noise = [0x9eu8, 0x37, 0x4b, 0x00, 0xd1, 0x62, 0x8c, 0x75];
-    for name in ["bad.zip", "bad.tar", "bad.tar.gz"] {
+    for name in [
+        "bad.zip",
+        "bad.tar",
+        "bad.tar.gz",
+        "bad.tar.zst",
+        "bad.tar.xz",
+        "bad.tar.bz2",
+        "bad.7z",
+    ] {
         let container = dir.path().join(name);
         std::fs::write(&container, noise).expect("write the damaged archive");
 

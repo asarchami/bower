@@ -16,7 +16,7 @@ Shared interfaces: `design.md` Data and interfaces (`SortOptions`, `TrashItem.de
   - Done when: `cargo test -p bower-fs -- sort` passes with all existing and new sort tests green.
   - Watch: Preserve `sort_entries` default (`dirs_first: false, natural: false, case_insensitive: false`) so `name_sort_is_case_sensitive` does not break.
 
-- [ ] W1-T2 Add `.tar.zst`, `.tar.xz`, `.tar.bz2`, and `.7z` support in `bower-fs::archive` | files: Cargo.toml, Cargo.lock, deny.toml, crates/bower-fs/Cargo.toml, crates/bower-fs/src/archive.rs, crates/bower-fs/tests/archive.rs | test: cargo test -p bower-fs -- archive && cargo deny check | commit: feat(fs): support tar.zst, tar.xz, tar.bz2, and 7z archive formats
+- [x] W1-T2 Add `.tar.zst`, `.tar.xz`, `.tar.bz2`, and `.7z` support in `bower-fs::archive` | files: Cargo.toml, Cargo.lock, deny.toml, crates/bower-fs/Cargo.toml, crates/bower-fs/src/archive.rs, crates/bower-fs/tests/archive.rs | test: cargo test -p bower-fs -- archive && cargo deny check | commit: feat(fs): support tar.zst, tar.xz, tar.bz2, and 7z archive formats
   - Why: R-8, Q-2, A-4, AG-3
   - Context: Read `Cargo.toml` (L35-55), `deny.toml` (L1-25), `crates/bower-fs/Cargo.toml` (L14-25), `crates/bower-fs/src/archive.rs` (L29-190, L900-985, L1220-1230), and `crates/bower-fs/tests/archive.rs` (L80-130). All 7 `ArchiveFormat` match sites in `archive.rs` and `tests/archive.rs` must handle the new variants.
   - Steps:
@@ -65,3 +65,40 @@ Shared interfaces: `design.md` Data and interfaces (`SortOptions`, `TrashItem.de
 | --- | --- | --- |
 | W1-T1 | Recorded `smells.parameter-count` on `compare_with` in `crates/bower-fs/src/sort.rs:55`. | Existing test or implementation style extended by this task. |
 | W1-T1 | Recorded `complexity.cyclomatic` on `compare_natural` in `crates/bower-fs/src/sort.rs:120`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `complexity.cyclomatic` on `format_of` in `crates/bower-fs/src/archive.rs:50`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `smells.parameter-count` on `extract_with` in `crates/bower-fs/src/archive.rs:107`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `complexity.cyclomatic` on `write` in `crates/bower-fs/src/archive.rs:207`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `complexity.cyclomatic` on `tar` in `crates/bower-fs/src/archive.rs:280`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `smells.function-length` on `append_sevenz_entry` in `crates/bower-fs/src/archive.rs:335`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-fs/src/archive.rs:356`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-fs/src/archive.rs:370`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-fs/src/archive.rs:1624`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `encode_tar` in `crates/bower-fs/src/archive.rs:1648`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `raw_tar_bytes` in `crates/bower-fs/src/archive.rs:1678`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `each_format_extracts_its_two_files` in `crates/bower-fs/src/archive.rs:1809`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `list_answers_both_names_for_each_format` in `crates/bower-fs/src/archive.rs:1819`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `compress_writes_an_archive_that_extracts_again` in `crates/bower-fs/src/archive.rs:1833`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `a_bad_archive_reports_a_parse_error` in `crates/bower-fs/src/archive.rs:1862`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-fs/src/archive.rs:1863`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `complexity.cyclomatic` on `an_entry_name_that_leaves_the_target_is_denied` in `crates/bower-fs/src/archive.rs:1887`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `smells.function-length` on `an_entry_name_that_leaves_the_target_is_denied` in `crates/bower-fs/src/archive.rs:1887`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `an_entry_name_that_leaves_the_target_is_denied` in `crates/bower-fs/src/archive.rs:1887`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `the_backend_lists_one_level_of_each_format` in `crates/bower-fs/src/archive.rs:1978`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `the_backend_reads_one_entry_and_its_range` in `crates/bower-fs/src/archive.rs:2006`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `a_damaged_container_gives_a_parse_error` in `crates/bower-fs/src/archive.rs:2056`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-fs/src/archive.rs:2057`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `compress_keeps_a_tree_deeper_than_eight_levels` in `crates/bower-fs/src/archive.rs:2210`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `compress_and_extract_restore_the_executable_bit` in `crates/bower-fs/src/archive.rs:2249`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `a_preexisting_symlink_in_the_target_is_denied` in `crates/bower-fs/src/archive.rs:2331`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `an_archive_over_max_bytes_aborts_and_removes_partial_files` in `crates/bower-fs/src/archive.rs:2361`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `a_cancel_mid_extract_removes_the_partial_file` in `crates/bower-fs/src/archive.rs:2388`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `a_cancel_mid_compress_removes_the_archive` in `crates/bower-fs/src/archive.rs:2421`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-fs/tests/archive.rs:19`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `smells.function-length` on `build_fixture` in `crates/bower-fs/tests/archive.rs:104`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `build_fixture` in `crates/bower-fs/tests/archive.rs:104`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `smells.function-length` on `archive_fixtures_open_list_read_and_copy_out` in `crates/bower-fs/tests/archive.rs:208`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `archive_fixtures_open_list_read_and_copy_out` in `crates/bower-fs/tests/archive.rs:208`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `archive_write_calls_keep_the_container` in `crates/bower-fs/tests/archive.rs:269`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `archive_round_trips_compress_list_and_extract_every_format` in `crates/bower-fs/tests/archive.rs:299`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `rust.panic` on `archive_damaged_container_gives_a_parse_error` in `crates/bower-fs/tests/archive.rs:361`. | Existing test or implementation style extended by this task. |
+| W1-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-fs/tests/archive.rs:363`. | Existing test or implementation style extended by this task. |

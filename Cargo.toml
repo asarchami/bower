@@ -26,6 +26,8 @@ bower-portal = { path = "crates/bower-portal" }
 bower-shared = { path = "crates/bower-shared" }
 bower-ui = { path = "crates/bower-ui" }
 
+bzip2 = "0.6"
+
 # C-7: one minor version of gpui-kit. It holds the exact gpui-pre pin
 # (=0.3.15) itself, so this list names no second pin. `bower-ui` joins the
 # list when the window boot lands in W9.
@@ -42,6 +44,7 @@ postcard = { version = "1", default-features = false, features = ["alloc"] }
 flate2 = "1"
 fluent-bundle = "0.15"
 serde = { version = "1", features = ["derive"] }
+sevenz-rust2 = "0.27"
 sha2 = "0.11"
 tempfile = "3"
 tar = "0.4"
@@ -51,8 +54,10 @@ trash = "5"
 # The `langid!` macro names the one locale with no runtime parse.
 unic-langid = { version = "0.9", features = ["macros"] }
 walkdir = "2"
+xz2 = "0.1"
 zbus = "5"
 zip = "9"
+zstd = "0.14"
 
 [profile.release]
 lto = "thin"
