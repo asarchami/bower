@@ -124,3 +124,6 @@ Run on a live Hyprland desktop session after W7-T1 passes:
 | Manual test fix | Recorded `complexity.cyclomatic` on `sidebar_element` in `crates/bower-ui/src/root/render.rs:667`. | Existing sidebar and render code extended by this fix. |
 | Manual test fix | Recorded `smells.function-length` on `sidebar_element` in `crates/bower-ui/src/root/render.rs:667`. | Existing sidebar and render code extended by this fix. |
 | Manual test fix | Recorded `smells.function-length` on `render` in `crates/bower-ui/src/root/render.rs:1206`. | Existing sidebar and render code extended by this fix. |
+| Manual test fix | Removed mount rows from the sidebar fixed places. The sidebar keeps only home folders, saved servers, and favorites. Picker places keep their mount rows. | The user confirmed no rows outside the home directory are needed in the sidebar. |
+| Manual test fix | Recorded `smells.function-length` on `ssh_sidebar_server_rows_keep_cursor_and_section_order_before_favorites` in `crates/bower-core/src/sidebar.rs:1132`. | Existing sidebar code extended by this change. |
+| Manual test fix | Recorded `smells.function-length` on `build_state` in `crates/bower/src/main.rs:737`. | Existing sidebar code extended by this change. |

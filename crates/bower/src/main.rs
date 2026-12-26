@@ -766,7 +766,7 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
             frecency_rows,
         },
     );
-    let places = build_places(storage, &paths, &dirs, server_rows);
+    let places = build_places(&paths, &dirs, server_rows);
     let mut state = match restored {
         Some(session) => {
             let exists_path = |path: &Path| path.is_dir();
@@ -884,19 +884,20 @@ fn build_fixed_folders(paths: &BootPaths, dirs: &[(&str, PathBuf)]) -> bower_cor
 }
 
 /// Build the sidebar places at boot (R-6, R-154, R-157).
+///
+/// The sidebar holds only the home folders and saved places. Mount rows stay
+/// out of the sidebar.
 fn build_places(
-    storage: &Arc<dyn Storage>,
     paths: &BootPaths,
     dirs: &[(&str, PathBuf)],
     server_rows: Vec<ServerRow>,
 ) -> Vec<bower_core::Place> {
-    let mounts = storage.mounts().unwrap_or_default();
     let exists_location = |at: &Location| std::fs::metadata(&at.path).is_ok();
     let mut places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
         home: &paths.home,
         data_home: &paths.data_home,
         dirs,
-        mounts: &mounts,
+        mounts: &[],
         exists: &exists_location,
     });
     append_server_places(&mut places, &server_rows);

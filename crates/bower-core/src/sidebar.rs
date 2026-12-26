@@ -311,19 +311,19 @@ pub fn move_favorite_file(state: &mut SidebarState, from: usize, to: usize) -> b
     true
 }
 
-/// Replace the fixed rows and the mount rows, and keep the server, favorite,
-/// and file favorite rows.
+/// Replace the fixed rows and keep the server, favorite, and file favorite
+/// rows.
 ///
 /// Saved servers follow the fixed rows and the favorites follow the servers.
 /// The file favorite rows rebuild after the favorites, so they survive a
-/// mount refresh. The call clamps the cursor (design section 7).
+/// refresh. The call clamps the cursor (design section 7). Mount rows stay out
+/// of the sidebar.
 pub fn load_into(
     state: &mut SidebarState,
     folders: &FixedFolders,
-    mounts: &[Mount],
     exists: impl Fn(&Location) -> bool,
 ) {
-    let mut places = fixed_places(folders, mounts, exists);
+    let mut places = fixed_places(folders, &[], exists);
     places.extend(
         state
             .places
@@ -660,12 +660,7 @@ mod tests {
             ));
         }
         state.cursor = 99;
-        load_into(
-            &mut state,
-            &full_folders(),
-            &[mount("data", "/mnt/data")],
-            |_| true,
-        );
+        load_into(&mut state, &full_folders(), |_| true);
         assert_eq!(
             place_names(&state.places),
             vec![
@@ -675,7 +670,6 @@ mod tests {
                 "Documents",
                 "Pictures",
                 "Trash",
-                "data",
                 "Work",
                 "file0.txt",
                 "file1.txt",
@@ -685,10 +679,10 @@ mod tests {
                 "… 1 more"
             ]
         );
-        assert_eq!(state.places[8].kind, PlaceKind::FavoriteFile);
-        assert_eq!(state.places[12].kind, PlaceKind::FavoriteFile);
-        assert_eq!(state.places[13].kind, PlaceKind::FavoriteFilesMore);
-        assert_eq!(state.cursor, 13);
+        assert_eq!(state.places[7].kind, PlaceKind::FavoriteFile);
+        assert_eq!(state.places[11].kind, PlaceKind::FavoriteFile);
+        assert_eq!(state.places[12].kind, PlaceKind::FavoriteFilesMore);
+        assert_eq!(state.cursor, 12);
         assert_eq!(state.favorite_files.len(), 6);
     }
 
@@ -714,7 +708,7 @@ mod tests {
             collapsed: false,
             favorite_files: Vec::new(),
         };
-        load_into(&mut state, &full_folders(), &[], |_| true);
+        load_into(&mut state, &full_folders(), |_| true);
         assert_eq!(state.places.len(), 7);
         assert_eq!(state.places[6], favorite);
         assert_eq!(state.cursor, 6);
@@ -1182,7 +1176,7 @@ mod tests {
             collapsed: false,
             favorite_files: Vec::new(),
         };
-        load_into(&mut state, &full_folders(), &[], |_| true);
+        load_into(&mut state, &full_folders(), |_| true);
         assert_eq!(state.places.len(), 8);
         assert_eq!(state.places[6], server);
         assert_eq!(state.places[6].kind, PlaceKind::Server);

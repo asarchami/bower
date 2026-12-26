@@ -345,9 +345,10 @@ fn events_mounts_changed_updates_mounts_and_keeps_favorite_files(cx: &mut TestAp
         view.read_with(cx, |root, _| {
             let places = &root.state.sidebar.places;
             assert!(
-                places
+                !places
                     .iter()
-                    .any(|place| { place.name == "USB" && place.icon == IconId::new("mount") })
+                    .any(|place| place.icon == IconId::new("mount")),
+                "sidebar mount rows stay hidden"
             );
             assert!(places.iter().any(|place| {
                 place.kind == bower_core::PlaceKind::FavoriteFile && place.name == "notes.txt"

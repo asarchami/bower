@@ -438,12 +438,12 @@ impl Root {
         }
         self.mount_pending = false;
         match done.mounts {
-            Ok(mounts) => {
+            Ok(_mounts) => {
                 let storage = Arc::clone(&self.storage);
                 let exists =
                     move |at: &Location| storage.stat(at).is_ok_and(|entry| entry.kind.is_dir());
                 let folders = self.fixed_folders.clone();
-                bower_core::sidebar::load_into(&mut self.state.sidebar, &folders, &mounts, exists);
+                bower_core::sidebar::load_into(&mut self.state.sidebar, &folders, exists);
                 self.stale = true;
                 true
             }
