@@ -4,7 +4,7 @@ Depends on: W3
 Delivers: Overhauled `SidebarView` (plain headings, collapsible sections, uniform enlarged icons, active-location highlight, `Devices` free space & hover eject control, `Remote` connected dot, dimmed missing favorites, non-empty Trash cue, vertical scroll, hover tooltip, reorder drop indicator) and updated context menu (`SidebarDevice`, `Open in new tab`, reorder rows).
 Shared interfaces: `docs/sidebar/design.md` (`Approach` steps 2–3, `Mouse support`)
 
-- [ ] W4-T1 Overhaul `SidebarView` layout, headings, icons, status cues, scroll, and tooltip | files: crates/bower-ui/src/sidebar.rs | test: cargo test -p bower-ui sidebar && cargo test -p bower-ui --test theme | commit: feat(ui): redesign sidebar view with sections, cues, scroll, and tooltip
+- [x] W4-T1 Overhaul `SidebarView` layout, headings, icons, status cues, scroll, and tooltip | files: crates/bower-ui/src/sidebar.rs | test: cargo test -p bower-ui sidebar && cargo test -p bower-ui --test theme | commit: feat(ui): redesign sidebar view with sections, cues, scroll, and tooltip
   - Why: R-1, R-4, R-5, R-6, R-8, R-9, R-12, R-13, R-14, R-15, R-16, R-17, N-2, AG-2, C-2
   - Context: Read `crates/bower-ui/src/sidebar.rs`, `crates/bower-ui/src/surface.rs` (`ResolvedSurface` from W3-T2), and `docs/sidebar/design.md` (`Approach` step 3, `Mouse support`).
   - Steps:
@@ -36,3 +36,15 @@ Shared interfaces: `docs/sidebar/design.md` (`Approach` steps 2–3, `Mouse supp
     3. Update `can_run` so `sidebar:favorite-move-up` and `sidebar:favorite-move-down` are allowed on any sidebar row (not just `context.is_favorite`), while `sidebar:favorite-remove` and `sidebar:favorite-rename` still require `context.is_favorite`.
     4. Add/update unit tests in `menu.rs` verifying `SidebarDevice`, `sidebar:open-in-new-tab` across sidebar targets, built-in `Places` non-removability, and reorder availability.
   - Done when: `cargo test -p bower-ui menu` passes.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/sidebar.rs:61`. | Existing test or implementation style extended by this task. |
+| W4-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/sidebar.rs:445`. | Existing test or implementation style extended by this task. |
+| W4-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/sidebar.rs:474`. | Existing test or implementation style extended by this task. |
+| W4-T1 | Recorded `complexity.cyclomatic` on `element_with_eject` in `crates/bower-ui/src/sidebar.rs:519`. | Existing test or implementation style extended by this task. |
+| W4-T1 | Recorded `smells.function-length` on `element_with_eject` in `crates/bower-ui/src/sidebar.rs:519`. | Existing test or implementation style extended by this task. |
+| W4-T1 | Recorded `smells.function-length` on `the_default_sidebar_keeps_the_surface_map_look` in `crates/bower-ui/src/sidebar.rs:804`. | Existing test or implementation style extended by this task. |
+| W4-T1 | Recorded `smells.function-length` on `device_rows_show_compact_free_space_and_eject_on_hover` in `crates/bower-ui/src/sidebar.rs:1238`. | Existing test or implementation style extended by this task. |

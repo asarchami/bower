@@ -5,7 +5,7 @@
 - [x] W1 1/2 [wave-1.md](waves/wave-1.md) Config schema for `sidebar.toml` and default keymap bindings (`,,`, `t`, `z`)
 - [x] W2 1/1 [wave-2.md](waves/wave-2.md) Core sidebar model (`PlaceKind::Device`, `SidebarSection`, Videos/Music, mount filter, merged `Places`, reorder/collapse)
 - [x] W3 1/3 [wave-3.md](waves/wave-3.md) Core sidebar/context-menu commands, UI icons & sidebar surface tokens, and dispatch hint fallback
-- [ ] W4 0/2 [wave-4.md](waves/wave-4.md) Sidebar view overhaul (headings, collapse, scroll, cues, tooltip) and context menu targets
+- [x] W4 1/2 [wave-4.md](waves/wave-4.md) Sidebar view overhaul (headings, collapse, scroll, cues, tooltip) and context menu targets
 - [ ] W5 0/1 [wave-5.md](waves/wave-5.md) `Persist::sidebar` trait hook, `DiskPersist` storage, and desktop boot mount/XDG wiring
 - [ ] W6 0/1 [wave-6.md](waves/wave-6.md) `Root` state, mount refresh, persistence triggers, row-relative `,,` menu anchor, and action helpers
 - [ ] W7 0/1 [wave-7.md](waves/wave-7.md) `Root` drag-to-reorder, pointer handlers, tooltip overlay, and full workspace verification gate

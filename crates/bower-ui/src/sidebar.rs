@@ -4,15 +4,18 @@
 //! The view reads one `SidebarState`. A click names the place of a row, and a
 //! drop on a row builds a copy or a move target (D-18).
 
+use std::collections::BTreeSet;
+
 use bower_config::Theme;
-use bower_core::{PlaceKind, SidebarState};
+use bower_core::{PlaceKind, SidebarSection, SidebarState, section_of};
 use bower_shared::{IconId, Location, Scheme};
 
 use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
+    Rgba, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+    anchored, deferred, div, point, px,
 };
 use crate::surface::{self, ResolvedSurface};
 
@@ -49,6 +52,27 @@ pub struct DropTarget {
     pub copy: bool,
 }
 
+/// The compact free-space suffix of one device row (R-13).
+///
+/// One decimal unit keeps the text short. Whole values drop the fraction, so
+/// 42 GiB reads `42G` and 1.5 KiB reads `1.5K`.
+pub fn free_space_label(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "K", "M", "G", "T", "P"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes}B")
+    } else if value >= 10.0 {
+        format!("{value:.0}{}", UNITS[unit])
+    } else {
+        format!("{value:.1}{}", UNITS[unit])
+    }
+}
+
 /// The sidebar view of the window.
 pub struct SidebarView {
     /// The sidebar state of the app.
@@ -61,6 +85,16 @@ pub struct SidebarView {
     pub heading_highlight: Option<usize>,
     /// The row under the pointer, when the sidebar draws a hover (D-57).
     pub hover: Option<usize>,
+    /// The current directory of the active pane (R-12).
+    pub active_location: Option<Location>,
+    /// The SSH destinations with a ready session in the active tab (R-16).
+    pub connected_destinations: BTreeSet<String>,
+    /// The row that takes the reorder insertion mark (R-7).
+    pub reorder_target: Option<usize>,
+    /// The row index, full name, and pointer anchor of the hover tooltip (R-9).
+    pub hover_tooltip: Option<(usize, String, (f32, f32))>,
+    /// The vertical scroll state of the sidebar rows (R-14).
+    pub scroll_handle: ScrollHandle,
     /// The theme of the window.
     pub theme: Theme,
 }
@@ -74,6 +108,11 @@ impl SidebarView {
             highlight: None,
             heading_highlight: None,
             hover: None,
+            active_location: None,
+            connected_destinations: BTreeSet::new(),
+            reorder_target: None,
+            hover_tooltip: None,
+            scroll_handle: ScrollHandle::new(),
             theme,
         }
     }
@@ -174,47 +213,68 @@ impl SidebarView {
         }
     }
 
-    /// The heading rows before the favorite blocks (R-4, R-7, R-162).
+    /// The plain-text heading rows of the sidebar sections (R-4, R-5, R-6).
     ///
-    /// The saved server rows hold their own SSH section before the favorites
-    /// (design section 7). The folder favorites follow it, and the file
-    /// favorites follow the folder favorites. Each block with a row holds one
-    /// heading.
-    pub fn headings(&self) -> Vec<(usize, &'static str)> {
-        let rows = self.rows();
+    /// Each heading carries its section and its anchor row. A section that
+    /// holds no row gives no heading. The `Places` heading covers the fixed
+    /// folders and the folder favorites.
+    pub fn headings(&self) -> Vec<(usize, SidebarSection, &'static str)> {
+        let anchor = |section: SidebarSection| {
+            self.state
+                .places
+                .iter()
+                .enumerate()
+                .find(|(_, place)| section_of(place.kind) == section)
+                .map(|(index, _)| index)
+        };
         let mut headings = Vec::new();
-        if let Some((index, _)) = self
+        if let Some(index) = anchor(SidebarSection::Places) {
+            headings.push((index, SidebarSection::Places, "Places"));
+        }
+        if self
             .state
             .places
             .iter()
-            .enumerate()
-            .find(|(_, place)| place.kind == PlaceKind::Server)
+            .any(|place| place.kind == PlaceKind::Device)
+            && let Some(index) = anchor(SidebarSection::Devices)
         {
-            headings.push((index, "SSH"));
+            headings.push((index, SidebarSection::Devices, "Devices"));
         }
-        if let Some(row) = rows.iter().find(|row| row.favorite && !row.file_favorite) {
-            headings.push((row.index, "★ Favorites"));
+        if self
+            .state
+            .places
+            .iter()
+            .any(|place| place.kind == PlaceKind::Server)
+            && let Some(index) = anchor(SidebarSection::Remote)
+        {
+            headings.push((index, SidebarSection::Remote, "Remote"));
         }
-        if let Some(row) = rows.iter().find(|row| row.file_favorite) {
-            headings.push((row.index, "★ Favorite files"));
-        }
-        if !rows.iter().any(|row| row.favorite) {
-            headings.push((rows.len(), "★ Favorites"));
+        if self
+            .state
+            .places
+            .iter()
+            .any(|place| place.kind == PlaceKind::FavoriteFile)
+            && let Some(index) = anchor(SidebarSection::FavoriteFiles)
+        {
+            headings.push((index, SidebarSection::FavoriteFiles, "Favorite files"));
         }
         headings
     }
 
     /// The icon element of one row.
+    ///
+    /// All rows share the single sidebar icon colour and the enlarged icon
+    /// size (R-8, D-4). A missing favorite dims its icon (R-17).
     fn icon_element(&self, style: &ResolvedSurface, row: &SidebarRow) -> Div {
-        let class = row.icon.as_str();
-        let colour = style
-            .icon
-            .get(class)
-            .copied()
-            .unwrap_or_else(|| token(&self.theme, "icon", class));
+        let colour = if self.state.missing_places.contains(&row.at) {
+            style.hidden_fg
+        } else {
+            style.icon.get("sidebar").copied().unwrap_or(style.muted_fg)
+        };
         div()
             .flex_shrink_0()
             .w(style.shape.icon_width)
+            .text_size(px(style.shape.icon_size))
             .text_color(colour)
             .child(self.row_icon(row))
     }
@@ -229,6 +289,196 @@ impl SidebarView {
             element = element.font_weight(FontWeight(weight));
         }
         element
+    }
+
+    /// The place kind of one row index.
+    fn place_kind(&self, index: usize) -> Option<PlaceKind> {
+        self.state.places.get(index).map(|place| place.kind)
+    }
+
+    /// The muted free-space suffix of one device row (R-13).
+    fn free_suffix(&self, style: &ResolvedSurface, row: &SidebarRow) -> Option<Div> {
+        if self.place_kind(row.index) != Some(PlaceKind::Device) {
+            return None;
+        }
+        let free = *self.state.device_free.get(&row.at)?;
+        Some(
+            div()
+                .flex_shrink_0()
+                .text_size(px(style.heading.size))
+                .text_color(style.muted_fg)
+                .child(free_space_label(free)),
+        )
+    }
+
+    /// The hover-visible eject control of one device row (R-13).
+    ///
+    /// The control keeps its width at all times, so a hover never moves the
+    /// row name (AG-2).
+    fn eject_control(&self, style: &ResolvedSurface, row: &SidebarRow) -> Option<Div> {
+        if self.place_kind(row.index) != Some(PlaceKind::Device) {
+            return None;
+        }
+        let colour = if self.hover == Some(row.index) {
+            style.fg
+        } else {
+            token(&self.theme, "palette", "transparent")
+        };
+        Some(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .w(style.shape.icon_width)
+                .text_size(px(style.shape.icon_size))
+                .text_color(colour)
+                .child(crate::icons::eject_icon()),
+        )
+    }
+
+    /// One status dot of a sidebar row.
+    fn indicator_dot(style: &ResolvedSurface, colour: Rgba) -> Div {
+        div()
+            .flex_shrink_0()
+            .w(style.shape.indicator_size)
+            .h(style.shape.indicator_size)
+            .ml(style.shape.indicator_gap)
+            .rounded(style.shape.indicator_size)
+            .bg(colour)
+    }
+
+    /// The accent status dot of one connected remote row (R-16).
+    fn remote_dot(&self, style: &ResolvedSurface, row: &SidebarRow) -> Option<Div> {
+        if self.place_kind(row.index) != Some(PlaceKind::Server) {
+            return None;
+        }
+        let Scheme::Ssh { destination, .. } = &row.at.scheme else {
+            return None;
+        };
+        if !self.connected_destinations.contains(destination) {
+            return None;
+        }
+        Some(Self::indicator_dot(style, style.accent))
+    }
+
+    /// The subtle dot of a non-empty Trash row (R-17).
+    fn trash_dot(&self, style: &ResolvedSurface, row: &SidebarRow) -> Option<Div> {
+        if row.icon.as_str() != "trash" || !self.state.trash_has_items {
+            return None;
+        }
+        Some(Self::indicator_dot(style, style.accent))
+    }
+
+    /// Move the scroll container to the keyboard cursor row (R-14).
+    ///
+    /// The scroll handle counts the drawn children, so the call counts the
+    /// headings and the visible rows before the cursor row.
+    pub fn scroll_to_cursor(&self) {
+        let headings = self.headings();
+        let mut child = 0usize;
+        for row in self.rows() {
+            if headings.iter().any(|(anchor, _, _)| *anchor == row.index) {
+                child += 1;
+            }
+            let section = self.place_kind(row.index).map(section_of);
+            if section.is_some_and(|section| self.state.collapsed_sections.contains(&section)) {
+                continue;
+            }
+            if row.index == self.state.cursor {
+                self.scroll_handle.scroll_to_item(child);
+                return;
+            }
+            child += 1;
+        }
+    }
+
+    /// One plain-text section heading (R-6).
+    fn heading_element(style: &ResolvedSurface, label: &'static str, highlighted: bool) -> Div {
+        let mut heading = div()
+            .mt(style.heading.margin_top)
+            .pt(style.heading.padding_top)
+            .border_t(style.heading.border_width)
+            .border_color(style.heading.border_color)
+            .text_size(px(style.heading.size))
+            .text_color(style.heading.color)
+            .truncate()
+            .child(label);
+        if highlighted {
+            heading = heading.bg(style.marked_bg);
+        }
+        heading
+    }
+
+    /// The identified vertical scroll container of the sidebar rows (R-14).
+    fn scroll_container(&self) -> Stateful<Div> {
+        div()
+            .id("sidebar-scroll")
+            .overflow_hidden()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll_handle)
+    }
+
+    /// The clamped top-left origin of one hover tooltip (R-9).
+    fn tooltip_origin(
+        &self,
+        style: &ResolvedSurface,
+        name: &str,
+        anchor: (f32, f32),
+        window_size: (f32, f32),
+    ) -> (f32, f32) {
+        let padding_x = style.shape.padding_x.as_f32();
+        let padding_y = style.shape.padding_y.as_f32();
+        let width = name.chars().count() as f32 * style.font.size + padding_x + padding_x;
+        let height = style.font.size + padding_y + padding_y;
+        let at = (anchor.0, anchor.1 + style.shape.tooltip_gap.as_f32());
+        crate::menu::clamp_menu_origin(at, (width, height), window_size)
+    }
+
+    /// The floating panel of one hover tooltip (R-9).
+    fn tooltip_panel(&self, style: &ResolvedSurface, name: &str) -> Div {
+        let text = div()
+            .id("sidebar-tooltip")
+            .test_support()
+            .child(name.to_string());
+        Self::body_font(
+            div()
+                .flex()
+                .flex_col()
+                .gap(style.shape.gap)
+                .px(style.shape.padding_x)
+                .py(style.shape.padding_y)
+                .bg(style.bg)
+                .border(style.border.width)
+                .border_color(style.border.color)
+                .rounded(style.radius)
+                .opacity(style.opacity)
+                .shadow(style.shadow.boxes.clone())
+                .text_color(style.fg)
+                .child(text),
+            style,
+        )
+    }
+
+    /// The floating full-name tooltip of the hovered row (R-9).
+    ///
+    /// The tooltip clamps inside the window bounds and takes no layout space
+    /// of the sidebar (AG-2). It uses the existing `hint` surface style.
+    pub fn tooltip_element(&self, window_size: (f32, f32)) -> Option<AnyElement> {
+        let (_, name, anchor) = self.hover_tooltip.as_ref()?;
+        let style = surface::resolve(&self.theme, "hint");
+        let origin = self.tooltip_origin(&style, name, *anchor, window_size);
+        let anchored_tooltip = anchored()
+            .position(point(px(origin.0), px(origin.1)))
+            .child(self.tooltip_panel(&style, name));
+        let layer = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .child(deferred(anchored_tooltip));
+        Some(layer.into_any_element())
     }
 
     /// The column of rows, with no mouse binding.
@@ -250,48 +500,61 @@ impl SidebarView {
     /// listeners there, so this module names no view of the window.
     pub fn element_with(
         &self,
+        on_row: impl FnMut(usize, Div) -> AnyElement,
+        on_heading: impl FnMut(usize, Div) -> AnyElement,
+    ) -> Div {
+        self.element_with_eject(on_row, on_heading, |index, control| {
+            control
+                .id(("sidebar-eject", index))
+                .test_support()
+                .into_any_element()
+        })
+    }
+
+    /// The column of rows with the row, heading, and eject hooks (R-8, R-13).
+    ///
+    /// The eject hook takes the row index and the identified control of a
+    /// `Devices` row. The control keeps its slot without a hover, so the row
+    /// never shifts (AG-2).
+    pub fn element_with_eject(
+        &self,
         mut on_row: impl FnMut(usize, Div) -> AnyElement,
         mut on_heading: impl FnMut(usize, Div) -> AnyElement,
+        mut on_eject: impl FnMut(usize, Stateful<Div>) -> AnyElement,
     ) -> Div {
         let style = surface::resolve(&self.theme, "sidebar");
+        let rows = self.rows();
         let headings = self.headings();
         let transparent = token(&self.theme, "palette", "transparent");
-        let mut column = Self::body_font(
-            div()
-                .flex()
-                .flex_col()
-                .gap(style.shape.gap)
-                .w_full()
-                .h_full()
-                .min_w(style.shape.min_width)
-                .overflow_hidden()
-                .px(style.shape.padding_x)
-                .py(style.shape.padding_y)
-                .bg(style.bg)
-                .opacity(style.opacity)
-                .shadow(style.shadow.boxes.clone()),
-            &style,
-        );
-        for row in self.rows() {
-            if let Some((_, label)) = headings.iter().find(|(at, _)| *at == row.index) {
-                let mut heading = div()
-                    .mt(style.heading.margin_top)
-                    .pt(style.heading.padding_top)
-                    .border_t(style.heading.border_width)
-                    .border_color(style.heading.border_color)
-                    .text_size(px(style.heading.size))
-                    .text_color(style.heading.color)
-                    .truncate()
-                    .child(*label);
-                if self.heading_highlight == Some(row.index) {
-                    heading = heading.bg(style.marked_bg);
-                }
-                column = column.child(on_heading(row.index, heading));
+        let empty = rows.is_empty();
+        let mut scroll = self
+            .scroll_container()
+            .flex()
+            .flex_col()
+            .gap(style.shape.gap)
+            .w_full()
+            .flex_1()
+            .min_h(style.shape.min_height);
+        for row in rows {
+            let section = self.place_kind(row.index).map(section_of);
+            let collapsed =
+                section.is_some_and(|section| self.state.collapsed_sections.contains(&section));
+            if let Some((_, _, label)) = headings.iter().find(|(at, _, _)| *at == row.index) {
+                let heading =
+                    Self::heading_element(&style, label, self.heading_highlight == Some(row.index));
+                scroll = scroll.child(on_heading(row.index, heading));
             }
-            // The bar marks the row that a key press moves (R-13). Every row
-            // holds the bar width, so the text never shifts.
+            if collapsed {
+                continue;
+            }
+            // The bar marks the cursor row (R-13) and the active pane
+            // location (R-12). Every row holds the bar width, so the text
+            // never shifts.
             let current = self.focused && row.index == self.state.cursor;
-            let marker_colour = if current {
+            let active = self.active_location.as_ref() == Some(&row.at);
+            let reorder = self.reorder_target == Some(row.index);
+            let missing = self.state.missing_places.contains(&row.at);
+            let marker_colour = if current || active || reorder {
                 style.border.focus_color
             } else {
                 transparent
@@ -304,7 +567,7 @@ impl SidebarView {
                 .min_w(style.shape.min_width)
                 .overflow_hidden()
                 .gap(style.shape.item_gap)
-                .text_color(style.fg)
+                .text_color(if missing { style.hidden_fg } else { style.fg })
                 .border_l(style.border.focus_width)
                 .border_color(marker_colour)
                 .rounded(style.radius)
@@ -316,8 +579,28 @@ impl SidebarView {
                         .truncate()
                         .id(("sidebar-name", row.index))
                         .test_support()
-                        .child(row.name),
+                        .child(row.name.clone()),
                 );
+            if reorder {
+                line = line
+                    .border_t(style.border.focus_width)
+                    .border_color(style.border.focus_color);
+            }
+            if let Some(suffix) = self.free_suffix(&style, &row) {
+                line = line.child(suffix.id(("sidebar-free", row.index)).test_support());
+            }
+            if let Some(control) = self.eject_control(&style, &row) {
+                line = line.child(on_eject(
+                    row.index,
+                    control.id(("sidebar-eject", row.index)),
+                ));
+            }
+            if let Some(dot) = self.remote_dot(&style, &row) {
+                line = line.child(dot.id(("sidebar-remote-dot", row.index)).test_support());
+            }
+            if let Some(dot) = self.trash_dot(&style, &row) {
+                line = line.child(dot.id(("sidebar-trash-dot", row.index)).test_support());
+            }
             if row.remote {
                 // The badge sits inside the row, so it keeps the row hover and
                 // focus styles (R-11, R-14).
@@ -334,32 +617,39 @@ impl SidebarView {
             }
             if self.highlight == Some(row.index) {
                 line = line.bg(style.marked_bg);
-            } else if current {
+            } else if current || active {
                 line = line.bg(style.active_bg);
             } else if self.hover == Some(row.index) {
                 // A row under the pointer reads a light tint, and the cursor
                 // row keeps its own colour (D-57).
                 line = line.bg(style.hover_bg);
             }
-            column = column.child(on_row(row.index, line));
+            scroll = scroll.child(on_row(row.index, line));
         }
-        let row_count = self.rows().len();
-        for (anchor, label) in headings.iter().filter(|(at, _)| *at >= row_count) {
-            let mut heading = div()
-                .mt(style.heading.margin_top)
-                .pt(style.heading.padding_top)
-                .border_t(style.heading.border_width)
-                .border_color(style.heading.border_color)
-                .text_size(px(style.heading.size))
-                .text_color(style.heading.color)
-                .truncate()
-                .child(*label);
-            if self.heading_highlight == Some(*anchor) {
-                heading = heading.bg(style.marked_bg);
-            }
-            column = column.child(on_heading(*anchor, heading));
+        if empty {
+            // An empty sidebar keeps the Places heading as the favorite drop
+            // target (R-1, A-4).
+            let heading =
+                Self::heading_element(&style, "Places", self.heading_highlight == Some(0));
+            scroll = scroll.child(on_heading(0, heading));
         }
-        column
+        Self::body_font(
+            div()
+                .flex()
+                .flex_col()
+                .gap(style.shape.gap)
+                .w_full()
+                .h_full()
+                .min_w(style.shape.min_width)
+                .overflow_hidden()
+                .px(style.shape.padding_x)
+                .py(style.shape.padding_y)
+                .bg(style.bg)
+                .opacity(style.opacity)
+                .shadow(style.shadow.boxes.clone())
+                .child(scroll),
+            &style,
+        )
     }
 }
 
@@ -377,7 +667,7 @@ mod tests {
     use bower_core::Place;
 
     use crate::colour::hex;
-    use crate::gpui_prelude::{AlignItems, StyleRefinement};
+    use crate::gpui_prelude::{AlignItems, Overflow, StyleRefinement};
 
     use super::*;
 
@@ -543,7 +833,8 @@ mod tests {
         );
 
         let (anchor, heading) = &captured.headings[0];
-        assert_eq!(*anchor, 1);
+        assert_eq!(*anchor, 0);
+        assert_eq!(captured.headings.len(), 1);
         assert_eq!(heading.margin.top, Some(px(4.0).into()));
         assert_eq!(heading.padding.top, Some(px(6.0).into()));
         assert_eq!(heading.border_widths.top, Some(px(1.0).into()));
@@ -571,22 +862,18 @@ mod tests {
         let rows = view.rows();
         let mut home = view.icon_element(&style, &rows[0]);
         assert_eq!(home.style().size.width, Some(px(18.0).into()));
-        assert_eq!(
-            home.style().text.color,
-            Some(token(&theme, "icon", "home").into())
-        );
+        assert_eq!(home.style().text.font_size, Some(px(15.0).into()));
+        assert_eq!(home.style().text.color, Some(meta.into()));
         let mut work = view.icon_element(&style, &rows[1]);
-        assert_eq!(
-            work.style().text.color,
-            Some(token(&theme, "icon", "dir").into())
-        );
+        assert_eq!(work.style().text.font_size, Some(px(15.0).into()));
+        assert_eq!(work.style().text.color, Some(meta.into()));
     }
 
     #[test]
     fn a_sidebar_surface_override_reaches_the_drawn_sidebar() {
         let theme = sidebar_override_theme();
         let mut view = SidebarView::new(state(), true, theme);
-        view.heading_highlight = Some(1);
+        view.heading_highlight = Some(0);
         view.highlight = Some(1);
         view.hover = Some(2);
         let captured = capture(&view);
@@ -634,7 +921,7 @@ mod tests {
         let rows = view.rows();
         let mut work = view.icon_element(&style, &rows[1]);
         assert_eq!(work.style().size.width, Some(px(15.0).into()));
-        assert_eq!(work.style().text.color, Some(hex("#616263").into()));
+        assert_eq!(work.style().text.color, Some(hex("#212223").into()));
     }
 
     #[test]
@@ -652,13 +939,13 @@ mod tests {
     }
 
     #[test]
-    fn the_favorite_rows_take_one_heading() {
+    fn the_merged_places_rows_take_one_plain_heading() {
         let headings = view().headings();
-        assert_eq!(headings, vec![(1, "★ Favorites")]);
+        assert_eq!(headings, vec![(0, SidebarSection::Places, "Places")]);
     }
 
     #[test]
-    fn an_empty_favorites_block_still_has_a_heading_target() {
+    fn an_empty_favorites_block_adds_no_heading() {
         let state = SidebarState {
             places: vec![place("Home", "home", "/home/ada", PlaceKind::Fixed)],
             cursor: 0,
@@ -667,17 +954,23 @@ mod tests {
             ..SidebarState::default()
         };
         let view = SidebarView::new(state, true, Theme::default());
-        assert_eq!(view.headings(), vec![(1, "★ Favorites")]);
+        assert_eq!(view.headings(), vec![(0, SidebarSection::Places, "Places")]);
     }
 
     #[test]
-    fn the_folder_and_file_rows_take_two_headings() {
+    fn the_folder_and_file_rows_take_two_plain_headings() {
         let headings = file_view().headings();
-        assert_eq!(headings, vec![(1, "★ Favorites"), (2, "★ Favorite files")]);
+        assert_eq!(
+            headings,
+            vec![
+                (0, SidebarSection::Places, "Places"),
+                (2, SidebarSection::FavoriteFiles, "Favorite files"),
+            ]
+        );
     }
 
     #[test]
-    fn the_saved_server_rows_take_their_own_ssh_heading() {
+    fn the_saved_server_rows_take_the_remote_heading() {
         let state = SidebarState {
             places: vec![
                 place("Home", "home", "/home/ada", PlaceKind::Fixed),
@@ -690,7 +983,21 @@ mod tests {
             ..SidebarState::default()
         };
         let headings = SidebarView::new(state, true, Theme::default()).headings();
-        assert_eq!(headings, vec![(1, "SSH"), (2, "★ Favorites")]);
+        assert_eq!(
+            headings,
+            vec![
+                (0, SidebarSection::Places, "Places"),
+                (1, SidebarSection::Remote, "Remote"),
+            ]
+        );
+    }
+
+    #[test]
+    fn devices_and_remote_headings_hide_when_their_sections_are_empty() {
+        let headings = view().headings();
+        assert!(!headings.iter().any(|(_, section, _)| {
+            matches!(section, SidebarSection::Devices | SidebarSection::Remote)
+        }));
     }
 
     #[test]
@@ -860,5 +1167,282 @@ mod tests {
         );
         let idle = &captured.rows[2].1;
         assert_eq!(idle.background, None);
+    }
+
+    #[test]
+    fn collapsed_sections_keep_their_headings_and_skip_their_rows() {
+        let state = SidebarState {
+            places: vec![
+                place("Home", "home", "/home/ada", PlaceKind::Fixed),
+                place("USB", "mount", "/media/usb", PlaceKind::Device),
+                remote_place("box", "server", "ssh://box", PlaceKind::Server),
+                place(
+                    "notes.txt",
+                    "file",
+                    "/home/ada/notes.txt",
+                    PlaceKind::FavoriteFile,
+                ),
+            ],
+            collapsed_sections: [SidebarSection::Devices, SidebarSection::Remote]
+                .into_iter()
+                .collect(),
+            ..SidebarState::default()
+        };
+        let view = SidebarView::new(state, true, Theme::default());
+        let captured = capture(&view);
+        let rows: Vec<usize> = captured.rows.iter().map(|(index, _)| *index).collect();
+        assert_eq!(rows, vec![0, 3]);
+        let anchors: Vec<usize> = captured
+            .headings
+            .iter()
+            .map(|(anchor, _)| *anchor)
+            .collect();
+        assert_eq!(anchors, vec![0, 1, 2, 3]);
+        assert_eq!(
+            view.headings(),
+            vec![
+                (0, SidebarSection::Places, "Places"),
+                (1, SidebarSection::Devices, "Devices"),
+                (2, SidebarSection::Remote, "Remote"),
+                (3, SidebarSection::FavoriteFiles, "Favorite files"),
+            ]
+        );
+    }
+
+    #[test]
+    fn active_location_marks_the_row_without_sidebar_focus() {
+        let theme = Theme::default();
+        let state = state();
+        let target = state.places[1].at.clone();
+        let mut view = SidebarView::new(state, false, theme.clone());
+        view.active_location = Some(target);
+        let captured = capture(&view);
+        let cursor = &captured.rows[0].1;
+        assert_eq!(cursor.background, None);
+        assert_eq!(
+            cursor.border_color,
+            Some(token(&theme, "palette", "transparent").into())
+        );
+        let active = &captured.rows[1].1;
+        assert_eq!(
+            active.background,
+            Some(token(&theme, "row", "cursor_bg").into())
+        );
+        assert_eq!(
+            active.border_color,
+            Some(token(&theme, "palette", "accent").into())
+        );
+    }
+
+    #[test]
+    fn device_rows_show_compact_free_space_and_eject_on_hover() {
+        let theme = Theme::default();
+        let at = Location::new_local("/media/usb");
+        let mut state = SidebarState {
+            places: vec![
+                place("Home", "home", "/home/ada", PlaceKind::Fixed),
+                place("USB", "mount", "/media/usb", PlaceKind::Device),
+            ],
+            ..SidebarState::default()
+        };
+        state.device_free.insert(at, 42 * 1024 * 1024 * 1024);
+        let mut view = SidebarView::new(state, true, theme.clone());
+        let style = surface::resolve(&theme, "sidebar");
+        let rows = view.rows();
+        assert_eq!(free_space_label(42 * 1024 * 1024 * 1024), "42G");
+        assert_eq!(free_space_label(1536), "1.5K");
+        assert_eq!(free_space_label(512), "512B");
+
+        let mut suffix = view
+            .free_suffix(&style, &rows[1])
+            .expect("a device row shows free space");
+        assert_eq!(suffix.style().text.color, Some(style.muted_fg.into()));
+        assert_eq!(
+            suffix.style().text.font_size,
+            Some(px(style.heading.size).into())
+        );
+        assert!(view.free_suffix(&style, &rows[0]).is_none());
+
+        let mut hidden = view
+            .eject_control(&style, &rows[1])
+            .expect("a device row shows an eject control");
+        assert_eq!(
+            hidden.style().size.width,
+            Some(style.shape.icon_width.into())
+        );
+        assert_eq!(
+            hidden.style().text.font_size,
+            Some(px(style.shape.icon_size).into())
+        );
+        assert_eq!(
+            hidden.style().text.color,
+            Some(token(&theme, "palette", "transparent").into())
+        );
+        assert!(view.eject_control(&style, &rows[0]).is_none());
+
+        view.hover = Some(1);
+        let mut visible = view
+            .eject_control(&style, &rows[1])
+            .expect("a hovered device row shows eject");
+        assert_eq!(visible.style().text.color, Some(style.fg.into()));
+
+        let mut hooked = Vec::new();
+        let _ = view.element_with_eject(
+            |_, row| row.into_any_element(),
+            |_, heading| heading.into_any_element(),
+            |index, control| {
+                hooked.push(index);
+                control.test_support().into_any_element()
+            },
+        );
+        assert_eq!(hooked, vec![1]);
+    }
+
+    #[test]
+    fn remote_rows_show_an_accent_dot_only_when_connected() {
+        let theme = Theme::default();
+        let state = SidebarState {
+            places: vec![
+                remote_place("box", "server", "ssh://box", PlaceKind::Server),
+                remote_place("other", "server", "ssh://other", PlaceKind::Server),
+                remote_place("Remote", "dir", "ssh://box/home/ada", PlaceKind::Favorite),
+            ],
+            ..SidebarState::default()
+        };
+        let mut view = SidebarView::new(state, true, theme.clone());
+        let style = surface::resolve(&theme, "sidebar");
+        let rows = view.rows();
+        assert!(view.remote_dot(&style, &rows[0]).is_none());
+        view.connected_destinations.insert("box".to_string());
+        let mut dot = view
+            .remote_dot(&style, &rows[0])
+            .expect("a connected server row shows a dot");
+        assert_eq!(
+            dot.style().size.width,
+            Some(style.shape.indicator_size.into())
+        );
+        assert_eq!(
+            dot.style().size.height,
+            Some(style.shape.indicator_size.into())
+        );
+        assert_eq!(dot.style().background, Some(style.accent.into()));
+        assert_eq!(
+            dot.style().margin.left,
+            Some(style.shape.indicator_gap.into())
+        );
+        assert!(view.remote_dot(&style, &rows[1]).is_none());
+        assert!(view.remote_dot(&style, &rows[2]).is_none());
+    }
+
+    #[test]
+    fn missing_favorites_dim_the_row_text_and_icon() {
+        let theme = Theme::default();
+        let mut state = state();
+        state
+            .missing_places
+            .insert(Location::new_local("/home/ada/notes"));
+        let view = SidebarView::new(state, true, theme.clone());
+        let captured = capture(&view);
+        let rows = view.rows();
+        let style = surface::resolve(&theme, "sidebar");
+        let dim = &captured.rows[2].1;
+        assert_eq!(dim.text.color, Some(style.hidden_fg.into()));
+        let visible = &captured.rows[0].1;
+        assert_eq!(visible.text.color, Some(style.fg.into()));
+        let mut dim_icon = view.icon_element(&style, &rows[2]);
+        assert_eq!(dim_icon.style().text.color, Some(style.hidden_fg.into()));
+        let mut normal_icon = view.icon_element(&style, &rows[0]);
+        assert_eq!(normal_icon.style().text.color, Some(style.muted_fg.into()));
+    }
+
+    #[test]
+    fn trash_row_shows_a_dot_only_when_trash_has_items() {
+        let theme = Theme::default();
+        let state = SidebarState {
+            places: vec![
+                place("Home", "home", "/home/ada", PlaceKind::Fixed),
+                place(
+                    "Trash",
+                    "trash",
+                    "/home/ada/.local/share/Trash/files",
+                    PlaceKind::Fixed,
+                ),
+            ],
+            ..SidebarState::default()
+        };
+        let mut view = SidebarView::new(state, true, theme.clone());
+        let style = surface::resolve(&theme, "sidebar");
+        let rows = view.rows();
+        assert!(view.trash_dot(&style, &rows[1]).is_none());
+        assert!(view.trash_dot(&style, &rows[0]).is_none());
+        view.state.trash_has_items = true;
+        let mut dot = view
+            .trash_dot(&style, &rows[1])
+            .expect("a non-empty Trash row shows a dot");
+        assert_eq!(dot.style().background, Some(style.accent.into()));
+        assert!(view.trash_dot(&style, &rows[0]).is_none());
+    }
+
+    #[test]
+    fn reorder_target_marks_the_top_insertion_edge() {
+        let theme = Theme::default();
+        let mut view = SidebarView::new(state(), true, theme.clone());
+        view.reorder_target = Some(1);
+        let captured = capture(&view);
+        let style = surface::resolve(&theme, "sidebar");
+        let target = &captured.rows[1].1;
+        assert_eq!(
+            target.border_widths.top,
+            Some(style.border.focus_width.into())
+        );
+        assert_eq!(target.border_color, Some(style.border.focus_color.into()));
+        let idle = &captured.rows[0].1;
+        assert_eq!(idle.border_widths.top, None);
+    }
+
+    #[test]
+    fn the_column_is_a_vertical_scroll_container_and_scrolls_to_the_cursor() {
+        let view = view();
+        let captured = capture(&view);
+        assert_eq!(captured.column.overflow.x, Some(Overflow::Hidden));
+        let mut scroller = view.scroll_container();
+        assert_eq!(scroller.style().overflow.y, Some(Overflow::Scroll));
+        assert_eq!(scroller.style().overflow.x, Some(Overflow::Hidden));
+        view.scroll_to_cursor();
+    }
+
+    #[test]
+    fn hover_tooltip_uses_the_hint_surface_and_clamps_to_the_window() {
+        let theme = Theme::default();
+        let mut view = SidebarView::new(state(), true, theme.clone());
+        let window = (800.0, 600.0);
+        assert!(view.tooltip_element(window).is_none());
+        let style = surface::resolve(&theme, "hint");
+        let name = "a very long sidebar row name that truncates";
+        let anchor = (795.0, 595.0);
+        view.hover_tooltip = Some((1, name.to_string(), anchor));
+        assert!(view.tooltip_element(window).is_some());
+
+        let origin = view.tooltip_origin(&style, name, anchor, window);
+        let margin = crate::menu::MENU_WINDOW_MARGIN;
+        assert!(origin.0 >= margin);
+        assert!(origin.1 >= margin);
+        assert!(origin.0 < window.0);
+        assert!(origin.1 < window.1);
+        let corner = view.tooltip_origin(&style, name, (0.0, 0.0), window);
+        assert!((corner.0 - margin).abs() < 1e-6);
+        assert!((corner.1 - margin).abs() < 1e-6);
+
+        let mut panel = view.tooltip_panel(&style, name);
+        assert_eq!(panel.style().background, Some(style.bg.into()));
+        assert_eq!(panel.style().text.color, Some(style.fg.into()));
+        assert_eq!(
+            panel.style().text.font_size,
+            Some(px(style.font.size).into())
+        );
+        assert_eq!(
+            panel.style().corner_radii.top_left,
+            Some(style.radius.into())
+        );
     }
 }
