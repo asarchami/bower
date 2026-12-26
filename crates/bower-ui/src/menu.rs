@@ -63,6 +63,8 @@ pub enum MenuTarget {
     PaneEmpty,
     /// One fixed place row in the sidebar.
     SidebarFixed,
+    /// One mount row in the sidebar.
+    SidebarDevice,
     /// One saved server row in the sidebar (R-4, R-14).
     SidebarServer,
     /// One folder favorite row in the sidebar.
@@ -260,8 +262,9 @@ pub fn tab_ready(id: &str, tabs: usize) -> bool {
 /// Whether one command can run in the context (R-40).
 ///
 /// A paste, close, or swap command needs a second pane. A split needs one pane.
-/// A tab command needs two tabs. A favorite row command needs a favorite under
-/// the cursor. A selection command needs a selection. Each other command runs.
+/// A tab command needs two tabs. A remove or rename command needs a favorite
+/// under the cursor. A selection command needs a selection. Each other command
+/// runs.
 pub fn can_run(id: &str, context: &MenuContext) -> bool {
     if TWO_TAB_COMMANDS.contains(&id) {
         return tab_ready(id, context.tabs);
@@ -270,10 +273,7 @@ pub fn can_run(id: &str, context: &MenuContext) -> bool {
         "ssh:reconnect" => context.remote_lost,
         "paste:copy" | "paste:move" | "pane:close" | "pane:swap" => context.has_second_pane,
         "view:split-v" | "view:split-h" => !context.has_second_pane,
-        "sidebar:favorite-remove"
-        | "sidebar:favorite-rename"
-        | "sidebar:favorite-move-up"
-        | "sidebar:favorite-move-down" => context.is_favorite,
+        "sidebar:favorite-remove" | "sidebar:favorite-rename" => context.is_favorite,
         "select:visual" | "select:clear" => context.has_selection,
         _ => true,
     }
@@ -285,11 +285,12 @@ pub fn can_run(id: &str, context: &MenuContext) -> bool {
 /// menu target.
 pub fn target_of_place(sidebar: &SidebarState, index: usize) -> MenuTarget {
     match sidebar.places.get(index).map(|place| place.kind) {
+        Some(PlaceKind::Device) => MenuTarget::SidebarDevice,
         Some(PlaceKind::Server) => MenuTarget::SidebarServer,
         Some(PlaceKind::Favorite) => MenuTarget::SidebarFolder,
         Some(PlaceKind::FavoriteFile) => MenuTarget::SidebarFile,
         Some(PlaceKind::FavoriteFilesMore) => MenuTarget::SidebarMore,
-        Some(PlaceKind::Device) | Some(PlaceKind::Fixed) | None => MenuTarget::SidebarFixed,
+        Some(PlaceKind::Fixed) | None => MenuTarget::SidebarFixed,
     }
 }
 
@@ -579,25 +580,55 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
         MenuTarget::SidebarFixed => vec![
             MenuSection {
                 title: "Open",
-                ids: &["sidebar:goto"],
+                ids: &["sidebar:goto", "sidebar:open-in-new-tab"],
             },
             MenuSection {
                 title: "Device",
                 ids: &["device:mount", "device:unmount", "device:eject"],
             },
             MenuSection {
+                title: "Reorder",
+                ids: &["sidebar:favorite-move-up", "sidebar:favorite-move-down"],
+            },
+            MenuSection {
                 title: "Trash",
                 ids: &["trash:empty"],
             },
         ],
-        MenuTarget::SidebarServer => vec![MenuSection {
-            title: "Remote servers",
-            ids: &["sidebar:goto", "ssh:reconnect", "ssh:remove", "ssh:add"],
-        }],
+        MenuTarget::SidebarDevice => vec![
+            MenuSection {
+                title: "Open",
+                ids: &["sidebar:goto", "sidebar:open-in-new-tab"],
+            },
+            MenuSection {
+                title: "Device",
+                ids: &["device:unmount", "device:eject"],
+            },
+            MenuSection {
+                title: "Reorder",
+                ids: &["sidebar:favorite-move-up", "sidebar:favorite-move-down"],
+            },
+        ],
+        MenuTarget::SidebarServer => vec![
+            MenuSection {
+                title: "Remote servers",
+                ids: &[
+                    "sidebar:goto",
+                    "sidebar:open-in-new-tab",
+                    "ssh:reconnect",
+                    "ssh:remove",
+                    "ssh:add",
+                ],
+            },
+            MenuSection {
+                title: "Reorder",
+                ids: &["sidebar:favorite-move-up", "sidebar:favorite-move-down"],
+            },
+        ],
         MenuTarget::SidebarFolder | MenuTarget::SidebarFile => vec![
             MenuSection {
                 title: "Open",
-                ids: &["sidebar:goto"],
+                ids: &["sidebar:goto", "sidebar:open-in-new-tab"],
             },
             MenuSection {
                 title: "Manage",
@@ -658,7 +689,13 @@ fn context_allows_row(target: MenuTarget, id: &str, context: &MenuContext) -> bo
         if context.is_mount_place {
             return matches!(
                 id,
-                "sidebar:goto" | "device:mount" | "device:unmount" | "device:eject"
+                "sidebar:goto"
+                    | "sidebar:open-in-new-tab"
+                    | "sidebar:favorite-move-up"
+                    | "sidebar:favorite-move-down"
+                    | "device:mount"
+                    | "device:unmount"
+                    | "device:eject"
             );
         }
         if id.starts_with("device:") {
@@ -863,7 +900,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sidebar_menu_without_a_favorite_drops_the_four_favorite_row_commands() {
+    fn a_sidebar_menu_without_a_favorite_drops_remove_and_rename_rows() {
         let registry = full_registry();
         let without = MenuContext {
             is_favorite: false,
@@ -871,17 +908,19 @@ mod tests {
         };
         let without_rows = rows(&registry, &without, &PaletteContext::local());
         let with_rows = rows(&registry, &context(Group::File), &PaletteContext::local());
-        assert_eq!(with_rows.len(), without_rows.len() + 4);
+        assert_eq!(with_rows.len(), without_rows.len() + 2);
         let without_ids = ids(&without_rows);
         let with_ids = ids(&with_rows);
-        for id in [
-            "sidebar:favorite-remove",
-            "sidebar:favorite-rename",
-            "sidebar:favorite-move-up",
-            "sidebar:favorite-move-down",
-        ] {
+        for id in ["sidebar:favorite-remove", "sidebar:favorite-rename"] {
             assert!(!without_ids.contains(&id), "{id} stays in the menu");
             assert!(with_ids.contains(&id), "{id} leaves the menu");
+        }
+        for id in ["sidebar:favorite-move-up", "sidebar:favorite-move-down"] {
+            assert!(
+                without_ids.contains(&id),
+                "{id} stays on a non-favorite row"
+            );
+            assert!(with_ids.contains(&id), "{id} stays on a favorite row");
         }
         assert!(without_ids.contains(&"sidebar:favorite-add"));
         assert!(without_ids.contains(&"file:yank"));
@@ -896,7 +935,12 @@ mod tests {
         };
         assert_eq!(
             ids(&rows(&registry, &context, &PaletteContext::local())),
-            vec!["sidebar:favorite-add", "file:favorite-add"]
+            vec![
+                "sidebar:favorite-add",
+                "file:favorite-add",
+                "sidebar:favorite-move-up",
+                "sidebar:favorite-move-down",
+            ]
         );
     }
 
@@ -1137,8 +1181,12 @@ mod tests {
                 MenuTarget::PaneEmpty,
                 vec!["Create", "View", "Sort", "Pane", "History"],
             ),
-            (MenuTarget::SidebarFixed, vec!["Open", "Device", "Trash"]),
-            (MenuTarget::SidebarServer, vec!["Remote servers"]),
+            (
+                MenuTarget::SidebarFixed,
+                vec!["Open", "Device", "Reorder", "Trash"],
+            ),
+            (MenuTarget::SidebarDevice, vec!["Open", "Device", "Reorder"]),
+            (MenuTarget::SidebarServer, vec!["Remote servers", "Reorder"]),
             (MenuTarget::SidebarFolder, vec!["Open", "Manage"]),
             (MenuTarget::SidebarFile, vec!["Open", "Manage"]),
             (MenuTarget::SidebarMore, vec!["Open"]),
@@ -1233,9 +1281,16 @@ mod tests {
         ];
         let pane_two: &[&'static str] = &["pane:swap", "pane:close", "app:terminal", "app:shell"];
         let history: &[&'static str] = &["file:undo", "file:redo", "undo:history"];
-        let open_goto: &[&'static str] = &["sidebar:goto"];
-        let server_rows: &[&'static str] =
-            &["sidebar:goto", "ssh:reconnect", "ssh:remove", "ssh:add"];
+        let sidebar_open: &[&'static str] = &["sidebar:goto", "sidebar:open-in-new-tab"];
+        let device: &[&'static str] = &["device:unmount", "device:eject"];
+        let reorder: &[&'static str] = &["sidebar:favorite-move-up", "sidebar:favorite-move-down"];
+        let server_rows: &[&'static str] = &[
+            "sidebar:goto",
+            "sidebar:open-in-new-tab",
+            "ssh:reconnect",
+            "ssh:remove",
+            "ssh:add",
+        ];
         let manage: &[&'static str] = &[
             "sidebar:favorite-rename",
             "sidebar:favorite-move-up",
@@ -1297,11 +1352,15 @@ mod tests {
                 MenuTarget::PaneEmpty,
                 expected(&[create, view, sort, pane_two, history]),
             ),
-            (MenuTarget::SidebarFixed, expected(&[open_goto])),
-            (MenuTarget::SidebarServer, expected(&[server_rows])),
-            (MenuTarget::SidebarFolder, expected(&[open_goto, manage])),
-            (MenuTarget::SidebarFile, expected(&[open_goto, manage])),
-            (MenuTarget::SidebarMore, expected(&[open_goto])),
+            (MenuTarget::SidebarFixed, expected(&[sidebar_open, reorder])),
+            (
+                MenuTarget::SidebarDevice,
+                expected(&[sidebar_open, device, reorder]),
+            ),
+            (MenuTarget::SidebarServer, expected(&[server_rows, reorder])),
+            (MenuTarget::SidebarFolder, expected(&[sidebar_open, manage])),
+            (MenuTarget::SidebarFile, expected(&[sidebar_open, manage])),
+            (MenuTarget::SidebarMore, expected(&[&["sidebar:goto"]])),
             (MenuTarget::TabChip(2), expected(&[tab_chip])),
             (MenuTarget::TabBar, expected(&[tab_bar])),
         ];
@@ -1376,7 +1435,15 @@ mod tests {
                 &trash,
                 &place
             )),
-            vec!["sidebar:goto", "|", "trash:empty"]
+            vec![
+                "sidebar:goto",
+                "sidebar:open-in-new-tab",
+                "|",
+                "sidebar:favorite-move-up",
+                "sidebar:favorite-move-down",
+                "|",
+                "trash:empty"
+            ]
         );
         let mount = MenuContext {
             is_trash_place: true,
@@ -1392,10 +1459,14 @@ mod tests {
             )),
             vec![
                 "sidebar:goto",
+                "sidebar:open-in-new-tab",
                 "|",
                 "device:mount",
                 "device:unmount",
-                "device:eject"
+                "device:eject",
+                "|",
+                "sidebar:favorite-move-up",
+                "sidebar:favorite-move-down"
             ]
         );
         let home = target_context();
@@ -1405,7 +1476,16 @@ mod tests {
             &home,
             &place,
         ));
-        assert_eq!(home_ids, vec!["sidebar:goto"]);
+        assert_eq!(
+            home_ids,
+            vec![
+                "sidebar:goto",
+                "sidebar:open-in-new-tab",
+                "|",
+                "sidebar:favorite-move-up",
+                "sidebar:favorite-move-down"
+            ]
+        );
         assert!(!home_ids.iter().any(|id| id.starts_with("device:")));
     }
 
@@ -1716,6 +1796,7 @@ mod tests {
         let sidebar = SidebarState {
             places: vec![
                 place(PlaceKind::Fixed),
+                place(PlaceKind::Device),
                 place(PlaceKind::Server),
                 place(PlaceKind::Favorite),
                 place(PlaceKind::FavoriteFile),
@@ -1727,11 +1808,114 @@ mod tests {
             ..SidebarState::default()
         };
         assert_eq!(target_of_place(&sidebar, 0), MenuTarget::SidebarFixed);
-        assert_eq!(target_of_place(&sidebar, 1), MenuTarget::SidebarServer);
-        assert_eq!(target_of_place(&sidebar, 2), MenuTarget::SidebarFolder);
-        assert_eq!(target_of_place(&sidebar, 3), MenuTarget::SidebarFile);
-        assert_eq!(target_of_place(&sidebar, 4), MenuTarget::SidebarMore);
+        assert_eq!(target_of_place(&sidebar, 1), MenuTarget::SidebarDevice);
+        assert_eq!(target_of_place(&sidebar, 2), MenuTarget::SidebarServer);
+        assert_eq!(target_of_place(&sidebar, 3), MenuTarget::SidebarFolder);
+        assert_eq!(target_of_place(&sidebar, 4), MenuTarget::SidebarFile);
+        assert_eq!(target_of_place(&sidebar, 5), MenuTarget::SidebarMore);
         assert_eq!(target_of_place(&sidebar, 9), MenuTarget::SidebarFixed);
+    }
+
+    #[test]
+    fn a_device_row_menu_offers_open_in_new_tab_unmount_eject_and_reorder() {
+        let entries = rows_for_target(
+            &ready_registry(),
+            MenuTarget::SidebarDevice,
+            &target_context(),
+            &PaletteContext::local(),
+        );
+        assert_eq!(
+            entry_ids(&entries),
+            vec![
+                "sidebar:goto",
+                "sidebar:open-in-new-tab",
+                "|",
+                "device:unmount",
+                "device:eject",
+                "|",
+                "sidebar:favorite-move-up",
+                "sidebar:favorite-move-down"
+            ]
+        );
+    }
+
+    #[test]
+    fn every_sidebar_place_target_offers_open_in_new_tab() {
+        let registry = ready_registry();
+        let context = target_context();
+        let place = PaletteContext::local();
+        for target in [
+            MenuTarget::SidebarFixed,
+            MenuTarget::SidebarDevice,
+            MenuTarget::SidebarServer,
+            MenuTarget::SidebarFolder,
+            MenuTarget::SidebarFile,
+        ] {
+            let entries = rows_for_target(&registry, target, &context, &place);
+            assert!(
+                entry_ids(&entries).contains(&"sidebar:open-in-new-tab"),
+                "{target:?} offers open in new tab"
+            );
+        }
+        let more = rows_for_target(&registry, MenuTarget::SidebarMore, &context, &place);
+        assert!(!entry_ids(&more).contains(&"sidebar:open-in-new-tab"));
+    }
+
+    #[test]
+    fn built_in_sidebar_rows_hide_remove_and_rename() {
+        let registry = ready_registry();
+        let context = target_context();
+        let place = PaletteContext::local();
+        for target in [
+            MenuTarget::SidebarFixed,
+            MenuTarget::SidebarDevice,
+            MenuTarget::SidebarServer,
+        ] {
+            let entries = rows_for_target(&registry, target, &context, &place);
+            let ids = entry_ids(&entries);
+            for hidden in ["sidebar:favorite-remove", "sidebar:favorite-rename"] {
+                assert!(!ids.contains(&hidden), "{target:?} hides {hidden}");
+            }
+        }
+        for target in [MenuTarget::SidebarFolder, MenuTarget::SidebarFile] {
+            let entries = rows_for_target(&registry, target, &context, &place);
+            let ids = entry_ids(&entries);
+            for shown in ["sidebar:favorite-remove", "sidebar:favorite-rename"] {
+                assert!(ids.contains(&shown), "{target:?} shows {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_sidebar_section_target_offers_reorder_rows() {
+        let registry = ready_registry();
+        let context = target_context();
+        let place = PaletteContext::local();
+        for target in [
+            MenuTarget::SidebarFixed,
+            MenuTarget::SidebarDevice,
+            MenuTarget::SidebarServer,
+            MenuTarget::SidebarFolder,
+            MenuTarget::SidebarFile,
+        ] {
+            let entries = rows_for_target(&registry, target, &context, &place);
+            let ids = entry_ids(&entries);
+            for shown in ["sidebar:favorite-move-up", "sidebar:favorite-move-down"] {
+                assert!(ids.contains(&shown), "{target:?} shows {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn reorder_rows_run_without_a_favorite() {
+        let context = MenuContext {
+            is_favorite: false,
+            ..target_context()
+        };
+        assert!(can_run("sidebar:favorite-move-up", &context));
+        assert!(can_run("sidebar:favorite-move-down", &context));
+        assert!(!can_run("sidebar:favorite-remove", &context));
+        assert!(!can_run("sidebar:favorite-rename", &context));
     }
 
     #[test]
@@ -1841,7 +2025,16 @@ mod tests {
         );
         assert_eq!(
             entry_ids(&entries),
-            vec!["sidebar:goto", "ssh:reconnect", "ssh:remove", "ssh:add"]
+            vec![
+                "sidebar:goto",
+                "sidebar:open-in-new-tab",
+                "ssh:reconnect",
+                "ssh:remove",
+                "ssh:add",
+                "|",
+                "sidebar:favorite-move-up",
+                "sidebar:favorite-move-down"
+            ]
         );
         let titles: Vec<&str> = entries
             .iter()
@@ -1852,7 +2045,15 @@ mod tests {
             .collect();
         assert_eq!(
             titles,
-            vec!["Connect", "Reconnect", "Remove", "Add SSH server"]
+            vec![
+                "Connect",
+                "Open in new tab",
+                "Reconnect",
+                "Remove",
+                "Add SSH server",
+                "Move up",
+                "Move down"
+            ]
         );
     }
 

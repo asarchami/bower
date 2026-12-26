@@ -24,7 +24,7 @@ Shared interfaces: `docs/sidebar/design.md` (`Approach` steps 2–3, `Mouse supp
   - Done when: `cargo test -p bower-ui sidebar && cargo test -p bower-ui --test theme` pass with zero literal-style violations.
   - Watch: `crates/bower-ui/tests/theme.rs` scans every line of `sidebar.rs` outside `#[cfg(test)]` for literal `px(...)`, colours, sizes, and spacing—source every style value from `surface::resolve`.
 
-- [ ] W4-T2 Update context menu targets for `SidebarDevice`, `Open in new tab`, and all-section reorder | files: crates/bower-ui/src/menu.rs | test: cargo test -p bower-ui menu | commit: feat(ui): add SidebarDevice menu target, open-in-new-tab, and reorder rows
+- [x] W4-T2 Update context menu targets for `SidebarDevice`, `Open in new tab`, and all-section reorder | files: crates/bower-ui/src/menu.rs | test: cargo test -p bower-ui menu | commit: feat(ui): add SidebarDevice menu target, open-in-new-tab, and reorder rows
   - Why: R-3, R-4, R-7, R-11, C-2, D-1
   - Context: Read `crates/bower-ui/src/menu.rs` (`MenuTarget`, `can_run`, `target_of_place`, `ids_for_target`, `context_allows_row`, lines 51–585).
   - Steps:
@@ -48,3 +48,23 @@ Shared interfaces: `docs/sidebar/design.md` (`Approach` steps 2–3, `Mouse supp
 | W4-T1 | Recorded `smells.function-length` on `element_with_eject` in `crates/bower-ui/src/sidebar.rs:519`. | Existing test or implementation style extended by this task. |
 | W4-T1 | Recorded `smells.function-length` on `the_default_sidebar_keeps_the_surface_map_look` in `crates/bower-ui/src/sidebar.rs:804`. | Existing test or implementation style extended by this task. |
 | W4-T1 | Recorded `smells.function-length` on `device_rows_show_compact_free_space_and_eject_on_hover` in `crates/bower-ui/src/sidebar.rs:1238`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Added a `MenuTarget::SidebarDevice` arm in `crates/bower-ui/src/root/keys.rs` and updated sidebar menu expectations in `root/tests/menu.rs` and `root/tests/ssh_pointer.rs`. | The new menu target must compile, and existing pointer tests needed the new sidebar rows. |
+| W4-T2 | Recorded `complexity.cyclomatic` on `ids_for_target` in `crates/bower-ui/src/menu.rs:301`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `ids_for_target` in `crates/bower-ui/src/menu.rs:301`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `every_target_builds_the_expected_entries` in `crates/bower-ui/src/menu.rs:1206`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `a_trash_fixed_row_adds_empty_trash_and_a_mount_row_adds_device_rows` in `crates/bower-ui/src/menu.rs:1424`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:1438`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:1481`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:1824`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:1844`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:1866`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:1891`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:2023`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:2046`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `complexity.cyclomatic` on `menu_context` in `crates/bower-ui/src/root/keys.rs:337`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `smells.function-length` on `menu_context` in `crates/bower-ui/src/root/keys.rs:337`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/tests/menu.rs:382`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/tests/menu.rs:395`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/tests/menu.rs:411`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/tests/ssh_pointer.rs:171`. | Existing test or implementation style extended by this task. |
+| W4-T2 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/tests/ssh_pointer.rs:182`. | Existing test or implementation style extended by this task. |

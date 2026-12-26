@@ -319,10 +319,19 @@ fn menu_sidebar_targets_follow_the_row_kind_and_the_tab_target_uses_the_tab_coun
 
     root.right_click_sidebar(0, (10.0, 20.0));
     assert_eq!(root.menu_target, MenuTarget::SidebarFixed);
-    assert_eq!(row_ids(&root), vec!["sidebar:goto"]);
+    assert_eq!(
+        row_ids(&root),
+        vec![
+            "sidebar:goto",
+            "sidebar:open-in-new-tab",
+            "sidebar:favorite-move-up",
+            "sidebar:favorite-move-down"
+        ]
+    );
 
     let manage = vec![
         "sidebar:goto",
+        "sidebar:open-in-new-tab",
         "sidebar:favorite-rename",
         "sidebar:favorite-move-up",
         "sidebar:favorite-move-down",
@@ -365,40 +374,51 @@ fn menu_trash_shows_empty_trash_and_a_mount_row_offers_device_rows() {
     state.sidebar.places = vec![
         place("Home", "home", "/tmp/one", PlaceKind::Fixed),
         place("Trash", "trash", "/tmp/trash", PlaceKind::Fixed),
-        place("data", "mount", "/mnt/data", PlaceKind::Fixed),
+        place("data", "mount", "/mnt/data", PlaceKind::Device),
     ];
     let mut root = Root::new(state, Theme::default(), handles());
 
     root.right_click_sidebar(0, (10.0, 20.0));
-    assert_eq!(entry_ids(&root.menu_entries()), vec!["sidebar:goto"]);
+    assert_eq!(
+        entry_ids(&root.menu_entries()),
+        vec![
+            "sidebar:goto",
+            "sidebar:open-in-new-tab",
+            "|",
+            "sidebar:favorite-move-up",
+            "sidebar:favorite-move-down"
+        ]
+    );
 
     root.right_click_sidebar(1, (10.0, 20.0));
     assert_eq!(root.menu_target, MenuTarget::SidebarFixed);
     assert_eq!(
         entry_ids(&root.menu_entries()),
-        vec!["sidebar:goto", "|", "trash:empty"]
+        vec![
+            "sidebar:goto",
+            "sidebar:open-in-new-tab",
+            "|",
+            "sidebar:favorite-move-up",
+            "sidebar:favorite-move-down",
+            "|",
+            "trash:empty"
+        ]
     );
     assert!(!row_ids(&root).iter().any(|id| id.starts_with("device:")));
 
     root.right_click_sidebar(2, (10.0, 20.0));
-    assert_eq!(root.menu_target, MenuTarget::SidebarFixed);
-    assert_eq!(
-        row_ids(&root),
-        vec![
-            "sidebar:goto",
-            "device:mount",
-            "device:unmount",
-            "device:eject"
-        ]
-    );
+    assert_eq!(root.menu_target, MenuTarget::SidebarDevice);
     assert_eq!(
         entry_ids(&root.menu_entries()),
         vec![
             "sidebar:goto",
+            "sidebar:open-in-new-tab",
             "|",
-            "device:mount",
             "device:unmount",
-            "device:eject"
+            "device:eject",
+            "|",
+            "sidebar:favorite-move-up",
+            "sidebar:favorite-move-down"
         ]
     );
 }

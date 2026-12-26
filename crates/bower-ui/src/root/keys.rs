@@ -348,6 +348,7 @@ impl Root {
                 });
                 (false, is_trash, is_mount)
             }
+            MenuTarget::SidebarDevice => (false, false, true),
             MenuTarget::SidebarServer => (false, false, false),
             MenuTarget::SidebarFolder | MenuTarget::SidebarFile => (true, false, false),
             _ => (false, false, false),
@@ -366,6 +367,7 @@ impl Root {
         let cursor_kind = match target {
             MenuTarget::SidebarFile => Kind::File,
             MenuTarget::SidebarFixed
+            | MenuTarget::SidebarDevice
             | MenuTarget::SidebarServer
             | MenuTarget::SidebarFolder
             | MenuTarget::SidebarMore => Kind::Dir,
