@@ -400,6 +400,7 @@ mod tests {
             cursor: 0,
             collapsed: false,
             favorite_files: Vec::new(),
+            ..SidebarState::default()
         }
     }
 
@@ -429,6 +430,7 @@ mod tests {
                 "/home/ada/notes.txt",
                 PlaceKind::FavoriteFile,
             )],
+            ..SidebarState::default()
         }
     }
 
@@ -568,7 +570,7 @@ mod tests {
         let style = surface::resolve(&theme, "sidebar");
         let rows = view.rows();
         let mut home = view.icon_element(&style, &rows[0]);
-        assert_eq!(home.style().size.width, Some(px(16.0).into()));
+        assert_eq!(home.style().size.width, Some(px(18.0).into()));
         assert_eq!(
             home.style().text.color,
             Some(token(&theme, "icon", "home").into())
@@ -662,6 +664,7 @@ mod tests {
             cursor: 0,
             collapsed: false,
             favorite_files: Vec::new(),
+            ..SidebarState::default()
         };
         let view = SidebarView::new(state, true, Theme::default());
         assert_eq!(view.headings(), vec![(1, "★ Favorites")]);
@@ -684,6 +687,7 @@ mod tests {
             cursor: 0,
             collapsed: false,
             favorite_files: Vec::new(),
+            ..SidebarState::default()
         };
         let headings = SidebarView::new(state, true, Theme::default()).headings();
         assert_eq!(headings, vec![(1, "SSH"), (2, "★ Favorites")]);
@@ -815,6 +819,7 @@ mod tests {
             cursor: 0,
             collapsed: false,
             favorite_files: Vec::new(),
+            ..SidebarState::default()
         };
         let rows = SidebarView::new(state, true, Theme::default()).rows();
         let remote: Vec<bool> = rows.iter().map(|row| row.remote).collect();
@@ -834,6 +839,7 @@ mod tests {
             cursor: 0,
             collapsed: false,
             favorite_files: Vec::new(),
+            ..SidebarState::default()
         };
         let mut view = SidebarView::new(state, true, theme.clone());
         view.hover = Some(1);

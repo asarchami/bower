@@ -146,6 +146,14 @@ pub struct ResolvedShape {
     pub row_height: Pixels,
     /// The icon width.
     pub icon_width: Pixels,
+    /// The icon glyph size.
+    pub icon_size: f32,
+    /// The diameter of a status indicator.
+    pub indicator_size: Pixels,
+    /// The gap before a status indicator.
+    pub indicator_gap: Pixels,
+    /// The gap between a hovered row and its tooltip.
+    pub tooltip_gap: Pixels,
     /// The key width.
     pub key_width: Pixels,
     /// The width share between 0 and 1.
@@ -193,6 +201,15 @@ pub fn resolve(theme: &Theme, name: &str) -> ResolvedSurface {
     let mut style = builtin(theme, name);
     if let Some(over) = over {
         apply_overrides(theme, &mut style, over);
+    }
+    if name == "sidebar" {
+        if let Some(colour) = style.icon.get_mut("sidebar")
+            && !over.is_some_and(|over| over.icon.contains_key("sidebar"))
+        {
+            *colour = style.muted_fg;
+        }
+    } else {
+        style.shape.icon_size = style.font.size;
     }
     let has_shadow_field = over.is_some_and(shadow_override_set);
     style.shadow = if draws_shadow(name) || has_shadow_field {
@@ -244,7 +261,12 @@ fn builtin(theme: &Theme, name: &str) -> ResolvedSurface {
             style.bg = token(theme, "region", "sidebar_bg");
             style.shape = panel_shape();
             style.shape.item_gap = px(6.0);
-            style.shape.icon_width = px(16.0);
+            style.shape.icon_width = px(18.0);
+            style.shape.icon_size = 15.0;
+            style.shape.indicator_size = px(6.0);
+            style.shape.indicator_gap = px(4.0);
+            style.shape.tooltip_gap = px(4.0);
+            style.icon.insert("sidebar".to_string(), style.muted_fg);
             style.radius = colour::radius(theme, "row");
         }
         "pane" => {
@@ -572,6 +594,10 @@ fn zero_shape() -> ResolvedShape {
         min_height: px(0.0),
         row_height: px(0.0),
         icon_width: px(0.0),
+        icon_size: 0.0,
+        indicator_size: px(0.0),
+        indicator_gap: px(0.0),
+        tooltip_gap: px(0.0),
         key_width: px(0.0),
         width_share: 0.0,
     }
@@ -840,7 +866,11 @@ mod tests {
         assert_eq!(sidebar.shape.padding_y, px(6.0));
         assert_eq!(sidebar.shape.gap, px(2.0));
         assert_eq!(sidebar.shape.item_gap, px(6.0));
-        assert_eq!(sidebar.shape.icon_width, px(16.0));
+        assert_eq!(sidebar.shape.icon_width, px(18.0));
+        assert_eq!(sidebar.shape.icon_size, 15.0);
+        assert_eq!(sidebar.shape.indicator_size, px(6.0));
+        assert_eq!(sidebar.shape.indicator_gap, px(4.0));
+        assert_eq!(sidebar.shape.tooltip_gap, px(4.0));
         assert_eq!(sidebar.heading.size, 11.0);
         assert_eq!(sidebar.heading.color, token(&theme, "row", "meta"));
         assert_eq!(sidebar.heading.margin_top, px(4.0));
@@ -850,6 +880,7 @@ mod tests {
         assert_eq!(sidebar.font.size, 12.0);
         assert_eq!(sidebar.radius, px(0.0));
         assert_eq!(sidebar.icon.get("dir"), Some(&rgba_of("#d7a86e")));
+        assert_eq!(sidebar.icon.get("sidebar"), Some(&sidebar.muted_fg));
 
         let pane = resolve(&theme, "pane");
         assert_eq!(pane.bg, token(&theme, "region", "pane_bg"));
@@ -859,6 +890,7 @@ mod tests {
         assert_eq!(pane.shape.row_height, px(theme.text.size + 9.0));
         assert_eq!(pane.shape.item_gap, px(6.0));
         assert_eq!(pane.shape.icon_width, px(14.0));
+        assert_eq!(pane.shape.icon_size, pane.font.size);
         assert_eq!(pane.radius, px(0.0));
         assert!(pane.shadow.boxes.is_empty());
 
@@ -1450,6 +1482,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sidebar_icons_share_one_overridable_colour() {
+        let theme = shipped();
+        let sidebar = resolve(&theme, "sidebar");
+        assert_eq!(sidebar.icon.get("sidebar"), Some(&sidebar.muted_fg));
+        assert_eq!(
+            sidebar.icon.get("sidebar"),
+            Some(&token(&theme, "row", "meta"))
+        );
+        assert_ne!(sidebar.icon.get("sidebar"), sidebar.icon.get("dir"));
+
+        let muted = inline(&format!(
+            "{}\n[surface.sidebar]\nmuted_fg = \"#303132\"\n",
+            defaults::THEME_TEXT
+        ));
+        let mut sidebar = resolve(&muted, "sidebar");
+        assert_eq!(sidebar.icon.get("sidebar"), Some(&rgba_of("#303132")));
+
+        let overridden = inline(&format!(
+            "{}\n[surface.sidebar]\nmuted_fg = \"#303132\"\nicon.sidebar = \"#010203\"\n",
+            defaults::THEME_TEXT
+        ));
+        sidebar = resolve(&overridden, "sidebar");
+        assert_eq!(sidebar.icon.get("sidebar"), Some(&rgba_of("#010203")));
+    }
+
+    #[test]
+    fn a_non_sidebar_icon_size_follows_the_body_font_size() {
+        let theme = shipped();
+        let window = resolve(&theme, "window");
+        assert_eq!(window.shape.icon_size, window.font.size);
+        let pane = resolve(&theme, "pane");
+        assert_eq!(pane.shape.icon_size, pane.font.size);
+
+        let overridden = inline(&format!(
+            "{}\n[surface.palette]\nfont.size = 14.0\n",
+            defaults::THEME_TEXT
+        ));
+        let palette = resolve(&overridden, "palette");
+        assert_eq!(palette.shape.icon_size, 14.0);
     }
 
     #[test]

@@ -15,12 +15,21 @@ pub fn place_icon(icon: &IconId) -> IconName {
         "downloads" => IconName::Download,
         "documents" => IconName::FileText,
         "pictures" => IconName::Image,
+        "videos" => IconName::Clapperboard,
+        "music" => IconName::Music,
         "trash" => IconName::Trash,
         "mount" => IconName::HardDrive,
+        "server" => IconName::Server,
+        "eject" => IconName::Eject,
         "dir" => IconName::Folder,
         "file" => IconName::File,
         _ => IconName::Folder,
     }
+}
+
+/// The icon of the eject control of a device row (R-13).
+pub fn eject_icon() -> IconName {
+    IconName::Eject
 }
 
 /// The icon of one kind, with the suffix of a file (R-58).
@@ -106,9 +115,18 @@ mod tests {
     #[test]
     fn a_place_token_takes_its_icon() {
         assert_eq!(place_icon(&IconId::new("home")), IconName::House);
+        assert_eq!(place_icon(&IconId::new("videos")), IconName::Clapperboard);
+        assert_eq!(place_icon(&IconId::new("music")), IconName::Music);
         assert_eq!(place_icon(&IconId::new("trash")), IconName::Trash);
         assert_eq!(place_icon(&IconId::new("mount")), IconName::HardDrive);
+        assert_eq!(place_icon(&IconId::new("server")), IconName::Server);
+        assert_eq!(place_icon(&IconId::new("eject")), IconName::Eject);
         assert_eq!(place_icon(&IconId::new("unknown")), IconName::Folder);
+    }
+
+    #[test]
+    fn eject_icon_takes_the_eject_glyph() {
+        assert_eq!(eject_icon(), IconName::Eject);
     }
 
     #[test]

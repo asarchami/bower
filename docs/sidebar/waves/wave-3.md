@@ -19,7 +19,7 @@ Shared interfaces: `docs/sidebar/design.md` (`Approach` steps 2–3, `Data and i
   - Done when: `cargo test -p bower-core` passes including `tests/registry.rs` and `commands/tests/favorite.rs`.
   - Watch: `tests/registry.rs` asserts exact match between `catalog::rows()` and `docs/initial/design.md` + `ADDED_IDS`, and asserts `row.chords == command.default_keys()`. `commands/tests/favorite.rs` asserts `sidebar_commands().len()` and non-empty `default_keys()`.
 
-- [ ] W3-T2 Add sidebar icons (`videos`, `music`, `server`, `eject`) and uniform enlarged sidebar surface tokens | files: crates/bower-ui/src/icons.rs, crates/bower-ui/src/surface.rs | test: cargo test -p bower-ui icons && cargo test -p bower-ui surface && cargo test -p bower-ui --test theme | commit: feat(ui): add videos/music/server icons and uniform larger sidebar icon tokens
+- [x] W3-T2 Add sidebar icons (`videos`, `music`, `server`, `eject`) and uniform enlarged sidebar surface tokens | files: crates/bower-ui/src/icons.rs, crates/bower-ui/src/surface.rs | test: cargo test -p bower-ui icons && cargo test -p bower-ui surface && cargo test -p bower-ui --test theme | commit: feat(ui): add videos/music/server icons and uniform larger sidebar icon tokens
   - Why: R-2, R-5, R-8, R-13, N-2, D-4
   - Context: Read `crates/bower-ui/src/icons.rs`, `crates/bower-ui/src/surface.rs` (`builtin` `"sidebar"` around line 202 and `ResolvedShape`), and `crates/bower-ui/tests/theme.rs`. Confirmed `IconName` variants: `Clapperboard`, `Music`, `Server`, `Eject`.
   - Steps:
@@ -50,3 +50,9 @@ Shared interfaces: `docs/sidebar/design.md` (`Approach` steps 2–3, `Data and i
 | W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/favorite.rs:571`. | Existing test or implementation style extended by this task. |
 | W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/sidebar_cmds.rs:204`. | Existing test or implementation style extended by this task. |
 | W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/sidebar_cmds.rs:222`. | Existing test or implementation style extended by this task. |
+| W3-T2 | Updated `crates/bower-ui/src/sidebar.rs` test literals and the icon-width expectation. | W2 added `SidebarState` fields and W3-T2 changed the sidebar icon width to 18; the existing sidebar tests needed to compile and match. |
+| W3-T2 | Recorded `complexity.cyclomatic` on `place_icon` in `crates/bower-ui/src/icons.rs:11`. | Existing test or implementation style extended by this task. |
+| W3-T2 | Recorded `smells.function-length` on `the_default_sidebar_keeps_the_surface_map_look` in `crates/bower-ui/src/sidebar.rs:514`. | Existing test or implementation style extended by this task. |
+| W3-T2 | Recorded `complexity.cyclomatic` on `builtin` in `crates/bower-ui/src/surface.rs:253`. | Existing test or implementation style extended by this task. |
+| W3-T2 | Recorded `smells.function-length` on `builtin` in `crates/bower-ui/src/surface.rs:253`. | Existing test or implementation style extended by this task. |
+| W3-T2 | Recorded `smells.function-length` on `the_shipped_theme_keeps_the_current_view_defaults` in `crates/bower-ui/src/surface.rs:844`. | Existing test or implementation style extended by this task. |
