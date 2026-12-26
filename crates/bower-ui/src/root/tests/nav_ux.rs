@@ -49,6 +49,8 @@ impl Persist for FrecencyRecorder {
     fn frecency(&self, rows: &[FrecencyRow]) {
         lock_value(&self.rows).push(rows.to_vec());
     }
+
+    fn sidebar(&self, _data: &bower_config::SidebarPersist) {}
 }
 
 /// The current time in seconds from the Unix epoch.

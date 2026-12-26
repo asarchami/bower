@@ -92,6 +92,8 @@ pub trait Persist: Send + Sync {
     fn servers(&self, rows: &[ServerRow]);
     /// Save the visited local directory rows (R-2, A-2).
     fn frecency(&self, rows: &[FrecencyRow]);
+    /// Save the sidebar order and collapse state (R-7, R-15, D-2).
+    fn sidebar(&self, data: &bower_config::SidebarPersist);
 }
 
 /// The handles that one window gives to the root (design section 3.3).
@@ -145,6 +147,9 @@ pub struct WindowHandles {
     pub frecency_rows: Vec<FrecencyRow>,
     /// The home directory for `~` expansion in the path bar (R-1).
     pub home: PathBuf,
+    /// The sidebar order and collapse state across mount refreshes (R-7,
+    /// R-15, D-2).
+    pub sidebar_order: bower_config::SidebarPersist,
 }
 
 /// The view tree of one window (design section 1).
@@ -393,6 +398,9 @@ pub struct Root {
     sidebar_default_share: f32,
     /// The home directory for `~` expansion (R-1).
     home: PathBuf,
+    /// The sidebar order and collapse state across mount refreshes (R-7,
+    /// R-15, D-2).
+    pub sidebar_order: bower_config::SidebarPersist,
 }
 
 impl Root {
@@ -423,6 +431,7 @@ impl Root {
         let (watch_tx, watch_rx) = mpsc::channel();
         let sidebar_default_share = handles.sidebar_share;
         let home = handles.home.clone();
+        let sidebar_order = handles.sidebar_order;
         let frecency = frecency::FrecencyUi::new(handles.frecency_rows);
         let frecency_seen = frecency::seed_seen(&state);
         let mut root = Self {
@@ -544,6 +553,7 @@ impl Root {
             split_gutter_hover: false,
             sidebar_default_share,
             home,
+            sidebar_order,
         };
         root.arm_prewarm(Instant::now());
         root.sync_pane_watchers();

@@ -1,20 +1,74 @@
-//! The disk persistence adapter for the session and favorites files
-//! (R-152, R-155, N-30, D-150).
+//! The disk persistence adapter for the session, favorites, servers, frecency,
+//! and sidebar files (R-152, R-155, R-7, R-15, N-30, D-150, D-2).
 //!
 //! A call writes one file. A failed write prints one line and keeps the old
 //! file (N-30).
 
+use std::io;
 use std::path::{Path, PathBuf};
 
-use bower_config::ServerRow;
+use bower_config::{ServerRow, SidebarPersist, parse_sidebar, sidebar_text};
 use bower_core::AppState;
 use bower_core::frecency::FrecencyRow;
 use bower_shared::Location;
 
+use crate::atomic::write_atomic;
 use crate::favorites;
 use crate::frecency;
 use crate::servers;
 use crate::session;
+
+/// The sidebar data file path: `<data_home>/bower/sidebar.toml` (R-7, R-15,
+/// D-2).
+///
+/// A `None` value reads `$XDG_DATA_HOME`. A missing value falls back to
+/// `$HOME/.local/share`. The rule matches `favorites::favorites_path`.
+pub fn sidebar_path(data_home: Option<PathBuf>) -> PathBuf {
+    bower_shared::paths::data_home(data_home)
+        .join("bower")
+        .join("sidebar.toml")
+}
+
+/// Load the sidebar order and collapse state from the data file (R-7, R-15,
+/// N-1, D-2).
+///
+/// A missing file gives the default value and no reason. A malformed file
+/// gives the default value and one warning line, so the caller logs it.
+pub fn load_sidebar(path: &Path) -> (SidebarPersist, Option<String>) {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return (SidebarPersist::default(), None);
+        }
+        Err(error) => {
+            return (
+                SidebarPersist::default(),
+                Some(error_line("cannot read the sidebar file", path, &error)),
+            );
+        }
+    };
+    match parse_sidebar(&text, path) {
+        Ok(data) => (data, None),
+        Err(error) => (
+            SidebarPersist::default(),
+            Some(error_line("cannot read the sidebar file", path, &error)),
+        ),
+    }
+}
+
+/// Save the sidebar order and collapse state with one atomic write (R-7,
+/// R-15, N-1, D-2).
+///
+/// A failed write keeps the old file.
+pub fn save_sidebar(path: &Path, data: &SidebarPersist) -> io::Result<()> {
+    let text = sidebar_text(data).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("cannot format the sidebar data: {error}"),
+        )
+    })?;
+    write_atomic(path, &text)
+}
 
 /// The disk paths that the app writes (design section 5).
 #[derive(Clone, Debug)]
@@ -27,6 +81,8 @@ pub struct DiskPersist {
     pub servers_path: PathBuf,
     /// The frecency file path from `frecency::frecency_path`.
     pub frecency_path: PathBuf,
+    /// The sidebar file path from `sidebar_path`.
+    pub sidebar_path: PathBuf,
     /// The home directory for favorite path shortening and remote pane
     /// session fallback.
     pub home: PathBuf,
@@ -60,6 +116,14 @@ impl DiskPersist {
     pub fn frecency(&self, rows: &[FrecencyRow]) {
         if let Err(error) = frecency::save(&self.frecency_path, rows) {
             report("cannot save the frecency", &self.frecency_path, &error);
+        }
+    }
+
+    /// Save the sidebar order and collapse state once. A failure prints one
+    /// line (R-7, R-15, N-1, D-2).
+    pub fn sidebar(&self, data: &SidebarPersist) {
+        if let Err(error) = save_sidebar(&self.sidebar_path, data) {
+            report("cannot save the sidebar", &self.sidebar_path, &error);
         }
     }
 }
@@ -98,6 +162,7 @@ mod tests {
             favorites_path: dir.join("data").join("bower").join("favorites.toml"),
             servers_path: dir.join("data").join("bower").join("servers.toml"),
             frecency_path: dir.join("state").join("bower").join("frecency.toml"),
+            sidebar_path: dir.join("data").join("bower").join("sidebar.toml"),
             home: home.to_path_buf(),
         }
     }
@@ -150,6 +215,14 @@ mod tests {
                     &[("Home".to_string(), "~".to_string())],
                     &[("notes.txt".to_string(), "~/notes.txt".to_string())],
                 );
+                set_mode(parent, 0o755);
+            }
+            "sidebar" => {
+                let parent = persist.sidebar_path.parent().expect("the sidebar parent");
+                fs::create_dir_all(parent).expect("the sidebar parent dir");
+                fs::write(&persist.sidebar_path, "places = []\n").expect("the old sidebar file");
+                set_mode(parent, 0o555);
+                persist.sidebar(&SidebarPersist::default());
                 set_mode(parent, 0o755);
             }
             other => panic!("unknown probe scenario: {other}"),
@@ -338,6 +411,79 @@ mod tests {
         assert_eq!(loaded[0].path, rows[0].path);
         assert_eq!(loaded[0].score, rows[0].score);
         assert_eq!(loaded[0].last_visit, rows[0].last_visit);
+    }
+
+    #[test]
+    fn a_data_home_gives_its_sidebar_file() {
+        assert_eq!(
+            sidebar_path(Some(PathBuf::from("/data"))),
+            PathBuf::from("/data/bower/sidebar.toml")
+        );
+    }
+
+    #[test]
+    fn a_missing_sidebar_file_gives_the_default_and_no_reason() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let path = dir.path().join("bower").join("sidebar.toml");
+        let (data, reason) = load_sidebar(&path);
+        assert_eq!(data, SidebarPersist::default());
+        assert!(reason.is_none(), "{reason:?}");
+        assert!(!path.exists(), "a missing file stays missing");
+    }
+
+    #[test]
+    fn a_sidebar_save_then_a_load_round_trips_the_order_and_collapse() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let path = dir.path().join("sidebar.toml");
+        let data = SidebarPersist {
+            places: vec!["downloads".to_string(), "home".to_string()],
+            devices: vec!["disk:/mnt/a".to_string()],
+            collapsed: vec!["places".to_string(), "remote".to_string()],
+        };
+        save_sidebar(&path, &data).expect("the sidebar write");
+        let (loaded, reason) = load_sidebar(&path);
+        assert!(reason.is_none(), "{reason:?}");
+        assert_eq!(loaded, data);
+    }
+
+    #[test]
+    fn a_malformed_sidebar_file_gives_the_default_and_a_warning() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let path = dir.path().join("sidebar.toml");
+        fs::write(&path, "places = [\n").expect("the malformed sidebar file");
+        let (data, reason) = load_sidebar(&path);
+        assert_eq!(data, SidebarPersist::default());
+        let reason = reason.expect("a warning line");
+        assert_eq!(reason.lines().count(), 1, "{reason:?}");
+        assert!(reason.contains("sidebar.toml"), "{reason:?}");
+    }
+
+    #[test]
+    fn a_disk_sidebar_save_writes_once_and_loads_back() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let persist = adapter(dir.path(), Path::new("/home/ada"));
+        let data = SidebarPersist {
+            places: vec!["home".to_string(), "favorite:/work".to_string()],
+            devices: vec!["disk:/mnt/usb".to_string()],
+            collapsed: vec!["favorite_files".to_string()],
+        };
+        persist.sidebar(&data);
+        let parent = persist.sidebar_path.parent().expect("the sidebar parent");
+        assert_eq!(
+            fs::read_dir(parent).expect("the sidebar dir").count(),
+            1,
+            "one data file stays"
+        );
+        let (loaded, reason) = load_sidebar(&persist.sidebar_path);
+        assert!(reason.is_none(), "{reason:?}");
+        assert_eq!(loaded, data);
+    }
+
+    #[test]
+    fn a_failed_sidebar_save_reports_one_line() {
+        let stderr = probe_stderr("sidebar");
+        assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+        assert!(stderr.contains("sidebar.toml"), "{stderr:?}");
     }
 
     #[test]

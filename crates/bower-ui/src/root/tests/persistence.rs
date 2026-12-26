@@ -17,6 +17,7 @@ struct RecordingPersist {
     favorites: Mutex<Vec<FavoriteSave>>,
     servers: Mutex<Vec<Vec<ServerRow>>>,
     frecency: Mutex<Vec<Vec<FrecencyRow>>>,
+    sidebar: Mutex<Vec<bower_config::SidebarPersist>>,
 }
 
 impl RecordingPersist {
@@ -34,6 +35,10 @@ impl RecordingPersist {
 
     fn frecency_saves(&self) -> Vec<Vec<FrecencyRow>> {
         lock_value(&self.frecency).clone()
+    }
+
+    fn sidebar_saves(&self) -> Vec<bower_config::SidebarPersist> {
+        lock_value(&self.sidebar).clone()
     }
 
     fn last_favorites(&self) -> Option<FavoriteSave> {
@@ -56,6 +61,10 @@ impl Persist for RecordingPersist {
 
     fn frecency(&self, rows: &[FrecencyRow]) {
         lock_value(&self.frecency).push(rows.to_vec());
+    }
+
+    fn sidebar(&self, data: &bower_config::SidebarPersist) {
+        lock_value(&self.sidebar).push(data.clone());
     }
 }
 
@@ -549,4 +558,20 @@ fn a_local_navigation_saves_the_frecency_rows() {
     assert_eq!(visited.score, 1.0);
     assert!(visited.last_visit > 0);
     assert!(persist.sessions().is_empty());
+}
+
+#[test]
+fn the_sidebar_persist_hook_records_the_order_and_collapse_state() {
+    let persist = RecordingPersist::default();
+    let data = bower_config::SidebarPersist {
+        places: vec!["downloads".to_string(), "home".to_string()],
+        devices: vec!["disk:/mnt/usb".to_string()],
+        collapsed: vec!["remote".to_string()],
+    };
+    Persist::sidebar(&persist, &data);
+    assert_eq!(persist.sidebar_saves(), vec![data]);
+    assert!(persist.sessions().is_empty());
+    assert!(persist.favorite_saves().is_empty());
+    assert!(persist.server_saves().is_empty());
+    assert!(persist.frecency_saves().is_empty());
 }

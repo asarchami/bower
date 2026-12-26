@@ -434,6 +434,7 @@ XDG_PICTURES_DIR=\"Pictures\"
 XDG_DESKTOP_DIR=\"$HOME/Desktop\"
 XDG_DOWNLOAD_DIR=\"${HOME}/Downloads\"
 XDG_DOCUMENTS_DIR=\"/srv/Documents\"
+XDG_VIDEOS_DIR=\"$HOME/Videos\"
 XDG_MUSIC_DIR=\"$HOME/Music\"
 ";
         assert_eq!(
@@ -443,6 +444,8 @@ XDG_MUSIC_DIR=\"$HOME/Music\"
                 ("Downloads", PathBuf::from("/home/ada/Downloads")),
                 ("Documents", PathBuf::from("/srv/Documents")),
                 ("Pictures", PathBuf::from("/home/ada/Pictures")),
+                ("Videos", PathBuf::from("/home/ada/Videos")),
+                ("Music", PathBuf::from("/home/ada/Music")),
             ]
         );
     }

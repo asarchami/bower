@@ -57,6 +57,8 @@ impl Persist for NoopPersist {
     fn servers(&self, _rows: &[bower_config::ServerRow]) {}
 
     fn frecency(&self, _rows: &[bower_core::frecency::FrecencyRow]) {}
+
+    fn sidebar(&self, _data: &bower_config::SidebarPersist) {}
 }
 
 /// One clipboard stub with fixed paste text and no child process.
@@ -129,6 +131,7 @@ fn handles() -> WindowHandles {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/")),
+        sidebar_order: bower_config::SidebarPersist::default(),
     }
 }
 
