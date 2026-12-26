@@ -126,6 +126,12 @@ pub const KEYMAP_TEXT: &str = r##"# ~/.config/bower/keymap.toml  (R-50)
 ",M"       = "device:mount"
 ",U"       = "device:unmount"
 ",X"       = "device:eject"
+",,"       = "input:context-menu"
+
+[sidebar]
+"t"       = "sidebar:open-in-new-tab"
+"C-Enter" = "sidebar:open-in-new-tab"
+"z"       = "sidebar:toggle-section"
 
 [tab]
 "1"      = "tab:select 1"
@@ -648,6 +654,50 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// The default keymap holds the double-comma context menu and the sidebar
+    /// keys without a bare comma (R-10, R-11, R-15, AG-1, A-5, D-5).
+    #[test]
+    fn the_default_keymap_holds_the_double_comma_and_sidebar_keys() {
+        let keymap = Keymap::from_text(Path::new(KEYMAP_FILE), KEYMAP_TEXT)
+            .expect("the default keymap text parses");
+        let mgr = keymap
+            .section("mgr")
+            .expect("the keymap holds the mgr table");
+        assert_eq!(
+            mgr.get(",,").map(String::as_str),
+            Some("input:context-menu")
+        );
+        assert_eq!(mgr.get(","), None, "the default keymap binds bare comma");
+        let comma_cases = [
+            (",l", "pane:follow-link"),
+            (",M", "device:mount"),
+            (",U", "device:unmount"),
+            (",X", "device:eject"),
+        ];
+        for (chord, id) in comma_cases {
+            assert_eq!(
+                mgr.get(chord).map(String::as_str),
+                Some(id),
+                "the chord {chord}"
+            );
+        }
+        let sidebar = keymap
+            .section("sidebar")
+            .expect("the keymap holds the sidebar table");
+        let sidebar_cases = [
+            ("t", "sidebar:open-in-new-tab"),
+            ("C-Enter", "sidebar:open-in-new-tab"),
+            ("z", "sidebar:toggle-section"),
+        ];
+        for (chord, id) in sidebar_cases {
+            assert_eq!(
+                sidebar.get(chord).map(String::as_str),
+                Some(id),
+                "the chord {chord}"
+            );
+        }
     }
 
     /// No section of the default keymap binds one chord twice (N-19).

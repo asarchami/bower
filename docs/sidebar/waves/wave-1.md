@@ -14,7 +14,7 @@ Shared interfaces: `docs/sidebar/design.md` (`Data and interfaces`)
     4. Add unit tests covering round-trip, empty document, duplicate keys, comments, and malformed TOML errors.
   - Done when: `SidebarPersist` round-trips cleanly and `cargo test -p bower-config sidebar` passes.
 
-- [ ] W1-T2 Add `,,` context-menu binding and sidebar keybindings to default `KEYMAP_TEXT` | files: crates/bower-config/src/defaults.rs | test: cargo test -p bower-config defaults | commit: feat(config): bind double-comma context menu and sidebar keys in defaults
+- [x] W1-T2 Add `,,` context-menu binding and sidebar keybindings to default `KEYMAP_TEXT` | files: crates/bower-config/src/defaults.rs | test: cargo test -p bower-config defaults | commit: feat(config): bind double-comma context menu and sidebar keys in defaults
   - Why: R-10, R-11, R-15, AG-1, A-5, D-5
   - Context: Read `crates/bower-config/src/defaults.rs` (`KEYMAP_TEXT`, lines 75–146) and its tests (lines 286–300, 654–725).
   - Steps:
