@@ -126,6 +126,18 @@ fn a_short_move_holds_the_drag_and_a_long_move_starts_it() {
 }
 
 #[test]
+fn a_started_drag_exposes_a_translucent_ghost_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut root = single_file_root(&dir);
+    let index = row_index(&root, PaneId(1), "a.txt");
+    assert!(root.begin_pane_drag(PaneId(1), index, (10.0, 10.0), no_mods()));
+    assert_eq!(root.drag_ghost_text(), None);
+    let start = Instant::now();
+    assert!(root.drag_move((20.0, 20.0), no_mods(), start));
+    assert_eq!(root.drag_ghost_text().as_deref(), Some("a.txt"));
+}
+
+#[test]
 fn a_marked_row_takes_the_mark_set_and_an_unmarked_row_takes_one_row() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Local::new();

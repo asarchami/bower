@@ -1023,7 +1023,32 @@ impl Root {
         if let Some(menu) = self.nav_menu_element_for(cx) {
             root = root.child(menu);
         }
+        if let Some(ghost) = self.drag_ghost_element() {
+            root = root.child(ghost);
+        }
         root
+    }
+
+    /// Build the translucent chip that follows the pointer during one drag.
+    fn drag_ghost_element(&self) -> Option<Div> {
+        let label = self.drag_ghost_text()?;
+        let drag = self.drag.as_ref()?;
+        let style = surface::resolve(&self.theme, "input_field");
+        let ghost = div()
+            .absolute()
+            .left(px(drag.pointer.0))
+            .top(px(drag.pointer.1))
+            .px(style.shape.padding_x)
+            .py(style.shape.padding_y)
+            .bg(style.bg)
+            .border(style.border.width)
+            .border_color(style.accent)
+            .rounded(style.radius)
+            .text_color(style.fg)
+            .opacity(0.72)
+            .shadow(style.shadow.boxes.clone())
+            .child(label);
+        Some(apply_font(ghost, &style))
     }
 
     /// Schedule the next frame work of the task list and root mode (R-27,

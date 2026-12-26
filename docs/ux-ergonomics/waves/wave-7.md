@@ -118,3 +118,5 @@ Run on a live Hyprland desktop session after W7-T1 passes:
 | Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/sidebar.rs:348`. | Existing test or implementation style extended by this manual-test fix. |
 | Manual test fix | Recorded `complexity.cyclomatic` on `builtin` in `crates/bower-ui/src/surface.rs:236`. | Existing test or implementation style extended by this manual-test fix. |
 | Manual test fix | Recorded `smells.function-length` on `builtin` in `crates/bower-ui/src/surface.rs:236`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Added a translucent drag ghost chip that follows the pointer and shows the dragged name with a count for multi-item drags. | Dragging gave no visual feedback while the pointer moved. |
+| Manual test fix | Recorded `smells.function-length` on `frame_element` in `crates/bower-ui/src/root/render.rs:966`. | Existing style extended by the drag ghost. |

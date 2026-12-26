@@ -1168,6 +1168,15 @@ impl Root {
         moved
     }
 
+    /// The label of the translucent drag ghost when a drag runs.
+    pub(crate) fn drag_ghost_text(&self) -> Option<String> {
+        let drag = self.drag.as_ref()?;
+        if !drag.session.started() || drag.session.entries.is_empty() {
+            return None;
+        }
+        Some(drag_ghost_label(&drag.session.entries))
+    }
+
     /// The look of the target under the pointer (R-190).
     pub fn drag_look(&self) -> Option<DropLook> {
         self.drag_answer.as_ref().map(look_of)
@@ -1248,6 +1257,22 @@ impl Root {
                 highlight.and_then(|(pane, index, look)| (pane == id).then_some((index, look)));
             update_delegate_highlight(&list, row, cx);
         }
+    }
+}
+
+/// The translucent drag chip text for one drag session.
+pub(super) fn drag_ghost_label(entries: &[Location]) -> String {
+    let Some(first) = entries.first() else {
+        return String::new();
+    };
+    let name = first
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| first.to_string());
+    if entries.len() > 1 {
+        format!("{name} (+{})", entries.len() - 1)
+    } else {
+        name
     }
 }
 
