@@ -2,11 +2,13 @@ use super::overlays::{click_at, live_window};
 use super::*;
 
 use bower_core::{CommandId, compile_query};
+use bower_shared::SshSession;
 
 use crate::accessibility;
 use crate::gpui_prelude::test::{TestQueryExt, TestWindowExt};
 use crate::gpui_prelude::{AppContext, Role, ScrollDelta, TestAppContext, point, px};
 use crate::pane::PaneRowClick;
+use crate::root::search::SearchOpenTarget;
 
 /// Wait until the dialog accepts the reply of the current generation.
 fn settle(root: &mut Root) {
@@ -2537,4 +2539,445 @@ fn recursive_live_keys_keep_drawing_while_a_worker_and_an_open_read_run(cx: &mut
         });
     })
     .unwrap();
+}
+
+/// One clipboard stub that records the last copied text.
+struct RecordingClipboard {
+    copied: std::sync::Mutex<Option<String>>,
+}
+
+impl bower_core::Clipboard for RecordingClipboard {
+    fn copy(&self, text: &str) -> bower_shared::Result<Option<()>> {
+        *self
+            .copied
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(text.to_string());
+        Ok(Some(()))
+    }
+
+    fn paste(&self) -> bower_shared::Result<Option<String>> {
+        Ok(self
+            .copied
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone())
+    }
+}
+
+/// Write one file with text in a test directory.
+fn write_text(dir: &tempfile::TempDir, path: &str, text: &str) {
+    let storage = Local::new();
+    let base = Location::new_local(dir.path());
+    if let Some(parent) = Path::new(path).parent() {
+        let mut current = base.clone();
+        for component in parent.components() {
+            current = current.join(component);
+            let _ = storage.create_dir(&current);
+        }
+    }
+    storage
+        .write(&base.join(path), text.as_bytes())
+        .expect("the test file writes");
+}
+
+/// Wait until the content rows show exactly the expected texts, sorted.
+fn wait_content_texts(root: &mut Root, expected: &[&str]) {
+    let mut expected: Vec<String> = expected.iter().map(|text| text.to_string()).collect();
+    expected.sort();
+    assert!(
+        wait_until(|| {
+            root.tick_search();
+            let Some(ui) = root.search.as_ref() else {
+                return false;
+            };
+            if ui.mode != SearchMode::Content {
+                return false;
+            }
+            let Some(recursive) = ui.recursive.as_ref() else {
+                return false;
+            };
+            if recursive.applied_generation != ui.generation
+                || !recursive.scan_done
+                || !recursive.list.done
+            {
+                return false;
+            }
+            let mut texts: Vec<String> = recursive
+                .list
+                .rows
+                .iter()
+                .filter_map(|row| row.content_text())
+                .collect();
+            texts.sort();
+            texts == expected
+        }),
+        "the content rows match {expected:?}"
+    );
+}
+
+/// Wait until the open modal closes after an open reply.
+fn wait_modal_closed(root: &mut Root) {
+    assert!(
+        wait_until(|| {
+            root.tick_search();
+            root.search.is_none()
+        }),
+        "the open reply closes the modal"
+    );
+}
+
+/// The open modal closed and moved the active pane to `parent` with `name`.
+fn assert_focused_pane_at(root: &Root, parent: &Location, name: &str) {
+    let pane = focus_pane(&root.state).expect("the pane");
+    assert_eq!(pane.at, *parent);
+    assert_eq!(
+        pane.current().map(|entry| entry.name_lossy().into_owned()),
+        Some(name.to_string())
+    );
+}
+
+#[test]
+fn find_current_filters_an_ssh_pane_in_memory() {
+    let remote = Location::from_parts(
+        Scheme::Ssh {
+            destination: "box".to_string(),
+            session: SshSession(7),
+        },
+        PathBuf::from("/remote/work"),
+    );
+    let listing = Listing {
+        at: remote.clone(),
+        entries: Arc::from(vec![
+            Entry::file("alpha.txt"),
+            Entry::file("beta.txt"),
+            Entry::file("gamma.txt"),
+        ]),
+        generation: 1,
+        readable: true,
+        truncated: false,
+    };
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let mut root = Root::new(state, Theme::default(), handles());
+    assert!(root.run_command(CommandId("find:current"), None));
+    assert!(root.search_dialog_open());
+    assert!(root.search.as_ref().expect("the UI").recursive.is_none());
+    assert!(root.prewarm.is_none());
+    settle(&mut root);
+    assert_eq!(rows(&root), vec![0, 1, 2]);
+    assert!(root.push_search_query("beta"));
+    settle(&mut root);
+    assert_eq!(rows(&root), vec![1]);
+    assert_eq!(
+        pane_cursor(&root),
+        1,
+        "the remote cursor moves to the match"
+    );
+    assert!(root.confirm_current());
+    assert_eq!(pane_cursor(&root), 1);
+    let pane = focus_pane(&root.state).expect("the pane");
+    assert_eq!(pane.at, remote);
+    assert_eq!(
+        pane.current().map(|entry| entry.name_lossy().into_owned()),
+        Some("beta.txt".to_string())
+    );
+    assert!(root.notifier.is_empty());
+}
+
+#[test]
+fn recursive_open_in_new_tab_and_split_follow_the_shortcuts() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "nested/target.txt");
+    let root_at_dir = Location::new_local(dir.path());
+    let parent = root_at_dir.join("nested");
+
+    let mut new_tab = root_at(&dir, |_| {});
+    open_recursive(&mut new_tab);
+    assert!(new_tab.push_recursive_query("target"));
+    wait_recursive_rows(&mut new_tab, &["target.txt"]);
+    assert!(new_tab.on_key("Enter", true, false, false));
+    wait_modal_closed(&mut new_tab);
+    assert_eq!(new_tab.state.tabs.len(), 2);
+    assert_eq!(new_tab.state.active, 1);
+    assert_focused_pane_at(&new_tab, &parent, "target.txt");
+    assert_eq!(
+        new_tab.state.tabs[0].focused().map(|pane| pane.at.clone()),
+        Some(root_at_dir.clone()),
+        "the captured pane stays where it was"
+    );
+
+    let mut split = root_at(&dir, |_| {});
+    open_recursive(&mut split);
+    assert!(split.push_recursive_query("target"));
+    wait_recursive_rows(&mut split, &["target.txt"]);
+    assert!(split.on_key("Enter", false, false, true));
+    wait_modal_closed(&mut split);
+    assert_eq!(split.state.tabs.len(), 1);
+    let tab = split.state.active_tab().expect("the tab");
+    assert_eq!(tab.panes.len(), 2);
+    assert_ne!(tab.focus, PaneId(1));
+    assert_focused_pane_at(&split, &parent, "target.txt");
+    assert_eq!(
+        tab.panes.get(&PaneId(1)).map(|pane| pane.at.clone()),
+        Some(root_at_dir),
+        "the captured pane keeps its folder"
+    );
+}
+
+#[gpui_kit::test]
+fn search_footer_buttons_open_a_new_tab_and_split_on_click(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "nested/target.txt");
+    let root_at_dir = Location::new_local(dir.path());
+    let parent = root_at_dir.join("nested");
+
+    let mut new_tab = root_at(&dir, |_| {});
+    open_recursive(&mut new_tab);
+    assert!(new_tab.push_recursive_query("target"));
+    wait_recursive_rows(&mut new_tab, &["target.txt"]);
+    let (window, view) = live_window(new_tab, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.hover("search-open-new-tab", cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                root.search.as_ref().and_then(|ui| ui.hover),
+                Some(SearchHover::Open(SearchOpenTarget::NewTab))
+            );
+        });
+        window.click("search-open-new-tab", cx);
+        view.update(cx, |root, _| wait_modal_closed(root));
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.state.tabs.len(), 2);
+            assert_focused_pane_at(root, &parent, "target.txt");
+        });
+    })
+    .unwrap();
+
+    let mut split = root_at(&dir, |_| {});
+    open_recursive(&mut split);
+    assert!(split.push_recursive_query("target"));
+    wait_recursive_rows(&mut split, &["target.txt"]);
+    let (window, view) = live_window(split, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click("search-open-split", cx);
+        view.update(cx, |root, _| wait_modal_closed(root));
+        view.read_with(cx, |root, _| {
+            let tab = root.state.active_tab().expect("the tab");
+            assert_eq!(tab.panes.len(), 2);
+            assert_ne!(tab.focus, PaneId(1));
+            assert_focused_pane_at(root, &parent, "target.txt");
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn search_context_menu_rows_navigate_copy_and_hover(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "nested/target.txt");
+    let root_at_dir = Location::new_local(dir.path());
+    let parent = root_at_dir.join("nested");
+    let mut root = root_at(&dir, |_| {});
+    let clipboard = Arc::new(RecordingClipboard {
+        copied: std::sync::Mutex::new(None),
+    });
+    root.clipboard = clipboard.clone();
+    open_recursive(&mut root);
+    assert!(root.push_recursive_query("target"));
+    wait_recursive_rows(&mut root, &["target.txt"]);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.right_click(("recursive-row", 0usize), cx);
+        view.read_with(cx, |root, _| {
+            let menu = root
+                .search
+                .as_ref()
+                .and_then(|ui| ui.menu.as_ref())
+                .expect("the result menu");
+            let labels: Vec<&str> = menu.actions().iter().map(|action| action.label()).collect();
+            assert_eq!(
+                labels,
+                vec!["Open", "Open in new tab", "Open in split", "Copy path"]
+            );
+        });
+        window.render_frame(cx);
+        window.hover(("search-menu-row", 3usize), cx);
+        view.read_with(cx, |root, _| {
+            let menu = root
+                .search
+                .as_ref()
+                .and_then(|ui| ui.menu.as_ref())
+                .expect("the result menu");
+            assert_eq!(menu.hover, Some(3));
+        });
+        window.click(("search-menu-row", 3usize), cx);
+        view.read_with(cx, |root, _| {
+            assert!(
+                root.search
+                    .as_ref()
+                    .and_then(|ui| ui.menu.as_ref())
+                    .is_none()
+            );
+            assert!(root.recursive_search_open());
+        });
+        assert_eq!(
+            clipboard
+                .copied
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone(),
+            Some(parent.join("target.txt").to_string())
+        );
+        window.render_frame(cx);
+        window.right_click(("recursive-row", 0usize), cx);
+        window.render_frame(cx);
+        window.click(("search-menu-row", 2usize), cx);
+        view.update(cx, |root, _| wait_modal_closed(root));
+        view.read_with(cx, |root, _| {
+            let tab = root.state.active_tab().expect("the tab");
+            assert_eq!(tab.panes.len(), 2);
+            assert_focused_pane_at(root, &parent, "target.txt");
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+fn find_content_renders_match_rows_and_opens_the_matched_file() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_text(&dir, "sample.txt", "alpha needle beta\nother\n");
+    write_text(&dir, "sub/notes.txt", "needle again\n");
+    let root_at_dir = Location::new_local(dir.path());
+    let sub = root_at_dir.join("sub");
+    let mut root = root_at(&dir, |_| {});
+    assert!(root.run_command(CommandId("find:content"), None));
+    assert!(root.content_search_open());
+    assert!(!root.recursive_search_open());
+    assert_eq!(root.overlay, Overlay::RecursiveSearch);
+    assert_eq!(
+        root.search.as_ref().expect("the UI").mode,
+        SearchMode::Content
+    );
+    assert!(!root.search_walking());
+    assert!(root.push_recursive_query("needle"));
+    wait_content_texts(
+        &mut root,
+        &[
+            "sample.txt:1  alpha needle beta",
+            "sub/notes.txt:1  needle again",
+        ],
+    );
+    let rows = &recursive(&root).list.rows;
+    assert_eq!(rows.len(), 2);
+    let notes = rows
+        .iter()
+        .position(|row| row.name == "sub/notes.txt")
+        .expect("the nested match row");
+    assert_eq!(rows[notes].at, sub.join("notes.txt"));
+    assert_eq!(
+        rows[notes].content.as_ref().map(|content| content.line),
+        Some(1)
+    );
+    assert!(root.select_recursive_row(notes));
+    assert!(root.open_recursive_selected());
+    wait_modal_closed(&mut root);
+    assert_focused_pane_at(&root, &sub, "notes.txt");
+    assert!(root.notifier.is_empty());
+}
+
+#[gpui_kit::test]
+fn content_mode_toggle_and_rows_render_in_the_modal(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_text(&dir, "sample.txt", "alpha needle beta\n");
+    let mut root = root_at(&dir, |_| {});
+    open_recursive(&mut root);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click("search-mode-content", cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                root.search.as_ref().expect("the UI").mode,
+                SearchMode::Content
+            );
+            assert!(root.content_search_open());
+        });
+        view.update(cx, |root, _| {
+            assert!(root.push_recursive_query("needle"));
+            wait_content_texts(root, &["sample.txt:1  alpha needle beta"]);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let label = accessibility::row_label("sample.txt:1  alpha needle beta", false, true);
+        let row = window.find_by_label(&label);
+        assert_eq!(row.role(), Some(Role::ListItem));
+        assert_eq!(window.find("search-mode-content").label(), Some("Content"));
+        window.click("search-mode-name", cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                root.search.as_ref().expect("the UI").mode,
+                SearchMode::Recursive
+            );
+            assert!(root.recursive_search_open());
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn content_result_ctrl_enter_opens_in_a_new_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_text(&dir, "nested/target.txt", "needle here\n");
+    let root_at_dir = Location::new_local(dir.path());
+    let parent = root_at_dir.join("nested");
+    let mut root = root_at(&dir, |_| {});
+    assert!(root.run_command(CommandId("find:content"), None));
+    assert!(root.push_recursive_query("needle"));
+    wait_content_texts(&mut root, &["nested/target.txt:1  needle here"]);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-enter", cx);
+        view.read_with(cx, |root, _| {
+            assert!(
+                recursive(root).opening.is_some(),
+                "Ctrl+Enter opens the content row on a worker"
+            );
+        });
+        view.update(cx, |root, _| wait_modal_closed(root));
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.state.tabs.len(), 2);
+            assert_focused_pane_at(root, &parent, "target.txt");
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+fn find_content_without_rg_shows_a_notice_and_stays_graceful() {
+    let dir = tempfile::tempdir().expect("the test tree starts");
+    write_file(&dir, "sample.txt");
+    let mut root = root_at(&dir, |_| {});
+    super::super::search::set_test_rg_missing(true);
+    assert!(root.run_command(CommandId("find:content"), None));
+    super::super::search::set_test_rg_missing(false);
+    assert!(root.content_search_open());
+    assert_eq!(root.overlay, Overlay::RecursiveSearch);
+    let notices = root.notifier.snapshot();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].kind, NoticeKind::Error);
+    assert!(notices[0].text.contains("rg"));
+    assert!(root.push_recursive_query("needle"));
+    root.tick_search();
+    assert!(recursive(&root).list.rows.is_empty());
+    assert!(recursive(&root).scan_done);
+    assert_eq!(root.notifier.snapshot().len(), 1);
+    assert!(root.content_search_open());
 }

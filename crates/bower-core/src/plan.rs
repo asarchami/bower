@@ -6,6 +6,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
+use std::time::SystemTime;
 
 use bower_fs::{Progress, Storage};
 use bower_shared::{CancelToken, ErrorKind, Location, Result, Scheme, SshSession};
@@ -57,6 +58,34 @@ pub enum ConflictPolicy {
     Replace,
     KeepBoth,
     Skip,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// The structured question of one conflict (R-6, D-3).
+pub struct ConflictPrompt {
+    /// The source entry of the conflict.
+    pub source: Location,
+    /// The target entry that already exists.
+    pub target: Location,
+    /// The source size when the backend can read it.
+    pub source_size: Option<u64>,
+    /// The source modification time when the backend can read it.
+    pub source_mtime: Option<SystemTime>,
+    /// The target size when the backend can read it.
+    pub target_size: Option<u64>,
+    /// The target modification time when the backend can read it.
+    pub target_mtime: Option<SystemTime>,
+    /// The number of conflicts that remain in the plan.
+    pub remaining: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The answer to one conflict prompt (R-6, D-3).
+pub struct ConflictChoice {
+    /// The policy for the conflict.
+    pub policy: ConflictPolicy,
+    /// True when the policy applies to every remaining conflict.
+    pub apply_all: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -11,10 +11,11 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bower_shared::{BowerError, ErrorKind, Location, Result};
 
-use crate::storage::TrashItem;
+use crate::storage::{Mount, TrashItem};
 
 /// What the send call did with one entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +81,26 @@ fn send_required(at: &Location, backend: &dyn TrashBackend) -> Result<TrashOutco
     }
 }
 
+/// The mount top folder of one per-mount Trash root, when known.
+fn trash_mount_root(trash_root: &Path) -> Option<&Path> {
+    if trash_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(".Trash-"))
+    {
+        return trash_root.parent();
+    }
+    if trash_root
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        == Some(".Trash")
+    {
+        return trash_root.parent()?.parent();
+    }
+    None
+}
+
 /// List every item of one trash folder (R-115).
 ///
 /// An item sits in `<root>/files/`, and its record sits in
@@ -103,12 +124,52 @@ pub fn list_at(trash_root: &Path) -> Result<Vec<TrashItem>> {
     let mut items = Vec::new();
     for row in rows {
         let name = row.map_err(fail)?.file_name();
+        let (original_path, deleted_at) =
+            std::fs::read_to_string(trash_root.join("info").join(record_name(&name)))
+                .map_or((None, None), |text| parse_trashinfo_raw(&text));
+        let original = original_path.map(|path| {
+            if path.is_absolute() {
+                Location::new_local(path)
+            } else if let Some(root) = trash_mount_root(trash_root) {
+                Location::new_local(root.join(path))
+            } else {
+                Location::new_local(path)
+            }
+        });
         items.push(TrashItem {
             path: Location::new_local(files.join(&name)),
-            original: original_of(trash_root, &name),
+            original,
+            deleted_at,
         });
     }
     Ok(items)
+}
+
+/// List the trash folders of the home trash and every mount (R-9).
+///
+/// The answer holds the home trash folder and the per-mount `.Trash-{uid}` and
+/// `.Trash/{uid}` folders that exist and are readable. A missing or unreadable
+/// folder is skipped silently.
+pub fn trash_roots(mounts: &[Mount], xdg_trash: &Path, uid: u32) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    push_root(&mut roots, xdg_trash);
+    for mount in mounts {
+        let base = &mount.at.path;
+        push_root(&mut roots, &base.join(format!(".Trash-{uid}")));
+        push_root(&mut roots, &base.join(".Trash").join(uid.to_string()));
+    }
+    roots
+}
+
+/// Add one readable trash folder to the answer when it is new.
+fn push_root(roots: &mut Vec<PathBuf>, path: &Path) {
+    if !path.is_dir() || std::fs::read_dir(path).is_err() {
+        return;
+    }
+    if roots.iter().any(|root| root == path) {
+        return;
+    }
+    roots.push(path.to_path_buf());
 }
 
 /// Find the trash item that one mark names (R-115).
@@ -216,42 +277,207 @@ fn record_name(name: &OsStr) -> OsString {
     file
 }
 
-/// The original path that the record of one item keeps.
-///
-/// A record that the read call fails or that holds no valid path answers
-/// `None`, because the record is the source of truth.
-fn original_of(trash_root: &Path, name: &OsStr) -> Option<Location> {
-    let text = std::fs::read_to_string(trash_root.join("info").join(record_name(name))).ok()?;
-    parse_original(&text).map(Location::new_local)
-}
-
-/// Read the original path from the text of one `.trashinfo` record.
+/// Read the original path and deletion time from one `.trashinfo` record.
 ///
 /// The first line holds `[Trash Info]`. Later lines hold one `key=value` pair,
-/// and the first `Path` key wins. The other lines and the `DeletionDate` key
-/// do not change the answer. A path with no leading `/` answers `None`, because
-/// the mount top directory is unknown here.
-fn parse_original(text: &str) -> Option<PathBuf> {
+/// and the first `Path` and `DeletionDate` keys win. A path with no leading `/`
+/// answers `None`, because the mount top directory is unknown here. A malformed
+/// deletion date answers `None` and does not change the original path.
+#[cfg(test)]
+fn parse_trashinfo(text: &str) -> (Option<Location>, Option<SystemTime>) {
+    let (path, deleted_at) = parse_trashinfo_raw(text);
+    (path.map(Location::new_local), deleted_at)
+}
+
+/// Read the raw path and deletion time from one `.trashinfo` record.
+fn parse_trashinfo_raw(text: &str) -> (Option<PathBuf>, Option<SystemTime>) {
     let mut lines = text.lines();
-    if lines.next()?.trim() != "[Trash Info]" {
-        return None;
+    if lines.next().map(str::trim) != Some("[Trash Info]") {
+        return (None, None);
     }
+    let mut original = None;
+    let mut deleted_at = None;
+    let mut path_seen = false;
+    let mut date_seen = false;
     for line in lines {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if key.trim() != "Path" {
-            continue;
+        match key.trim() {
+            "Path" if !path_seen => {
+                path_seen = true;
+                original = decode_percent(value.trim());
+            }
+            "DeletionDate" if !date_seen => {
+                date_seen = true;
+                deleted_at = parse_deletion_date(value.trim());
+            }
+            _ => {}
         }
-        return decode_percent(value.trim());
     }
-    None
+    (original, deleted_at)
+}
+
+/// Convert one `DeletionDate` stamp into a system time (R-9).
+///
+/// The parser accepts `YYYY-MM-DDTHH:MM:SS` with an optional fractional second
+/// and an optional `Z` or `+HH:MM`/`-HH:MM` offset. A stamp with no zone is UTC.
+fn parse_deletion_date(value: &str) -> Option<SystemTime> {
+    let (date, rest) = value.split_once('T')?;
+    let (year, month, day) = parse_date(date)?;
+    let (time, offset) = split_offset(rest)?;
+    let (hour, minute, second, nanos) = parse_time(time)?;
+    let days = days_from_civil(year, month, day);
+    let seconds = days
+        .checked_mul(86_400)?
+        .checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))?
+        .checked_sub(offset)?;
+    system_time(seconds, nanos)
+}
+
+/// Parse one `YYYY-MM-DD` date after the calendar checks.
+fn parse_date(text: &str) -> Option<(i64, u32, u32)> {
+    if text.len() != 10 {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = i64::from(parse_digits(&text[0..4])?);
+    let month = parse_digits(&text[5..7])?;
+    let day = parse_digits(&text[8..10])?;
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+        return None;
+    }
+    Some((year, month, day))
+}
+
+/// The count of days of one month.
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+/// True when one year holds a leap day.
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+/// Split the optional zone of one time from the time text.
+fn split_offset(rest: &str) -> Option<(&str, i64)> {
+    if let Some(time) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
+        return Some((time, 0));
+    }
+    if let Some(index) = rest.find(['+', '-']) {
+        let (time, zone) = rest.split_at(index);
+        let sign = if zone.starts_with('+') { 1 } else { -1 };
+        let offset = parse_offset(&zone[1..])?;
+        return Some((time, sign * offset));
+    }
+    Some((rest, 0))
+}
+
+/// Parse one zone offset text into seconds.
+fn parse_offset(text: &str) -> Option<i64> {
+    let (hours, minutes) = if let Some((hours, minutes)) = text.split_once(':') {
+        (hours, minutes)
+    } else if text.len() == 4 {
+        (&text[..2], &text[2..])
+    } else {
+        return None;
+    };
+    if hours.len() != 2 || minutes.len() != 2 {
+        return None;
+    }
+    let hours = parse_digits(hours)?;
+    let minutes = parse_digits(minutes)?;
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    Some(i64::from(hours) * 3_600 + i64::from(minutes) * 60)
+}
+
+/// Parse one `HH:MM:SS` time and its optional fraction.
+fn parse_time(text: &str) -> Option<(u32, u32, u32, u32)> {
+    let (main, fraction) = match text.split_once('.') {
+        Some((main, fraction)) => (main, Some(fraction)),
+        None => (text, None),
+    };
+    if main.len() != 8 {
+        return None;
+    }
+    let bytes = main.as_bytes();
+    if bytes[2] != b':' || bytes[5] != b':' {
+        return None;
+    }
+    let hour = parse_digits(&main[0..2])?;
+    let minute = parse_digits(&main[3..5])?;
+    let second = parse_digits(&main[6..8])?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let nanos = match fraction {
+        Some(fraction) => parse_fraction(fraction)?,
+        None => 0,
+    };
+    Some((hour, minute, second, nanos))
+}
+
+/// Parse the fractional second text of one time into nanoseconds.
+fn parse_fraction(text: &str) -> Option<u32> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let mut nanos = 0u32;
+    let mut scale = 100_000_000u32;
+    for byte in text.bytes().take(9) {
+        nanos += u32::from(byte - b'0') * scale;
+        scale /= 10;
+    }
+    Some(nanos)
+}
+
+/// Parse one ASCII digit run.
+fn parse_digits(text: &str) -> Option<u32> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Convert a civil date into days since 1970-01-01.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let mp = (i64::from(month) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Convert one second count and nanosecond fraction into a system time.
+fn system_time(seconds: i64, nanos: u32) -> Option<SystemTime> {
+    if seconds >= 0 {
+        Some(UNIX_EPOCH + Duration::new(seconds as u64, nanos))
+    } else if nanos == 0 {
+        Some(UNIX_EPOCH - Duration::from_secs(seconds.unsigned_abs()))
+    } else {
+        Some(UNIX_EPOCH - Duration::new(seconds.unsigned_abs() - 1, 1_000_000_000 - nanos))
+    }
 }
 
 /// Decode one percent-encoded path from a record.
 ///
 /// A `%` that two hexadecimal digits do not follow stays a literal `%`. A path
-/// with a NUL byte or with no leading `/` answers `None`.
+/// with a NUL byte answers `None`. A relative path stays relative for the
+/// per-mount resolver in `list_at`.
 fn decode_percent(value: &str) -> Option<PathBuf> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -282,11 +508,7 @@ fn decode_percent(value: &str) -> Option<PathBuf> {
     if out.contains(&0) {
         return None;
     }
-    let path = PathBuf::from(OsString::from_vec(out));
-    if !path.is_absolute() {
-        return None;
-    }
-    Some(path)
+    Some(PathBuf::from(OsString::from_vec(out)))
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -312,14 +534,16 @@ mod tests {
     use std::cell::Cell;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
+    use std::time::{Duration, SystemTime};
 
     use bower_shared::{BowerError, ErrorKind, Location};
 
     use super::{
-        TrashBackend, TrashOutcome, empty_at, list_at, restore_at, send_required, send_with,
+        TrashBackend, TrashOutcome, empty_at, list_at, parse_trashinfo, restore_at, send_required,
+        send_with, trash_roots,
     };
     use crate::local::Local;
-    use crate::storage::Storage;
+    use crate::storage::{Mount, Storage};
 
     /// A backend whose trash takes every entry.
     struct Accepts;
@@ -576,6 +800,129 @@ mod tests {
             empty_at(trash.path()).expect("the second empty call succeeds"),
             0,
             "an empty trash answers zero"
+        );
+    }
+
+    #[test]
+    fn parse_trashinfo_reads_path_and_deletion_date() {
+        let text =
+            "[Trash Info]\nPath=/home/user/My%20File.txt\nDeletionDate=2026-02-03T04:05:06\n";
+        let (original, deleted_at) = parse_trashinfo(text);
+        assert_eq!(
+            original,
+            Some(Location::new_local("/home/user/My File.txt")),
+            "the record decodes the original path"
+        );
+        assert_eq!(
+            deleted_at,
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_770_091_506)),
+            "the record parses the deletion date"
+        );
+    }
+
+    #[test]
+    fn a_per_mount_relative_path_resolves_against_the_mount_root() {
+        let mount = tempfile::tempdir().expect("the mount directory");
+        let trash_root = mount.path().join(".Trash-1000");
+        std::fs::create_dir_all(trash_root.join("files")).expect("the trash files folder");
+        std::fs::create_dir_all(trash_root.join("info")).expect("the trash info folder");
+        std::fs::write(trash_root.join("files").join("entry.txt"), b"data")
+            .expect("the trash entry");
+        std::fs::write(
+            trash_root.join("info").join("entry.txt.trashinfo"),
+            "[Trash Info]\nPath=docs/entry.txt\nDeletionDate=2026-02-03T04:05:06\n",
+        )
+        .expect("the trash record");
+        let items = list_at(&trash_root).expect("the trash list call succeeds");
+        let item = items.first().expect("the trash holds one item");
+        assert_eq!(
+            item.original,
+            Some(Location::new_local(mount.path().join("docs/entry.txt")))
+        );
+    }
+
+    #[test]
+    fn parse_trashinfo_accepts_a_zone_offset() {
+        let text = "[Trash Info]\nPath=/tmp/entry.txt\nDeletionDate=2026-02-03T06:05:06+02:00\n";
+        let (original, deleted_at) = parse_trashinfo(text);
+        assert_eq!(
+            original,
+            Some(Location::new_local("/tmp/entry.txt")),
+            "the record decodes the original path"
+        );
+        assert_eq!(
+            deleted_at,
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_770_091_506)),
+            "the zone offset changes the stored instant"
+        );
+    }
+
+    #[test]
+    fn malformed_deletion_date_answers_none() {
+        let dates = [
+            "",
+            "not-a-date",
+            "2026-13-03T04:05:06",
+            "2026-02-30T04:05:06",
+            "2026-02-03T25:05:06",
+            "2026-02-03T04:05:06+99:00",
+            "2026-02-03T04:05:06junk",
+        ];
+        for date in dates {
+            let text = format!("[Trash Info]\nPath=/tmp/entry.txt\nDeletionDate={date}\n");
+            let (original, deleted_at) = parse_trashinfo(&text);
+            assert_eq!(
+                original,
+                Some(Location::new_local("/tmp/entry.txt")),
+                "a malformed date keeps the original path"
+            );
+            assert_eq!(deleted_at, None, "the malformed date '{date}' answers none");
+        }
+    }
+
+    #[test]
+    fn list_at_reads_the_deletion_date_of_each_item() {
+        let trash = trash_dir();
+        let home = tempfile::tempdir().expect("the home directory");
+        put_item(trash.path(), "entry.txt", &home.path().join("entry.txt"));
+        let items = list_at(trash.path()).expect("the trash list call succeeds");
+        let item = items.first().expect("the trash holds one item");
+        assert_eq!(
+            item.deleted_at,
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_770_091_506)),
+            "the list call keeps the deletion date"
+        );
+    }
+
+    #[test]
+    fn trash_roots_discovers_per_mount_folders() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let xdg_trash = dir.path().join("Trash");
+        std::fs::create_dir(&xdg_trash).expect("the home trash folder");
+        let mount_a = dir.path().join("mount-a");
+        let user_trash = mount_a.join(".Trash-1000");
+        std::fs::create_dir_all(&user_trash).expect("the per-mount user trash");
+        let mount_b = dir.path().join("mount-b");
+        let shared_trash = mount_b.join(".Trash").join("1000");
+        std::fs::create_dir_all(&shared_trash).expect("the shared per-mount trash");
+        let mount_c = dir.path().join("mount-c");
+        std::fs::create_dir(&mount_c).expect("the empty mount");
+        let mount_file = dir.path().join("mount-d");
+        std::fs::create_dir(&mount_file).expect("the file mount");
+        std::fs::write(mount_file.join(".Trash-1000"), b"data").expect("the plain file");
+        let mounts: Vec<Mount> = [&mount_a, &mount_b, &mount_c, &mount_file]
+            .iter()
+            .map(|path| Mount {
+                at: Location::new_local(path),
+                name: "test".to_string(),
+                free: None,
+            })
+            .collect();
+        let roots = trash_roots(&mounts, &xdg_trash, 1000);
+        assert_eq!(
+            roots,
+            vec![xdg_trash, user_trash, shared_trash],
+            "the answer holds the home trash and the readable per-mount folders"
         );
     }
 }

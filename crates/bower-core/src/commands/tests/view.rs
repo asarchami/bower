@@ -19,7 +19,7 @@ fn a_filter_runs_with_the_answered_pattern() {
 }
 
 #[test]
-fn the_view_list_holds_eight_commands() {
+fn the_view_list_holds_eleven_commands() {
     let commands = view_commands();
     let rows = [
         ("view:sort-name", "Sort by name"),
@@ -30,6 +30,9 @@ fn the_view_list_holds_eight_commands() {
         ("view:filter", "Filter"),
         ("view:toggle-hidden", "Hidden files"),
         ("view:cycle-linemode", "Row columns"),
+        ("view:toggle-dirs-first", "Directories first"),
+        ("view:toggle-natural-sort", "Natural sort"),
+        ("view:toggle-case-insensitive", "Case-insensitive sort"),
     ];
     assert_eq!(commands.len(), rows.len());
     for (command, (id, title)) in commands.iter().zip(rows) {
@@ -123,10 +126,50 @@ fn the_hidden_command_flips_the_pane_and_gives_every_row_back() {
 }
 
 #[test]
-fn the_linemode_command_walks_four_values() {
+fn the_sort_toggles_flip_the_pane_sort_options() {
+    use crate::commands::view_cmds::{ToggleCaseInsensitive, ToggleDirsFirst, ToggleNaturalSort};
+
+    assert_eq!(ToggleDirsFirst.id().as_str(), "view:toggle-dirs-first");
+    assert_eq!(ToggleDirsFirst.title(), "Directories first");
+    assert_eq!(ToggleDirsFirst.group(), Group::View);
+    assert_eq!(ToggleDirsFirst.default_keys(), &[] as &[&str]);
+    assert_eq!(ToggleNaturalSort.id().as_str(), "view:toggle-natural-sort");
+    assert_eq!(ToggleNaturalSort.title(), "Natural sort");
+    assert_eq!(ToggleNaturalSort.group(), Group::View);
+    assert_eq!(ToggleNaturalSort.default_keys(), &[] as &[&str]);
+    assert_eq!(
+        ToggleCaseInsensitive.id().as_str(),
+        "view:toggle-case-insensitive"
+    );
+    assert_eq!(ToggleCaseInsensitive.title(), "Case-insensitive sort");
+    assert_eq!(ToggleCaseInsensitive.group(), Group::View);
+    assert_eq!(ToggleCaseInsensitive.default_keys(), &[] as &[&str]);
+
+    let mut run = TestRun::new(view_state());
+    assert!(!pane_of(&run.state).sort_options.dirs_first);
+    assert_eq!(run.run(&ToggleDirsFirst), Outcome::Handled);
+    assert!(pane_of(&run.state).sort_options.dirs_first);
+    assert_eq!(run.run(&ToggleDirsFirst), Outcome::Handled);
+    assert!(!pane_of(&run.state).sort_options.dirs_first);
+
+    assert!(!pane_of(&run.state).sort_options.natural);
+    assert_eq!(run.run(&ToggleNaturalSort), Outcome::Handled);
+    assert!(pane_of(&run.state).sort_options.natural);
+    assert_eq!(run.run(&ToggleNaturalSort), Outcome::Handled);
+    assert!(!pane_of(&run.state).sort_options.natural);
+
+    assert!(!pane_of(&run.state).sort_options.case_insensitive);
+    assert_eq!(run.run(&ToggleCaseInsensitive), Outcome::Handled);
+    assert!(pane_of(&run.state).sort_options.case_insensitive);
+    assert_eq!(run.run(&ToggleCaseInsensitive), Outcome::Handled);
+    assert!(!pane_of(&run.state).sort_options.case_insensitive);
+}
+
+#[test]
+fn the_linemode_command_walks_five_values() {
     let mut run = TestRun::new(view_state());
     let mut seen = vec![run.state.linemode];
-    for _ in 0..4 {
+    for _ in 0..5 {
         assert_eq!(run.run(&CycleLinemode), Outcome::Handled);
         seen.push(run.state.linemode);
     }
@@ -137,6 +180,7 @@ fn the_linemode_command_walks_four_values() {
             LineMode::Permissions,
             LineMode::Size,
             LineMode::Time,
+            LineMode::All,
             LineMode::Name,
         ]
     );

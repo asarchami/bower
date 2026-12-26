@@ -27,7 +27,7 @@ Each `Tab` owns a session map and can hold several destinations. `Tab::split` cl
 
 Opening a saved row or favorite reuses the active tab session for that destination, or allocates one. `Display` and favorite storage omit the session id. `Location` equality includes it, so live locations cannot collide across tabs.
 
-Favorite duplicate checks use canonical destination and path. Remote marks stay in their tab session. Paste and cross-tab drag rebind remote sources to the active tab before they build a plan. No operation uses another tab session.
+Favorite duplicate checks use canonical destination and path. Remote marks stay in their tab session. Paste rebinds remote sources to the active tab before it builds a plan. Remote rows use Paste, not drag-and-drop. No operation uses another tab session.
 
 A child-exit watcher sets Disconnected when the SSH process ends.
 
@@ -194,7 +194,7 @@ Saved server rows use `PlaceKind::Server` before favorites. Palette availability
 | Failed transfer, symlink copy, SSH undo | Remove the new partial target. Refuse a cross-scheme symlink. Skip undo backup and record for an SSH item. | R-9, R-10, N-2 |
 | Cancel during transfer | CancelToken fails each chunk, removes the partial target, and marks the task cancelled. | R-5, N-2 |
 | Remote trash or undo | Refuse with a message. Keep the entry. | R-10, A-8 |
-| Save after remote navigation, stale task | Write local home. Fail stale task items. Paste and drag rebind remote sources to the active tab. | R-5, R-9, AG-1 |
+| Save after remote navigation, stale task | Write local home. Fail stale task items. Paste rebinds remote sources to the active tab. Remote rows use Paste, not drag. | R-5, R-9, AG-1 |
 | Owner name lookup after reconnect | Clear the session name cache. Show numeric IDs until a new lookup returns. | R-12, R-15 |
 
 ## Decisions

@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use bower_fs::Storage;
 use bower_shared::{Kind, Location, PaneId, Scheme, SshSession, TabId, UNBOUND};
@@ -10,7 +11,10 @@ use crate::FocusId;
 use crate::command::SchemeClass;
 use crate::io::{IoJob, IoReply};
 use crate::layout::{Pane, Tab};
-use crate::plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan};
+use crate::plan::{
+    ConflictChoice, ConflictPolicy, ConflictPrompt, Plan, PlanItem, PlanKind, PlanRequest,
+    build_plan,
+};
 use crate::register::{item_list, rebind_items};
 use crate::state::AppState;
 use crate::task::{Priority, TaskId};
@@ -284,13 +288,88 @@ pub(super) fn working_dir(at: &Location) -> Location {
     }
 }
 
+/// Parse one structured conflict answer (R-6, D-3).
+pub(super) fn conflict_choice_of(answer: &str) -> Option<ConflictChoice> {
+    let lower = answer.trim().to_ascii_lowercase();
+    let (choice, apply_all) = match lower.strip_suffix(":all") {
+        Some(choice) => (choice.trim(), true),
+        None => (lower.as_str(), false),
+    };
+    let policy = match choice {
+        "replace" => ConflictPolicy::Replace,
+        "keep both" | "keep-both" => ConflictPolicy::KeepBoth,
+        "skip" => ConflictPolicy::Skip,
+        _ => return None,
+    };
+    Some(ConflictChoice { policy, apply_all })
+}
+
 /// The conflict policy of one typed answer (R-27, DR-9, A-3).
+#[cfg(test)]
 pub(super) fn conflict_policy_of(answer: &str) -> Option<ConflictPolicy> {
-    match answer.trim().to_ascii_lowercase().as_str() {
-        "replace" => Some(ConflictPolicy::Replace),
-        "keep both" | "keep-both" => Some(ConflictPolicy::KeepBoth),
-        "skip" => Some(ConflictPolicy::Skip),
-        _ => None,
+    conflict_choice_of(answer).map(|choice| choice.policy)
+}
+
+/// The structured prompt text of one conflict answer (R-6, D-3).
+///
+/// The view re-invokes the command with this text as the answer prompt, so
+/// the command can find the chosen entry again.
+#[cfg(test)]
+pub(super) fn conflict_label(prompt: &ConflictPrompt) -> String {
+    Outcome::Conflict(prompt.clone()).to_string()
+}
+/// Read the size and modification time of one conflict path.
+///
+/// A remote path answers none without a storage call, so the window thread
+/// reads no remote metadata.
+fn conflict_metadata(storage: &dyn Storage, at: &Location) -> (Option<u64>, Option<SystemTime>) {
+    if is_remote_scheme(at) {
+        return (None, None);
+    }
+    match storage.stat(at) {
+        Ok(entry) => (Some(entry.size), entry.modified),
+        Err(_) => (None, None),
+    }
+}
+
+/// Build one structured conflict prompt with source and target metadata
+/// (R-6, D-3).
+pub(super) fn conflict_prompt_of(
+    storage: &dyn Storage,
+    source: &Location,
+    target: &Location,
+    remaining: usize,
+) -> ConflictPrompt {
+    let (source_size, source_mtime) = conflict_metadata(storage, source);
+    let (target_size, target_mtime) = conflict_metadata(storage, target);
+    ConflictPrompt {
+        source: source.clone(),
+        target: target.clone(),
+        source_size,
+        source_mtime,
+        target_size,
+        target_mtime,
+        remaining,
+    }
+}
+
+/// Resolve one conflict from the answer of the re-invoked command (R-6, D-3).
+///
+/// A call with no answer gives `Outcome::Conflict`. A call with an answer
+/// that names no choice rejects the command.
+pub(super) fn conflict_choice(
+    cx: &CmdCtx,
+    source: &Location,
+    target: &Location,
+    remaining: usize,
+) -> std::result::Result<ConflictChoice, Outcome> {
+    let prompt = conflict_prompt_of(cx.storage.as_ref(), source, target, remaining);
+    let Some(answer) = cx.answer else {
+        return Err(Outcome::Conflict(prompt));
+    };
+    match conflict_choice_of(&answer.text) {
+        Some(choice) => Ok(choice),
+        None => Err(Outcome::rejected("the answer names no conflict policy")),
     }
 }
 
@@ -379,6 +458,25 @@ fn remote_call_session(call: &PasteCall<'_>) -> Option<SshSession> {
     }
 }
 
+/// The first conflict candidate of one remote paste (R-6, D-3).
+fn remote_conflict(call: &PasteCall<'_>) -> (Location, Location, usize) {
+    let source = call
+        .sources
+        .first()
+        .cloned()
+        .unwrap_or_else(|| call.target.clone());
+    let target = source
+        .file_name()
+        .map_or_else(|| call.target.clone(), |name| call.target.join(name));
+    let remaining = call
+        .sources
+        .iter()
+        .filter(|item| item.file_name().is_some())
+        .count()
+        .max(1);
+    (source, target, remaining)
+}
+
 /// Submit one remote paste or other plan call through the IO seam (R-9, D-14).
 pub(super) fn submit_remote_paste(cx: &CmdCtx, call: PasteCall<'_>) -> Outcome {
     if !matches!(call.kind, PlanKind::Copy | PlanKind::Move) {
@@ -393,17 +491,11 @@ pub(super) fn submit_remote_paste(cx: &CmdCtx, call: PasteCall<'_>) -> Outcome {
     };
     let policy = match call.policy {
         ConflictPolicy::Ask => {
-            let value = match cx.ask(
-                "If the target already holds a name (replace / keep both / skip)",
-                "replace",
-            ) {
-                Ok(value) => value,
+            let (source, target, remaining) = remote_conflict(&call);
+            match conflict_choice(cx, &source, &target, remaining) {
+                Ok(choice) => choice.policy,
                 Err(outcome) => return outcome,
-            };
-            let Some(policy) = conflict_policy_of(&value) else {
-                return Outcome::rejected("the answer names no conflict policy");
-            };
-            policy
+            }
         }
         policy => policy,
     };
@@ -440,25 +532,89 @@ fn build_paste_plan(
 /// The plan of one paste or one other operation on the item list (R-27, R-110).
 ///
 /// A target that holds a name applies the given policy. The `Ask` policy asks
-/// once for the whole plan. The call builds the plan again with the answer.
+/// once for the whole plan. The call gives the conflict prompt, and it builds
+/// the plan again with the answer.
 pub(super) fn paste_plan(
     cx: &mut CmdCtx,
     call: PasteCall<'_>,
 ) -> std::result::Result<Plan, Outcome> {
     let plan = build_paste_plan(&call, &**cx.storage)?;
-    if !plan
+    let conflicts: Vec<(Location, Location)> = plan
         .items
         .iter()
-        .any(|item| item.policy == ConflictPolicy::Ask)
-    {
+        .filter(|item| item.policy == ConflictPolicy::Ask)
+        .map(|item| (item.from.clone(), item.to.clone()))
+        .collect();
+    let Some((first_from, first_to)) = conflicts.first().cloned() else {
         return Ok(plan);
-    }
-    let value = cx.ask("The target holds an entry with this name", "replace")?;
-    let Some(policy) = conflict_policy_of(&value) else {
-        return Err(Outcome::rejected("the answer names no conflict policy"));
     };
-    let call = PasteCall { policy, ..call };
-    build_paste_plan(&call, &**cx.storage)
+    let choice = conflict_choice(cx, &first_from, &first_to, conflicts.len())?;
+    if choice.apply_all {
+        let call = PasteCall {
+            policy: choice.policy,
+            ..call
+        };
+        return build_paste_plan(&call, &**cx.storage);
+    }
+    let mut plan = plan;
+    apply_conflict_to_first(&mut plan, &first_from, choice.policy, cx.storage.as_ref())?;
+    let remaining_count = plan
+        .items
+        .iter()
+        .filter(|item| item.policy == ConflictPolicy::Ask)
+        .count();
+    let next = plan
+        .items
+        .iter()
+        .find(|item| item.policy == ConflictPolicy::Ask)
+        .map(|item| (item.from.clone(), item.to.clone()));
+    if let Some((source, target)) = next {
+        return Err(Outcome::Conflict(conflict_prompt_of(
+            cx.storage.as_ref(),
+            &source,
+            &target,
+            remaining_count,
+        )));
+    }
+    Ok(plan)
+}
+
+/// Apply one conflict choice to the first unresolved plan item (R-6).
+fn apply_conflict_to_first(
+    plan: &mut Plan,
+    first_from: &Location,
+    policy: ConflictPolicy,
+    storage: &dyn Storage,
+) -> std::result::Result<(), Outcome> {
+    let index = plan
+        .items
+        .iter()
+        .position(|item| item.from == *first_from && item.policy == ConflictPolicy::Ask)
+        .ok_or_else(|| Outcome::rejected("the conflict entry is gone"))?;
+    match policy {
+        ConflictPolicy::Replace => plan.items[index].policy = ConflictPolicy::Replace,
+        ConflictPolicy::Skip => {
+            plan.items.remove(index);
+        }
+        ConflictPolicy::KeepBoth => {
+            let item = &mut plan.items[index];
+            let parent = item
+                .to
+                .parent()
+                .ok_or_else(|| Outcome::rejected("the conflict target has no parent folder"))?;
+            let name = item
+                .to
+                .file_name()
+                .ok_or_else(|| Outcome::rejected("the conflict target has no name"))?;
+            let taken = |candidate: &std::ffi::OsStr| storage.stat(&parent.join(candidate)).is_ok();
+            item.to = parent.join(crate::plan::keep_both_name(name, &taken));
+            item.policy = ConflictPolicy::Replace;
+        }
+        ConflictPolicy::Ask => {
+            return Err(Outcome::rejected("the answer names no conflict policy"));
+        }
+    }
+    Ok(())
 }
 
 /// Submit one plan and drop the marks of the entries that it removes.

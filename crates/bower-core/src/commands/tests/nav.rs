@@ -1,6 +1,8 @@
 //! Command tests.
 
 use super::*;
+use crate::commands::common::conflict_label;
+use crate::plan::ConflictPrompt;
 
 #[test]
 fn the_navigation_list_answers_the_ids_and_chords_of_the_table() {
@@ -263,22 +265,32 @@ fn entering_an_archive_prompts_when_the_extract_target_exists() {
     assert_eq!(fresh.run(&PaneEnter), Outcome::Handled);
     wait_plan_done_local(&fresh);
 
-    let prompt = "The target holds an entry with this name";
+    let source = Location::new_local(dir.path().join("one.zip"));
+    let target = Location::new_local(dir.path().join("one"));
+    let source_entry = storage.stat(&source).expect("the archive entry");
+    let target_entry = storage.stat(&target).expect("the target entry");
+    let expected = ConflictPrompt {
+        source,
+        target,
+        source_size: Some(source_entry.size),
+        source_mtime: source_entry.modified,
+        target_size: Some(target_entry.size),
+        target_mtime: target_entry.modified,
+        remaining: 1,
+    };
+    let prompt = conflict_label(&expected);
     let mut ask = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
-    assert_eq!(
-        ask.run(&PaneEnter),
-        Outcome::NeedsInput(InputSpec::with_initial(prompt, "replace"))
-    );
+    assert_eq!(ask.run(&PaneEnter), Outcome::Conflict(expected));
     assert!(ask.tasks.snapshot().is_empty());
     let mut skip = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
     assert_eq!(
-        skip.with_answer(&PaneEnter, prompt, "skip"),
+        skip.with_answer(&PaneEnter, &prompt, "skip"),
         Outcome::Handled
     );
     assert!(skip.tasks.snapshot().is_empty());
     let mut keep = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
     assert_eq!(
-        keep.with_answer(&PaneEnter, prompt, "keep both"),
+        keep.with_answer(&PaneEnter, &prompt, "keep both"),
         Outcome::Handled
     );
     let views = keep.tasks.snapshot();
@@ -298,17 +310,27 @@ fn entering_an_archive_prompts_when_the_extract_target_exists() {
 fn entering_an_existing_archive_target_replaces_on_answer() {
     let dir = tempfile::tempdir().expect("the pane directory");
     let (storage, _archive) = archive_fixture(&dir);
-    let prompt = "The target holds an entry with this name";
-    let mut replace = cursor_run(dir.path(), storage, "one.zip");
+    let mut replace = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
     assert_eq!(replace.run(&PaneEnter), Outcome::Handled);
     wait_plan_done_local(&replace);
+    let source = Location::new_local(dir.path().join("one.zip"));
+    let target = Location::new_local(dir.path().join("one"));
+    let source_entry = replace.storage.stat(&source).expect("the archive entry");
+    let target_entry = replace.storage.stat(&target).expect("the target entry");
+    let expected = ConflictPrompt {
+        source,
+        target,
+        source_size: Some(source_entry.size),
+        source_mtime: source_entry.modified,
+        target_size: Some(target_entry.size),
+        target_mtime: target_entry.modified,
+        remaining: 1,
+    };
+    let prompt = conflict_label(&expected);
     let mut ask = cursor_run(dir.path(), Arc::clone(&replace.storage), "one.zip");
+    assert_eq!(ask.run(&PaneEnter), Outcome::Conflict(expected));
     assert_eq!(
-        ask.run(&PaneEnter),
-        Outcome::NeedsInput(InputSpec::with_initial(prompt, "replace"))
-    );
-    assert_eq!(
-        ask.with_answer(&PaneEnter, prompt, "replace"),
+        ask.with_answer(&PaneEnter, &prompt, "replace"),
         Outcome::Handled
     );
     wait_plan_done_local(&ask);

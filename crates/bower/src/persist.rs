@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 
 use bower_config::ServerRow;
 use bower_core::AppState;
+use bower_core::frecency::FrecencyRow;
 use bower_shared::Location;
 
 use crate::favorites;
+use crate::frecency;
 use crate::servers;
 use crate::session;
 
@@ -23,6 +25,8 @@ pub struct DiskPersist {
     pub favorites_path: PathBuf,
     /// The servers file path from `servers::servers_path`.
     pub servers_path: PathBuf,
+    /// The frecency file path from `frecency::frecency_path`.
+    pub frecency_path: PathBuf,
     /// The home directory for favorite path shortening and remote pane
     /// session fallback.
     pub home: PathBuf,
@@ -49,6 +53,13 @@ impl DiskPersist {
     pub fn servers(&self, rows: &[ServerRow]) {
         if let Err(error) = servers::save_servers(&self.servers_path, rows) {
             report("cannot save the servers", &self.servers_path, &error);
+        }
+    }
+
+    /// Save the frecency rows once. A failure prints one line (R-2, A-2, N-30).
+    pub fn frecency(&self, rows: &[FrecencyRow]) {
+        if let Err(error) = frecency::save(&self.frecency_path, rows) {
+            report("cannot save the frecency", &self.frecency_path, &error);
         }
     }
 }
@@ -86,6 +97,7 @@ mod tests {
             session_path: dir.join("state").join("bower").join("session.toml"),
             favorites_path: dir.join("data").join("bower").join("favorites.toml"),
             servers_path: dir.join("data").join("bower").join("servers.toml"),
+            frecency_path: dir.join("state").join("bower").join("frecency.toml"),
             home: home.to_path_buf(),
         }
     }
@@ -303,6 +315,29 @@ mod tests {
             fs::read_to_string(&path).expect("the data file"),
             "items = [\n  { name = \"Home\", path = \"~\" },\n]\nfiles = [\n  { name = \"notes.txt\", path = \"~/notes.txt\" },\n]\n"
         );
+    }
+
+    #[test]
+    fn a_frecency_save_writes_rows_once_and_loads_back() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let persist = adapter(dir.path(), Path::new("/home/ada"));
+        let rows = vec![FrecencyRow {
+            path: dir.path().join("work"),
+            score: 3.5,
+            last_visit: 1_700_000_000,
+        }];
+        persist.frecency(&rows);
+        let parent = persist.frecency_path.parent().expect("the frecency parent");
+        assert_eq!(
+            fs::read_dir(parent).expect("the frecency dir").count(),
+            1,
+            "one data file stays"
+        );
+        let loaded = frecency::load(&persist.frecency_path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].path, rows[0].path);
+        assert_eq!(loaded[0].score, rows[0].score);
+        assert_eq!(loaded[0].last_visit, rows[0].last_visit);
     }
 
     #[test]

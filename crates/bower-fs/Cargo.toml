@@ -13,17 +13,21 @@ stress = []
 
 [dependencies]
 bower-shared.workspace = true
+bzip2.workspace = true
 flate2.workspace = true
 nix.workspace = true
 notify.workspace = true
 postcard.workspace = true
 serde.workspace = true
+sevenz-rust2.workspace = true
 sha2.workspace = true
 tar.workspace = true
 trash.workspace = true
 walkdir.workspace = true
+xz2.workspace = true
 zbus.workspace = true
 zip.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

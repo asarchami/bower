@@ -42,6 +42,8 @@ pub enum ExternalEvent {
     ConfigReloaded(Box<bower_config::Loaded>),
     /// The config files failed to reload (R-5, AG-2).
     ConfigReloadFailed(String),
+    /// One `$EDITOR` bulk rename session finished (R-7, A-3, AG-1).
+    EditorRenameReady(std::result::Result<bower_core::Plan, String>),
 }
 
 impl PartialEq for ExternalEvent {
@@ -58,6 +60,7 @@ impl PartialEq for ExternalEvent {
                     && left.theme == right.theme
             }
             (Self::ConfigReloadFailed(left), Self::ConfigReloadFailed(right)) => left == right,
+            (Self::EditorRenameReady(left), Self::EditorRenameReady(right)) => left == right,
             _ => false,
         }
     }
@@ -117,6 +120,7 @@ impl Root {
             ExternalEvent::OpenPaths(_)
                 | ExternalEvent::ShowProperties(_)
                 | ExternalEvent::Activate
+                | ExternalEvent::EditorRenameReady(Ok(_))
         );
         match event {
             ExternalEvent::OpenPaths(paths) => self.open_paths(&paths),
@@ -126,6 +130,7 @@ impl Root {
             ExternalEvent::MountsChanged => self.start_mount_refresh(),
             ExternalEvent::ConfigReloaded(loaded) => self.apply_config_reload(*loaded),
             ExternalEvent::ConfigReloadFailed(message) => self.notify_error(message),
+            ExternalEvent::EditorRenameReady(result) => self.handle_editor_rename_ready(result),
         }
         self.sync_pane_watchers();
         self.rebuild_views(window, cx);
@@ -315,6 +320,7 @@ impl Root {
             self.state.tabs.len(),
         );
         self.sidebar_share = config.general.ratio.first().copied().unwrap_or(0.18);
+        self.sidebar_default_share = self.sidebar_share;
         self.state.linemode = config.general.linemode;
         self.state.config = bower_core::RuntimeConfig::from_config(&config);
         self.opener_rules = config.opener.rules;

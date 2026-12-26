@@ -10,9 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use bower_config::Theme;
-use bower_core::{Bundle, ChoiceKind, PickerMode, PickerOutcome, PickerRequest, Place, PlaceKind};
+use bower_core::{
+    Bundle, ChoiceKind, Clipboard, PickerMode, PickerOutcome, PickerRequest, Place, PlaceKind,
+};
 use bower_fs::Storage;
-use bower_shared::Kind;
+use bower_shared::format::{size_label, stamp_label};
+use bower_shared::{Kind, Location};
 
 use crate::colour::token;
 use crate::gpui_prelude::assets::IconName;
@@ -20,7 +23,7 @@ use crate::gpui_prelude::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Global, InteractiveElement,
     IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels,
     Render, Rgba, Role, ScrollDelta, ScrollEvent, Stateful, StatefulInteractiveElement, Styled,
-    TestSupportExt, Toggled, Window, div, px, relative,
+    TestSupportExt, Toggled, Window, anchored, deferred, div, point, px, relative,
 };
 
 crate::gpui_prelude::actions!(picker_view, [PickerFocusNext, PickerFocusPrev]);
@@ -52,18 +55,51 @@ use crate::picker::actions::execute_effect;
 use crate::picker::keys::{KeyChord, PickerTarget, PointerGesture, key_action, pointer_action};
 use crate::picker::model::{
     BreadcrumbSegment, PickerAction, PickerEffect, PickerEntry, PickerFocus, PickerModel,
-    PickerReply, REGION_CHOICES, REGION_ERROR, REGION_LIST, REGION_OVERWRITE, breadcrumb_label,
-    cancel_button_label, choice_control_label, entry_row_label, new_folder_button_label,
-    place_row_label, places_region_label,
+    PickerReply, PickerSortKey, REGION_CHOICES, REGION_ERROR, REGION_LIST, REGION_OVERWRITE,
+    breadcrumb_label, cancel_button_label, choice_control_label, entry_row_label,
+    new_folder_button_label, place_row_label, places_region_label,
 };
 use crate::picker::run::{PickerOutcomeMessage, PickerRunConfig};
 use crate::surface::{self, ResolvedSurface};
 
-/// The number of list rows that the view draws at one time (N-48).
-const LIST_ROWS: usize = 20;
+/// The minimum number of rows that a picker list or places column draws (D-4).
+const MIN_VISIBLE_ROWS: usize = 4;
 
-/// The number of place rows that the view draws at one time.
-const PLACE_ROWS: usize = 10;
+/// The height of one list row in the dynamic row calculation.
+const LIST_ROW_HEIGHT: f32 = 30.0;
+
+/// The height of one place row in the dynamic row calculation.
+const PLACE_ROW_HEIGHT: f32 = 30.0;
+
+/// The vertical space that the list leaves to the path, filter, and dialog bars.
+const LIST_CHROME_HEIGHT: f32 = 132.0;
+
+/// The vertical space that the places column leaves to the path and dialog bars.
+const PLACE_CHROME_HEIGHT: f32 = 100.0;
+
+/// The width share of the Size column in the picker list (R-11).
+const SIZE_COLUMN_SHARE: f32 = 0.22;
+
+/// The width share of the Modified column in the picker list (R-11).
+const MODIFIED_COLUMN_SHARE: f32 = 0.28;
+
+/// The width share of the preview side panel (R-12).
+const PREVIEW_PANEL_SHARE: f32 = 0.30;
+
+/// The maximum number of bytes that the text preview reads (R-12, N-2).
+const PREVIEW_BYTES: u64 = 4096;
+
+/// The visible list rows for one viewport height (R-12, D-4, AG-2).
+pub fn visible_list_rows(viewport_height: f32) -> usize {
+    let usable = (viewport_height - LIST_CHROME_HEIGHT).max(0.0);
+    ((usable / LIST_ROW_HEIGHT).floor() as usize).max(MIN_VISIBLE_ROWS)
+}
+
+/// The visible place rows for one viewport height (R-12, D-4, AG-2).
+pub fn visible_place_rows(viewport_height: f32) -> usize {
+    let usable = (viewport_height - PLACE_CHROME_HEIGHT).max(0.0);
+    ((usable / PLACE_ROW_HEIGHT).floor() as usize).max(MIN_VISIBLE_ROWS)
+}
 
 /// The zero minimum size that lets a flex row shrink below its content.
 const ZERO_MIN: Pixels = px(0.0);
@@ -108,6 +144,16 @@ pub enum PickerHover {
     Overwrite,
     /// The error line retry action.
     ErrorLine,
+    /// One column sort header.
+    SortHeader(PickerSortKey),
+    /// The quick-filter input field.
+    QuickFilterField,
+    /// The quick-filter clear button.
+    QuickFilterClear,
+    /// One row of the context menu.
+    MenuRow(usize),
+    /// The preview toggle control.
+    PreviewToggle,
 }
 
 impl PickerHover {
@@ -126,15 +172,36 @@ impl PickerHover {
             PickerHover::Cancel => Some(PickerFocus::Cancel),
             PickerHover::Accept => Some(PickerFocus::Accept),
             PickerHover::Overwrite => Some(PickerFocus::Overwrite),
+            PickerHover::SortHeader(_) | PickerHover::MenuRow(_) | PickerHover::PreviewToggle => {
+                Some(PickerFocus::List)
+            }
+            PickerHover::QuickFilterField | PickerHover::QuickFilterClear => {
+                Some(PickerFocus::Filter)
+            }
             PickerHover::ErrorLine => None,
         }
     }
+}
+
+/// One off-thread preview request for the focused entry (R-12, N-2).
+struct PreviewJob {
+    generation: u64,
+    entry: PickerEntry,
+}
+
+/// One finished bounded text preview (R-12, N-2).
+struct PreviewReply {
+    generation: u64,
+    at: Location,
+    text: String,
 }
 
 /// One storage worker and its reply channel (N-48, C-44).
 struct PickerIo {
     jobs: mpsc::Sender<PickerEffect>,
     replies: Mutex<mpsc::Receiver<PickerReply>>,
+    preview_jobs: mpsc::Sender<PreviewJob>,
+    preview_replies: Mutex<mpsc::Receiver<PreviewReply>>,
 }
 
 impl PickerIo {
@@ -142,13 +209,31 @@ impl PickerIo {
     fn start(storage: Arc<dyn Storage>) -> Self {
         let (job_tx, job_rx) = mpsc::channel::<PickerEffect>();
         let (reply_tx, reply_rx) = mpsc::channel::<PickerReply>();
+        let worker_storage = Arc::clone(&storage);
         let _ = std::thread::Builder::new()
             .name("bower-picker-io".to_string())
             .spawn(move || {
                 while let Ok(effect) = job_rx.recv() {
-                    if let Some(reply) = execute_effect(storage.as_ref(), effect)
+                    if let Some(reply) = execute_effect(worker_storage.as_ref(), effect)
                         && reply_tx.send(reply).is_err()
                     {
+                        break;
+                    }
+                }
+            });
+        let (preview_tx, preview_rx) = mpsc::channel::<PreviewJob>();
+        let (preview_reply_tx, preview_reply_rx) = mpsc::channel::<PreviewReply>();
+        let _ = std::thread::Builder::new()
+            .name("bower-picker-preview".to_string())
+            .spawn(move || {
+                while let Ok(job) = preview_rx.recv() {
+                    let text = preview_text(storage.as_ref(), &job.entry);
+                    let reply = PreviewReply {
+                        generation: job.generation,
+                        at: job.entry.at,
+                        text,
+                    };
+                    if preview_reply_tx.send(reply).is_err() {
                         break;
                     }
                 }
@@ -156,12 +241,19 @@ impl PickerIo {
         Self {
             jobs: job_tx,
             replies: Mutex::new(reply_rx),
+            preview_jobs: preview_tx,
+            preview_replies: Mutex::new(preview_reply_rx),
         }
     }
 
     /// Give one storage effect to the io worker.
     fn send(&self, effect: PickerEffect) -> bool {
         self.jobs.send(effect).is_ok()
+    }
+
+    /// Give one preview request to the preview worker (R-12, N-2).
+    fn send_preview(&self, job: PreviewJob) -> bool {
+        self.preview_jobs.send(job).is_ok()
     }
 
     /// Take every reply that arrived without a block.
@@ -176,6 +268,63 @@ impl PickerIo {
         }
         replies
     }
+
+    /// Take every preview reply that arrived without a block (N-2).
+    fn take_preview_replies(&self) -> Vec<PreviewReply> {
+        let receiver = match self.preview_replies.lock() {
+            Ok(receiver) => receiver,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut replies = Vec::new();
+        while let Ok(reply) = receiver.try_recv() {
+            replies.push(reply);
+        }
+        replies
+    }
+}
+
+/// Build the bounded text and metadata preview of one entry (R-12, N-2).
+fn preview_text(storage: &dyn Storage, entry: &PickerEntry) -> String {
+    let mut out = format!(
+        "{}\n{}\n{}\n{}",
+        entry.display_name(),
+        entry.kind.label(),
+        size_label(entry.size),
+        stamp_label(entry.modified)
+    );
+    match entry.kind {
+        Kind::Dir => {
+            out.push_str("\nDirectory listing");
+            return out;
+        }
+        Kind::Symlink => {
+            match &entry.link_to {
+                Some(target) => out.push_str(&format!("\n-> {target}")),
+                None => out.push_str("\nbroken symlink"),
+            }
+            return out;
+        }
+        _ => {}
+    }
+    match storage.read_prefix(&entry.at, PREVIEW_BYTES) {
+        Ok(bytes) => {
+            let truncated = bytes.len() as u64 >= PREVIEW_BYTES;
+            match String::from_utf8(bytes) {
+                Ok(text) => {
+                    if !text.is_empty() {
+                        out.push_str("\n\n");
+                        out.push_str(&text);
+                    }
+                    if truncated {
+                        out.push_str("\n(truncated)");
+                    }
+                }
+                Err(_) => out.push_str("\n(binary file)"),
+            }
+        }
+        Err(error) => out.push_str(&format!("\npreview unavailable: {error}")),
+    }
+    out
 }
 
 /// The ten picker surfaces resolved one time per frame (D-254, D-255, A-131).
@@ -219,6 +368,9 @@ impl PickerSurfaces {
             PickerHover::Breadcrumb(_) | PickerHover::Path => &self.path,
             PickerHover::Row(_) | PickerHover::ListEmpty => &self.entries,
             PickerHover::Filter | PickerHover::FilterOption(_) => &self.filter,
+            PickerHover::QuickFilterField | PickerHover::QuickFilterClear => &self.filter,
+            PickerHover::SortHeader(_) | PickerHover::MenuRow(_) => &self.entries,
+            PickerHover::PreviewToggle => &self.filter,
             PickerHover::Choice(_) | PickerHover::ChoiceOption { .. } => &self.choices,
             PickerHover::SaveName => &self.save,
             PickerHover::NewFolderField | PickerHover::NewFolderButton => &self.new_folder,
@@ -276,6 +428,13 @@ pub struct PickerView {
     root_focus: Option<FocusHandle>,
     walk_scheduled: bool,
     last_place_cursor: usize,
+    list_rows: usize,
+    place_rows: usize,
+    clipboard: Arc<dyn Clipboard>,
+    preview_generation: u64,
+    preview_pending: Option<u64>,
+    preview_loaded_for: Option<Location>,
+    preview_owned_busy: bool,
 }
 
 impl PickerView {
@@ -307,10 +466,29 @@ impl PickerView {
             root_focus: None,
             walk_scheduled: false,
             last_place_cursor: 0,
+            list_rows: MIN_VISIBLE_ROWS,
+            place_rows: MIN_VISIBLE_ROWS,
+            clipboard: Arc::new(bower_core::WaylandClipboard),
+            preview_generation: 0,
+            preview_pending: None,
+            preview_loaded_for: None,
+            preview_owned_busy: false,
         };
         let effects = view.model.start();
         view.dispatch_effects(effects);
         view
+    }
+
+    /// Install one clipboard seam for a test (R-11, C-44).
+    #[cfg(test)]
+    pub(crate) fn set_clipboard(&mut self, clipboard: Arc<dyn Clipboard>) {
+        self.clipboard = clipboard;
+    }
+
+    /// The resolved list and places row capacities of the last frame (R-12).
+    #[cfg(test)]
+    pub(crate) fn row_capacities(&self) -> (usize, usize) {
+        (self.list_rows, self.place_rows)
     }
 
     /// The window title of the request.
@@ -334,8 +512,18 @@ impl PickerView {
         if self.model.is_closed() {
             return true;
         }
+        if matches!(action, PickerAction::CopyFocusedPath) {
+            self.copy_focused_path();
+        }
+        let close_menu = self.model.menu_open
+            && matches!(action, PickerAction::Enter | PickerAction::OpenNewFolder);
         let effects = self.model.apply(action);
+        if close_menu {
+            self.model.menu_open = false;
+            self.model.menu_cursor = 0;
+        }
         self.dispatch_effects(effects);
+        self.sync_preview();
         self.model.is_closed()
     }
 
@@ -347,17 +535,95 @@ impl PickerView {
             return false;
         }
         let replies = self.io.take_replies();
-        if replies.is_empty() {
-            return false;
-        }
+        let preview_replies = self.io.take_preview_replies();
+        let mut any = false;
         for reply in replies {
+            any = true;
             let effects = self.model.apply_reply(reply);
             self.dispatch_effects(effects);
             if self.model.is_closed() {
                 break;
             }
         }
-        true
+        for reply in preview_replies {
+            any = true;
+            self.apply_preview_reply(reply);
+        }
+        if !self.model.is_closed() {
+            self.sync_preview();
+            if self.preview_pending.is_some() {
+                self.model.busy = true;
+            }
+        }
+        any
+    }
+
+    /// Copy the focused path through the clipboard seam (R-11).
+    fn copy_focused_path(&mut self) {
+        let path = self
+            .model
+            .current_entry()
+            .map(|entry| entry.at.clone())
+            .unwrap_or_else(|| self.model.folder.clone());
+        let _ = self.clipboard.copy(&path.to_string());
+    }
+
+    /// Request a preview when the panel is open and the focused entry changes.
+    fn sync_preview(&mut self) {
+        if !self.model.preview_open || self.model.is_closed() {
+            if self.preview_pending.take().is_some() {
+                self.preview_generation = self.preview_generation.saturating_add(1);
+            }
+            self.preview_loaded_for = None;
+            self.clear_preview_busy();
+            return;
+        }
+        let Some(entry) = self.model.current_entry().cloned() else {
+            self.model.preview_text = None;
+            self.preview_loaded_for = None;
+            self.clear_preview_busy();
+            return;
+        };
+        if self.preview_loaded_for.as_ref() == Some(&entry.at) {
+            return;
+        }
+        self.preview_generation = self.preview_generation.saturating_add(1);
+        let generation = self.preview_generation;
+        self.preview_loaded_for = None;
+        self.model.preview_text = None;
+        let job = PreviewJob { generation, entry };
+        if self.io.send_preview(job) {
+            self.preview_pending = Some(generation);
+            if !self.preview_owned_busy && !self.model.busy {
+                self.model.busy = true;
+                self.preview_owned_busy = true;
+            }
+        } else {
+            self.preview_pending = None;
+            self.clear_preview_busy();
+        }
+    }
+
+    /// Apply one finished preview reply when it still matches the request.
+    fn apply_preview_reply(&mut self, reply: PreviewReply) {
+        if self.preview_pending != Some(reply.generation)
+            || !self.model.preview_open
+            || self.model.is_closed()
+        {
+            return;
+        }
+        self.preview_pending = None;
+        self.preview_loaded_for = Some(reply.at);
+        self.model.preview_text = Some(reply.text);
+        self.clear_preview_busy();
+    }
+
+    /// Clear the busy flag that only the pending preview set.
+    fn clear_preview_busy(&mut self) {
+        if self.preview_owned_busy {
+            self.preview_owned_busy = false;
+            self.model.busy = false;
+        }
     }
 
     /// Resolve all ten picker surfaces again after a theme change.
@@ -433,7 +699,7 @@ impl PickerView {
     pub fn update_places(&mut self, places: Vec<Place>) {
         self.model.update_places(places);
         let total = self.model.places.len();
-        self.places_first = self.places_first.min(total.saturating_sub(PLACE_ROWS));
+        self.places_first = self.places_first.min(total.saturating_sub(self.place_rows));
         if let Some(PickerHover::Place(index)) = self.hover.as_ref()
             && *index >= total
         {
@@ -561,6 +827,10 @@ impl PickerView {
         let (key, shift) = key_of_event(event);
         let ctrl = event.keystroke.modifiers.control;
         let alt = event.keystroke.modifiers.alt;
+        if self.quick_filter_key(&key, event, ctrl, alt, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.edit_text(&key, event, ctrl, alt, window, cx) {
             cx.stop_propagation();
             return;
@@ -576,6 +846,52 @@ impl PickerView {
         ) {
             self.perform(action, window, cx);
             cx.stop_propagation();
+        }
+    }
+
+    /// Edit or close the quick-filter input while its bar is open (R-11).
+    fn quick_filter_key(
+        &mut self,
+        key: &str,
+        event: &KeyDownEvent,
+        ctrl: bool,
+        alt: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.model.quick_filter_open || ctrl || alt {
+            return false;
+        }
+        match key {
+            "Esc" => {
+                self.perform(PickerAction::CloseQuickFilter, window, cx);
+                true
+            }
+            "Enter" => {
+                self.perform(PickerAction::Focus(PickerFocus::List), window, cx);
+                true
+            }
+            "Backspace" => {
+                let mut text = self.model.quick_filter.clone();
+                text.pop();
+                self.perform(PickerAction::SetQuickFilter(text), window, cx);
+                true
+            }
+            "Space" | " " => {
+                let mut text = self.model.quick_filter.clone();
+                text.push(' ');
+                self.perform(PickerAction::SetQuickFilter(text), window, cx);
+                true
+            }
+            _ => match typed_char(key, event) {
+                Some(text) => {
+                    let mut next = self.model.quick_filter.clone();
+                    next.push(text.chars().next().unwrap_or('\0'));
+                    self.perform(PickerAction::SetQuickFilter(next), window, cx);
+                    true
+                }
+                None => false,
+            },
         }
     }
 
@@ -701,7 +1017,7 @@ impl PickerView {
 
     /// Scroll the places column by one wheel delta.
     fn scroll_places(&mut self, steps: i32) {
-        let max = self.model.places.len().saturating_sub(PLACE_ROWS);
+        let max = self.model.places.len().saturating_sub(self.place_rows);
         let next = if steps >= 0 {
             self.places_first.saturating_add(steps as usize)
         } else {
@@ -714,17 +1030,17 @@ impl PickerView {
     /// The first place row that the view draws.
     fn place_first(&mut self) -> usize {
         let total = self.model.places.len();
-        if total <= PLACE_ROWS {
+        if total <= self.place_rows {
             self.places_first = 0;
             self.last_place_cursor = self.model.place_cursor;
             return 0;
         }
-        let max = total - PLACE_ROWS;
+        let max = total - self.place_rows;
         if self.model.place_cursor != self.last_place_cursor {
             if self.model.place_cursor < self.places_first {
                 self.places_first = self.model.place_cursor;
-            } else if self.model.place_cursor >= self.places_first + PLACE_ROWS {
-                self.places_first = self.model.place_cursor + 1 - PLACE_ROWS;
+            } else if self.model.place_cursor >= self.places_first + self.place_rows {
+                self.places_first = self.model.place_cursor + 1 - self.place_rows;
             }
             self.last_place_cursor = self.model.place_cursor;
         }
@@ -739,12 +1055,12 @@ impl PickerView {
             return 0..0;
         }
         let cursor = self.model.cursor.min(total - 1);
-        let start = if cursor >= LIST_ROWS {
-            cursor + 1 - LIST_ROWS
+        let start = if cursor >= self.list_rows {
+            cursor + 1 - self.list_rows
         } else {
             0
         };
-        start..(start + LIST_ROWS).min(total)
+        start..(start + self.list_rows).min(total)
     }
 
     /// The border colour of one focus stop for its surface.
@@ -1022,7 +1338,7 @@ impl PickerView {
             style,
         );
         let headings = self.place_headings();
-        let end = (first + PLACE_ROWS).min(self.model.places.len());
+        let end = (first + self.place_rows).min(self.model.places.len());
         for index in first..end {
             if let Some((_, label)) = headings.iter().find(|(at, _)| *at == index) {
                 column = column.child(
@@ -1233,6 +1549,361 @@ impl PickerView {
         column.into_any_element()
     }
 
+    /// Draw the `/` quick-filter input bar (R-11).
+    fn quick_filter_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.model.quick_filter_open {
+            return div().into_any_element();
+        }
+        let style = &self.surfaces.filter;
+        let field_surface = PickerHover::QuickFilterField;
+        let mut field = with_font(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.gap)
+                .flex_1()
+                .min_w(ZERO_MIN)
+                .px(style.shape.control_padding_x)
+                .py(style.shape.padding_y)
+                .bg(style.bg)
+                .border(style.border.width)
+                .rounded(style.radius)
+                .border_color(style.border.focus_color)
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child(self.model.quick_filter.clone())
+                .child(caret_mark(style)),
+            style,
+        );
+        if let Some(fill) = self.hover_fill(&field_surface) {
+            field = field.bg(fill);
+        }
+        let field = field
+            .id("picker-quick-filter")
+            .role(Role::TextInput)
+            .aria_label("Quick filter")
+            .aria_value(self.model.quick_filter.clone());
+        let field = wire_control(
+            field,
+            self.control(PickerTarget::QuickFilterField, field_surface),
+            cx,
+        );
+        let row = with_font(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.gap)
+                .px(style.shape.padding_x)
+                .py(style.shape.padding_y)
+                .bg(style.bg)
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child(self.bundle.message("picker-filter"))
+                .child(field.test_support()),
+            style,
+        );
+        let clear_surface = PickerHover::QuickFilterClear;
+        let mut clear = with_font(
+            div()
+                .px(style.shape.option_padding_x)
+                .py(style.shape.option_padding_y)
+                .border(style.border.width)
+                .rounded(style.radius)
+                .border_color(style.border.color)
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child("Clear"),
+            style,
+        );
+        if let Some(fill) = self.hover_fill(&clear_surface) {
+            clear = clear.bg(fill);
+        }
+        let clear = clear
+            .id("picker-quick-filter-clear")
+            .role(Role::Button)
+            .aria_label("Clear quick filter");
+        let context: &Context<Self> = cx;
+        let clear_surface_for_hover = clear_surface.clone();
+        let clear = clear
+            .on_click(context.listener(|view, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                view.perform(PickerAction::CloseQuickFilter, window, cx);
+            }))
+            .on_hover(context.listener(move |view, hovered: &bool, _window, cx| {
+                view.hovered(clear_surface_for_hover.clone(), *hovered);
+                cx.notify();
+            }))
+            .test_support();
+        row.child(clear).into_any_element()
+    }
+
+    /// Draw the clickable list column headers (R-11).
+    fn sort_headers_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let style = &self.surfaces.entries;
+        let row = with_font(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.item_gap)
+                .w_full()
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .border_b(style.border.width)
+                .border_color(style.border.color)
+                .text_color(style.fg)
+                .opacity(style.opacity),
+            style,
+        )
+        .child(div().flex_shrink_0().w(style.shape.icon_width))
+        .child(self.sort_header_button(PickerSortKey::Name, cx))
+        .child(self.sort_header_button(PickerSortKey::Size, cx))
+        .child(self.sort_header_button(PickerSortKey::Modified, cx));
+        row.id("picker-sort-headers")
+            .role(Role::Group)
+            .aria_label("Sort columns")
+            .test_support()
+            .into_any_element()
+    }
+
+    /// Draw one clickable sort header with its direction indicator (R-11).
+    fn sort_header_button(&self, key: PickerSortKey, cx: &mut Context<Self>) -> AnyElement {
+        let style = &self.surfaces.entries;
+        let active = self.model.sort_key == key;
+        let title = sort_key_title(key);
+        let label = if active {
+            let arrow = if self.model.sort_reverse {
+                "▼"
+            } else {
+                "▲"
+            };
+            format!("{title} {arrow}")
+        } else {
+            title.to_string()
+        };
+        let target = PickerTarget::SortHeader(key);
+        let surface = PickerHover::SortHeader(key);
+        let mut header = with_font(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .min_w(ZERO_MIN)
+                .py(style.shape.item_padding_y)
+                .rounded(style.radius)
+                .text_color(if active {
+                    style.border.focus_color
+                } else {
+                    style.fg
+                })
+                .opacity(style.opacity)
+                .child(div().truncate().child(label.clone())),
+            style,
+        );
+        header = match key {
+            PickerSortKey::Name => header.flex_1(),
+            PickerSortKey::Size => header.flex_shrink_0().w(relative(SIZE_COLUMN_SHARE)),
+            PickerSortKey::Modified => header.flex_shrink_0().w(relative(MODIFIED_COLUMN_SHARE)),
+        };
+        let header = header
+            .id(("picker-sort-header", sort_key_index(key)))
+            .role(Role::Button)
+            .aria_label(label);
+        let header = wire_control(header, self.control(target, surface), cx);
+        header.test_support().into_any_element()
+    }
+
+    /// Draw the preview toggle control (R-12).
+    fn preview_toggle_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let style = &self.surfaces.filter;
+        let surface = PickerHover::PreviewToggle;
+        let target = PickerTarget::PreviewToggle;
+        let border = if self.model.preview_open {
+            style.border.focus_color
+        } else {
+            style.border.color
+        };
+        let mut button = with_font(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .px(style.shape.padding_x)
+                .py(style.shape.padding_y)
+                .border(style.border.width)
+                .rounded(style.radius)
+                .border_color(border)
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child("Preview"),
+            style,
+        );
+        if let Some(fill) = self.hover_fill(&surface) {
+            button = button.bg(fill);
+        }
+        let button = button
+            .id("picker-preview-toggle")
+            .role(Role::Button)
+            .aria_label("Preview");
+        let button = wire_control(button, self.control(target, surface), cx);
+        div()
+            .flex()
+            .flex_row()
+            .px(style.shape.padding_x)
+            .py(style.shape.padding_y)
+            .child(button.test_support())
+            .into_any_element()
+    }
+
+    /// Draw the toggleable side preview panel (R-12, N-2).
+    fn preview_panel(&self) -> AnyElement {
+        if !self.model.preview_open {
+            return div().into_any_element();
+        }
+        let style = &self.surfaces.window;
+        let text = match &self.model.preview_text {
+            Some(text) => text.clone(),
+            None => match self.model.current_entry() {
+                Some(entry) => format!("{}\nLoading preview...", entry.display_name()),
+                None => "No entry to preview".to_string(),
+            },
+        };
+        let panel = with_font(
+            div()
+                .flex()
+                .flex_col()
+                .w(relative(PREVIEW_PANEL_SHARE))
+                .h_full()
+                .min_h(ZERO_MIN)
+                .gap(style.shape.gap)
+                .px(style.shape.padding_x)
+                .py(style.shape.padding_y)
+                .border_l(style.border.width)
+                .border_color(style.border.color)
+                .bg(style.bg)
+                .text_color(style.fg)
+                .opacity(style.opacity)
+                .child("Preview")
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(ZERO_MIN)
+                        .overflow_hidden()
+                        .child("Preview text")
+                        .child(
+                            div()
+                                .id("picker-preview-text")
+                                .role(Role::Label)
+                                .aria_label(text.clone())
+                                .child(text)
+                                .test_support(),
+                        ),
+                ),
+            style,
+        );
+        panel
+            .id("picker-preview")
+            .role(Role::Group)
+            .aria_label("Preview")
+            .test_support()
+            .into_any_element()
+    }
+
+    /// The rows of the picker context menu in click order (R-12).
+    fn menu_entries(&self) -> Vec<(usize, &'static str)> {
+        if self.model.allows_new_folder() {
+            vec![
+                (0, "Open"),
+                (1, "New Folder"),
+                (2, "Copy Path"),
+                (3, "Toggle Preview"),
+            ]
+        } else {
+            vec![(0, "Open"), (1, "Copy Path"), (2, "Toggle Preview")]
+        }
+    }
+
+    /// Draw the context menu of the focused row (R-12).
+    fn context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.model.menu_open {
+            return div().into_any_element();
+        }
+        let style = &self.surfaces.entries;
+        let mut panel = with_shadow(
+            with_font(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(style.shape.gap)
+                    .px(style.shape.padding_x)
+                    .py(style.shape.padding_y)
+                    .bg(style.bg)
+                    .border(style.border.width)
+                    .rounded(style.radius)
+                    .border_color(style.border.color)
+                    .text_color(style.fg)
+                    .opacity(style.opacity),
+                style,
+            ),
+            style,
+        );
+        for (index, label) in self.menu_entries() {
+            let target = PickerTarget::MenuRow(index);
+            let surface = PickerHover::MenuRow(index);
+            let mut row = with_font(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(style.shape.item_gap)
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
+                    .rounded(style.radius)
+                    .child(label),
+                style,
+            );
+            if let Some(fill) = self.hover_fill(&surface) {
+                row = row.bg(fill);
+            }
+            let row = row
+                .id(("picker-menu-row", index))
+                .role(Role::Button)
+                .aria_label(label);
+            let row = wire_control(row, self.control(target, surface), cx);
+            panel = panel.child(row.test_support());
+        }
+        let panel = panel
+            .id("picker-menu")
+            .role(Role::Group)
+            .aria_label("Picker context menu")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .test_support();
+        let anchored_menu = anchored()
+            .position(point(style.shape.padding_x, style.shape.padding_y))
+            .child(panel);
+        div()
+            .id("picker-menu-backdrop")
+            .absolute()
+            .top(ZERO_MIN)
+            .left(ZERO_MIN)
+            .w_full()
+            .h_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    view.perform(PickerAction::CloseMenu, window, cx);
+                }),
+            )
+            .test_support()
+            .child(deferred(anchored_menu))
+            .into_any_element()
+    }
+
     /// Draw the file and folder list (R-234, R-235).
     fn list_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let style = &self.surfaces.entries;
@@ -1251,6 +1922,7 @@ impl PickerView {
             style,
         );
         let range = self.entry_window();
+        list = list.child(self.sort_headers_row(cx));
         for index in range {
             list = list.child(self.entry_row(index, cx));
         }
@@ -1309,6 +1981,34 @@ impl PickerView {
                         .min_w(ZERO_MIN)
                         .overflow_hidden()
                         .child(entry.display_name()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(relative(SIZE_COLUMN_SHARE))
+                        .truncate()
+                        .child(
+                            div()
+                                .id(("picker-row-size", index))
+                                .role(Role::Label)
+                                .aria_label(size_label(entry.size))
+                                .child(size_label(entry.size))
+                                .test_support(),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(relative(MODIFIED_COLUMN_SHARE))
+                        .truncate()
+                        .child(
+                            div()
+                                .id(("picker-row-modified", index))
+                                .role(Role::Label)
+                                .aria_label(stamp_label(entry.modified))
+                                .child(stamp_label(entry.modified))
+                                .test_support(),
+                        ),
                 ),
             style,
         );
@@ -1577,9 +2277,9 @@ impl PickerView {
         row.into_any_element()
     }
 
-    /// Draw the New Folder field and button in save modes (R-234).
+    /// Draw the New Folder field and button in save and directory modes (R-234, R-11).
     fn new_folder_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.model.is_save_mode() {
+        if !self.model.allows_new_folder() {
             return div().into_any_element();
         }
         let style = &self.surfaces.new_folder;
@@ -1681,6 +2381,8 @@ impl PickerView {
                     .px(style.shape.padding_x)
                     .py(style.shape.padding_y)
                     .child(self.filter_section(cx))
+                    .child(self.quick_filter_section(cx))
+                    .child(self.preview_toggle_button(cx))
                     .child(self.list_section(cx))
                     .child(self.choices_section(cx))
                     .child(self.save_name_section(cx))
@@ -1690,7 +2392,7 @@ impl PickerView {
             .into_any_element()
     }
 
-    /// Draw the body with places and main column.
+    /// Draw the body with places, main column, and preview panel.
     fn body(&self, first_place: usize, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
@@ -1699,6 +2401,7 @@ impl PickerView {
             .min_h(ZERO_MIN)
             .child(self.places_column(first_place, cx))
             .child(self.main_column(cx))
+            .child(self.preview_panel())
             .into_any_element()
     }
 
@@ -1878,7 +2581,14 @@ impl Render for PickerView {
             handle.focus(window, cx);
             self.root_focus = Some(handle);
         }
-        if self.model.busy && !self.walk_scheduled && !self.model.is_closed() {
+        let viewport_height = window.viewport_size().height.as_f32();
+        self.list_rows = visible_list_rows(viewport_height);
+        self.place_rows = visible_place_rows(viewport_height);
+        self.sync_preview();
+        if (self.model.busy || self.preview_pending.is_some())
+            && !self.walk_scheduled
+            && !self.model.is_closed()
+        {
             self.walk_scheduled = true;
             let entity = cx.entity();
             window.on_next_frame(move |window, cx| walk_io(entity, window, cx));
@@ -1904,7 +2614,8 @@ impl Render for PickerView {
         );
         root = root
             .child(self.body(first_place, cx))
-            .child(self.dialog_row(cx));
+            .child(self.dialog_row(cx))
+            .child(self.context_menu(cx));
         if let Some(handle) = &self.root_focus {
             root = root.track_focus(handle);
         }
@@ -1938,12 +2649,33 @@ fn entry_icon_token(entry: &PickerEntry) -> &'static str {
 }
 
 /// The glyph of one picker entry.
-fn entry_icon(entry: &PickerEntry) -> IconName {
+pub(crate) fn entry_icon(entry: &PickerEntry) -> IconName {
+    if entry.kind == Kind::Symlink && entry.link_to.is_none() {
+        return IconName::FileX;
+    }
     match entry.kind {
         Kind::Dir => IconName::Folder,
         Kind::Symlink => IconName::Link,
         Kind::Fifo | Kind::Socket | Kind::Char | Kind::Block => IconName::Cpu,
         Kind::File => crate::icons::file_name_icon(&entry.name.to_string_lossy()),
+    }
+}
+
+/// The visible title of one sort key (R-11).
+fn sort_key_title(key: PickerSortKey) -> &'static str {
+    match key {
+        PickerSortKey::Name => "Name",
+        PickerSortKey::Size => "Size",
+        PickerSortKey::Modified => "Modified",
+    }
+}
+
+/// The stable element index of one sort key (R-11).
+fn sort_key_index(key: PickerSortKey) -> usize {
+    match key {
+        PickerSortKey::Name => 0,
+        PickerSortKey::Size => 1,
+        PickerSortKey::Modified => 2,
     }
 }
 

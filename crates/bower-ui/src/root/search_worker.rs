@@ -5,15 +5,22 @@
 //! Replies carry the query generation, so the UI drops a stale answer.
 
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use bower_core::{NameQuery, compile_query, match_name};
+use bower_fs::find::{ContentMatch, ContentSearchJob};
 use bower_fs::{Engine, FileListJob, ScanCancel};
 use bower_shared::{Listing, Location};
 
 use crate::search::MAX_ROWS;
 
 use super::preview::lock_value;
+use super::search::SearchOpenTarget;
+
+/// The quiet time before one content search job starts (R-10, A-6, N-2).
+pub(super) const CONTENT_DEBOUNCE: Duration = Duration::from_millis(120);
 
 /// The row count of one scan chunk (N-41).
 const SCAN_CHUNK: usize = 512;
@@ -56,6 +63,103 @@ pub(super) struct OpenReply {
     pub(super) parent: Location,
     /// The parent listing result.
     pub(super) listing: std::result::Result<Listing, String>,
+    /// Where the selected row opens (R-10).
+    pub(super) target: SearchOpenTarget,
+}
+
+/// One reply from the content search worker (R-10, A-6, N-2).
+pub(super) enum ContentReply {
+    /// One chunk of content matches for one generation.
+    Matches {
+        generation: u64,
+        matches: Vec<ContentMatch>,
+    },
+    /// The content search child closed its output.
+    Done { generation: u64 },
+    /// The content search child failed.
+    Failed { generation: u64, message: String },
+}
+
+/// One content search job and its cancel handle (R-10, A-6, N-2).
+pub(super) struct ContentWorkers {
+    job: Option<ContentSearchJob>,
+    cancel: Option<ScanCancel>,
+    generation: u64,
+}
+
+impl ContentWorkers {
+    /// Start one `rg` content search below `root` (R-10, A-6, N-2).
+    ///
+    /// A missing `rg` returns the error message from the job start.
+    pub(super) fn start(
+        root: &Path,
+        query: &str,
+        generation: u64,
+    ) -> std::result::Result<Self, String> {
+        let job = ContentSearchJob::start(root, query).map_err(|error| error.message)?;
+        let cancel = job.handle();
+        Ok(Self {
+            job: Some(job),
+            cancel: Some(cancel),
+            generation,
+        })
+    }
+
+    /// Take every buffered chunk, and one done reply when the child closes
+    /// (R-10, A-6, N-2).
+    pub(super) fn take_replies(&mut self) -> Vec<ContentReply> {
+        let Some(job) = self.job.as_ref() else {
+            return Vec::new();
+        };
+        let generation = self.generation;
+        let mut replies = Vec::new();
+        let mut disconnected = false;
+        loop {
+            match job.receiver().try_recv() {
+                Ok(matches) => replies.push(ContentReply::Matches {
+                    generation,
+                    matches,
+                }),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected {
+            let error = job.error();
+            self.cancel();
+            match error {
+                Some(message) => replies.push(ContentReply::Failed {
+                    generation,
+                    message,
+                }),
+                None => replies.push(ContentReply::Done { generation }),
+            }
+        }
+        replies
+    }
+
+    /// Cancel the running `rg` child through its `ScanCancel` handle
+    /// (R-10, A-6, N-2).
+    pub(super) fn cancel(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        self.job = None;
+    }
+
+    /// Cancel the running child before the receiver drops.
+    pub(super) fn is_running(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
+impl Drop for ContentWorkers {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 /// The cancel handle of the scan thread, kept behind one lock (N-41).

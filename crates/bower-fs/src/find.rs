@@ -7,13 +7,13 @@
 use std::collections::VecDeque;
 use std::env;
 use std::ffi::OsStr;
-use std::io::{BufReader, Read};
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
-use bower_shared::{BowerError, CancelToken, Location, Result};
+use bower_shared::{BowerError, CancelToken, ErrorKind, Location, Result};
 use walkdir::WalkDir;
 
 use crate::walk::{WalkOptions, walk};
@@ -23,6 +23,9 @@ pub const MAX_ROWS: usize = 100_000;
 
 /// The row count of one result chunk (design section 22).
 pub const CHUNK: usize = 512;
+
+/// The largest match count of one content search (R-10, N-2).
+pub const MAX_CONTENT_MATCHES: usize = 10_000;
 
 /// The program that runs one recursive search.
 ///
@@ -127,7 +130,8 @@ pub fn program(engine: Engine) -> Option<&'static str> {
 /// The child argv list of one engine, without the program name.
 ///
 /// The caller starts the child in `root`, so the list names no search path.
-/// `Walk` and `Auto` give an empty list.
+/// The child prints one path per NUL byte (D-206). `Walk` and `Auto` give an
+/// empty list.
 pub fn argv(engine: Engine, _root: &Path, pattern: &str, max_depth: u32) -> Vec<String> {
     let depth = max_depth.to_string();
     match engine {
@@ -135,6 +139,7 @@ pub fn argv(engine: Engine, _root: &Path, pattern: &str, max_depth: u32) -> Vec<
             "--hidden".to_string(),
             "--max-depth".to_string(),
             depth,
+            "--print0".to_string(),
             "--".to_string(),
             pattern.to_string(),
         ],
@@ -143,6 +148,7 @@ pub fn argv(engine: Engine, _root: &Path, pattern: &str, max_depth: u32) -> Vec<
             "--hidden".to_string(),
             "--max-depth".to_string(),
             depth,
+            "--null".to_string(),
             "--glob".to_string(),
             pattern.to_string(),
         ],
@@ -150,19 +156,19 @@ pub fn argv(engine: Engine, _root: &Path, pattern: &str, max_depth: u32) -> Vec<
     }
 }
 
-/// Read one output line and give the location.
+/// Read one NUL-terminated record and give the location.
 ///
-/// The child prints one path per line. A relative path joins the root. An
-/// empty line gives `None`.
-pub fn parse_line(engine: Engine, line: &str, root: &Location) -> Option<Location> {
+/// The child prints one path per NUL byte. A newline stays part of the name.
+/// A relative path joins the root. An empty record gives `None`.
+pub fn parse_line(engine: Engine, record: &str, root: &Location) -> Option<Location> {
     if engine == Engine::Walk {
         return None;
     }
-    let line = line.trim_end_matches(['\r', '\n']);
-    if line.is_empty() {
+    let record = record.trim_end_matches('\0');
+    if record.is_empty() {
         return None;
     }
-    let path = Path::new(line);
+    let path = Path::new(record);
     if path.is_absolute() {
         Some(Location::new_local(path))
     } else {
@@ -359,6 +365,261 @@ impl ScanCancel {
             let _ = child.wait();
         }
     }
+
+    fn take_child(&self) -> Option<Child> {
+        self.child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+}
+
+/// One line match from one content search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentMatch {
+    /// The path of the file that holds the match.
+    pub path: PathBuf,
+    /// The one-based line number.
+    pub line: u32,
+    /// The one-based column number.
+    pub column: u32,
+    /// The text of the matched line.
+    pub snippet: String,
+}
+
+/// Parse NUL-delimited `rg --vimgrep` output into match rows.
+///
+/// Each record is `<path>\0<line>:<col>:<text>\n`. The parser reads the path
+/// bytes up to the first NUL, so a colon, space, or newline in the path stays
+/// part of the path. The snippet keeps colons and spaces. Malformed records
+/// drop. A relative path joins `root`.
+pub fn parse_rg_vimgrep_null(bytes: &[u8], root: &Path) -> Vec<ContentMatch> {
+    let mut matches = Vec::new();
+    let mut remaining = bytes;
+    while let Some(nul) = remaining.iter().position(|&byte| byte == 0) {
+        let path_bytes = &remaining[..nul];
+        remaining = &remaining[nul + 1..];
+        let (payload, next) = match remaining.iter().position(|&byte| byte == b'\n') {
+            Some(end) => (&remaining[..end], &remaining[end + 1..]),
+            None => (remaining, &[][..]),
+        };
+        remaining = next;
+        if path_bytes.is_empty() {
+            continue;
+        }
+        let Some((line, column, snippet)) = parse_vimgrep_payload(payload) else {
+            continue;
+        };
+        let path = Path::new(OsStr::from_bytes(path_bytes));
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        };
+        matches.push(ContentMatch {
+            path,
+            line,
+            column,
+            snippet,
+        });
+    }
+    matches
+}
+
+fn parse_vimgrep_payload(payload: &[u8]) -> Option<(u32, u32, String)> {
+    let mut parts = payload.splitn(3, |&byte| byte == b':');
+    let line = parse_content_number(parts.next()?)?;
+    let column = parse_content_number(parts.next()?)?;
+    let text = parts.next()?;
+    let snippet = String::from_utf8_lossy(text)
+        .trim_end_matches('\r')
+        .to_string();
+    Some((line, column, snippet))
+}
+
+fn parse_content_number(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() || !bytes.iter().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse::<u32>().ok()
+}
+
+/// One `rg` content search job below one local directory.
+///
+/// The job starts `rg` on a background thread and sends match chunks through
+/// the receiver. A cancel kills and reaps the child (R-10, A-6, N-2).
+#[derive(Debug)]
+pub struct ContentSearchJob {
+    cancel: ScanCancel,
+    receiver: mpsc::Receiver<Vec<ContentMatch>>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl ContentSearchJob {
+    /// Start one content search of `query` below `root`.
+    ///
+    /// A missing `rg` program gives `ErrorKind::NotFound`.
+    pub fn start(root: &Path, query: &str) -> Result<Self> {
+        Self::start_program("rg", root, query)
+    }
+
+    fn start_program(program: &str, root: &Path, query: &str) -> Result<Self> {
+        if !program_on_path(program) {
+            return Err(BowerError::new(
+                ErrorKind::NotFound,
+                format!("{program} is not on PATH"),
+            ));
+        }
+        let root = if root.is_absolute() {
+            root.to_path_buf()
+        } else {
+            std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf())
+        };
+        let mut child = Command::new(program)
+            .args([
+                "--vimgrep",
+                "--null",
+                "--no-heading",
+                "--color",
+                "never",
+                "--max-count",
+                "200",
+                "--",
+                query,
+            ])
+            .arg(&root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(BowerError::from)?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(BowerError::io(
+                "the content search child has no output pipe",
+            ));
+        };
+        let cancel = ScanCancel::new(Some(child));
+        let (sender, receiver) = mpsc::channel();
+        let error = Arc::new(Mutex::new(None));
+        let worker_cancel = cancel.clone();
+        let worker_error = Arc::clone(&error);
+        let spawned = std::thread::Builder::new()
+            .name("bower-content-search".to_string())
+            .spawn(move || run_content_search(stdout, &root, &worker_cancel, sender, worker_error));
+        if let Err(error) = spawned {
+            cancel.cancel();
+            return Err(BowerError::from(error));
+        }
+        Ok(Self {
+            cancel,
+            receiver,
+            error,
+        })
+    }
+
+    /// Give a cloneable cancel handle for this job.
+    pub fn handle(&self) -> ScanCancel {
+        self.cancel.clone()
+    }
+
+    /// Give the receiver of match chunks.
+    pub fn receiver(&self) -> &mpsc::Receiver<Vec<ContentMatch>> {
+        &self.receiver
+    }
+
+    /// The ripgrep failure message after the output closes (R-10).
+    pub fn error(&self) -> Option<String> {
+        self.error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl Drop for ContentSearchJob {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+fn run_content_search(
+    stdout: ChildStdout,
+    root: &Path,
+    cancel: &ScanCancel,
+    sender: mpsc::Sender<Vec<ContentMatch>>,
+    error: Arc<Mutex<Option<String>>>,
+) {
+    let mut reader = BufReader::new(stdout);
+    let capped = stream_content_matches(&mut reader, root, cancel, &sender);
+    if capped || cancel.is_cancelled() {
+        cancel.kill_child();
+        return;
+    }
+    if let Some(mut child) = cancel.take_child() {
+        match child.wait() {
+            Ok(status) if status.code().is_some_and(|code| code > 1) => {
+                let code = status.code().unwrap_or(0);
+                *error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(format!(
+                    "ripgrep content search failed with exit code {code}"
+                ));
+            }
+            Ok(_) => {}
+            Err(failure) => {
+                *error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(format!("ripgrep content search failed: {failure}"));
+            }
+        }
+    }
+}
+
+/// Stream content matches in bounded chunks and stop at the global cap (R-10).
+fn stream_content_matches(
+    reader: &mut impl BufRead,
+    root: &Path,
+    cancel: &ScanCancel,
+    sender: &mpsc::Sender<Vec<ContentMatch>>,
+) -> bool {
+    let mut line = Vec::new();
+    let mut pending = Vec::new();
+    let mut total = 0usize;
+    loop {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        line.clear();
+        let read = match reader.read_until(b'\n', &mut line) {
+            Ok(read) => read,
+            Err(_) => return false,
+        };
+        if read == 0 {
+            break;
+        }
+        for found in parse_rg_vimgrep_null(&line, root) {
+            if total >= MAX_CONTENT_MATCHES {
+                return true;
+            }
+            pending.push(found);
+            total += 1;
+            if pending.len() >= CHUNK && sender.send(std::mem::take(&mut pending)).is_err() {
+                return false;
+            }
+            if total >= MAX_CONTENT_MATCHES {
+                if !pending.is_empty() && sender.send(std::mem::take(&mut pending)).is_err() {
+                    return false;
+                }
+                return true;
+            }
+        }
+    }
+    if !pending.is_empty() && sender.send(pending).is_err() {
+        return false;
+    }
+    false
 }
 
 /// One raw file listing job below one local directory.
@@ -635,7 +896,7 @@ mod tests {
         let fd = argv(Engine::Fd, Path::new("/root"), "*.txt", 8);
         assert_eq!(
             fd,
-            vec!["--hidden", "--max-depth", "8", "--", "*.txt"]
+            vec!["--hidden", "--max-depth", "8", "--print0", "--", "*.txt"]
                 .into_iter()
                 .map(String::from)
                 .collect::<Vec<_>>()
@@ -643,10 +904,18 @@ mod tests {
         let rg = argv(Engine::Rg, Path::new("/root"), "*.txt", 8);
         assert_eq!(
             rg,
-            vec!["--files", "--hidden", "--max-depth", "8", "--glob", "*.txt"]
-                .into_iter()
-                .map(String::from)
-                .collect::<Vec<_>>()
+            vec![
+                "--files",
+                "--hidden",
+                "--max-depth",
+                "8",
+                "--null",
+                "--glob",
+                "*.txt"
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
         );
         assert!(argv(Engine::Walk, Path::new("/root"), "*.txt", 8).is_empty());
         assert!(argv(Engine::Auto, Path::new("/root"), "*.txt", 8).is_empty());
@@ -663,12 +932,170 @@ mod tests {
     #[test]
     fn parse_line_maps_relative_and_absolute() {
         let root = root();
-        let relative = parse_line(Engine::Fd, "sub/a.txt\n", &root);
+        let relative = parse_line(Engine::Fd, "sub/a.txt\0", &root);
         assert_eq!(relative, Some(root.join("sub/a.txt")));
-        let absolute = parse_line(Engine::Rg, "/etc/hosts\r\n", &root);
+        let absolute = parse_line(Engine::Rg, "/etc/hosts\0", &root);
         assert_eq!(absolute, Some(Location::new_local("/etc/hosts")));
+        let newline_name = parse_line(Engine::Fd, "a\nb\0", &root);
+        assert_eq!(newline_name, Some(root.join("a\nb")));
         assert_eq!(parse_line(Engine::Fd, "", &root), None);
-        assert_eq!(parse_line(Engine::Rg, "\n", &root), None);
+        assert_eq!(parse_line(Engine::Rg, "\0", &root), None);
+    }
+
+    #[test]
+    fn parse_rg_vimgrep_null_keeps_colons_and_spaces() {
+        let root = Path::new("/root");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"sub: dir/name: with: colons.txt\0");
+        bytes.extend_from_slice(b"12:34:let key: value = \"text with spaces\";\n");
+        bytes.extend_from_slice(b"/etc/hosts\0");
+        bytes.extend_from_slice(b"3:7:127.0.0.1 localhost\n");
+        assert_eq!(
+            parse_rg_vimgrep_null(&bytes, root),
+            vec![
+                ContentMatch {
+                    path: PathBuf::from("/root/sub: dir/name: with: colons.txt"),
+                    line: 12,
+                    column: 34,
+                    snippet: "let key: value = \"text with spaces\";".to_string(),
+                },
+                ContentMatch {
+                    path: PathBuf::from("/etc/hosts"),
+                    line: 3,
+                    column: 7,
+                    snippet: "127.0.0.1 localhost".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_rg_vimgrep_null_skips_malformed_records() {
+        let root = Path::new("/root");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"/root/empty\0\n");
+        bytes.extend_from_slice(b"\0 1:2:no path\n");
+        bytes.extend_from_slice(b"/root/no-colon\0not-a-match\n");
+        bytes.extend_from_slice(b"/root/bad-line\0x:2:text\n");
+        bytes.extend_from_slice(b"/root/bad-col\x001:y:text\n");
+        bytes.extend_from_slice(b"/root/no-text\x001:2\n");
+        bytes.extend_from_slice(b"/root/ok\x001:2:snippet: with colon\n");
+        bytes.extend_from_slice(b"no-nul-record\n");
+        assert_eq!(
+            parse_rg_vimgrep_null(&bytes, root),
+            vec![ContentMatch {
+                path: PathBuf::from("/root/ok"),
+                line: 1,
+                column: 2,
+                snippet: "snippet: with colon".to_string(),
+            }]
+        );
+        assert!(parse_rg_vimgrep_null(b"", root).is_empty());
+    }
+
+    #[test]
+    fn content_search_job_reports_a_missing_program() {
+        let dir = tempfile::tempdir().expect("the test root starts");
+        let error = match ContentSearchJob::start_program("bower-missing-rg", dir.path(), "needle")
+        {
+            Ok(_) => panic!("the missing program starts a job"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind, ErrorKind::NotFound);
+        assert!(error.message.contains("bower-missing-rg"));
+    }
+
+    #[test]
+    fn content_search_job_sends_ripgrep_matches() {
+        if !program_on_path("rg") {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("the test root starts");
+        std::fs::write(dir.path().join("sample.txt"), "alpha needle beta\nother\n")
+            .expect("the file writes");
+        let job = ContentSearchJob::start(dir.path(), "needle").expect("the job starts");
+        let mut rows = Vec::new();
+        loop {
+            match job
+                .receiver()
+                .recv_timeout(std::time::Duration::from_secs(10))
+            {
+                Ok(chunk) => rows.extend(chunk),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("the content search stops")
+                }
+            }
+        }
+        assert_eq!(
+            rows,
+            vec![ContentMatch {
+                path: dir.path().join("sample.txt"),
+                line: 1,
+                column: 7,
+                snippet: "alpha needle beta".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn content_search_stream_caps_matches_and_honors_cancel() {
+        let mut input = Vec::new();
+        for index in 0..(MAX_CONTENT_MATCHES + 25) {
+            input.extend_from_slice(
+                format!("/root/file.txt\0{}:1:match {index}\n", index + 1).as_bytes(),
+            );
+        }
+        let root = Path::new("/root");
+        let cancel = ScanCancel::new(None);
+        let (sender, receiver) = mpsc::channel();
+        let capped = stream_content_matches(
+            &mut std::io::Cursor::new(input.clone()),
+            root,
+            &cancel,
+            &sender,
+        );
+        assert!(capped);
+        let mut count = 0usize;
+        while let Ok(chunk) = receiver.try_recv() {
+            count += chunk.len();
+        }
+        assert_eq!(count, MAX_CONTENT_MATCHES);
+        let cancelling = ScanCancel::new(None);
+        cancelling.cancel();
+        let (sender, receiver) = mpsc::channel();
+        assert!(!stream_content_matches(
+            &mut std::io::Cursor::new(input),
+            root,
+            &cancelling,
+            &sender
+        ));
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn content_search_job_surfaces_a_regex_error_exit() {
+        if !program_on_path("rg") {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("the test root starts");
+        std::fs::write(dir.path().join("sample.txt"), "alpha needle beta\n")
+            .expect("the file writes");
+        let job = ContentSearchJob::start(dir.path(), "(").expect("the job starts");
+        loop {
+            match job
+                .receiver()
+                .recv_timeout(std::time::Duration::from_secs(10))
+            {
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("the content search stops")
+                }
+            }
+        }
+        let message = job.error().expect("the rg error surfaces");
+        assert!(message.contains("exit code 2"), "{message}");
     }
 
     #[test]

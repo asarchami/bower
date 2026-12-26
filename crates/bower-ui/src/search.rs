@@ -4,6 +4,9 @@
 //! and it starts no thread. The caller sends rows as the engine streams them.
 //! `pane:enter` on a row clears the list, so the search closes.
 
+use std::path::Path;
+
+use bower_fs::find::ContentMatch;
 use bower_shared::Location;
 
 /// The row cap of the list (design section 22).
@@ -13,11 +16,23 @@ pub const MAX_ROWS: usize = 100_000;
 /// (design section 11).
 pub const RECURSIVE_WINDOW: usize = 12;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// The line facts of one content-search row (`find:content`, R-10, A-6).
+pub struct ContentLine {
+    /// The one-based line number of the match.
+    pub line: u32,
+    /// The one-based column number of the match.
+    pub column: u32,
+    /// The matched line text.
+    pub snippet: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 /// One drawn row of the result list.
 ///
 /// The row carries the full location, the name, and the parent directory as
 /// text. `is_dir` comes from the caller, because a path alone tells no kind.
+/// A content-search row also carries its line facts.
 pub struct ResultRow {
     /// The full location of the entry.
     pub at: Location,
@@ -27,6 +42,8 @@ pub struct ResultRow {
     pub dir: String,
     /// True when the entry is a directory.
     pub is_dir: bool,
+    /// The matched line facts for a content-search row (R-10, A-6).
+    pub content: Option<ContentLine>,
 }
 
 /// Build one row from a location and its kind.
@@ -46,6 +63,44 @@ pub fn row_of(at: &Location, is_dir: bool) -> ResultRow {
         name,
         dir,
         is_dir,
+        content: None,
+    }
+}
+
+/// Build one content-search row from one match below `root` (R-10, A-6).
+///
+/// The row name is the path relative to the search root, so the modal draws
+/// `<relative_path>:<line>  <snippet>`.
+pub fn content_row_of(root: &Path, found: &ContentMatch) -> ResultRow {
+    let relative = found.path.strip_prefix(root).unwrap_or(&found.path);
+    let name = relative.to_string_lossy().into_owned();
+    let at = Location::new_local(&found.path);
+    let dir = found
+        .path
+        .parent()
+        .map(|parent| parent.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    ResultRow {
+        at,
+        name,
+        dir,
+        is_dir: false,
+        content: Some(ContentLine {
+            line: found.line,
+            column: found.column,
+            snippet: found.snippet.clone(),
+        }),
+    }
+}
+
+impl ResultRow {
+    /// The display text of one content-search row (R-10, A-6).
+    pub fn content_text(&self) -> Option<String> {
+        let content = self.content.as_ref()?;
+        Some(format!(
+            "{}:{}  {}",
+            self.name, content.line, content.snippet
+        ))
     }
 }
 
@@ -82,6 +137,34 @@ impl ResultList {
             }
             self.rows.push(row_of(&at, is_dir));
         }
+    }
+
+    /// Add one batch of content-search rows below `root` (R-10, A-6).
+    pub fn push_content_batch(
+        &mut self,
+        matches: impl IntoIterator<Item = ContentMatch>,
+        root: &Path,
+    ) {
+        for found in matches {
+            if self.rows.len() >= MAX_ROWS {
+                self.truncated = true;
+                return;
+            }
+            self.rows.push(content_row_of(root, &found));
+        }
+    }
+
+    /// Replace the rows with one content-search batch (R-10, A-6).
+    pub fn replace_content(
+        &mut self,
+        matches: impl IntoIterator<Item = ContentMatch>,
+        root: &Path,
+    ) {
+        self.rows.clear();
+        self.cursor = 0;
+        self.first = 0;
+        self.truncated = false;
+        self.push_content_batch(matches, root);
     }
 
     /// Mark the stream as complete.
@@ -389,6 +472,28 @@ mod tests {
         assert_eq!(list.cursor, 1);
         assert_eq!(list.first, 0);
         assert_eq!(list.rows.len(), 3);
+    }
+
+    #[test]
+    fn content_rows_show_the_relative_path_line_and_snippet() {
+        let root = std::path::Path::new("/work");
+        let found = ContentMatch {
+            path: PathBuf::from("/work/src/main.rs"),
+            line: 3,
+            column: 5,
+            snippet: "let x = 1;".to_string(),
+        };
+        let mut list = ResultList::new();
+        list.replace_content([found], root);
+        assert_eq!(list.rows.len(), 1);
+        let row = &list.rows[0];
+        assert_eq!(row.at, loc("/work/src/main.rs"));
+        assert_eq!(row.name, "src/main.rs");
+        assert_eq!(
+            row.content_text().as_deref(),
+            Some("src/main.rs:3  let x = 1;")
+        );
+        assert_eq!(row.content.as_ref().map(|line| line.column), Some(5));
     }
 
     #[test]

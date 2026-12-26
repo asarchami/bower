@@ -3,7 +3,7 @@
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use bower_config::{Theme, defaults};
@@ -12,18 +12,22 @@ use bower_core::{
     PickerOutcome, PickerRequest, Place, PlaceKind,
 };
 use bower_fs::{Local, Storage};
-use bower_shared::{IconId, Location};
+use bower_shared::format::{size_label, stamp_label};
+use bower_shared::{IconId, Kind, Location};
 
 use crate::colour::{hex, token};
+use crate::gpui_prelude::assets::IconName;
 use crate::gpui_prelude::test::TestWindowExt;
 use crate::gpui_prelude::{
     AnyWindowHandle, AppContext, Bounds, Entity, FileDropEvent, InputEvent, Modifiers, Role,
-    ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point, px,
+    ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point, px, size,
 };
 use crate::picker::keys::{PickerTarget, PointerGesture, pointer_action};
-use crate::picker::model::PickerFocus;
+use crate::picker::model::{PickerEntry, PickerFocus, PickerSortKey};
 use crate::picker::run::{PickerOutcomeMessage, PickerRunConfig, PickerRunner};
-use crate::picker::view::{PickerHover, PickerView};
+use crate::picker::view::{
+    PickerHover, PickerView, entry_icon, visible_list_rows, visible_place_rows,
+};
 
 fn home() -> Location {
     Location::new_local("/home/ada")
@@ -110,6 +114,25 @@ fn fixture(dir: &tempfile::TempDir) -> Arc<Local> {
     storage.write(&at.join("a.txt"), b"a").unwrap();
     storage.write(&at.join("b.txt"), b"b").unwrap();
     storage
+}
+
+#[derive(Default)]
+struct RecordingClipboard {
+    written: Mutex<Vec<String>>,
+}
+
+impl bower_core::Clipboard for RecordingClipboard {
+    fn copy(&self, text: &str) -> bower_shared::Result<Option<()>> {
+        self.written
+            .lock()
+            .expect("the clipboard lock")
+            .push(text.to_string());
+        Ok(Some(()))
+    }
+
+    fn paste(&self) -> bower_shared::Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 fn new_view(
@@ -1281,7 +1304,7 @@ fn picker_row_pointer_paths_cover_click_double_right_wheel_and_drop(cx: &mut Tes
     let storage = fixture(&dir);
     let at = Location::new_local(dir.path());
     let mut places = vec![place("Home", &at.to_string())];
-    for index in 1..12 {
+    for index in 1..64 {
         places.push(place(&format!("Place {index}"), "/tmp"));
     }
     let (view, outcomes, _delivered) =
@@ -1632,4 +1655,403 @@ fn picker_runner_opens_one_window_per_request_and_cancels_on_close(cx: &mut Test
         }
     );
     assert_eq!(runner.open_count(), 0);
+}
+
+#[test]
+fn picker_visible_row_counts_scale_with_viewport_height() {
+    assert_eq!(visible_list_rows(240.0), 4);
+    assert_eq!(visible_place_rows(240.0), 4);
+    assert_eq!(visible_list_rows(0.0), 4);
+    assert_eq!(visible_place_rows(0.0), 4);
+    assert!(visible_list_rows(1200.0) > visible_list_rows(300.0));
+    assert!(visible_place_rows(1200.0) > visible_place_rows(300.0));
+}
+
+#[gpui_kit::test]
+fn picker_rows_follow_small_and_tall_viewports(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    for index in 0..40 {
+        storage
+            .write(&at.join(format!("file{index:02}.txt")), b"x")
+            .unwrap();
+    }
+    let mut places = vec![place("Home", &at.to_string())];
+    for index in 1..48 {
+        places.push(place(&format!("Place {index}"), "/tmp"));
+    }
+    let (view, _outcomes, _delivered) =
+        new_view("viewport", open_request(&at, false, false), storage, places);
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    cx.simulate_window_resize(window, size(px(500.0), px(240.0)));
+    render(window, cx);
+    let small = entity.read_with(cx, |view, _| view.row_capacities());
+    assert_eq!(small, (visible_list_rows(240.0), visible_place_rows(240.0)));
+    assert_eq!(small.0, 4);
+    cx.simulate_window_resize(window, size(px(900.0), px(1200.0)));
+    render(window, cx);
+    let tall = entity.read_with(cx, |view, _| view.row_capacities());
+    assert_eq!(
+        tall,
+        (visible_list_rows(1200.0), visible_place_rows(1200.0))
+    );
+    assert!(tall.0 > small.0);
+    assert!(tall.1 > small.1);
+}
+
+#[gpui_kit::test]
+fn picker_sort_headers_click_reverse_and_metadata_columns(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    storage
+        .write(&at.join("long.txt"), b"012345678901")
+        .unwrap();
+    let (view, _outcomes, _delivered) = new_view(
+        "sort",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+    );
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    let (size, modified) = entity.read_with(cx, |view, _| {
+        let entry = view.model.entries.last().expect("the long file row");
+        assert_eq!(entry.display_name(), "long.txt");
+        (entry.size, entry.modified)
+    });
+    let expected_size = size_label(size);
+    let expected_modified = stamp_label(modified);
+    cx.update_window(window, |_, window, cx| {
+        assert_eq!(
+            window.find(("picker-row-size", 3usize)).label(),
+            Some(expected_size.as_str())
+        );
+        assert_eq!(
+            window.find(("picker-row-modified", 3usize)).label(),
+            Some(expected_modified.as_str())
+        );
+        window.hover(("picker-sort-header", 1usize), cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(
+                view.hover,
+                Some(PickerHover::SortHeader(PickerSortKey::Size))
+            );
+            assert!(
+                view.hover_fill(&PickerHover::SortHeader(PickerSortKey::Size))
+                    .is_some()
+            );
+        });
+        window.click(("picker-sort-header", 1usize), cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.model.sort_key, PickerSortKey::Size);
+            assert!(!view.model.sort_reverse);
+            let long = view
+                .model
+                .entries
+                .iter()
+                .rev()
+                .find(|entry| entry.kind == Kind::File)
+                .expect("a file row");
+            assert_eq!(long.display_name(), "long.txt");
+        });
+        window.click(("picker-sort-header", 1usize), cx);
+        entity.read_with(cx, |view, _| {
+            assert!(view.model.sort_reverse);
+            let long = view
+                .model
+                .entries
+                .iter()
+                .find(|entry| entry.kind == Kind::File)
+                .expect("a file row");
+            assert_eq!(long.display_name(), "long.txt");
+        });
+        let label = window
+            .find(("picker-sort-header", 1usize))
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(label.contains("Size"));
+        assert!(label.contains('▼'));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn picker_quick_filter_filters_rows_and_clears(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    storage.write(&at.join("long.txt"), b"long").unwrap();
+    let (view, _outcomes, _delivered) = new_view(
+        "filter",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+    );
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.press("/", cx);
+        entity.read_with(cx, |view, _| assert!(view.model.quick_filter_open));
+        window.render_frame(cx);
+        window.hover("picker-quick-filter", cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.hover, Some(PickerHover::QuickFilterField));
+            assert!(view.hover_fill(&PickerHover::QuickFilterField).is_some());
+        });
+        window.input("long", cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.model.quick_filter, "long");
+            let names: Vec<String> = view
+                .model
+                .entries
+                .iter()
+                .map(PickerEntry::display_name)
+                .collect();
+            assert_eq!(names, ["long.txt"]);
+        });
+        assert_eq!(window.find("picker-quick-filter").value(), Some("long"));
+        window.press("backspace", cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.model.quick_filter, "lon");
+            assert_eq!(view.model.entries.len(), 1);
+        });
+        window.hover("picker-quick-filter-clear", cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.hover, Some(PickerHover::QuickFilterClear));
+            assert!(view.hover_fill(&PickerHover::QuickFilterClear).is_some());
+        });
+        window.click("picker-quick-filter-clear", cx);
+        entity.read_with(cx, |view, _| {
+            assert!(!view.model.quick_filter_open);
+            assert!(view.model.quick_filter.is_empty());
+            assert_eq!(view.model.entries.len(), 4);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn picker_new_folder_is_available_in_directory_open_mode(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let (view, _outcomes, _delivered) = new_view(
+        "new-folder-dir",
+        open_request(&at, false, true),
+        storage,
+        vec![place("Home", &at.to_string())],
+    );
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        let button = window.find("picker-new-folder-button");
+        assert_eq!(button.role(), Some(Role::Button));
+        assert_eq!(button.label(), Some("New folder"));
+        window.click("picker-new-folder-button", cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.model.focus, PickerFocus::NewFolder);
+            assert_eq!(view.model.new_folder.as_deref(), Some(""));
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("picker-new-folder").is_some());
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.input("fresh", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(&entity, cx);
+    assert!(
+        dir.path().join("fresh").is_dir(),
+        "the picker creates the folder in directory open mode"
+    );
+}
+
+#[gpui_kit::test]
+fn picker_context_menu_opens_and_dispatches_rows(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let clipboard = Arc::new(RecordingClipboard::default());
+    let (mut view, _outcomes, _delivered) = new_view(
+        "menu",
+        open_request(&at, false, true),
+        storage,
+        vec![place("Home", &at.to_string())],
+    );
+    view.set_clipboard(clipboard.clone());
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.right_click(("picker-row", 0usize), cx);
+        entity.read_with(cx, |view, _| {
+            assert!(view.model.menu_open);
+            assert_eq!(view.model.cursor, 0);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("picker-menu").is_some());
+        assert_eq!(
+            window.find(("picker-menu-row", 3usize)).label(),
+            Some("Toggle Preview")
+        );
+        window.hover(("picker-menu-row", 3usize), cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.hover, Some(PickerHover::MenuRow(3)));
+            assert!(view.hover_fill(&PickerHover::MenuRow(3)).is_some());
+        });
+        window.click(("picker-menu-row", 3usize), cx);
+        entity.read_with(cx, |view, _| {
+            assert!(view.model.preview_open);
+            assert!(!view.model.menu_open);
+        });
+    })
+    .unwrap();
+    settle(&entity, cx);
+    render(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        assert!(window.try_find("picker-preview").is_some());
+        window.right_click(("picker-row", 1usize), cx);
+        window.render_frame(cx);
+        window.click(("picker-menu-row", 2usize), cx);
+        entity.read_with(cx, |view, _| {
+            assert!(!view.model.menu_open);
+            assert_eq!(view.model.cursor, 1);
+        });
+    })
+    .unwrap();
+    let written = clipboard
+        .written
+        .lock()
+        .expect("the clipboard lock")
+        .clone();
+    assert_eq!(written, vec![at.join("a.txt").to_string()]);
+}
+
+#[gpui_kit::test]
+fn picker_preview_panel_loads_text_and_toggles(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    storage
+        .write(&at.join("notes.txt"), b"hello preview text")
+        .unwrap();
+    let (view, _outcomes, _delivered) = new_view(
+        "preview",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+    );
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    let notes_index = entity.read_with(cx, |view, _| {
+        view.model
+            .entries
+            .iter()
+            .position(|entry| entry.display_name() == "notes.txt")
+            .expect("the notes row")
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.click(("picker-row", notes_index), cx);
+        window.hover("picker-preview-toggle", cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.hover, Some(PickerHover::PreviewToggle));
+            assert!(view.hover_fill(&PickerHover::PreviewToggle).is_some());
+        });
+        window.click("picker-preview-toggle", cx);
+        entity.read_with(cx, |view, _| assert!(view.model.preview_open));
+    })
+    .unwrap();
+    settle(&entity, cx);
+    render(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        assert!(window.try_find("picker-preview").is_some());
+        let label = window
+            .find("picker-preview-text")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(label.contains("notes.txt"), "the preview names the entry");
+        assert!(
+            label.contains("hello preview text"),
+            "the preview shows text"
+        );
+        assert!(
+            label.contains(&size_label(18)),
+            "the preview shows the size"
+        );
+        window.click("picker-preview-toggle", cx);
+        entity.read_with(cx, |view, _| {
+            assert!(!view.model.preview_open);
+            assert!(view.model.preview_text.is_none());
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("picker-preview").is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn picker_broken_symlink_uses_the_file_x_icon() {
+    let broken = PickerEntry {
+        at: Location::new_local("/work/broken"),
+        name: "broken".into(),
+        kind: Kind::Symlink,
+        hidden: false,
+        link_to: None,
+        size: 0,
+        modified: None,
+    };
+    assert_eq!(entry_icon(&broken), IconName::FileX);
+    let linked = PickerEntry {
+        link_to: Some(Location::new_local("/work/target")),
+        ..broken
+    };
+    assert_eq!(entry_icon(&linked), IconName::Link);
+}
+
+#[gpui_kit::test]
+fn escape_and_backdrop_close_the_picker_menu_without_closing_the_picker(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let (view, _outcomes, _delivered) = new_view(
+        "menu-close",
+        open_request(&at, false, true),
+        storage,
+        vec![place("Home", &at.to_string())],
+    );
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.right_click(("picker-row", 0usize), cx);
+        window.render_frame(cx);
+        entity.read_with(cx, |view, _| assert!(view.model.menu_open));
+        window.press("escape", cx);
+        entity.read_with(cx, |view, _| {
+            assert!(!view.model.menu_open);
+            assert!(!view.model.is_closed());
+        });
+        window.right_click(("picker-row", 0usize), cx);
+        window.render_frame(cx);
+        entity.read_with(cx, |view, _| assert!(view.model.menu_open));
+        window.click("picker-menu-backdrop", cx);
+        entity.read_with(cx, |view, _| {
+            assert!(!view.model.menu_open);
+            assert!(!view.model.is_closed());
+        });
+    })
+    .unwrap();
+    let _ = view;
 }

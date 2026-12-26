@@ -396,6 +396,7 @@ mod tests {
             show_hidden: true,
             sort: bower_fs::SortKey::Size,
             reverse: true,
+            sort_options: bower_fs::SortOptions::default(),
         };
         let state = to_state_with_defaults(&session, |path| path.is_dir(), &home, defaults);
         let pane = state.tabs[0].focused().expect("the pane");

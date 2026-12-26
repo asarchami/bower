@@ -1,12 +1,17 @@
 //! Root-mode probe, local background reads, retry confirm row, and navigation.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use bower_core::{Answer, CommandId, FocusId, Outcome, Pane, TaskId, TaskState};
 use bower_fs::{DiskSpace, ElevatedRouter, Storage};
-use bower_shared::{Kind, Listing, Location, PaneId, Scheme};
+use bower_shared::{Entry, Kind, Listing, Location, PaneId, Scheme};
+
+/// The Trash metadata of one listing (R-9).
+type TrashMeta = HashMap<Location, (Option<Location>, Option<SystemTime>)>;
 
 use crate::gpui_prelude::{App, Entity, Window};
 
@@ -60,6 +65,7 @@ pub(super) struct LocalReadRequest {
     select_name: Option<OsString>,
     refresh: bool,
     symlink: Option<SymlinkRead>,
+    trash: bool,
 }
 
 /// One listing result from the background read worker (R-8, R-104, D-4).
@@ -73,6 +79,7 @@ pub(super) struct RootRead {
     select_name: Option<OsString>,
     refresh: bool,
     fallback: Option<EntryFallback>,
+    trash_meta: Option<TrashMeta>,
 }
 
 /// One successful local listing for a pane (R-8, R-104).
@@ -84,6 +91,7 @@ struct LocalListing {
     disk_space: Option<DiskSpace>,
     select_name: Option<OsString>,
     refresh: bool,
+    trash_meta: Option<TrashMeta>,
 }
 
 impl Root {
@@ -156,6 +164,7 @@ impl Root {
             select_name,
             refresh,
             symlink,
+            trash,
         } = request;
         let root_mode = pane_by_id(&self.state, pane_id).is_some_and(|pane| pane.root);
         let storage: Arc<dyn Storage> = if root_mode {
@@ -174,13 +183,20 @@ impl Root {
         let built = std::thread::Builder::new()
             .name("bower-pane-read".to_string())
             .spawn(move || {
-                let (listing, disk_space, fallback) = match symlink {
+                let (listing, disk_space, fallback, trash_meta) = match symlink {
                     Some(entry) => match resolve_symlink_kind(storage.as_ref(), &entry.at) {
-                        Ok(Kind::Dir) => read_local(storage.as_ref(), &to),
-                        Ok(_) => (Err(String::new()), None, Some(entry.fallback)),
-                        Err(message) => (Err(message), None, None),
+                        Ok(Kind::Dir) => {
+                            let (listing, space, fallback) = read_local(storage.as_ref(), &to);
+                            (listing, space, fallback, None)
+                        }
+                        Ok(_) => (Err(String::new()), None, Some(entry.fallback), None),
+                        Err(message) => (Err(message), None, None, None),
                     },
-                    None => read_local(storage.as_ref(), &to),
+                    None if trash => read_trash_local(storage.as_ref(), &to),
+                    None => {
+                        let (listing, space, fallback) = read_local(storage.as_ref(), &to);
+                        (listing, space, fallback, None)
+                    }
                 };
                 let mut slot = lock_value(&slot);
                 if slot
@@ -197,6 +213,7 @@ impl Root {
                         select_name,
                         refresh,
                         fallback,
+                        trash_meta,
                     });
                 }
             });
@@ -286,6 +303,7 @@ impl Root {
             select_name,
             refresh,
             fallback,
+            trash_meta,
             ..
         } = done;
         if let Some(fallback) = fallback {
@@ -301,6 +319,7 @@ impl Root {
                 disk_space,
                 select_name,
                 refresh,
+                trash_meta,
             }),
             Err(message) => {
                 let root_mode = pane_by_id(&self.state, pane).is_some_and(|pane| pane.root);
@@ -327,6 +346,7 @@ impl Root {
             disk_space,
             select_name,
             refresh,
+            trash_meta,
         } = done;
         let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
             return;
@@ -359,6 +379,9 @@ impl Root {
             {
                 pane.cursor = index;
             }
+        }
+        if let Some(meta) = trash_meta {
+            self.state.trash_meta = meta;
         }
         if let Some(space) = disk_space {
             self.state.disk_space.insert(pane_id, space);
@@ -508,6 +531,7 @@ impl Root {
             select_name,
             refresh: true,
             symlink: None,
+            trash: false,
         });
         true
     }
@@ -534,6 +558,7 @@ impl Root {
             select_name,
             refresh: false,
             symlink: None,
+            trash: false,
         });
     }
 
@@ -568,6 +593,7 @@ impl Root {
                     select_name: None,
                     refresh: false,
                     symlink: Some(SymlinkRead { at, fallback }),
+                    trash: false,
                 });
                 Some(Outcome::Handled)
             }
@@ -672,6 +698,7 @@ impl Root {
                     select_name: Some(name),
                     refresh: false,
                     symlink: None,
+                    trash: false,
                 });
                 Some(Outcome::Handled)
             }
@@ -690,7 +717,7 @@ impl Root {
         }
     }
 
-    /// Handle `trash:browse` off the UI thread (R-8).
+    /// Handle `trash:browse` off the UI thread (R-8, R-9).
     fn trash_navigation(&mut self, pane: &Pane) -> Option<Outcome> {
         let Some(at) = trash_files_dir() else {
             return Some(Outcome::rejected("the trash folder does not exist"));
@@ -698,7 +725,15 @@ impl Root {
         if !self.intercepts(pane, &at) {
             return None;
         }
-        self.start_navigation(pane.id, at, None, None);
+        self.start_local_read(LocalReadRequest {
+            pane: pane.id,
+            to: at,
+            history: None,
+            select_name: None,
+            refresh: false,
+            symlink: None,
+            trash: true,
+        });
         Some(Outcome::Handled)
     }
 
@@ -734,6 +769,49 @@ fn read_local(
     let listing = storage.read_dir(to).map_err(|error| error.to_string());
     let disk_space = storage.disk_space(to).ok().flatten();
     (listing, disk_space, None)
+}
+
+/// Read one Trash folder listing and its metadata on the worker (R-9).
+fn read_trash_local(
+    storage: &dyn Storage,
+    at: &Location,
+) -> (
+    std::result::Result<Listing, String>,
+    Option<DiskSpace>,
+    Option<EntryFallback>,
+    Option<TrashMeta>,
+) {
+    let disk_space = storage.disk_space(at).ok().flatten();
+    let listing = match storage.read_dir(at) {
+        Ok(listing) => listing,
+        Err(error) => return (Err(error.to_string()), disk_space, None, None),
+    };
+    let items = storage.trash_items().unwrap_or_default();
+    let mut meta = HashMap::new();
+    let mut entries: Vec<Entry> = listing.entries.iter().cloned().collect();
+    for item in items {
+        let path = item.path.clone();
+        let deleted_at = item.deleted_at;
+        meta.insert(path.clone(), (item.original, deleted_at));
+        if entries.iter().any(|entry| at.join(&entry.name) == path) {
+            continue;
+        }
+        let mut entry = Entry::file(trash_entry_name(at, &path));
+        entry.modified = deleted_at;
+        entries.push(entry);
+    }
+    let mut listing = listing;
+    listing.entries = entries.into();
+    (Ok(listing), disk_space, None, Some(meta))
+}
+
+/// The entry name of one Trash item in its pane (R-9).
+fn trash_entry_name(at: &Location, path: &Location) -> OsString {
+    let relative = path
+        .path
+        .strip_prefix(&at.path)
+        .unwrap_or(path.path.as_path());
+    relative.as_os_str().to_os_string()
 }
 
 /// Resolve one symlink chain on the worker (R-8, R-9).

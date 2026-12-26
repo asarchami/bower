@@ -66,6 +66,8 @@ pub enum LineMode {
     Size,
     /// The modification time.
     Time,
+    /// All columns: permissions, size, and modification time (A-5).
+    All,
 }
 
 /// The confirm rule for `file:delete` (R-27).
@@ -108,6 +110,12 @@ pub struct General {
     pub sort: SortName,
     /// Reverse the sort order.
     pub reverse: bool,
+    /// Put directories before files (R-3, A-1).
+    pub dirs_first: bool,
+    /// Compare digit runs by numeric value (R-3, A-1).
+    pub natural_sort: bool,
+    /// Compare names without letter case (R-3, A-1).
+    pub case_insensitive: bool,
     /// The sidebar and main shares of the window.
     #[serde(deserialize_with = "deserialize_ratio")]
     pub ratio: Vec<f32>,
@@ -130,6 +138,9 @@ impl Default for General {
             preview_delay: 120,
             sort: SortName::Name,
             reverse: false,
+            dirs_first: true,
+            natural_sort: true,
+            case_insensitive: true,
             ratio: default_ratio(),
             linemode: LineMode::Name,
             follow_symlinks: false,
@@ -492,6 +503,33 @@ mod tests {
     fn the_default_text_parses_to_the_default_value() {
         let parsed = Config::from_text(&tmp("config.toml"), defaults::CONFIG_TEXT).unwrap();
         assert_eq!(parsed, Config::default());
+    }
+
+    #[test]
+    fn linemode_all_parses_and_round_trips() {
+        let text = "[general]\nlinemode = \"all\"\n";
+        let parsed = Config::from_text(&tmp("config.toml"), text).unwrap();
+        assert_eq!(parsed.general.linemode, LineMode::All);
+        let serialized = toml::to_string(&parsed).unwrap();
+        let round_tripped = Config::from_text(&tmp("config.toml"), &serialized).unwrap();
+        assert_eq!(round_tripped, parsed);
+    }
+
+    #[test]
+    fn the_sort_flags_default_to_true_and_parse() {
+        let config = Config::default();
+        assert!(config.general.dirs_first);
+        assert!(config.general.natural_sort);
+        assert!(config.general.case_insensitive);
+        let text =
+            "[general]\ndirs_first = false\nnatural_sort = false\ncase_insensitive = false\n";
+        let parsed = Config::from_text(&tmp("config.toml"), text).unwrap();
+        assert!(!parsed.general.dirs_first);
+        assert!(!parsed.general.natural_sort);
+        assert!(!parsed.general.case_insensitive);
+        let serialized = toml::to_string(&config).unwrap();
+        let round_tripped = Config::from_text(&tmp("config.toml"), &serialized).unwrap();
+        assert_eq!(round_tripped, config);
     }
 
     #[test]

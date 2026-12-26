@@ -342,6 +342,19 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                 title: "View",
                 ids: &["find:current", "find:recursive"],
             },
+            MenuSection {
+                title: "Sort",
+                ids: &[
+                    "view:sort-name",
+                    "view:sort-size",
+                    "view:sort-mtime",
+                    "view:sort-ext",
+                    "view:sort-reverse",
+                    "view:toggle-dirs-first",
+                    "view:toggle-natural-sort",
+                    "view:toggle-case-insensitive",
+                ],
+            },
         ],
         MenuTarget::PaneFolder => vec![
             MenuSection {
@@ -380,6 +393,19 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
             MenuSection {
                 title: "View",
                 ids: &["find:current", "find:recursive"],
+            },
+            MenuSection {
+                title: "Sort",
+                ids: &[
+                    "view:sort-name",
+                    "view:sort-size",
+                    "view:sort-mtime",
+                    "view:sort-ext",
+                    "view:sort-reverse",
+                    "view:toggle-dirs-first",
+                    "view:toggle-natural-sort",
+                    "view:toggle-case-insensitive",
+                ],
             },
         ],
         MenuTarget::PaneArchive => vec![
@@ -427,6 +453,19 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                 title: "View",
                 ids: &["find:current", "find:recursive"],
             },
+            MenuSection {
+                title: "Sort",
+                ids: &[
+                    "view:sort-name",
+                    "view:sort-size",
+                    "view:sort-mtime",
+                    "view:sort-ext",
+                    "view:sort-reverse",
+                    "view:toggle-dirs-first",
+                    "view:toggle-natural-sort",
+                    "view:toggle-case-insensitive",
+                ],
+            },
         ],
         MenuTarget::PaneExecutable => vec![
             MenuSection {
@@ -472,6 +511,19 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                 title: "View",
                 ids: &["find:current", "find:recursive"],
             },
+            MenuSection {
+                title: "Sort",
+                ids: &[
+                    "view:sort-name",
+                    "view:sort-size",
+                    "view:sort-mtime",
+                    "view:sort-ext",
+                    "view:sort-reverse",
+                    "view:toggle-dirs-first",
+                    "view:toggle-natural-sort",
+                    "view:toggle-case-insensitive",
+                ],
+            },
         ],
         MenuTarget::PaneEmpty => vec![
             MenuSection {
@@ -502,6 +554,9 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                     "view:sort-mtime",
                     "view:sort-ext",
                     "view:sort-reverse",
+                    "view:toggle-dirs-first",
+                    "view:toggle-natural-sort",
+                    "view:toggle-case-insensitive",
                 ],
             },
             MenuSection {
@@ -1064,19 +1119,19 @@ mod tests {
         let cases = [
             (
                 MenuTarget::PaneFile,
-                vec!["Open", "Edit", "Info", "Metadata", "Select", "View"],
+                vec!["Open", "Edit", "Info", "Metadata", "Select", "View", "Sort"],
             ),
             (
                 MenuTarget::PaneFolder,
-                vec!["Open", "Edit", "Info", "Metadata", "Select", "View"],
+                vec!["Open", "Edit", "Info", "Metadata", "Select", "View", "Sort"],
             ),
             (
                 MenuTarget::PaneArchive,
-                vec!["Open", "Edit", "Info", "Metadata", "Select", "View"],
+                vec!["Open", "Edit", "Info", "Metadata", "Select", "View", "Sort"],
             ),
             (
                 MenuTarget::PaneExecutable,
-                vec!["Open", "Edit", "Info", "Metadata", "Select", "View"],
+                vec!["Open", "Edit", "Info", "Metadata", "Select", "View", "Sort"],
             ),
             (
                 MenuTarget::PaneEmpty,
@@ -1172,6 +1227,9 @@ mod tests {
             "view:sort-mtime",
             "view:sort-ext",
             "view:sort-reverse",
+            "view:toggle-dirs-first",
+            "view:toggle-natural-sort",
+            "view:toggle-case-insensitive",
         ];
         let pane_two: &[&'static str] = &["pane:swap", "pane:close", "app:terminal", "app:shell"];
         let history: &[&'static str] = &["file:undo", "file:redo", "undo:history"];
@@ -1195,11 +1253,21 @@ mod tests {
         let cases: Vec<(MenuTarget, Vec<&'static str>)> = vec![
             (
                 MenuTarget::PaneFile,
-                expected(&[file_open, file_edit, file_info, metadata, select, find]),
+                expected(&[
+                    file_open, file_edit, file_info, metadata, select, find, sort,
+                ]),
             ),
             (
                 MenuTarget::PaneFolder,
-                expected(&[folder_open, file_edit, folder_info, metadata, select, find]),
+                expected(&[
+                    folder_open,
+                    file_edit,
+                    folder_info,
+                    metadata,
+                    select,
+                    find,
+                    sort,
+                ]),
             ),
             (
                 MenuTarget::PaneArchive,
@@ -1210,6 +1278,7 @@ mod tests {
                     metadata,
                     select,
                     find,
+                    sort,
                 ]),
             ),
             (
@@ -1221,6 +1290,7 @@ mod tests {
                     metadata,
                     select,
                     find,
+                    sort,
                 ]),
             ),
             (
@@ -1362,6 +1432,15 @@ mod tests {
                 "select:clear",
                 "|",
                 "find:current",
+                "|",
+                "view:sort-name",
+                "view:sort-size",
+                "view:sort-mtime",
+                "view:sort-ext",
+                "view:sort-reverse",
+                "view:toggle-dirs-first",
+                "view:toggle-natural-sort",
+                "view:toggle-case-insensitive",
             ]
         );
         for hidden in [
@@ -1790,7 +1869,13 @@ mod tests {
             &PaletteContext::ssh(),
         );
         let ids = entry_ids(&entries);
-        for allowed in ["pane:enter", "ssh:reconnect", "file:delete", "file:rename"] {
+        for allowed in [
+            "pane:enter",
+            "ssh:reconnect",
+            "file:delete",
+            "file:rename",
+            "find:current",
+        ] {
             assert!(ids.contains(&allowed), "{allowed} stays in the remote menu");
         }
         for hidden in [
@@ -1800,7 +1885,6 @@ mod tests {
             "file:open-with",
             "preview:open",
             "archive:browse",
-            "find:current",
             "find:recursive",
             "app:terminal",
             "app:shell",

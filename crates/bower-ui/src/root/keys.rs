@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use bower_core::{Answer, Chord, FocusId, Group, IoJob, IoReply, IoSubmit, Mods};
+use bower_core::{Answer, Chord, ConflictPolicy, FocusId, Group, IoJob, IoReply, IoSubmit, Mods};
 use bower_shared::{Kind, PlatformKey, Scheme, SshSession};
 
 use crate::dispatch::Step;
@@ -16,6 +16,7 @@ use crate::properties::{ChecksumPanel, PropertiesPanel};
 
 use super::Overlay;
 use super::Root;
+use super::search::SearchOpenTarget;
 
 /// One key press with its modifiers (design section 3.7).
 pub(super) struct KeyPress<'a> {
@@ -77,7 +78,9 @@ impl Root {
     pub(super) fn on_key_press(&mut self, press: KeyPress<'_>) -> bool {
         let now = Instant::now();
         self.note_search_activity(now);
+        self.poll_path_completion();
         let handled = self.on_key_press_inner(press);
+        self.record_frecency_visits();
         self.sync_prewarm_change(now);
         handled
     }
@@ -87,11 +90,22 @@ impl Root {
         if search_key(self, &press) {
             return true;
         }
+        if path_bar_combo(self, &press) {
+            return true;
+        }
+        if self.path_bar.active && !press.ctrl && !press.alt && self.path_bar_key(press.key) {
+            return true;
+        }
         if press.key == "Esc" && !press.ctrl && !press.alt && self.drag.is_some() {
             self.cancel_drag();
             return true;
         }
         if close_preview_key(self, &press) {
+            return true;
+        }
+        if self.overlay == Overlay::BulkRename
+            && self.bulk_rename_control_combo(press.key, press.ctrl, press.alt)
+        {
             return true;
         }
         if self.overlay == Overlay::Input
@@ -189,7 +203,7 @@ impl Root {
     /// Give one unmodified key to the open overlay (R-83).
     fn overlay_panel_key(&mut self, key: &str) -> Option<bool> {
         match self.overlay {
-            Overlay::None => None,
+            Overlay::None => self.nav_menu_key(key),
             Overlay::Palette => self.palette_key(key),
             Overlay::FavoriteFiles => self.favorite_files_key(key),
             Overlay::Tasks => self.task_key(key),
@@ -199,11 +213,32 @@ impl Root {
             Overlay::Menu => self.menu_key(key),
             Overlay::Hints => self.hint_key(key),
             Overlay::Input => self.input_key(key),
+            Overlay::Frecency => self.frecency_key(key),
+            Overlay::Conflict => self.conflict_key(key),
+            Overlay::BulkRename => self.bulk_rename_key(key),
             // W5 routes the current search keys before this fallback.
             Overlay::CurrentSearch => None,
             // W7 routes the recursive modal keys before this fallback.
             Overlay::RecursiveSearch => None,
         }
+    }
+}
+
+impl Root {
+    /// The key path of the open conflict modal (R-6, D-3).
+    pub(super) fn conflict_key(&mut self, key: &str) -> Option<bool> {
+        if key == "Esc" {
+            self.cancel_conflict();
+            return Some(true);
+        }
+        match key.to_ascii_lowercase().as_str() {
+            "a" => self.toggle_conflict_apply_all(),
+            "r" => self.submit_conflict_policy(ConflictPolicy::Replace),
+            "k" => self.submit_conflict_policy(ConflictPolicy::KeepBoth),
+            "s" => self.submit_conflict_policy(ConflictPolicy::Skip),
+            _ => {}
+        }
+        Some(true)
     }
 }
 
@@ -292,7 +327,9 @@ impl Root {
             return;
         };
         self.stale = true;
-        self.run_command(id, None);
+        if !self.run_nav_ux_command(id, None) {
+            self.run_command(id, None);
+        }
         self.overlay = self.derive_overlay();
     }
 
@@ -816,11 +853,15 @@ impl Root {
         // The palette closes before the command draws its own view (R-83).
         self.state.palette_open = false;
         self.overlay = self.derive_overlay();
+        let args = line.as_ref().map(|(_, arguments)| arguments.clone());
         let Some(id) = run else {
             self.notify_error("the command line names no command");
             return;
         };
         self.stale = true;
+        if self.run_nav_ux_command(id, args.as_deref()) {
+            return;
+        }
         match line {
             Some((_, arguments)) if !arguments.is_empty() => {
                 let text = arguments.join(" ");
@@ -973,7 +1014,7 @@ impl Root {
 /// `n` and `p` keys, and ends on any other key so the normal key path runs
 /// (D-199, A-83).
 fn search_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
-    if root.recursive_search_open() {
+    if root.search_modal_open() {
         recursive_modal_key(root, press);
         return true;
     }
@@ -996,10 +1037,25 @@ fn search_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
     false
 }
 
-/// Apply one key to the open recursive modal (R-208, R-211 to R-215).
+/// Apply one key to the open recursive or content modal (R-208, R-211 to
+/// R-215, R-10).
 ///
-/// A chord with `Ctrl` or `Alt` changes nothing.
+/// `Esc` closes the result context menu before the modal. `Ctrl+Enter` opens
+/// the selected row in a new tab, `Alt+Enter` opens it in a split, and any
+/// other chord changes nothing.
 fn recursive_modal_key(root: &mut Root, press: &KeyPress<'_>) {
+    if press.key == "Esc" && root.close_search_menu() {
+        return;
+    }
+    let _ = root.close_search_menu();
+    if press.ctrl && !press.alt && press.key == "Enter" {
+        let _ = root.open_search_target(SearchOpenTarget::NewTab);
+        return;
+    }
+    if press.alt && !press.ctrl && press.key == "Enter" {
+        let _ = root.open_search_target(SearchOpenTarget::SplitPane);
+        return;
+    }
     if press.ctrl || press.alt {
         return;
     }
@@ -1084,6 +1140,27 @@ fn clear_marks_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
     false
 }
 
+/// Open the editable path bar on `Ctrl+L` in a one-pane tab (R-1).
+///
+/// A split tab keeps the `focus:right` chord so the two panes stay reachable
+/// by keyboard.
+fn path_bar_combo(root: &mut Root, press: &KeyPress<'_>) -> bool {
+    if !press.ctrl || press.alt || press.shift || press.key != "l" {
+        return false;
+    }
+    let split = root
+        .state
+        .active_tab()
+        .is_some_and(|tab| tab.panes.len() >= 2);
+    if split {
+        return false;
+    }
+    if !root.path_bar.active {
+        root.enter_path_bar(None);
+    }
+    true
+}
+
 /// Press one chord on the dispatcher of the focus section (design section 9,
 /// D-32).
 fn press_chord(root: &mut Root, press: &KeyPress<'_>) -> Option<(Step, Option<u32>)> {
@@ -1132,6 +1209,9 @@ fn apply_step(root: &mut Root, step: Step, key_digit: Option<u32>) -> bool {
             // (R-181, D-174).
             if id.as_str() == "input:context-menu" {
                 root.open_keyboard_menu();
+            }
+            if root.run_nav_ux_command(id, None) {
+                return true;
             }
             root.run_command(id, None)
         }

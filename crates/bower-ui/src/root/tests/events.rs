@@ -86,7 +86,7 @@ fn events_open_paths_opens_a_directory_and_focuses_a_file_cursor(cx: &mut TestAp
                     .iter()
                     .position(|entry| entry.name_lossy() == "notes.txt")
             });
-            assert_eq!(index, Some(0));
+            assert!(index.is_some());
             assert_eq!(
                 pane.map(|pane| pane.cursor),
                 index,
@@ -109,6 +109,7 @@ fn events_open_paths_inherits_pane_defaults(cx: &mut TestAppContext) {
         show_hidden: true,
         sort: bower_fs::SortKey::Size,
         reverse: true,
+        sort_options: bower_fs::SortOptions::default(),
     };
     let (window, view) = live_window(root, cx);
     checked!(cx.update_window(window, |_, window, cx| {

@@ -286,7 +286,6 @@ fn ssh_command_remote_only_rows_are_hidden_on_ssh() {
         "file:open-with",
         "app:terminal",
         "app:shell",
-        "find:current",
         "find:recursive",
         "preview:open",
         "pane:elevate",
@@ -303,5 +302,9 @@ fn ssh_command_remote_only_rows_are_hidden_on_ssh() {
     }
     let yank = registry.get(CommandId("file:yank")).expect("file:yank");
     assert!(yank.available(&PaletteContext::ssh()));
+    let find = registry
+        .get(CommandId("find:current"))
+        .expect("find:current");
+    assert!(find.available(&PaletteContext::ssh()));
     let _ = UNBOUND;
 }

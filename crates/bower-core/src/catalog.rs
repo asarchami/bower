@@ -62,6 +62,14 @@ const ROWS: &[CommandRow] = &[
         "R-4",
     ),
     row(
+        "pane:goto",
+        "Go to path",
+        Group::Navigate,
+        "mgr",
+        &[],
+        "R-1",
+    ),
+    row(
         "pane:close",
         "Close pane",
         Group::View,
@@ -84,6 +92,14 @@ const ROWS: &[CommandRow] = &[
         "mgr",
         &["L"],
         "R-10",
+    ),
+    row(
+        "nav:frecency",
+        "Recent folders",
+        Group::Navigate,
+        "mgr",
+        &[],
+        "R-2",
     ),
     row(
         "cursor:down",
@@ -229,6 +245,30 @@ const ROWS: &[CommandRow] = &[
         "mgr",
         &[", r"],
         "R-32",
+    ),
+    row(
+        "view:toggle-dirs-first",
+        "Directories first",
+        Group::View,
+        "mgr",
+        &[],
+        "R-3",
+    ),
+    row(
+        "view:toggle-natural-sort",
+        "Natural sort",
+        Group::View,
+        "mgr",
+        &[],
+        "R-3",
+    ),
+    row(
+        "view:toggle-case-insensitive",
+        "Case-insensitive sort",
+        Group::View,
+        "mgr",
+        &[],
+        "R-3",
     ),
     row("view:filter", "Filter", Group::View, "mgr", &["f"], "R-33"),
     row(
@@ -652,6 +692,22 @@ const ROWS: &[CommandRow] = &[
     ),
     row("file:rename", "Rename", Group::File, "mgr", &["r"], "R-29"),
     row(
+        "file:bulk-rename",
+        "Bulk rename",
+        Group::File,
+        "mgr",
+        &[],
+        "R-7",
+    ),
+    row(
+        "file:editor-rename",
+        "Rename in editor",
+        Group::File,
+        "mgr",
+        &[],
+        "R-7",
+    ),
+    row(
         "file:create-dir",
         "New directory",
         Group::File,
@@ -738,6 +794,14 @@ const ROWS: &[CommandRow] = &[
         "mgr",
         &["<leader>/"],
         "R-34",
+    ),
+    row(
+        "find:content",
+        "Find content",
+        Group::Navigate,
+        "mgr",
+        &[],
+        "R-10",
     ),
     row("task:list", "Task list", Group::App, "mgr", &["?"], "R-30"),
     row(
@@ -915,10 +979,52 @@ impl Command for CatalogCommand {
     }
 }
 
+/// The root-handled commands that are shipped and ready in the palette.
+const READY_ROOT_IDS: &[&str] = &[
+    "pane:goto",
+    "nav:frecency",
+    "file:bulk-rename",
+    "file:editor-rename",
+    "find:content",
+];
+
+/// One ready command that the root handles before the normal dispatch.
+#[derive(Clone, Copy, Debug)]
+struct ReadyRootCommand {
+    row: CommandRow,
+}
+
+impl Command for ReadyRootCommand {
+    fn id(&self) -> CommandId {
+        CommandId(self.row.id)
+    }
+
+    fn title(&self) -> &'static str {
+        self.row.title
+    }
+
+    fn group(&self) -> Group {
+        self.row.group
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        self.row.chords
+    }
+
+    fn in_palette(&self) -> bool {
+        true
+    }
+
+    fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+        Outcome::Handled
+    }
+}
+
 /// Build the registry of design section 9.1 (D-29).
 ///
-/// A real command of `commands.rs` keeps its own row. A row without a real
-/// command gets a `CatalogCommand`.
+/// A real command of `commands.rs` keeps its own row. A root-handled ready
+/// row joins with `ReadyRootCommand`. A row without a real command gets a
+/// `CatalogCommand`.
 pub fn full_registry() -> Registry {
     let mut registry = Registry::new();
     let shipped = commands::task_commands()
@@ -937,6 +1043,9 @@ pub fn full_registry() -> Registry {
         .chain(commands::app_commands())
         .chain(commands::root_commands())
         .chain(commands::search_commands())
+        .chain(std::iter::once(
+            Box::new(crate::drag::DragCancel) as Box<dyn Command>
+        ))
         .chain(crate::nav_commands());
     for command in shipped {
         let _ = registry.add(command);
@@ -946,7 +1055,11 @@ pub fn full_registry() -> Registry {
             continue;
         }
         // The id is new, so this add cannot fail.
-        let _ = registry.add(Box::new(CatalogCommand { row: *row }));
+        if READY_ROOT_IDS.contains(&row.id) {
+            let _ = registry.add(Box::new(ReadyRootCommand { row: *row }));
+        } else {
+            let _ = registry.add(Box::new(CatalogCommand { row: *row }));
+        }
     }
     registry
 }

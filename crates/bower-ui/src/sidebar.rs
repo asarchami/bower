@@ -198,6 +198,9 @@ impl SidebarView {
         if let Some(row) = rows.iter().find(|row| row.file_favorite) {
             headings.push((row.index, "★ Favorite files"));
         }
+        if !rows.iter().any(|row| row.favorite) {
+            headings.push((rows.len(), "★ Favorites"));
+        }
         headings
     }
 
@@ -339,6 +342,22 @@ impl SidebarView {
                 line = line.bg(style.hover_bg);
             }
             column = column.child(on_row(row.index, line));
+        }
+        let row_count = self.rows().len();
+        for (anchor, label) in headings.iter().filter(|(at, _)| *at >= row_count) {
+            let mut heading = div()
+                .mt(style.heading.margin_top)
+                .pt(style.heading.padding_top)
+                .border_t(style.heading.border_width)
+                .border_color(style.heading.border_color)
+                .text_size(px(style.heading.size))
+                .text_color(style.heading.color)
+                .truncate()
+                .child(*label);
+            if self.heading_highlight == Some(*anchor) {
+                heading = heading.bg(style.marked_bg);
+            }
+            column = column.child(on_heading(*anchor, heading));
         }
         column
     }
@@ -634,6 +653,18 @@ mod tests {
     fn the_favorite_rows_take_one_heading() {
         let headings = view().headings();
         assert_eq!(headings, vec![(1, "★ Favorites")]);
+    }
+
+    #[test]
+    fn an_empty_favorites_block_still_has_a_heading_target() {
+        let state = SidebarState {
+            places: vec![place("Home", "home", "/home/ada", PlaceKind::Fixed)],
+            cursor: 0,
+            collapsed: false,
+            favorite_files: Vec::new(),
+        };
+        let view = SidebarView::new(state, true, Theme::default());
+        assert_eq!(view.headings(), vec![(1, "★ Favorites")]);
     }
 
     #[test]

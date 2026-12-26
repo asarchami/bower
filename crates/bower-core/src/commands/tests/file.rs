@@ -1,7 +1,12 @@
 //! Command tests.
 
 use super::*;
+use crate::commands::common::conflict_label;
+use crate::plan::ConflictPrompt;
 use crate::register::gnome_copied_files;
+use bower_fs::storage::TrashItem;
+use bower_fs::{BoxReader, Mount, Progress, WatchSink, WatcherHandle};
+use bower_shared::CancelToken;
 
 /// Wait for the one copy task and assert that it ends `Done`.
 fn wait_copy_done(run: &TestRun) -> TaskView {
@@ -540,13 +545,18 @@ fn a_name_that_the_target_holds_asks_for_the_whole_plan() {
     assert_eq!(outcome, Outcome::Handled);
 
     let (outcome, _) = run.with_clipboard(&clipboard, |cx, clip| paste(cx, clip));
-    assert_eq!(
-        outcome,
-        Outcome::NeedsInput(InputSpec::with_initial(
-            "The target holds an entry with this name",
-            "replace"
-        ))
-    );
+    let source = Location::new_local(dir.path().join("a.txt"));
+    let entry = run.storage.stat(&source).expect("the target entry");
+    let expected = ConflictPrompt {
+        source: source.clone(),
+        target: source,
+        source_size: Some(entry.size),
+        source_mtime: entry.modified,
+        target_size: Some(entry.size),
+        target_mtime: entry.modified,
+        remaining: 1,
+    };
+    assert_eq!(outcome, Outcome::Conflict(expected));
     assert!(run.tasks.snapshot().is_empty());
 }
 
@@ -1179,14 +1189,26 @@ fn extract_prompts_on_an_existing_target_and_respects_skip_and_keep_both() {
     storage
         .create_dir(&Location::new_local(dir.path().join("one")))
         .expect("make the existing target");
-    let prompt = "The target holds an entry with this name";
-    let need = InputSpec::with_initial(prompt, "replace");
+    let source = Location::new_local(dir.path().join("one.zip"));
+    let target = Location::new_local(dir.path().join("one"));
+    let source_entry = storage.stat(&source).expect("the archive entry");
+    let target_entry = storage.stat(&target).expect("the target entry");
+    let expected = ConflictPrompt {
+        source,
+        target,
+        source_size: Some(source_entry.size),
+        source_mtime: source_entry.modified,
+        target_size: Some(target_entry.size),
+        target_mtime: target_entry.modified,
+        remaining: 1,
+    };
+    let prompt = conflict_label(&expected);
 
     let mut run = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
-    assert_eq!(run.run(&FileExtract), Outcome::NeedsInput(need.clone()));
+    assert_eq!(run.run(&FileExtract), Outcome::Conflict(expected.clone()));
     assert!(run.tasks.snapshot().is_empty());
     assert_eq!(
-        run.with_answer(&FileExtract, prompt, "skip"),
+        run.with_answer(&FileExtract, &prompt, "skip"),
         Outcome::Handled
     );
     assert!(run.tasks.snapshot().is_empty());
@@ -1197,8 +1219,9 @@ fn extract_prompts_on_an_existing_target_and_respects_skip_and_keep_both() {
     );
 
     let mut keep = cursor_run(dir.path(), Arc::clone(&storage), "one.zip");
+    assert_eq!(keep.run(&FileExtract), Outcome::Conflict(expected));
     assert_eq!(
-        keep.with_answer(&FileExtract, prompt, "keep both"),
+        keep.with_answer(&FileExtract, &prompt, "keep both"),
         Outcome::Handled
     );
     wait_plan_done(&keep, PlanKind::Extract, "the extract task ends");
@@ -1230,8 +1253,20 @@ fn compress_prompts_on_an_existing_archive_and_respects_skip_and_keep_both() {
     let storage: Arc<dyn Storage> = Arc::new(Local::new());
     write_file(&*storage, dir.path(), "a.txt", 3);
     write_file(&*storage, dir.path(), "a.txt.tar.gz", 5);
-    let prompt = "The target holds an entry with this name";
-    let need = InputSpec::with_initial(prompt, "replace");
+    let source = Location::new_local(dir.path().join("a.txt"));
+    let archive = Location::new_local(dir.path().join("a.txt.tar.gz"));
+    let source_entry = storage.stat(&source).expect("the source entry");
+    let archive_entry = storage.stat(&archive).expect("the archive entry");
+    let expected = ConflictPrompt {
+        source,
+        target: archive,
+        source_size: Some(source_entry.size),
+        source_mtime: source_entry.modified,
+        target_size: Some(archive_entry.size),
+        target_mtime: archive_entry.modified,
+        remaining: 1,
+    };
+    let prompt = conflict_label(&expected);
 
     let mut run = cursor_run(dir.path(), Arc::clone(&storage), "a.txt");
     assert_eq!(
@@ -1240,18 +1275,18 @@ fn compress_prompts_on_an_existing_archive_and_respects_skip_and_keep_both() {
     );
     assert_eq!(
         run.with_answer(&FileCompress, "Archive name", "a.txt.tar.gz"),
-        Outcome::NeedsInput(need.clone())
+        Outcome::Conflict(expected.clone())
     );
     assert!(run.tasks.snapshot().is_empty());
-    assert_compress_skip(&mut run, prompt);
+    assert_compress_skip(&mut run, &prompt);
 
     let mut keep = cursor_run(dir.path(), Arc::clone(&storage), "a.txt");
     assert_eq!(
         keep.with_answer(&FileCompress, "Archive name", "a.txt.tar.gz"),
-        Outcome::NeedsInput(need)
+        Outcome::Conflict(expected)
     );
     assert_eq!(
-        keep.with_answer(&FileCompress, prompt, "keep both"),
+        keep.with_answer(&FileCompress, &prompt, "keep both"),
         Outcome::Handled
     );
     wait_plan_done(&keep, PlanKind::Compress, "the compress task ends");
@@ -1276,26 +1311,39 @@ fn compress_with_an_absent_target_submits_without_a_conflict_prompt() {
 }
 
 #[test]
-fn compress_custom_conflict_prompt_keeps_the_chosen_archive_name() {
+fn compress_custom_conflict_keeps_the_chosen_archive_name() {
     let dir = tempfile::tempdir().expect("the test directory");
     let storage: Arc<dyn Storage> = Arc::new(Local::new());
     write_file(&*storage, dir.path(), "a.txt", 3);
     write_file(&*storage, dir.path(), "custom.zip", 5);
-    let prompt = "The target holds an entry with this name (archive name: custom.zip)";
+    let source = Location::new_local(dir.path().join("a.txt"));
+    let archive = Location::new_local(dir.path().join("custom.zip"));
+    let source_entry = storage.stat(&source).expect("the source entry");
+    let archive_entry = storage.stat(&archive).expect("the archive entry");
+    let expected = ConflictPrompt {
+        source,
+        target: archive,
+        source_size: Some(source_entry.size),
+        source_mtime: source_entry.modified,
+        target_size: Some(archive_entry.size),
+        target_mtime: archive_entry.modified,
+        remaining: 1,
+    };
+    let prompt = conflict_label(&expected);
     let mut run = cursor_run(dir.path(), Arc::clone(&storage), "a.txt");
     assert_eq!(
         run.with_answer(&FileCompress, "Archive name", "custom.zip"),
-        Outcome::NeedsInput(InputSpec::with_initial(prompt, "replace"))
+        Outcome::Conflict(expected.clone())
     );
-    assert_compress_skip(&mut run, prompt);
+    assert_compress_skip(&mut run, &prompt);
 
     let mut keep = cursor_run(dir.path(), Arc::clone(&storage), "a.txt");
     assert_eq!(
         keep.with_answer(&FileCompress, "Archive name", "custom.zip"),
-        Outcome::NeedsInput(InputSpec::with_initial(prompt, "replace"))
+        Outcome::Conflict(expected)
     );
     assert_eq!(
-        keep.with_answer(&FileCompress, prompt, "keep both"),
+        keep.with_answer(&FileCompress, &prompt, "keep both"),
         Outcome::Handled
     );
     wait_plan_done(&keep, PlanKind::Compress, "the compress task ends");
@@ -1304,4 +1352,163 @@ fn compress_custom_conflict_prompt_keeps_the_chosen_archive_name() {
         bower_fs::archive::list(&archive).expect("the archive lists"),
         vec!["a.txt".to_string()]
     );
+}
+
+#[test]
+fn split_archive_suffix_keeps_every_archive_format() {
+    let cases = [
+        ("notes.tar.zst", "notes", ".tar.zst"),
+        ("notes.tzst", "notes", ".tzst"),
+        ("notes.tar.xz", "notes", ".tar.xz"),
+        ("notes.txz", "notes", ".txz"),
+        ("notes.tar.bz2", "notes", ".tar.bz2"),
+        ("notes.tbz2", "notes", ".tbz2"),
+        ("notes.tar.gz", "notes", ".tar.gz"),
+        ("notes.tgz", "notes", ".tgz"),
+        ("notes.7z", "notes", ".7z"),
+        ("notes.zip", "notes", ".zip"),
+        ("notes.tar", "notes", ".tar"),
+        ("notes", "notes", ""),
+    ];
+    for (name, stem, suffix) in cases {
+        assert_eq!(
+            crate::commands::file_cmds::split_archive_suffix(name),
+            (stem, suffix),
+            "{name}"
+        );
+    }
+}
+
+/// One storage that gives one Trash listing and one Trash item list (R-9).
+struct TrashTestStorage {
+    inner: Local,
+    listing: Listing,
+    items: Vec<TrashItem>,
+}
+
+impl Storage for TrashTestStorage {
+    fn read_dir(&self, _at: &Location) -> bower_shared::Result<Listing> {
+        Ok(self.listing.clone())
+    }
+
+    fn trash_items(&self) -> bower_shared::Result<Vec<TrashItem>> {
+        Ok(self.items.clone())
+    }
+
+    fn stat(&self, at: &Location) -> bower_shared::Result<Entry> {
+        self.inner.stat(at)
+    }
+
+    fn read_prefix(&self, at: &Location, max: u64) -> bower_shared::Result<Vec<u8>> {
+        self.inner.read_prefix(at, max)
+    }
+
+    fn read(&self, at: &Location, range: std::ops::Range<u64>) -> bower_shared::Result<BoxReader> {
+        self.inner.read(at, range)
+    }
+
+    fn write(&self, at: &Location, data: &[u8]) -> bower_shared::Result<()> {
+        self.inner.write(at, data)
+    }
+
+    fn create_dir(&self, at: &Location) -> bower_shared::Result<()> {
+        self.inner.create_dir(at)
+    }
+
+    fn create_file(&self, at: &Location) -> bower_shared::Result<()> {
+        self.inner.create_file(at)
+    }
+
+    fn remove(&self, at: &Location) -> bower_shared::Result<()> {
+        self.inner.remove(at)
+    }
+
+    fn trash(&self, at: &Location) -> bower_shared::Result<()> {
+        self.inner.trash(at)
+    }
+
+    fn rename(&self, from: &Location, to: &Location) -> bower_shared::Result<()> {
+        self.inner.rename(from, to)
+    }
+
+    fn copy(
+        &self,
+        from: &Location,
+        to: &Location,
+        watch: Progress,
+        cancel: &CancelToken,
+    ) -> bower_shared::Result<()> {
+        self.inner.copy(from, to, watch, cancel)
+    }
+
+    fn symlink(&self, target: &Location, at: &Location) -> bower_shared::Result<()> {
+        self.inner.symlink(target, at)
+    }
+
+    fn hard_link(&self, from: &Location, to: &Location) -> bower_shared::Result<()> {
+        self.inner.hard_link(from, to)
+    }
+
+    fn free_space(&self, at: &Location) -> bower_shared::Result<Option<u64>> {
+        self.inner.free_space(at)
+    }
+
+    fn mounts(&self) -> bower_shared::Result<Vec<Mount>> {
+        self.inner.mounts()
+    }
+
+    fn watch(&self, at: &Location, sink: WatchSink) -> bower_shared::Result<WatcherHandle> {
+        self.inner.watch(at, sink)
+    }
+}
+
+#[test]
+fn trash_browse_populates_metadata_and_merges_per_mount_items() {
+    let Some(at) = trash_files_dir() else {
+        return;
+    };
+    let deleted = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let home_path = at.join("from-home.txt");
+    let mount_path = Location::new_local("/mnt/usb/.Trash-1000/files/from-usb.txt");
+    let original_home = Location::new_local("/home/ada/from-home.txt");
+    let original_mount = Location::new_local("/mnt/usb/from-usb.txt");
+    let mut listing = Listing::empty(at.clone(), 0);
+    listing.entries = Arc::from(vec![Entry::file("from-home.txt")]);
+    let items = vec![
+        TrashItem {
+            path: home_path.clone(),
+            original: Some(original_home.clone()),
+            deleted_at: Some(deleted),
+        },
+        TrashItem {
+            path: mount_path.clone(),
+            original: Some(original_mount.clone()),
+            deleted_at: Some(deleted),
+        },
+    ];
+    let storage: Arc<dyn Storage> = Arc::new(TrashTestStorage {
+        inner: Local::new(),
+        listing,
+        items,
+    });
+    let mut run = TestRun::with_storage(state(), storage);
+    assert_eq!(run.run(&TrashBrowse), Outcome::Handled);
+    assert_eq!(
+        run.state.trash_meta.get(&home_path),
+        Some(&(Some(original_home), Some(deleted)))
+    );
+    assert_eq!(
+        run.state.trash_meta.get(&mount_path),
+        Some(&(Some(original_mount), Some(deleted)))
+    );
+    let pane = active_pane(&run.state);
+    let paths: Vec<Location> = pane
+        .listing
+        .entries
+        .iter()
+        .map(|entry| pane.at.join(&entry.name))
+        .collect();
+    assert_eq!(paths.len(), 2, "one entry for each Trash item");
+    assert!(paths.contains(&home_path));
+    assert!(paths.contains(&mount_path));
 }

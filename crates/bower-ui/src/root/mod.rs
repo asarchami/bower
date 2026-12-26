@@ -7,11 +7,16 @@
 //! dispatch, so one chord runs one command and the next frame shows the result
 //! (design section 3.3, R-42).
 
+mod bulk_rename;
 mod commands;
 mod drag;
 mod events;
+mod frecency;
 mod keys;
 mod list;
+#[cfg(test)]
+#[path = "tests/modals.rs"]
+mod modals;
 mod model;
 mod overlay;
 mod preview;
@@ -26,12 +31,14 @@ mod tick;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use bower_config::{ServerRow, Theme};
 use bower_core::command::PaletteContext;
+use bower_core::frecency::FrecencyRow;
 use bower_core::{AppState, FixedFolders, FocusId, Notifier, TaskEngine, TaskId};
 use bower_fs::{ElevatedStorage, Storage, WatcherHandle};
 use bower_shared::{Location, PaneId, SshSession, TabId};
@@ -59,6 +66,7 @@ use search::PrewarmWatch;
 use search_worker::OpenReply;
 
 pub use events::ExternalEvent;
+pub use frecency::install_key_bindings;
 pub use keys::key_name;
 pub use model::{
     CONNECTING_LABEL, CONNECTION_LOST_LABEL, RETRY_LABEL, ROOT_MARKER, boot_rows, pane_header,
@@ -82,6 +90,8 @@ pub trait Persist: Send + Sync {
     fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]);
     /// Save the saved server rows (R-4, A-5).
     fn servers(&self, rows: &[ServerRow]);
+    /// Save the visited local directory rows (R-2, A-2).
+    fn frecency(&self, rows: &[FrecencyRow]);
 }
 
 /// The handles that one window gives to the root (design section 3.3).
@@ -131,6 +141,10 @@ pub struct WindowHandles {
     pub fixed_folders: FixedFolders,
     /// True when local and archive reads run on a worker (R-8, A-9).
     pub async_local_reads: bool,
+    /// The frecency rows that the boot loaded (R-2, A-2).
+    pub frecency_rows: Vec<FrecencyRow>,
+    /// The home directory for `~` expansion in the path bar (R-1).
+    pub home: PathBuf,
 }
 
 /// The view tree of one window (design section 1).
@@ -182,6 +196,10 @@ pub struct Root {
     pub favorite_files: FavoriteFilesPanel,
     /// The open input row, its command, and the typed text (R-70).
     input: Option<bower_core::InputSpec>,
+    /// The open conflict modal (R-6).
+    conflict: Option<overlay::ConflictModalState>,
+    /// The open bulk rename modal (R-7).
+    bulk_rename: Option<bulk_rename::BulkRenameState>,
     input_origin: Option<bower_core::CommandId>,
     input_text: String,
     /// The caret position of the input row, in characters (R-70).
@@ -353,6 +371,28 @@ pub struct Root {
     drag_frame_scheduled: bool,
     /// The drop that waits for a conflict answer (R-27).
     pending_drop: Option<drag::PendingDrop>,
+    /// The frecency index and the open overlay state (R-2).
+    frecency: frecency::FrecencyUi,
+    /// The last visited local directory of each pane (R-2).
+    frecency_seen: HashMap<PaneId, Location>,
+    /// The active editable path bar state (R-1).
+    path_bar: frecency::PathBar,
+    /// The open navigation context menu (R-1, R-2).
+    nav_menu: Option<frecency::NavMenu>,
+    /// The breadcrumb segment under the pointer (R-1).
+    breadcrumb_hover: Option<(PaneId, usize)>,
+    /// The breadcrumb empty space under the pointer (R-1).
+    breadcrumb_bar_hover: Option<PaneId>,
+    /// The active resize gutter drag (R-5).
+    resize: Option<drag::ResizeDrag>,
+    /// True while the sidebar gutter is under the pointer (R-5).
+    sidebar_gutter_hover: bool,
+    /// True while the split gutter is under the pointer (R-5).
+    split_gutter_hover: bool,
+    /// The configured sidebar share for a double-click reset (R-5).
+    sidebar_default_share: f32,
+    /// The home directory for `~` expansion (R-1).
+    home: PathBuf,
 }
 
 impl Root {
@@ -381,6 +421,10 @@ impl Root {
         let probe_storage = Arc::new(ElevatedStorage::with_timeout(timeout));
         let elevated: Arc<dyn Storage> = probe_storage.clone();
         let (watch_tx, watch_rx) = mpsc::channel();
+        let sidebar_default_share = handles.sidebar_share;
+        let home = handles.home.clone();
+        let frecency = frecency::FrecencyUi::new(handles.frecency_rows);
+        let frecency_seen = frecency::seed_seen(&state);
         let mut root = Self {
             state,
             theme,
@@ -402,6 +446,8 @@ impl Root {
             checksum,
             favorite_files,
             input: None,
+            conflict: None,
+            bulk_rename: None,
             input_origin: None,
             input_text: String::new(),
             input_cursor: 0,
@@ -487,6 +533,17 @@ impl Root {
             drag_suppress_click: false,
             drag_frame_scheduled: false,
             pending_drop: None,
+            frecency,
+            frecency_seen,
+            path_bar: frecency::PathBar::new(),
+            nav_menu: None,
+            breadcrumb_hover: None,
+            breadcrumb_bar_hover: None,
+            resize: None,
+            sidebar_gutter_hover: false,
+            split_gutter_hover: false,
+            sidebar_default_share,
+            home,
         };
         root.arm_prewarm(Instant::now());
         root.sync_pane_watchers();

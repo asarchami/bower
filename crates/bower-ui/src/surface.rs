@@ -262,6 +262,10 @@ fn builtin(theme: &Theme, name: &str) -> ResolvedSurface {
             style.fg = token(theme, "row", "meta");
             style.shape.padding_x = px(8.0);
             style.shape.padding_y = px(2.0);
+            style.shape.item_padding_x = px(6.0);
+            style.shape.item_padding_y = px(2.0);
+            style.shape.item_gap = px(6.0);
+            style.shape.gap = px(2.0);
         }
         "prompt" => {
             style.fg = token(theme, "palette", "accent");

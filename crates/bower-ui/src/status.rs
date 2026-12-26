@@ -4,11 +4,15 @@
 //! The bar reads one `StatusInfo` from memory. It makes no file system call,
 //! and it takes no focus (R-135).
 
+use std::time::SystemTime;
+
 use bower_config::Theme;
 use bower_core::state::StatusInfo;
 use bower_shared::format::{size_label, stamp_label};
+use bower_shared::{Kind, Location};
 
 use crate::gpui_prelude::{Div, FontWeight, ParentElement, Styled, div, px};
+use crate::pane::trash_meta_label;
 use crate::surface;
 
 /// The text of a field that the entry does not hold (R-135).
@@ -41,6 +45,10 @@ pub struct StatusFields {
     pub items: String,
     /// The path of the cursor entry.
     pub path: String,
+    /// The symlink target or broken-symlink marker of the cursor entry (R-4).
+    pub link: Option<String>,
+    /// The Trash origin and deletion date of the cursor entry (R-9).
+    pub trash: Option<String>,
     /// The free and total bytes of the pane file system (R-4).
     pub disk_space: Option<String>,
     /// The badge of a listing that stopped at its row cap (R-7).
@@ -62,6 +70,8 @@ impl StatusFields {
             marks: marked_label(0),
             items: item_label(0),
             path: UNKNOWN.to_string(),
+            link: None,
+            trash: None,
             disk_space: None,
             truncated: None,
         }
@@ -71,6 +81,30 @@ impl StatusFields {
     ///
     /// A field that the value lacks reads `-`.
     pub fn new(info: &StatusInfo) -> Self {
+        let trash = if info.trash_original.is_some() || info.trash_deleted_at.is_some() {
+            Some((info.trash_original.clone(), info.trash_deleted_at))
+        } else {
+            None
+        };
+        Self::with_extras(info, info.link_to.clone(), trash)
+    }
+
+    /// The fields of one status value with symlink and Trash metadata (R-4, R-9).
+    pub fn with_extras(
+        info: &StatusInfo,
+        link_to: Option<Location>,
+        trash: Option<(Option<Location>, Option<SystemTime>)>,
+    ) -> Self {
+        let link = if info.kind == Kind::Symlink.label() {
+            Some(match link_to.as_ref() {
+                Some(target) => format!("-> {target}"),
+                None => "(broken symlink)".to_string(),
+            })
+        } else {
+            None
+        };
+        let trash = trash
+            .and_then(|(original, deleted_at)| trash_meta_label(original.as_ref(), deleted_at));
         Self {
             name: short_name(&info.name),
             kind: info.kind.clone(),
@@ -85,6 +119,8 @@ impl StatusFields {
             marks: marked_label(info.marks),
             items: item_label(info.items),
             path: info.path.to_string(),
+            link,
+            trash,
             disk_space: disk_space_label(info.free_space, info.total_space),
             truncated: info.truncated.then(|| "truncated (100k+)".to_string()),
         }
@@ -106,6 +142,12 @@ impl StatusFields {
             self.items.as_str(),
             self.path.as_str(),
         ];
+        if let Some(link) = self.link.as_deref() {
+            parts.push(link);
+        }
+        if let Some(trash) = self.trash.as_deref() {
+            parts.push(trash);
+        }
         if let Some(disk_space) = self.disk_space.as_deref() {
             parts.push(disk_space);
         }
@@ -131,6 +173,20 @@ impl StatusView {
             fields: info
                 .as_ref()
                 .map_or_else(StatusFields::empty, StatusFields::new),
+        }
+    }
+
+    /// The bar of one status value with symlink and Trash metadata (R-4, R-9).
+    pub fn with_extras(
+        info: Option<StatusInfo>,
+        link_to: Option<Location>,
+        trash: Option<(Option<Location>, Option<SystemTime>)>,
+    ) -> Self {
+        Self {
+            fields: match info {
+                Some(info) => StatusFields::with_extras(&info, link_to, trash),
+                None => StatusFields::empty(),
+            },
         }
     }
 
@@ -221,7 +277,7 @@ mod tests {
 
     use bower_config::defaults;
     use bower_core::{AppState, Pane, Tab};
-    use bower_shared::{Entry, Listing, Location, PaneId, Perms, Scheme, TabId};
+    use bower_shared::{Entry, Kind, Listing, Location, PaneId, Perms, Scheme, TabId};
 
     use super::*;
     use crate::colour::{self, token};
@@ -464,6 +520,65 @@ mod tests {
         assert_eq!(view.fields.path, "archive:/tmp/a.zip:/inner/sub");
         assert!(view.text().contains("a.zip"));
         assert!(view.text().contains("/inner/sub"));
+    }
+
+    fn symlink_state(link_to: Option<Location>) -> AppState {
+        let at = Location::new_local("/tmp/one");
+        let mut link = Entry::file("link.txt");
+        link.kind = Kind::Symlink;
+        link.link_to = link_to;
+        let listing = Listing {
+            at,
+            entries: Arc::from(vec![link]),
+            generation: 0,
+            readable: true,
+            truncated: false,
+        };
+        AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)))
+    }
+
+    #[test]
+    fn the_bar_shows_a_symlink_target() {
+        let target = Location::new_local("/tmp/target");
+        let symlink = symlink_state(Some(target.clone()));
+        let view = StatusView::with_extras(symlink.status(), Some(target), None);
+        assert_eq!(view.fields.link.as_deref(), Some("-> /tmp/target"));
+        assert!(view.text().contains("-> /tmp/target"));
+        let plain = state();
+        let ignored = StatusView::with_extras(
+            plain.status(),
+            Some(Location::new_local("/tmp/other")),
+            None,
+        );
+        assert_eq!(ignored.fields.link, None);
+    }
+
+    #[test]
+    fn the_bar_marks_a_broken_symlink() {
+        let state = symlink_state(None);
+        let view = StatusView::with_extras(state.status(), None, None);
+        assert_eq!(view.fields.link.as_deref(), Some("(broken symlink)"));
+        assert!(view.text().contains("(broken symlink)"));
+    }
+
+    #[test]
+    fn the_bar_shows_trash_origin_and_deletion_date() {
+        let state = state();
+        let original = Location::new_local("/home/ada/alpha.txt");
+        let deleted_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_709_210_096);
+        let view = StatusView::with_extras(
+            state.status(),
+            None,
+            Some((Some(original), Some(deleted_at))),
+        );
+        assert_eq!(
+            view.fields.trash.as_deref(),
+            Some("from /home/ada/alpha.txt · deleted 2024-02-29 12:34")
+        );
+        assert!(
+            view.text()
+                .contains("from /home/ada/alpha.txt · deleted 2024-02-29 12:34")
+        );
     }
 
     #[test]

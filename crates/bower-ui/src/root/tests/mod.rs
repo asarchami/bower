@@ -36,6 +36,7 @@ mod history;
 mod keys;
 mod lists;
 mod menu;
+mod nav_ux;
 mod overlays;
 mod persistence;
 mod preview;
@@ -54,6 +55,8 @@ impl Persist for NoopPersist {
     fn favorites(&self, _folders: &[(String, String)], _files: &[(String, String)]) {}
 
     fn servers(&self, _rows: &[bower_config::ServerRow]) {}
+
+    fn frecency(&self, _rows: &[bower_core::frecency::FrecencyRow]) {}
 }
 
 /// One clipboard stub with fixed paste text and no child process.
@@ -121,6 +124,11 @@ fn handles() -> WindowHandles {
         sidebar_share: 0.18,
         fixed_folders: bower_core::FixedFolders::default(),
         async_local_reads: false,
+        frecency_rows: Vec::new(),
+        home: std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/")),
     }
 }
 
@@ -248,6 +256,7 @@ struct TestStorage {
     read_release: Option<Mutex<mpsc::Receiver<()>>>,
     read_steps: Mutex<VecDeque<ReadStep>>,
     disk_space: Option<DiskSpace>,
+    trash_items: Option<Vec<bower_fs::storage::TrashItem>>,
 }
 
 impl TestStorage {
@@ -262,6 +271,7 @@ impl TestStorage {
             read_release: None,
             read_steps: Mutex::new(VecDeque::new()),
             disk_space: None,
+            trash_items: None,
         }
     }
 
@@ -272,6 +282,16 @@ impl TestStorage {
 
     fn push_read(&self, step: ReadStep) {
         lock_value(&self.read_steps).push_back(step);
+    }
+
+    fn with_read_listing(mut self, listing: Listing) -> Self {
+        self.read_listing = Some(listing);
+        self
+    }
+
+    fn with_trash_items(mut self, items: Vec<bower_fs::storage::TrashItem>) -> Self {
+        self.trash_items = Some(items);
+        self
     }
 
     fn with_mounts(mounts: Vec<Mount>) -> Self {
@@ -404,5 +424,12 @@ impl Storage for TestStorage {
 
     fn watch(&self, at: &Location, sink: WatchSink) -> bower_shared::Result<WatcherHandle> {
         self.inner.watch(at, sink)
+    }
+
+    fn trash_items(&self) -> bower_shared::Result<Vec<bower_fs::storage::TrashItem>> {
+        match &self.trash_items {
+            Some(items) => Ok(items.clone()),
+            None => self.inner.trash_items(),
+        }
     }
 }

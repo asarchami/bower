@@ -1,9 +1,11 @@
 //! The overlay state, overlay elements, and the centered overlay layer.
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use bower_config::Theme;
-use bower_core::{PlanKind, TaskState, TaskView, compile_query};
+use bower_core::{ConflictPrompt, PlanKind, TaskState, TaskView, compile_query};
+use bower_shared::Location;
+use bower_shared::format::{size_label, stamp_label};
 
 use crate::accessibility;
 use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
@@ -19,7 +21,11 @@ use crate::properties::ChecksumPanel;
 use crate::tasks::TaskPanel;
 use crate::undo::HistoryPanel;
 
-use super::{Root, SearchHover, SearchMode};
+use super::Root;
+use super::SearchHover;
+use super::SearchMode;
+use super::bulk_rename::{BulkRenameControl, BulkRenameField};
+use super::search::{SearchMenu, SearchOpenTarget};
 
 /// The label of the yes button of a confirm row (R-70).
 const YES_LABEL: &str = "Yes";
@@ -43,6 +49,18 @@ struct InputButton {
     id: &'static str,
     key: &'static str,
     accent: bool,
+}
+
+/// The state of the open conflict-resolution modal (R-6, D-3).
+pub(super) struct ConflictModalState {
+    /// The structured prompt with the source and target metadata.
+    pub(super) prompt: ConflictPrompt,
+    /// The command that asked the conflict question.
+    pub(super) origin: bower_core::CommandId,
+    /// True when the chosen policy applies to every remaining conflict.
+    pub(super) apply_all: bool,
+    /// The conflict button under the pointer (N-3).
+    pub(super) hover: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +93,12 @@ pub enum Overlay {
     CurrentSearch,
     /// The recursive search modal (R-208).
     RecursiveSearch,
+    /// The recent-folder jump overlay (R-2).
+    Frecency,
+    /// The visual conflict-resolution modal (R-6).
+    Conflict,
+    /// The staged bulk rename modal (R-7).
+    BulkRename,
 }
 
 impl Overlay {
@@ -111,12 +135,26 @@ impl Root {
         self.menu_anchor = None;
         self.menu_hover = None;
         self.menu_first = 0;
+        self.frecency.open = false;
+        self.nav_menu = None;
+        if let Some(ui) = self.search.as_mut() {
+            ui.menu = None;
+        }
+        self.conflict = None;
+        self.bulk_rename = None;
+        self.pending_drop = None;
         self.overlay = self.derive_overlay();
     }
 
     /// The open overlay, read from the state flags (D-59).
     pub(super) fn derive_overlay(&self) -> Overlay {
-        if self.recursive_search_open() {
+        if self.bulk_rename.is_some() {
+            return Overlay::BulkRename;
+        }
+        if self.conflict.is_some() {
+            return Overlay::Conflict;
+        }
+        if self.search_modal_open() {
             return Overlay::RecursiveSearch;
         }
         if self.search_dialog_open() {
@@ -124,6 +162,9 @@ impl Root {
         }
         if self.input.is_some() {
             return Overlay::Input;
+        }
+        if self.frecency.open {
+            return Overlay::Frecency;
         }
         if self.state.menu_open {
             return Overlay::Menu;
@@ -240,7 +281,918 @@ impl Root {
             Overlay::Input => Some(self.input_overlay_element(cx)),
             Overlay::CurrentSearch => Some(self.current_search_element(cx)),
             Overlay::RecursiveSearch => Some(self.recursive_search_element(cx)),
+            Overlay::Frecency => Some(self.frecency_overlay_element(cx)),
+            Overlay::Conflict => Some(self.conflict_overlay_element(cx)),
+            Overlay::BulkRename => Some(self.bulk_rename_overlay_element(cx)),
         }
+    }
+
+    /// Open the conflict-resolution modal for one structured prompt (R-6).
+    pub(super) fn open_conflict_modal(
+        &mut self,
+        prompt: ConflictPrompt,
+        origin: bower_core::CommandId,
+    ) {
+        self.input = None;
+        self.input_origin = None;
+        self.input_text.clear();
+        self.input_cursor = 0;
+        self.input_hover = None;
+        self.bulk_rename = None;
+        self.conflict = Some(ConflictModalState {
+            prompt,
+            origin,
+            apply_all: false,
+            hover: None,
+        });
+        self.overlay = self.derive_overlay();
+        self.stale = true;
+    }
+
+    /// Draw the conflict-resolution modal with metadata cards and clickable
+    /// buttons (R-6, D-3, N-3).
+    fn conflict_overlay_element(&self, cx: Option<&mut Context<Self>>) -> Div {
+        let Some(state) = self.conflict.as_ref() else {
+            return div();
+        };
+        let style = surface::resolve(&self.theme, "input");
+        let accent = style.accent;
+        let text = style.fg;
+        let meta = style.muted_fg;
+        let prompt = &state.prompt;
+        let source = conflict_card_element(
+            "Source",
+            &prompt.source,
+            prompt.source_size,
+            prompt.source_mtime,
+            &style,
+            "conflict-source",
+        );
+        let target = conflict_card_element(
+            "Target",
+            &prompt.target,
+            prompt.target_size,
+            prompt.target_mtime,
+            &style,
+            "conflict-target",
+        );
+        let remaining = if prompt.remaining == 1 {
+            "1 conflict remaining".to_string()
+        } else {
+            format!("{} conflicts remaining", prompt.remaining)
+        };
+        let apply_label = if state.apply_all {
+            "Apply to all [x]".to_string()
+        } else {
+            "Apply to all [ ]".to_string()
+        };
+        let mut column = self
+            .panel_with(&style)
+            .child(
+                div()
+                    .text_color(accent)
+                    .child("A file with this name already exists"),
+            )
+            .child(div().text_color(meta).child(remaining))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(style.shape.control_gap)
+                    .child(source)
+                    .child(target),
+            );
+        let mut cx = cx;
+        if let Some(context) = cx.as_deref_mut() {
+            let apply = self.conflict_button(
+                apply_label,
+                "Apply to all",
+                "conflict-apply-all",
+                "a",
+                state.apply_all,
+                &style,
+                context,
+            );
+            let replace = self.conflict_button(
+                "Replace".to_string(),
+                "Replace",
+                "conflict-replace",
+                "r",
+                true,
+                &style,
+                context,
+            );
+            let keep = self.conflict_button(
+                "Keep Both".to_string(),
+                "Keep Both",
+                "conflict-keep-both",
+                "k",
+                false,
+                &style,
+                context,
+            );
+            let skip = self.conflict_button(
+                "Skip".to_string(),
+                "Skip",
+                "conflict-skip",
+                "s",
+                false,
+                &style,
+                context,
+            );
+            let cancel = self.conflict_button(
+                NO_LABEL.to_string(),
+                NO_LABEL,
+                "conflict-cancel",
+                "Esc",
+                false,
+                &style,
+                context,
+            );
+            column = column.child(apply).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(style.shape.control_gap)
+                    .child(replace)
+                    .child(keep)
+                    .child(skip)
+                    .child(cancel),
+            );
+        } else {
+            column = column
+                .child(div().text_color(text).child(apply_label))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(style.shape.control_gap)
+                        .child(
+                            div()
+                                .px(style.shape.button_padding_x)
+                                .py(style.shape.button_padding_y)
+                                .child("Replace"),
+                        )
+                        .child(
+                            div()
+                                .px(style.shape.button_padding_x)
+                                .py(style.shape.button_padding_y)
+                                .child("Keep Both"),
+                        )
+                        .child(
+                            div()
+                                .px(style.shape.button_padding_x)
+                                .py(style.shape.button_padding_y)
+                                .child("Skip"),
+                        )
+                        .child(
+                            div()
+                                .px(style.shape.button_padding_x)
+                                .py(style.shape.button_padding_y)
+                                .child(NO_LABEL),
+                        ),
+                );
+        }
+        overlay_layer(column, style.shape.width_share, cx)
+    }
+
+    /// Draw the bulk rename modal with live rows, transforms, preview,
+    /// collision warning, and clickable controls (R-7, N-3).
+    fn bulk_rename_overlay_element(&self, cx: Option<&mut Context<Self>>) -> Div {
+        let Some(state) = self.bulk_rename.as_ref() else {
+            return div();
+        };
+        let style = surface::resolve(&self.theme, "search_modal");
+        let button_style = surface::resolve(&self.theme, "input");
+        let field_style = surface::resolve(&self.theme, "input_field");
+        let accent = style.accent;
+        let meta = style.muted_fg;
+        let text = style.fg;
+        let mut cx = cx;
+        let separator = || div().h(style.separator.height).bg(style.separator.color);
+        let mut column = self.panel_with(&style).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(style.shape.gap)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_color(accent)
+                                .text_size(px(style.heading.size))
+                                .child("Bulk rename"),
+                        )
+                        .child(
+                            div()
+                                .text_color(meta)
+                                .child(format!("{} items", state.form.rows.len())),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_color(meta)
+                        .child("Edit names inline or apply a replace/template transform"),
+                ),
+        );
+        column = column.child(separator());
+        let mut rows = div()
+            .flex()
+            .flex_col()
+            .gap(style.shape.item_gap)
+            .px(style.shape.item_padding_x)
+            .py(style.shape.item_padding_y)
+            .bg(field_style.bg)
+            .border(field_style.border.width)
+            .border_color(field_style.border.color)
+            .rounded(style.radius);
+        for index in state.visible_rows() {
+            let row = &state.form.rows[index];
+            let editing = state.edit.is_some() && state.form.cursor == index;
+            let mut line = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.item_gap)
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .rounded(style.radius)
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_color(meta)
+                        .child(row.old.clone()),
+                )
+                .child(div().text_color(accent).child("→"));
+            if editing {
+                let text = state.edit.as_deref().unwrap_or("");
+                let chars: Vec<char> = text.chars().collect();
+                let cursor = state.edit_cursor.min(chars.len());
+                let before: String = chars[..cursor].iter().collect();
+                let after: String = chars[cursor..].iter().collect();
+                let field = field_element(
+                    div().flex().flex_row().items_center().flex_1(),
+                    &field_style,
+                )
+                .child(div().child(before))
+                .child(caret_element(&field_style))
+                .child(div().child(after))
+                .id(("bulk-rename-edit", index))
+                .role(Role::TextInput)
+                .aria_label("New name")
+                .test_support();
+                line = line.child(field);
+            } else {
+                line = line.child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_color(text)
+                        .child(row.new.clone()),
+                );
+            }
+            if index == state.form.cursor {
+                line = line.bg(style.active_bg);
+            } else if state.hover == Some(BulkRenameControl::Row(index)) {
+                line = line.bg(style.hover_bg);
+            }
+            let row_label = format!("{} -> {}", row.old, row.new);
+            let mut line = line
+                .id(("bulk-rename-row", index))
+                .role(Role::ListItem)
+                .aria_label(row_label)
+                .test_support();
+            if let Some(context) = cx.as_deref_mut() {
+                let context: &mut Context<Self> = context;
+                line = line
+                    .on_click(
+                        context.listener(move |root, event: &ClickEvent, window, cx| {
+                            root.click_bulk_rename_row(index, event.click_count() >= 2);
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                        root.hover_bulk_rename_control(BulkRenameControl::Row(index), *hovered);
+                        cx.notify();
+                    }));
+            }
+            rows = rows.child(line);
+        }
+        column = column.child(rows).child(separator());
+        let find_focused = state.field == BulkRenameField::Find;
+        let find_cursor = state.field_cursor_position(find_focused);
+        let find_field = self.bulk_rename_field_element(
+            "Find",
+            "bulk-rename-find",
+            &state.find,
+            find_cursor,
+            find_focused,
+            BulkRenameControl::Find,
+            &style,
+            &field_style,
+            cx.as_deref_mut(),
+        );
+        column = column.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.item_gap)
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(
+                    div()
+                        .text_color(if find_focused { accent } else { meta })
+                        .child("Find"),
+                )
+                .child(find_field),
+        );
+        let replace_focused = state.field == BulkRenameField::Replace;
+        let replace_cursor = state.field_cursor_position(replace_focused);
+        let replace_field = self.bulk_rename_field_element(
+            "Replace",
+            "bulk-rename-replace",
+            &state.replace,
+            replace_cursor,
+            replace_focused,
+            BulkRenameControl::Replace,
+            &style,
+            &field_style,
+            cx.as_deref_mut(),
+        );
+        column = column.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.item_gap)
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(
+                    div()
+                        .text_color(if replace_focused { accent } else { meta })
+                        .child("Replace"),
+                )
+                .child(replace_field),
+        );
+        let template_focused = state.field == BulkRenameField::Template;
+        let template_cursor = state.field_cursor_position(template_focused);
+        let template_field = self.bulk_rename_field_element(
+            "Template",
+            "bulk-rename-template",
+            &state.template,
+            template_cursor,
+            template_focused,
+            BulkRenameControl::Template,
+            &style,
+            &field_style,
+            cx.as_deref_mut(),
+        );
+        column = column.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(style.shape.item_gap)
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(
+                    div()
+                        .text_color(if template_focused { accent } else { meta })
+                        .child("Template"),
+                )
+                .child(template_field),
+        );
+        column = column.child(
+            div()
+                .text_color(meta)
+                .px(style.shape.item_padding_x)
+                .child("Use {{n}} or {{n:03}} with {{stem}} and {{ext}} in Template".to_string()),
+        );
+        column = column.child(separator());
+        let preview = state.form.preview();
+        let mut preview_box = div()
+            .flex()
+            .flex_col()
+            .gap(style.shape.item_gap)
+            .px(style.shape.item_padding_x)
+            .py(style.shape.item_padding_y)
+            .bg(field_style.bg)
+            .border(field_style.border.width)
+            .border_color(field_style.border.color)
+            .rounded(style.radius)
+            .child(div().text_color(meta).child("Preview"));
+        if preview.is_empty() {
+            preview_box = preview_box.child(div().text_color(meta).child("No changes"));
+        } else {
+            let total = preview.len();
+            for (index, line) in preview
+                .into_iter()
+                .take(super::bulk_rename::BULK_RENAME_WINDOW)
+                .enumerate()
+            {
+                preview_box = preview_box.child(
+                    div()
+                        .text_color(text)
+                        .child(line)
+                        .id(("bulk-rename-preview", index))
+                        .test_support(),
+                );
+            }
+            if total > super::bulk_rename::BULK_RENAME_WINDOW {
+                preview_box = preview_box.child(div().text_color(meta).child(format!(
+                    "… {} more",
+                    total - super::bulk_rename::BULK_RENAME_WINDOW
+                )));
+            }
+        }
+        column = column.child(preview_box);
+        if state.form.has_collisions() {
+            column = column.child(
+                div()
+                    .text_color(style.rejected)
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
+                    .child("Name collision: two rows share the same target")
+                    .id("bulk-rename-collision")
+                    .aria_label("Name collision")
+                    .test_support(),
+            );
+        }
+        let regex_label = if state.regex {
+            "Regex: on".to_string()
+        } else {
+            "Regex: off".to_string()
+        };
+        column = column.child(separator());
+        if let Some(context) = cx.as_deref_mut() {
+            let regex = self.bulk_rename_button(
+                regex_label,
+                "Regex",
+                "bulk-rename-regex",
+                BulkRenameControl::Regex,
+                state.regex,
+                &button_style,
+                context,
+            );
+            let apply = self.bulk_rename_button(
+                "Apply".to_string(),
+                "Apply",
+                "bulk-rename-apply",
+                BulkRenameControl::Apply,
+                true,
+                &button_style,
+                context,
+            );
+            let editor = self.bulk_rename_button(
+                "Open in $EDITOR".to_string(),
+                "Open in $EDITOR",
+                "bulk-rename-editor",
+                BulkRenameControl::Editor,
+                false,
+                &button_style,
+                context,
+            );
+            let cancel = self.bulk_rename_button(
+                NO_LABEL.to_string(),
+                NO_LABEL,
+                "bulk-rename-cancel",
+                BulkRenameControl::Cancel,
+                false,
+                &button_style,
+                context,
+            );
+            let buttons = div()
+                .flex()
+                .flex_row()
+                .gap(style.shape.control_gap)
+                .child(apply)
+                .child(editor)
+                .child(cancel);
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(regex)
+                    .child(buttons),
+            );
+        } else {
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .child(regex_label)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(style.shape.control_gap)
+                            .child("Apply")
+                            .child("Open in $EDITOR")
+                            .child(NO_LABEL),
+                    ),
+            );
+        }
+        if let Some(context) = cx.as_deref_mut() {
+            let context: &mut Context<Self> = context;
+            column = column.on_scroll(context.listener(
+                move |root, event: &ScrollEvent, _window, cx| {
+                    cx.stop_propagation();
+                    root.scroll_bulk_rename_wheel(event.delta);
+                    cx.notify();
+                },
+            ));
+        }
+        overlay_layer(column, style.shape.width_share, cx)
+    }
+
+    /// Build one clickable transform field of the bulk rename modal (R-7).
+    #[allow(clippy::too_many_arguments)]
+    fn bulk_rename_field_element(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        value: &str,
+        cursor: usize,
+        focused: bool,
+        control: BulkRenameControl,
+        style: &ResolvedSurface,
+        field_style: &ResolvedSurface,
+        cx: Option<&mut Context<Self>>,
+    ) -> impl IntoElement + use<> {
+        let chars: Vec<char> = value.chars().collect();
+        let cursor = cursor.min(chars.len());
+        let before: String = chars[..cursor].iter().collect();
+        let after: String = chars[cursor..].iter().collect();
+        let hovered = self.bulk_rename.as_ref().and_then(|state| state.hover) == Some(control);
+        let mut field = field_element(div().flex().flex_row().items_center().flex_1(), field_style)
+            .child(div().child(before));
+        if focused {
+            field = field.child(caret_element(field_style));
+        }
+        field = field.child(div().child(after));
+        let mut field = field.id(id).role(Role::TextInput).aria_label(label);
+        if hovered && !focused {
+            field = field.bg(style.hover_bg);
+        }
+        if let Some(context) = cx {
+            let context: &mut Context<Self> = context;
+            field = field
+                .on_click(context.listener(move |root, _: &ClickEvent, _window, cx| {
+                    root.click_bulk_rename_control(control);
+                    cx.notify();
+                }))
+                .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                    root.hover_bulk_rename_control(control, *hovered);
+                    cx.notify();
+                }));
+        }
+        field.test_support()
+    }
+
+    /// Build one clickable conflict-modal button (R-6, N-3).
+    #[allow(clippy::too_many_arguments)]
+    fn conflict_button(
+        &self,
+        label: String,
+        aria: &'static str,
+        id: &'static str,
+        key: &'static str,
+        accent: bool,
+        style: &ResolvedSurface,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colour = if accent { style.accent } else { style.fg };
+        let hovered = self.conflict.as_ref().and_then(|state| state.hover) == Some(id);
+        let background = if hovered {
+            style.hover_bg
+        } else {
+            style.active_bg
+        };
+        div()
+            .px(style.shape.button_padding_x)
+            .py(style.shape.button_padding_y)
+            .bg(background)
+            .text_color(colour)
+            .child(label)
+            .id(id)
+            .role(Role::Button)
+            .aria_label(aria)
+            .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                root.conflict_button_key(key, window, cx);
+            }))
+            .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                root.hover_conflict_button(id, *hovered);
+                cx.notify();
+            }))
+            .test_support()
+    }
+
+    /// Build one clickable bulk-rename modal button (R-7, N-3).
+    #[allow(clippy::too_many_arguments)]
+    fn bulk_rename_button(
+        &self,
+        label: String,
+        aria: &'static str,
+        id: &'static str,
+        control: BulkRenameControl,
+        accent: bool,
+        style: &ResolvedSurface,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colour = if accent { style.accent } else { style.fg };
+        let hovered = self.bulk_rename.as_ref().and_then(|state| state.hover) == Some(control);
+        let background = if hovered {
+            style.hover_bg
+        } else {
+            style.active_bg
+        };
+        div()
+            .px(style.shape.button_padding_x)
+            .py(style.shape.button_padding_y)
+            .bg(background)
+            .text_color(colour)
+            .child(label)
+            .id(id)
+            .role(Role::Button)
+            .aria_label(aria)
+            .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                root.click_bulk_rename_control(control);
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }))
+            .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                root.hover_bulk_rename_control(control, *hovered);
+                cx.notify();
+            }))
+            .test_support()
+    }
+
+    /// Run one conflict button key and apply the result (R-6).
+    fn conflict_button_key(
+        &mut self,
+        key: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Instant::now();
+        self.note_search_activity(now);
+        let _ = self.conflict_key(key);
+        self.sync_prewarm_change(now);
+        if self.needs_rebuild() {
+            self.rebuild_views(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Set the conflict button under the pointer (N-3).
+    pub(super) fn hover_conflict_button(&mut self, id: &'static str, hovered: bool) {
+        let Some(state) = self.conflict.as_mut() else {
+            return;
+        };
+        if hovered {
+            state.hover = Some(id);
+        } else if state.hover == Some(id) {
+            state.hover = None;
+        }
+    }
+
+    /// The recent-folder overlay with its filter field and pointer rows
+    /// (R-2).
+    fn frecency_overlay_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let style = surface::resolve(&self.theme, "favorite_files");
+        let meta = style.muted_fg;
+        let cursor = style.active_bg;
+        let hover = style.hover_bg;
+        let field_style = surface::resolve(&self.theme, "input_field");
+        let mut column = self.panel_with(&style);
+        column = column.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(style.shape.item_gap)
+                .text_color(meta)
+                .child("Recent folders")
+                .child(format!("{} rows", self.frecency.rows.len())),
+        );
+        let query_chars: Vec<char> = self.frecency.query.chars().collect();
+        let query_cursor = query_chars.len();
+        let before: String = query_chars[..query_cursor].iter().collect();
+        let field = field_element(
+            div().flex().flex_row().items_center().w_full(),
+            &field_style,
+        )
+        .child(div().child(before))
+        .child(caret_element(&field_style));
+        column = column.child(
+            field
+                .id("frecency-filter")
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .test_support(),
+        );
+        if self.frecency.rows.is_empty() {
+            column = column.child(
+                div()
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
+                    .text_color(meta)
+                    .child("No recent folders"),
+            );
+        } else {
+            let start = self.frecency.scroll;
+            let end =
+                (start + super::frecency::FRECENCY_VISIBLE_ROWS).min(self.frecency.rows.len());
+            for index in start..end {
+                let row = &self.frecency.rows[index];
+                let mut line = div()
+                    .flex()
+                    .flex_row()
+                    .gap(style.shape.item_gap)
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
+                    .child(row.path.to_string_lossy().into_owned());
+                if index == self.frecency.cursor {
+                    line = line.bg(cursor);
+                } else if self.frecency.hover == Some(index) {
+                    line = line.bg(hover);
+                }
+                if let Some(context) = cx.as_mut() {
+                    let context: &mut Context<Self> = context;
+                    column = column.child(
+                        line.id(("frecency-row", index))
+                            .role(Role::ListItem)
+                            .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                                root.click_frecency_row(index);
+                                if root.needs_rebuild() {
+                                    root.rebuild_views(window, cx);
+                                }
+                                cx.notify();
+                            }))
+                            .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                                root.hover_frecency_row(index, *hovered);
+                                cx.notify();
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                context.listener(
+                                    move |root, event: &MouseDownEvent, _window, cx| {
+                                        cx.stop_propagation();
+                                        root.right_click_frecency_row(
+                                            index,
+                                            (event.position.x.as_f32(), event.position.y.as_f32()),
+                                        );
+                                        cx.notify();
+                                    },
+                                ),
+                            )
+                            .test_support(),
+                    );
+                } else {
+                    column = column.child(line);
+                }
+            }
+        }
+        if let Some(context) = cx.as_mut() {
+            let context: &mut Context<Self> = context;
+            column = column.on_scroll(context.listener(
+                move |root, event: &ScrollEvent, _window, cx| {
+                    cx.stop_propagation();
+                    if root.scroll_frecency_wheel(event.delta) {
+                        cx.notify();
+                    }
+                },
+            ));
+        }
+        overlay_layer(column, style.shape.width_share, cx)
+    }
+
+    /// The small navigation context menu over the panes (R-1, R-2).
+    pub(super) fn nav_menu_element_for(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(menu) = self.search.as_ref().and_then(|ui| ui.menu.as_ref()) {
+            return Some(self.search_menu_element_for(menu, cx));
+        }
+        let menu = self.nav_menu.as_ref()?;
+        let style = surface::resolve(&self.theme, "menu");
+        let cursor = style.active_bg;
+        let hover = style.hover_bg;
+        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
+        for (index, action) in menu.actions().iter().enumerate() {
+            let mut line = div()
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(action.label());
+            if index == menu.cursor {
+                line = line.bg(cursor);
+            } else if menu.hover == Some(index) {
+                line = line.bg(hover);
+            }
+            column = column.child(
+                line.id(("nav-menu-row", index))
+                    .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        root.click_nav_menu_row(index);
+                        if root.needs_rebuild() {
+                            root.rebuild_views(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                        root.hover_nav_menu_row(index, *hovered);
+                        cx.notify();
+                    }))
+                    .test_support(),
+            );
+        }
+        let anchor = menu.anchor;
+        let anchored_menu = anchored()
+            .position(point(px(anchor.0), px(anchor.1)))
+            .snap_to_window_with_margin(px(crate::menu::MENU_WINDOW_MARGIN))
+            .child(stop_pointer(column).id("nav-menu-panel").test_support());
+        let layer = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, _window, cx| {
+                    root.close_nav_menu();
+                    cx.notify();
+                }),
+            )
+            .child(deferred(anchored_menu));
+        Some(layer)
+    }
+
+    /// The search result context menu layer (R-10, N-3).
+    fn search_menu_element_for(&self, menu: &SearchMenu, cx: &mut Context<Self>) -> Div {
+        let style = surface::resolve(&self.theme, "menu");
+        let cursor = style.active_bg;
+        let hover = style.hover_bg;
+        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
+        for (index, action) in menu.actions().iter().enumerate() {
+            let mut line = div()
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(action.label());
+            if index == menu.cursor {
+                line = line.bg(cursor);
+            } else if menu.hover == Some(index) {
+                line = line.bg(hover);
+            }
+            column = column.child(
+                line.id(("search-menu-row", index))
+                    .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        root.click_search_menu_row(index);
+                        if root.needs_rebuild() {
+                            root.rebuild_views(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                        root.hover_search_menu_row(index, *hovered);
+                        cx.notify();
+                    }))
+                    .test_support(),
+            );
+        }
+        let anchor = menu.anchor;
+        let anchored_menu = anchored()
+            .position(point(px(anchor.0), px(anchor.1)))
+            .snap_to_window_with_margin(px(crate::menu::MENU_WINDOW_MARGIN))
+            .child(stop_pointer(column).id("search-menu-panel").test_support());
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    root.close_search_menu();
+                    cx.notify();
+                }),
+            )
+            .child(deferred(anchored_menu))
     }
 
     /// Draw the open input row as a centered element (R-70).
@@ -297,7 +1249,7 @@ fn panel_element(style: &ResolvedSurface) -> Div {
 }
 
 /// Style one text field from its resolved surface (R-257, R-258).
-fn field_element(field: Div, style: &ResolvedSurface) -> Div {
+pub(super) fn field_element(field: Div, style: &ResolvedSurface) -> Div {
     let field = field
         .min_h(style.shape.min_height)
         .px(style.shape.padding_x)
@@ -313,7 +1265,7 @@ fn field_element(field: Div, style: &ResolvedSurface) -> Div {
 }
 
 /// The caret box of one text field (R-258).
-fn caret_element(style: &ResolvedSurface) -> Div {
+pub(super) fn caret_element(style: &ResolvedSurface) -> Div {
     div()
         .w(style.caret.width)
         .h(style.caret.height)
@@ -688,29 +1640,33 @@ impl Root {
             &style,
             cx,
         );
-        let paste = self.input_button(
-            InputButton {
-                label: PASTE_LABEL,
-                id: "input-paste",
-                key: "Paste",
-                accent: false,
-            },
-            &style,
-            cx,
-        );
+        let show_paste = spec.prompt != "Archive name";
+        let paste = show_paste.then(|| {
+            self.input_button(
+                InputButton {
+                    label: PASTE_LABEL,
+                    id: "input-paste",
+                    key: "Paste",
+                    accent: false,
+                },
+                &style,
+                cx,
+            )
+        });
+        let mut buttons = div()
+            .flex()
+            .flex_row()
+            .gap(style.shape.control_gap)
+            .child(ok)
+            .child(cancel);
+        if let Some(paste) = paste {
+            buttons = buttons.child(paste);
+        }
         let panel = self
             .panel_with(&style)
             .child(div().text_color(accent).child(spec.prompt.clone()))
             .child(self.input_field())
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(style.shape.control_gap)
-                    .child(ok)
-                    .child(cancel)
-                    .child(paste),
-            );
+            .child(buttons);
         overlay_layer(panel, style.shape.width_share, Some(cx))
     }
 
@@ -1046,16 +2002,23 @@ impl Root {
         overlay_backdrop(layer, cx)
     }
 
-    /// Draw the recursive search modal as one large centered panel
-    /// (R-208, R-214, R-215).
+    /// Draw the recursive or content search modal as one large centered
+    /// panel (R-208, R-10, R-214, R-215, N-3).
     ///
-    /// The field sits above the twelve-row result window. Each row takes a
-    /// left click to select and a double click to open.
+    /// The header holds the name and content mode buttons, the field sits
+    /// below it, and the twelve-row result window sits above the footer
+    /// open and copy actions. Each row takes a left click to select, a right
+    /// click for its menu, and a double click to open.
     fn recursive_search_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
         let modal = surface::resolve(&self.theme, "search_modal");
         let field_style = surface::resolve(&self.theme, "search_field");
         let accent = modal.accent;
         let meta = modal.muted_fg;
+        let mode = self
+            .search
+            .as_ref()
+            .map(|ui| ui.mode)
+            .unwrap_or(SearchMode::Recursive);
         let query = self
             .search
             .as_ref()
@@ -1066,6 +2029,31 @@ impl Root {
             .as_ref()
             .filter(|ui| ui.mode == SearchMode::Recursive && !ui.query.is_empty())
             .map(|ui| compile_query(&ui.query));
+        let name_mode = self.search_modal_button(
+            "Name",
+            "search-mode-name",
+            SearchHover::Mode(SearchMode::Recursive),
+            mode == SearchMode::Recursive,
+            false,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let content_mode = self.search_modal_button(
+            "Content",
+            "search-mode-content",
+            SearchHover::Mode(SearchMode::Content),
+            mode == SearchMode::Content,
+            false,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(modal.shape.control_gap)
+            .child(name_mode)
+            .child(content_mode);
         let field = field_element(
             div().flex().flex_row().items_center().w_full(),
             &field_style,
@@ -1076,7 +2064,7 @@ impl Root {
         .role(Role::TextInput)
         .aria_label(accessibility::RECURSIVE_SEARCH_FIELD)
         .test_support();
-        let mut column = self.panel_with(&modal).child(field);
+        let mut column = self.panel_with(&modal).child(header).child(field);
         if let Some(recursive) = self.search.as_ref().and_then(|ui| ui.recursive.as_ref()) {
             let cursor = recursive.list.cursor;
             let first = recursive.list.first;
@@ -1087,43 +2075,59 @@ impl Root {
                 .enumerate()
             {
                 let absolute = first + offset;
-                let name = match highlight.as_ref() {
-                    Some(query) => {
-                        let segments = crate::pane::name_segments(&row.name, query);
-                        if segments.iter().any(|(_, matched)| *matched) {
-                            let mut name = div().flex().flex_row();
-                            for (part, matched) in segments {
-                                let span = if matched {
-                                    div().text_color(accent).child(part)
-                                } else {
-                                    div().child(part)
-                                };
-                                name = name.child(span);
+                let mut line = if let Some(text) = row.content_text() {
+                    let label = accessibility::row_label(&text, false, absolute == cursor);
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(modal.shape.item_gap)
+                        .px(modal.shape.item_padding_x)
+                        .py(modal.shape.item_padding_y)
+                        .child(div().text_color(accent).child(text))
+                        .id(("recursive-row", absolute))
+                        .role(Role::ListItem)
+                        .aria_label(label)
+                        .test_support()
+                } else {
+                    let name = match highlight.as_ref() {
+                        Some(query) => {
+                            let segments = crate::pane::name_segments(&row.name, query);
+                            if segments.iter().any(|(_, matched)| *matched) {
+                                let mut name = div().flex().flex_row();
+                                for (part, matched) in segments {
+                                    let span = if matched {
+                                        div().text_color(accent).child(part)
+                                    } else {
+                                        div().child(part)
+                                    };
+                                    name = name.child(span);
+                                }
+                                name
+                            } else {
+                                div().child(row.name.clone())
                             }
-                            name
-                        } else {
-                            div().child(row.name.clone())
                         }
-                    }
-                    None => div().child(row.name.clone()),
+                        None => div().child(row.name.clone()),
+                    };
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(modal.shape.item_gap)
+                        .px(modal.shape.item_padding_x)
+                        .py(modal.shape.item_padding_y)
+                        .child(name)
+                        .child(div().text_color(meta).child(row.dir.clone()))
+                        .id(("recursive-row", absolute))
+                        .role(Role::ListItem)
+                        .aria_label(accessibility::recursive_row_label(
+                            &row.name,
+                            &row.dir,
+                            absolute == cursor,
+                        ))
+                        .test_support()
                 };
-                let mut line = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(modal.shape.item_gap)
-                    .px(modal.shape.item_padding_x)
-                    .py(modal.shape.item_padding_y)
-                    .child(name)
-                    .child(div().text_color(meta).child(row.dir.clone()))
-                    .id(("recursive-row", absolute))
-                    .role(Role::ListItem)
-                    .aria_label(accessibility::recursive_row_label(
-                        &row.name,
-                        &row.dir,
-                        absolute == cursor,
-                    ))
-                    .test_support();
                 if let Some(fill) = self.search_row_background_with(absolute, &modal) {
                     line = line.bg(fill);
                 }
@@ -1146,11 +2150,68 @@ impl Root {
                         .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
                             root.hover_recursive_row(absolute, *hovered);
                             cx.notify();
-                        }));
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            context.listener(move |root, event: &MouseDownEvent, _window, cx| {
+                                cx.stop_propagation();
+                                root.right_click_recursive_row(
+                                    absolute,
+                                    (event.position.x.as_f32(), event.position.y.as_f32()),
+                                );
+                                cx.notify();
+                            }),
+                        );
                 }
                 column = column.child(line);
             }
         }
+        let open = self.search_modal_button(
+            "Open",
+            "search-open",
+            SearchHover::Open(SearchOpenTarget::CurrentPane),
+            false,
+            true,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let open_tab = self.search_modal_button(
+            SearchOpenTarget::NewTab.label(),
+            "search-open-new-tab",
+            SearchHover::Open(SearchOpenTarget::NewTab),
+            false,
+            true,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let open_split = self.search_modal_button(
+            SearchOpenTarget::SplitPane.label(),
+            "search-open-split",
+            SearchHover::Open(SearchOpenTarget::SplitPane),
+            false,
+            true,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let copy_path = self.search_modal_button(
+            "Copy path",
+            "search-copy-path",
+            SearchHover::CopyPath,
+            false,
+            true,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let footer = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(modal.shape.control_gap)
+            .child(open)
+            .child(open_tab)
+            .child(open_split)
+            .child(copy_path);
+        column = column.child(footer);
         if let Some(context) = cx.as_mut() {
             let context: &mut Context<Self> = context;
             column = column.on_scroll(context.listener(
@@ -1175,6 +2236,56 @@ impl Root {
             .justify_center()
             .child(panel);
         overlay_backdrop(layer, cx)
+    }
+
+    /// Build one clickable header or footer button of the search modal
+    /// (R-10, N-3).
+    #[allow(clippy::too_many_arguments)]
+    fn search_modal_button(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        hover: SearchHover,
+        active: bool,
+        filled: bool,
+        style: &ResolvedSurface,
+        cx: Option<&mut Context<Self>>,
+    ) -> impl IntoElement + use<> {
+        let hovered = self
+            .search
+            .as_ref()
+            .is_some_and(|ui| ui.hover == Some(hover));
+        let colour = if active { style.accent } else { style.fg };
+        let mut button = div()
+            .px(style.shape.button_padding_x)
+            .py(style.shape.button_padding_y)
+            .text_color(colour)
+            .child(label)
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label);
+        if hovered {
+            button = button.bg(style.hover_bg);
+        } else if filled || active {
+            button = button.bg(style.active_bg);
+        }
+        if let Some(context) = cx {
+            let context: &mut Context<Self> = context;
+            button = button
+                .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    root.click_search_modal_action(hover);
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    cx.notify();
+                }))
+                .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                    root.hover_search_control(hover, *hovered);
+                    cx.notify();
+                }));
+        }
+        button.test_support()
     }
 
     /// Build one current-search button with its hover tint and action
@@ -1289,10 +2400,59 @@ impl Root {
             SearchHover::SelectAll => {
                 self.select_all_current();
             }
-            SearchHover::Row(_) => {}
+            SearchHover::Row(_)
+            | SearchHover::Open(_)
+            | SearchHover::CopyPath
+            | SearchHover::Mode(_) => {}
         }
         self.sync_prewarm_change(now);
     }
+}
+
+/// The display text of one conflict size.
+fn conflict_size_text(size: Option<u64>) -> String {
+    size.map(size_label)
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Build one source or target metadata card of the conflict modal (R-6).
+fn conflict_card_element(
+    title: &'static str,
+    at: &Location,
+    size: Option<u64>,
+    modified: Option<SystemTime>,
+    style: &ResolvedSurface,
+    id: &'static str,
+) -> impl IntoElement + use<> {
+    let name = at
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| at.to_string());
+    let size_text = conflict_size_text(size);
+    let time_text = stamp_label(modified);
+    let label = format!("{title} {name} size {size_text} modified {time_text}");
+    div()
+        .flex()
+        .flex_col()
+        .gap(style.shape.item_gap)
+        .px(style.shape.item_padding_x)
+        .py(style.shape.item_padding_y)
+        .bg(style.active_bg)
+        .child(div().text_color(style.muted_fg).child(title))
+        .child(div().text_color(style.fg).child(name))
+        .child(
+            div()
+                .text_color(style.muted_fg)
+                .child(format!("size {size_text}")),
+        )
+        .child(
+            div()
+                .text_color(style.muted_fg)
+                .child(format!("modified {time_text}")),
+        )
+        .id(id)
+        .aria_label(label)
+        .test_support()
 }
 
 /// Center one panel in an absolute full-window layer (R-82, D-62).

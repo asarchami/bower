@@ -4,12 +4,13 @@
 //! The module holds the `Root` drag helpers. It reads and writes the state and
 //! calls the storage and task seams, so it makes no file system call (N-35).
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use bower_core::{
-    ConflictPolicy, DragAction, InputSpec, Pane, PlaceKind, Plan, PlanKind, PlanRequest, Priority,
-    build_plan,
+    Axis, ConflictChoice, ConflictPolicy, ConflictPrompt, DragAction, Node, Pane, PlaceKind, Plan,
+    PlanKind, PlanRequest, Priority, build_plan, keep_both_name,
 };
+use bower_fs::Storage;
 use bower_shared::{Kind, Location, PaneId, Scheme};
 
 use crate::drag_ui::{DragHover, DragMods, DragUi};
@@ -22,16 +23,49 @@ use crate::pane::{DropLook, PaneDelegate, PaneDrag};
 use crate::surface::{self, ResolvedSurface};
 
 use super::Root;
-use super::model::{focus_pane, pane_mut_by_id};
+use super::model::{focus_pane, pane_mut_by_id, split_plan};
 
 /// The command id of the drag drop conflict row (R-27).
 pub(super) const DRAG_DROP_COMMAND: &str = "drag:drop";
 
-/// The prompt of the conflict row of a drop (R-27).
-const CONFLICT_PROMPT: &str = "The target holds an entry with this name";
-
 /// The one message of an external drop on an SSH pane (R-5).
 const SSH_DROP_MESSAGE: &str = "not supported inside an ssh pane";
+
+/// The width of one resize gutter (R-5).
+pub(super) const RESIZE_GUTTER_WIDTH: f32 = 4.0;
+
+/// The minimum sidebar share (R-5).
+const SIDEBAR_MIN_SHARE: f32 = 0.10;
+
+/// The maximum sidebar share (R-5).
+const SIDEBAR_MAX_SHARE: f32 = 0.45;
+
+/// The minimum split ratio (R-5).
+const SPLIT_MIN_RATIO: f32 = 0.15;
+
+/// The maximum split ratio (R-5).
+const SPLIT_MAX_RATIO: f32 = 0.85;
+
+/// The reset split ratio of a double click (R-5).
+const SPLIT_RESET_RATIO: f32 = 0.5;
+
+/// One resize gutter of the window (R-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResizeTarget {
+    /// The gutter between the sidebar and the main column.
+    Sidebar,
+    /// The gutter between the two split panes on one axis.
+    Split(Axis),
+}
+
+/// The active resize gutter drag (R-5).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ResizeDrag {
+    target: ResizeTarget,
+    start_ratio: f32,
+    start_at: f32,
+    span: f32,
+}
 
 /// The sources and target of one external copy drop.
 struct ExternalCopy {
@@ -214,6 +248,137 @@ fn answer_for(drag: &DragUi, target: &DragTarget) -> ZoneAnswer {
 }
 
 impl Root {
+    /// Start dragging one resize gutter (R-5).
+    pub(super) fn begin_resize(
+        &mut self,
+        target: ResizeTarget,
+        at: (f32, f32),
+        viewport: (f32, f32),
+    ) -> bool {
+        let (start_ratio, start_at, span) = match target {
+            ResizeTarget::Sidebar => (self.sidebar_share, at.0, viewport.0.max(1.0)),
+            ResizeTarget::Split(axis) => {
+                let Some((_, ratio)) = split_plan(&self.state) else {
+                    return false;
+                };
+                let (start_at, span) = match axis {
+                    Axis::Horizontal => (
+                        at.0,
+                        (viewport.0 * (1.0 - self.sidebar_share) - RESIZE_GUTTER_WIDTH).max(1.0),
+                    ),
+                    Axis::Vertical => (at.1, (viewport.1 - RESIZE_GUTTER_WIDTH).max(1.0)),
+                };
+                (ratio, start_at, span)
+            }
+        };
+        self.resize = Some(ResizeDrag {
+            target,
+            start_ratio,
+            start_at,
+            span,
+        });
+        true
+    }
+
+    /// Move the active resize gutter with the pointer (R-5).
+    pub(super) fn resize_move(&mut self, at: (f32, f32)) -> bool {
+        let Some(resize) = self.resize else {
+            return false;
+        };
+        let coordinate = match resize.target {
+            ResizeTarget::Sidebar => at.0,
+            ResizeTarget::Split(Axis::Horizontal) => at.0,
+            ResizeTarget::Split(Axis::Vertical) => at.1,
+        };
+        let raw = resize.start_ratio + (coordinate - resize.start_at) / resize.span.max(1.0);
+        match resize.target {
+            ResizeTarget::Sidebar => {
+                let next = raw.clamp(SIDEBAR_MIN_SHARE, SIDEBAR_MAX_SHARE);
+                if (next - self.sidebar_share).abs() <= f32::EPSILON {
+                    return false;
+                }
+                self.sidebar_share = next;
+                self.stale = true;
+                true
+            }
+            ResizeTarget::Split(axis) => {
+                let next = raw.clamp(SPLIT_MIN_RATIO, SPLIT_MAX_RATIO);
+                self.set_split_ratio_on(axis, next)
+            }
+        }
+    }
+
+    /// End the active resize gutter drag (R-5).
+    pub(super) fn resize_release(&mut self) -> bool {
+        self.resize.take().is_some()
+    }
+
+    /// Reset one resize gutter with a double click (R-5).
+    pub(super) fn reset_resize(&mut self, target: ResizeTarget) -> bool {
+        self.resize = None;
+        match target {
+            ResizeTarget::Sidebar => {
+                self.sidebar_share = self.sidebar_default_share;
+                self.stale = true;
+                true
+            }
+            ResizeTarget::Split(_) => self.set_split_ratio(SPLIT_RESET_RATIO),
+        }
+    }
+
+    /// Set the split ratio of the active tab on one axis (R-5).
+    pub(super) fn set_split_ratio(&mut self, ratio: f32) -> bool {
+        let Some((axis, _)) = split_plan(&self.state) else {
+            return false;
+        };
+        let next = ratio.clamp(SPLIT_MIN_RATIO, SPLIT_MAX_RATIO);
+        self.set_split_ratio_on(axis, next)
+    }
+
+    /// Set the split ratio on one axis and report a change (R-5).
+    fn set_split_ratio_on(&mut self, axis: Axis, ratio: f32) -> bool {
+        let Some(tab) = self.state.active_tab_mut() else {
+            return false;
+        };
+        if !set_node_ratio(&mut tab.root, axis, ratio) {
+            return false;
+        }
+        self.stale = true;
+        true
+    }
+
+    /// Set the hover state of one resize gutter (R-5).
+    pub(super) fn set_resize_hover(&mut self, target: ResizeTarget, hovered: bool) {
+        match target {
+            ResizeTarget::Sidebar => self.sidebar_gutter_hover = hovered,
+            ResizeTarget::Split(_) => self.split_gutter_hover = hovered,
+        }
+    }
+}
+
+/// Set the ratio of the first split on one axis and report a change (R-5).
+fn set_node_ratio(node: &mut Node, axis: Axis, ratio: f32) -> bool {
+    match node {
+        Node::Leaf(_) => false,
+        Node::Split {
+            axis: node_axis,
+            ratio: node_ratio,
+            first,
+            second,
+        } => {
+            if *node_axis == axis {
+                if (*node_ratio - ratio).abs() <= f32::EPSILON {
+                    return false;
+                }
+                *node_ratio = ratio;
+                return true;
+            }
+            set_node_ratio(first, axis, ratio) || set_node_ratio(second, axis, ratio)
+        }
+    }
+}
+
+impl Root {
     /// The location of one pane across every tab.
     fn pane_at_of(&self, id: PaneId) -> Option<Location> {
         self.state
@@ -333,6 +498,17 @@ impl Root {
         let Some(target) = self.pane_at_of(pane_id) else {
             return;
         };
+        self.drop_external_on_location(target, paths, _window, cx);
+    }
+
+    /// Drop external paths onto one directory location (R-1, R-5).
+    pub(super) fn drop_external_on_location(
+        &mut self,
+        target: Location,
+        paths: &ExternalPaths,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.reject_nonlocal_drop(&target.scheme, cx) || paths.paths().is_empty() {
             return;
         }
@@ -593,12 +769,19 @@ impl Root {
         if self.drag.is_none() {
             return false;
         }
-        let favorite_heading = self.state.sidebar.places.get(anchor).is_some_and(|place| {
+        let places = &self.state.sidebar.places;
+        let favorite_heading = places.get(anchor).is_some_and(|place| {
             matches!(
                 place.kind,
                 bower_core::PlaceKind::Favorite | bower_core::PlaceKind::FavoriteFile
             )
-        });
+        }) || (anchor == places.len()
+            && !places.iter().any(|place| {
+                matches!(
+                    place.kind,
+                    bower_core::PlaceKind::Favorite | bower_core::PlaceKind::FavoriteFile
+                )
+            }));
         if !favorite_heading {
             return false;
         }
@@ -751,20 +934,15 @@ impl Root {
         true
     }
 
-    /// Open the conflict row for one drop (R-27, R-189).
+    /// Open the conflict modal for one drop (R-6, R-27, R-189).
     fn start_drag_conflict(&mut self, entries: &[Location], target: Location, kind: PlanKind) {
+        let prompt = conflict_prompt_of_drop(self.storage.as_ref(), entries, &target);
         self.pending_drop = Some(PendingDrop {
             kind,
             entries: entries.to_vec(),
             target,
         });
-        let spec = InputSpec::with_initial(CONFLICT_PROMPT, "replace");
-        self.input_text = spec.initial.clone();
-        self.input_cursor = spec.initial.chars().count();
-        self.input = Some(spec);
-        self.input_origin = Some(bower_core::CommandId(DRAG_DROP_COMMAND));
-        self.overlay = self.derive_overlay();
-        self.stale = true;
+        self.open_conflict_modal(prompt, bower_core::CommandId(DRAG_DROP_COMMAND));
     }
 
     /// Apply one conflict answer to the waiting drop (R-27).
@@ -772,18 +950,99 @@ impl Root {
         let Some(pending) = self.pending_drop.take() else {
             return false;
         };
-        let Some(policy) = conflict_policy(answer) else {
+        let Some(choice) = conflict_choice(answer) else {
             self.notify_error("the answer names no conflict policy");
             return false;
         };
-        let request = PlanRequest {
+        if choice.apply_all {
+            let request = PlanRequest {
+                kind: pending.kind,
+                sources: pending.entries,
+                target: pending.target,
+                policy: choice.policy,
+                storage: self.storage.as_ref(),
+            };
+            return self.submit_drag_plan(build_plan(&request));
+        }
+        let ask = PlanRequest {
             kind: pending.kind,
-            sources: pending.entries,
-            target: pending.target,
-            policy,
+            sources: pending.entries.clone(),
+            target: pending.target.clone(),
+            policy: ConflictPolicy::Ask,
             storage: self.storage.as_ref(),
         };
-        match build_plan(&request) {
+        let mut plan = match build_plan(&ask) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.notify_error(error.to_string());
+                return false;
+            }
+        };
+        let Some(index) = plan
+            .items
+            .iter()
+            .position(|item| item.policy == ConflictPolicy::Ask)
+        else {
+            return self.submit_drag_plan(Ok(plan));
+        };
+        match choice.policy {
+            ConflictPolicy::Replace => plan.items[index].policy = ConflictPolicy::Replace,
+            ConflictPolicy::Skip => {
+                plan.items.remove(index);
+            }
+            ConflictPolicy::KeepBoth => {
+                let item = &mut plan.items[index];
+                let Some(parent) = item.to.parent() else {
+                    self.notify_error("the conflict target has no parent folder");
+                    return false;
+                };
+                let Some(name) = item.to.file_name() else {
+                    self.notify_error("the conflict target has no name");
+                    return false;
+                };
+                let taken = |candidate: &std::ffi::OsStr| {
+                    self.storage.stat(&parent.join(candidate)).is_ok()
+                };
+                item.to = parent.join(keep_both_name(name, &taken));
+                item.policy = ConflictPolicy::Replace;
+            }
+            ConflictPolicy::Ask => {
+                self.notify_error("the answer names no conflict policy");
+                return false;
+            }
+        }
+        let remaining: Vec<(Location, Location)> = plan
+            .items
+            .iter()
+            .filter(|item| item.policy == ConflictPolicy::Ask)
+            .map(|item| (item.from.clone(), item.to.clone()))
+            .collect();
+        let remaining_len = remaining.len();
+        if let Some((source, target)) = remaining.into_iter().next() {
+            let (source_size, source_mtime) =
+                drop_conflict_metadata(self.storage.as_ref(), &source);
+            let (target_size, target_mtime) =
+                drop_conflict_metadata(self.storage.as_ref(), &target);
+            let prompt = ConflictPrompt {
+                source,
+                target,
+                source_size,
+                source_mtime,
+                target_size,
+                target_mtime,
+                remaining: remaining_len,
+            };
+            self.pending_drop = Some(pending);
+            self.open_conflict_modal(prompt, bower_core::CommandId(DRAG_DROP_COMMAND));
+            self.stale = true;
+            return false;
+        }
+        self.submit_drag_plan(Ok(plan))
+    }
+
+    /// Submit one drag plan or show its error (R-27).
+    fn submit_drag_plan(&mut self, result: bower_shared::Result<Plan>) -> bool {
+        match result {
             Ok(plan) if !plan.is_empty() => {
                 self.tasks.submit(plan, Priority::User);
                 self.stale = true;
@@ -909,6 +1168,15 @@ impl Root {
         moved
     }
 
+    /// The label of the translucent drag ghost when a drag runs.
+    pub(crate) fn drag_ghost_text(&self) -> Option<String> {
+        let drag = self.drag.as_ref()?;
+        if !drag.session.started() || drag.session.entries.is_empty() {
+            return None;
+        }
+        Some(drag_ghost_label(&drag.session.entries))
+    }
+
     /// The look of the target under the pointer (R-190).
     pub fn drag_look(&self) -> Option<DropLook> {
         self.drag_answer.as_ref().map(look_of)
@@ -992,6 +1260,22 @@ impl Root {
     }
 }
 
+/// The translucent drag chip text for one drag session.
+pub(super) fn drag_ghost_label(entries: &[Location]) -> String {
+    let Some(first) = entries.first() else {
+        return String::new();
+    };
+    let name = first
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| first.to_string());
+    if entries.len() > 1 {
+        format!("{name} (+{})", entries.len() - 1)
+    } else {
+        name
+    }
+}
+
 /// The colour of one drag look from the resolved `drag` surface (R-190).
 fn drag_colour_from(style: &ResolvedSurface, look: DropLook) -> Rgba {
     match look {
@@ -1010,13 +1294,79 @@ fn clear_ask_policy(plan: &mut Plan) {
     }
 }
 
+/// One conflict choice from a typed answer (R-27, DR-9).
+fn conflict_choice(answer: &str) -> Option<ConflictChoice> {
+    let lower = answer.trim().to_ascii_lowercase();
+    let (choice, apply_all) = match lower.strip_suffix(":all") {
+        Some(choice) => (choice.trim(), true),
+        None => (lower.as_str(), false),
+    };
+    let policy = match choice {
+        "replace" => ConflictPolicy::Replace,
+        "keep both" | "keep-both" => ConflictPolicy::KeepBoth,
+        "skip" => ConflictPolicy::Skip,
+        _ => return None,
+    };
+    Some(ConflictChoice { policy, apply_all })
+}
+
 /// One conflict policy from a typed answer (R-27, DR-9).
+#[cfg(test)]
 fn conflict_policy(answer: &str) -> Option<ConflictPolicy> {
-    match answer.trim().to_ascii_lowercase().as_str() {
-        "replace" => Some(ConflictPolicy::Replace),
-        "keep both" | "keep-both" => Some(ConflictPolicy::KeepBoth),
-        "skip" => Some(ConflictPolicy::Skip),
-        _ => None,
+    conflict_choice(answer).map(|choice| choice.policy)
+}
+
+/// Build the structured conflict prompt of one drop (R-6, D-3).
+fn conflict_prompt_of_drop(
+    storage: &dyn Storage,
+    entries: &[Location],
+    target: &Location,
+) -> ConflictPrompt {
+    let mut remaining = 0usize;
+    let mut first: Option<(Location, Location)> = None;
+    for entry in entries {
+        let Some(name) = entry.file_name() else {
+            continue;
+        };
+        let to = target.join(name);
+        if storage.stat(&to).is_ok() {
+            remaining += 1;
+            if first.is_none() {
+                first = Some((entry.clone(), to));
+            }
+        }
+    }
+    let (source, target_at) = first.unwrap_or_else(|| {
+        let source = entries.first().cloned().unwrap_or_else(|| target.clone());
+        let to = source
+            .file_name()
+            .map_or_else(|| target.clone(), |name| target.join(name));
+        (source, to)
+    });
+    let (source_size, source_mtime) = drop_conflict_metadata(storage, &source);
+    let (target_size, target_mtime) = drop_conflict_metadata(storage, &target_at);
+    ConflictPrompt {
+        source,
+        target: target_at,
+        source_size,
+        source_mtime,
+        target_size,
+        target_mtime,
+        remaining: remaining.max(1),
+    }
+}
+
+/// Read the size and modification time of one local drop conflict path.
+fn drop_conflict_metadata(
+    storage: &dyn Storage,
+    at: &Location,
+) -> (Option<u64>, Option<SystemTime>) {
+    if !matches!(at.scheme, Scheme::Local) {
+        return (None, None);
+    }
+    match storage.stat(at) {
+        Ok(entry) => (Some(entry.size), entry.modified),
+        Err(_) => (None, None),
     }
 }
 

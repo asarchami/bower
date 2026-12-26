@@ -5,8 +5,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bower_core::{FocusId, NameQuery, Pane, compile_query, search_entries};
-use bower_shared::{Entry, Listing, Location, PaneId, Scheme};
+use bower_core::{Axis, FocusId, NameQuery, Pane, Tab, compile_query, search_entries};
+use bower_fs::find::ContentMatch;
+use bower_shared::{Entry, Listing, Location, PaneId, Scheme, TabId};
 
 use crate::gpui_prelude::{App, Entity, ScrollDelta, Window};
 use crate::search::{RECURSIVE_WINDOW, ResultList};
@@ -17,7 +18,9 @@ use super::Root;
 use super::list::wheel_row_steps;
 use super::model::pane_mut_by_id;
 use super::preview::lock_value;
-use super::search_worker::{OpenReply, SearchWorkers, WorkerReply};
+use super::search_worker::{
+    CONTENT_DEBOUNCE, ContentReply, ContentWorkers, OpenReply, SearchWorkers, WorkerReply,
+};
 
 /// The idle time before one warm scan starts (R-217, D-211).
 const PREWARM_IDLE: Duration = Duration::from_millis(500);
@@ -29,6 +32,30 @@ pub enum SearchMode {
     Current,
     /// The centered recursive modal (R-208).
     Recursive,
+    /// The centered `rg` content search modal (R-10, A-6).
+    Content,
+}
+
+/// Where one selected search result opens (R-10, N-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchOpenTarget {
+    /// Open in the pane that started the search.
+    CurrentPane,
+    /// Open in a new tab.
+    NewTab,
+    /// Open in a new split of the search pane's tab.
+    SplitPane,
+}
+
+impl SearchOpenTarget {
+    /// The visible label of the action (R-10, N-3).
+    pub fn label(self) -> &'static str {
+        match self {
+            SearchOpenTarget::CurrentPane => "Open",
+            SearchOpenTarget::NewTab => "Open in new tab",
+            SearchOpenTarget::SplitPane => "Open in split",
+        }
+    }
 }
 
 /// The control or result row under the pointer (R-214).
@@ -40,6 +67,90 @@ pub enum SearchHover {
     SelectAll,
     /// One result row (R-214).
     Row(usize),
+    /// One open action in the search footer (R-10, N-3).
+    Open(SearchOpenTarget),
+    /// The `Copy path` action in the search footer (R-10, N-3).
+    CopyPath,
+    /// One search mode button in the modal header (R-10, N-3).
+    Mode(SearchMode),
+}
+
+/// One row of the search result context menu (R-10, N-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchMenuAction {
+    /// Open the row in the captured pane.
+    Open,
+    /// Open the row in a new tab.
+    OpenInNewTab,
+    /// Open the row in a split.
+    OpenInSplit,
+    /// Put the path text on the clipboard.
+    CopyPath,
+}
+
+impl SearchMenuAction {
+    /// The visible row label (R-10, N-3).
+    pub fn label(self) -> &'static str {
+        match self {
+            SearchMenuAction::Open => "Open",
+            SearchMenuAction::OpenInNewTab => "Open in new tab",
+            SearchMenuAction::OpenInSplit => "Open in split",
+            SearchMenuAction::CopyPath => "Copy path",
+        }
+    }
+
+    /// The open target that this row runs, or `None` for `Copy path`.
+    pub fn target(self) -> Option<SearchOpenTarget> {
+        match self {
+            SearchMenuAction::Open => Some(SearchOpenTarget::CurrentPane),
+            SearchMenuAction::OpenInNewTab => Some(SearchOpenTarget::NewTab),
+            SearchMenuAction::OpenInSplit => Some(SearchOpenTarget::SplitPane),
+            SearchMenuAction::CopyPath => None,
+        }
+    }
+}
+
+/// One search result context menu with its row, actions, and anchor
+/// (R-10, N-3).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchMenu {
+    /// The result row that the actions target.
+    pub row: usize,
+    actions: Vec<SearchMenuAction>,
+    /// The action row under the keyboard cursor.
+    pub cursor: usize,
+    /// The action row under the pointer.
+    pub hover: Option<usize>,
+    /// The window anchor of the menu.
+    pub anchor: (f32, f32),
+}
+
+impl SearchMenu {
+    /// The actions of the menu in row order.
+    pub fn actions(&self) -> &[SearchMenuAction] {
+        &self.actions
+    }
+}
+
+// Test-only override for the `rg` availability check (A-6).
+#[cfg(test)]
+thread_local! {
+    static TEST_RG_MISSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Set whether the current test thread treats `rg` as missing (A-6).
+#[cfg(test)]
+pub(super) fn set_test_rg_missing(missing: bool) {
+    TEST_RG_MISSING.with(|flag| flag.set(missing));
+}
+
+/// True when `rg` can start a content search (R-10, A-6).
+fn content_rg_available() -> bool {
+    #[cfg(test)]
+    if TEST_RG_MISSING.with(|flag| flag.get()) {
+        return false;
+    }
+    bower_fs::program_on_path("rg")
 }
 
 /// The open search surface and its one active action (design section 4).
@@ -60,6 +171,8 @@ pub struct SearchUi {
     pub current: Option<CurrentSearch>,
     /// The recursive modal state (R-208, W6).
     pub recursive: Option<RecursiveSearch>,
+    /// The result context menu of the open modal (R-10, N-3).
+    pub menu: Option<SearchMenu>,
     /// The one filter worker of the current dialog (N-40).
     worker: Option<FilterWorker>,
     /// The listing snapshot that the active session reads (R-206).
@@ -84,6 +197,13 @@ pub struct RecursiveSearch {
     pub(super) scan_done: bool,
     /// True when the scan reached the row cap.
     pub(super) scan_truncated: bool,
+    /// The running content search worker while `SearchMode::Content`
+    /// (R-10, A-6, N-2).
+    pub(super) content_workers: Option<ContentWorkers>,
+    /// The deadline of the debounced content search start (R-10, A-6).
+    pub(super) content_due: Option<Instant>,
+    /// True when `rg` is missing from `PATH` for this modal (A-6).
+    pub(super) content_missing: bool,
 }
 
 /// One active or finished warm scan in the one root slot (R-217).
@@ -240,6 +360,7 @@ impl SearchUi {
                 original_cursor,
             }),
             recursive: None,
+            menu: None,
             worker: Some(worker),
             session_entries: None,
         }
@@ -276,7 +397,42 @@ impl SearchUi {
                 applied_generation: 0,
                 scan_done,
                 scan_truncated,
+                content_workers: None,
+                content_due: None,
+                content_missing: false,
             }),
+            menu: None,
+            worker: None,
+            session_entries: None,
+        }
+    }
+
+    /// Build the content search modal state (R-10, A-6).
+    fn content(pane: PaneId, root: Location, missing: bool) -> Self {
+        let mut list = ResultList::new();
+        list.done = missing;
+        Self {
+            mode: SearchMode::Content,
+            pane,
+            query: String::new(),
+            generation: 0,
+            hover: None,
+            session: None,
+            current: None,
+            recursive: Some(RecursiveSearch {
+                pane,
+                root,
+                list,
+                opening: None,
+                workers: None,
+                applied_generation: 0,
+                scan_done: missing,
+                scan_truncated: false,
+                content_workers: None,
+                content_due: None,
+                content_missing: missing,
+            }),
+            menu: None,
             worker: None,
             session_entries: None,
         }
@@ -325,14 +481,40 @@ impl RecursiveSearch {
         self.list.follow_cursor(RECURSIVE_WINDOW);
         true
     }
+
+    /// Apply one content-search chunk when its generation is current
+    /// (R-10, A-6).
+    pub(super) fn accept_content_matches(
+        &mut self,
+        current_generation: u64,
+        reply_generation: u64,
+        matches: Vec<ContentMatch>,
+    ) -> bool {
+        if reply_generation != current_generation {
+            return false;
+        }
+        if self.applied_generation != reply_generation {
+            self.list.replace_content(matches, &self.root.path);
+            self.applied_generation = reply_generation;
+            if self.scan_truncated {
+                self.list.truncated = true;
+            }
+        } else {
+            self.list.push_content_batch(matches, &self.root.path);
+        }
+        self.list.follow_cursor(RECURSIVE_WINDOW);
+        true
+    }
 }
 
 impl Root {
-    /// Run `find:current` or `find:recursive` before command dispatch (D-202).
+    /// Run `find:current`, `find:recursive`, or `find:content` before command
+    /// dispatch (D-202, R-10).
     pub(super) fn run_search_command(&mut self, id: bower_core::CommandId) -> bool {
         let mode = match id.as_str() {
             "find:current" => SearchMode::Current,
             "find:recursive" => SearchMode::Recursive,
+            "find:content" => SearchMode::Content,
             _ => return false,
         };
         self.open_search(mode);
@@ -361,10 +543,25 @@ impl Root {
                 return false;
             }
         }
+        if mode == SearchMode::Content {
+            if is_archive {
+                self.notify_error("content search does not run in an archive");
+                return false;
+            }
+            if is_root {
+                self.notify_error("content search does not run in root mode");
+                return false;
+            }
+            if !matches!(pane.at.scheme, Scheme::Local) {
+                self.notify_error("content search supports a local folder");
+                return false;
+            }
+        }
         self.clear_overlays();
         match mode {
             SearchMode::Current => self.open_current_search(pane_id, entries, cursor),
             SearchMode::Recursive => self.open_recursive_search(pane_id, pane_root),
+            SearchMode::Content => self.open_content_search(pane_id, pane_root),
         }
     }
 
@@ -404,6 +601,23 @@ impl Root {
         self.prewarm_due = None;
         self.prewarm_watch = None;
         self.search = Some(SearchUi::recursive(pane_id, root, warm));
+        self.stale = true;
+        self.overlay = self.derive_overlay();
+        true
+    }
+
+    /// Open the content search modal and report missing `rg` (R-10, A-6).
+    fn open_content_search(&mut self, pane_id: PaneId, root: Location) -> bool {
+        if let Some(warm) = self.prewarm.take() {
+            warm.workers.cancel();
+        }
+        self.prewarm_due = None;
+        self.prewarm_watch = None;
+        let missing = !content_rg_available();
+        self.search = Some(SearchUi::content(pane_id, root, missing));
+        if missing {
+            self.notify_error("content search needs rg on PATH");
+        }
         self.stale = true;
         self.overlay = self.derive_overlay();
         true
@@ -473,6 +687,18 @@ impl Root {
             .is_some_and(|ui| ui.mode == SearchMode::Recursive && ui.recursive.is_some())
     }
 
+    /// True while the content search modal is open (R-10, A-6).
+    pub fn content_search_open(&self) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|ui| ui.mode == SearchMode::Content && ui.recursive.is_some())
+    }
+
+    /// True while either centered search modal is open (R-208, R-10).
+    pub fn search_modal_open(&self) -> bool {
+        self.recursive_search_open() || self.content_search_open()
+    }
+
     /// Close the open search surface and end its session (R-202, R-206).
     pub fn close_search(&mut self) {
         self.close_search_at(Instant::now());
@@ -520,6 +746,17 @@ impl Root {
                     } else {
                         workers.cancel();
                     }
+                }
+                self.stale = true;
+                self.overlay = self.derive_overlay();
+                self.arm_prewarm(now);
+            }
+            SearchMode::Content => {
+                self.open_generation = self.open_generation.wrapping_add(1);
+                if let Some(recursive) = ui.recursive
+                    && let Some(mut workers) = recursive.content_workers
+                {
+                    workers.cancel();
                 }
                 self.stale = true;
                 self.overlay = self.derive_overlay();
@@ -575,6 +812,22 @@ impl Root {
             }
             return !recursive.scan_done || recursive.applied_generation != ui.generation;
         }
+        if ui.mode == SearchMode::Content {
+            let Some(recursive) = ui.recursive.as_ref() else {
+                return false;
+            };
+            if recursive.opening.is_some() || recursive.content_due.is_some() {
+                return true;
+            }
+            if recursive
+                .content_workers
+                .as_ref()
+                .is_some_and(ContentWorkers::is_running)
+            {
+                return true;
+            }
+            return !recursive.scan_done && !ui.query.is_empty();
+        }
         let Some(pane) = self
             .state
             .active_tab()
@@ -609,6 +862,7 @@ impl Root {
     pub fn tick_search_at(&mut self, now: Instant) {
         self.tick_current_search(now);
         self.tick_recursive_search();
+        self.tick_content_search(now);
         self.tick_open_reply(now);
         self.tick_prewarm(now);
     }
@@ -828,6 +1082,143 @@ impl Root {
         }
     }
 
+    /// Poll the content search job, and start one debounced `rg` job when
+    /// due (R-10, A-6, N-2).
+    fn tick_content_search(&mut self, now: Instant) {
+        let mut changed = false;
+        let mut due_ready = false;
+        let mut replies = Vec::new();
+        let mut content_error = None;
+        {
+            let Some(ui) = self.search.as_mut() else {
+                return;
+            };
+            if ui.mode != SearchMode::Content {
+                return;
+            }
+            let generation = ui.generation;
+            let Some(recursive) = ui.recursive.as_mut() else {
+                return;
+            };
+            if let Some(workers) = recursive.content_workers.as_mut() {
+                replies = workers.take_replies();
+            }
+            if let Some(due) = recursive.content_due
+                && now >= due
+            {
+                recursive.content_due = None;
+                due_ready = true;
+            }
+            for reply in replies {
+                match reply {
+                    ContentReply::Matches {
+                        generation: reply_generation,
+                        matches,
+                    } => {
+                        if recursive.accept_content_matches(generation, reply_generation, matches) {
+                            changed = true;
+                        }
+                    }
+                    ContentReply::Failed {
+                        generation: reply_generation,
+                        message,
+                    } => {
+                        recursive.content_workers = None;
+                        if reply_generation == generation {
+                            content_error = Some(message);
+                        }
+                    }
+                    ContentReply::Done {
+                        generation: reply_generation,
+                    } => {
+                        recursive.content_workers = None;
+                        if reply_generation == generation {
+                            if recursive.applied_generation != generation {
+                                recursive.applied_generation = generation;
+                                recursive
+                                    .list
+                                    .replace_content(std::iter::empty(), &recursive.root.path);
+                            }
+                            recursive.scan_done = true;
+                            recursive.list.done = true;
+                            if recursive.list.truncated {
+                                recursive.scan_truncated = true;
+                            }
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(message) = content_error {
+            self.notify_error(format!("content search fails: {message}"));
+            changed = true;
+        }
+        if due_ready && self.start_content_job() {
+            changed = true;
+        }
+        if changed {
+            self.stale = true;
+            self.overlay = self.derive_overlay();
+        }
+    }
+
+    /// Start one content search job for the current query (R-10, A-6, N-2).
+    fn start_content_job(&mut self) -> bool {
+        let Some((root, query, generation)) = self.search.as_ref().and_then(|ui| {
+            if ui.mode != SearchMode::Content {
+                return None;
+            }
+            let recursive = ui.recursive.as_ref()?;
+            if recursive.content_missing || ui.query.is_empty() {
+                return None;
+            }
+            Some((recursive.root.clone(), ui.query.clone(), ui.generation))
+        }) else {
+            return false;
+        };
+        if let Some(ui) = self.search.as_mut()
+            && let Some(recursive) = ui.recursive.as_mut()
+        {
+            if let Some(mut workers) = recursive.content_workers.take() {
+                workers.cancel();
+            }
+            recursive.content_due = None;
+            recursive.scan_done = false;
+            recursive.scan_truncated = false;
+            recursive.list.done = false;
+            recursive
+                .list
+                .replace_content(std::iter::empty(), &root.path);
+        }
+        match ContentWorkers::start(&root.path, &query, generation) {
+            Ok(workers) => {
+                if let Some(recursive) = self.search.as_mut().and_then(|ui| ui.recursive.as_mut()) {
+                    recursive.content_workers = Some(workers);
+                }
+                self.stale = true;
+                self.overlay = self.derive_overlay();
+                true
+            }
+            Err(message) => {
+                if let Some(recursive) = self.search.as_mut().and_then(|ui| ui.recursive.as_mut()) {
+                    recursive.content_missing = true;
+                    recursive.content_due = None;
+                    recursive.applied_generation = generation;
+                    recursive.scan_done = true;
+                    recursive.list.done = true;
+                    recursive
+                        .list
+                        .replace_content(std::iter::empty(), &root.path);
+                }
+                self.notify_error(format!("content search needs rg on PATH: {message}"));
+                self.stale = true;
+                self.overlay = self.derive_overlay();
+                true
+            }
+        }
+    }
+
     /// Apply or drop the one parent listing reply (R-212, R-213, D-212).
     fn tick_open_reply(&mut self, now: Instant) {
         let Some(reply) = lock_value(&self.open_slot).take() else {
@@ -839,13 +1230,14 @@ impl Root {
             file,
             parent,
             listing,
+            target,
         } = reply;
         if self.open_pending == Some(generation) {
             self.open_pending = None;
         }
         let active = self.open_generation == generation
             && self.search.as_ref().is_some_and(|ui| {
-                ui.mode == SearchMode::Recursive
+                matches!(ui.mode, SearchMode::Recursive | SearchMode::Content)
                     && ui
                         .recursive
                         .as_ref()
@@ -858,7 +1250,7 @@ impl Root {
             recursive.opening = None;
         }
         match listing {
-            Ok(listing) => self.apply_open_reply(pane, file, parent, listing, now),
+            Ok(listing) => self.apply_open_reply(pane, file, parent, listing, target, now),
             Err(message) => {
                 self.notify_error(format!("the result folder reads no listing: {message}"));
                 self.stale = true;
@@ -866,13 +1258,15 @@ impl Root {
         }
     }
 
-    /// Move the captured pane to the parent and select the file (R-212).
+    /// Move the captured pane, open a new tab, or split the tab for the
+    /// selected result (R-212, R-10).
     fn apply_open_reply(
         &mut self,
         pane_id: PaneId,
         file: Location,
         parent: Location,
         listing: Listing,
+        target: SearchOpenTarget,
         now: Instant,
     ) {
         let name = file.file_name().map(|name| name.to_os_string());
@@ -884,33 +1278,111 @@ impl Root {
             self.stale = true;
             return;
         };
-        let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
-            self.notify_error("the search pane is gone");
-            self.stale = true;
-            return;
+        let cursor_in = |entries: &[Entry]| {
+            name.as_ref()
+                .and_then(|name| entries.iter().position(|entry| &entry.name == name))
+                .unwrap_or_else(|| index.min(entries.len().saturating_sub(1)))
         };
-        pane.move_to(parent, listing);
-        let cursor = name
-            .as_ref()
-            .and_then(|name| {
-                pane.listing
-                    .entries
+        match target {
+            SearchOpenTarget::CurrentPane => {
+                let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
+                    self.notify_error("the search pane is gone");
+                    self.stale = true;
+                    return;
+                };
+                pane.move_to(parent, listing);
+                pane.cursor = cursor_in(&pane.listing.entries);
+                self.state.focus = FocusId::Pane(pane_id);
+                self.sidebar.focused = false;
+                self.stale = true;
+                self.close_search_with(now, false);
+            }
+            SearchOpenTarget::NewTab => {
+                let tab_id = TabId(
+                    self.state
+                        .tabs
+                        .iter()
+                        .map(|tab| tab.id.0)
+                        .max()
+                        .unwrap_or(0)
+                        + 1,
+                );
+                let new_id = PaneId(
+                    self.state
+                        .tabs
+                        .iter()
+                        .flat_map(|tab| tab.panes.keys())
+                        .map(|id| id.0)
+                        .max()
+                        .unwrap_or(0)
+                        + 1,
+                );
+                let defaults = self.state.config.pane_defaults;
+                let mut new_pane = Pane::with_defaults(new_id, listing, defaults);
+                new_pane.at = parent;
+                new_pane.cursor = cursor_in(&new_pane.listing.entries);
+                self.state.tabs.push(Tab::new(tab_id, new_pane));
+                self.state.active = self.state.tabs.len() - 1;
+                self.state.focus = FocusId::Pane(new_id);
+                self.sidebar.focused = false;
+                self.stale = true;
+                self.close_search_with(now, false);
+            }
+            SearchOpenTarget::SplitPane => {
+                let Some(tab_index) = self
+                    .state
+                    .tabs
                     .iter()
-                    .position(|entry| &entry.name == name)
-            })
-            .unwrap_or_else(|| index.min(pane.listing.entries.len().saturating_sub(1)));
-        pane.cursor = cursor;
-        self.state.focus = FocusId::Pane(pane_id);
-        self.sidebar.focused = false;
-        self.stale = true;
-        self.close_search_with(now, false);
+                    .position(|tab| tab.panes.contains_key(&pane_id))
+                else {
+                    self.notify_error("the search pane is gone");
+                    self.stale = true;
+                    return;
+                };
+                let defaults = self.state.config.pane_defaults;
+                self.state.active = tab_index;
+                let Some(tab) = self.state.tabs.get_mut(tab_index) else {
+                    self.notify_error("the search pane is gone");
+                    self.stale = true;
+                    return;
+                };
+                if tab.panes.len() >= 2 {
+                    self.notify_error("the tab already holds two panes");
+                    self.stale = true;
+                    return;
+                }
+                tab.focus = pane_id;
+                let new_id = match tab.split(Axis::Horizontal, 0.5) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        self.notify_error(format!("the search result opens no split: {error}"));
+                        self.stale = true;
+                        return;
+                    }
+                };
+                let Some(new_pane) = tab.panes.get_mut(&new_id) else {
+                    self.notify_error("the split pane is gone");
+                    self.stale = true;
+                    return;
+                };
+                let mut fresh = Pane::with_defaults(new_id, listing, defaults);
+                fresh.at = parent;
+                fresh.cursor = cursor_in(&fresh.listing.entries);
+                *new_pane = fresh;
+                tab.focus = new_id;
+                self.state.focus = FocusId::Pane(new_id);
+                self.sidebar.focused = false;
+                self.stale = true;
+                self.close_search_with(now, false);
+            }
+        }
     }
 
     /// Arm the idle prewarm timer for the focused pane (R-217).
     pub(super) fn arm_prewarm(&mut self, now: Instant) {
         self.prewarm_watch = self.prewarm_watch_now();
         self.prewarm_due = None;
-        if !self.search_prewarm || self.recursive_search_open() || self.prewarm.is_some() {
+        if !self.search_prewarm || self.search_modal_open() || self.prewarm.is_some() {
             return;
         }
         if self
@@ -939,7 +1411,7 @@ impl Root {
 
     /// Cancel and drop the warm slot when the pane state changed (R-217).
     pub(super) fn sync_prewarm_change(&mut self, now: Instant) {
-        if self.recursive_search_open() {
+        if self.search_modal_open() {
             self.drop_warm_scan();
             self.prewarm_due = None;
             self.prewarm_watch = None;
@@ -1003,7 +1475,7 @@ impl Root {
             self.prewarm_due = None;
             return;
         }
-        if self.recursive_search_open() {
+        if self.search_modal_open() {
             self.drop_warm_scan();
             self.prewarm_due = None;
             self.prewarm_watch = None;
@@ -1386,22 +1858,61 @@ impl Root {
         self.edit_recursive_query(String::clear)
     }
 
-    /// Edit the recursive query, bump the generation, clear the rows, and
-    /// start the one scan on a non-empty query (R-210, R-211, N-40).
+    /// Edit the recursive or content query, bump the generation, clear the
+    /// rows, and start the one scan or debounced `rg` job on a non-empty
+    /// query (R-210, R-211, R-10, A-6, N-40).
     fn edit_recursive_query(&mut self, edit: impl FnOnce(&mut String)) -> bool {
-        let mut query = {
+        let (mode, mut query) = {
             let Some(ui) = self.search.as_ref() else {
                 return false;
             };
-            if ui.mode != SearchMode::Recursive || ui.recursive.is_none() {
+            if !matches!(ui.mode, SearchMode::Recursive | SearchMode::Content)
+                || ui.recursive.is_none()
+            {
                 return false;
             }
-            ui.query.clone()
+            (ui.mode, ui.query.clone())
         };
         let before = query.clone();
         edit(&mut query);
         if query == before {
             return false;
+        }
+        if mode == SearchMode::Content {
+            {
+                let Some(ui) = self.search.as_mut() else {
+                    return false;
+                };
+                if ui.mode != SearchMode::Content {
+                    return false;
+                }
+                ui.query = query.clone();
+                ui.generation = ui.generation.wrapping_add(1);
+                let generation = ui.generation;
+                let Some(recursive) = ui.recursive.as_mut() else {
+                    return false;
+                };
+                if let Some(mut workers) = recursive.content_workers.take() {
+                    workers.cancel();
+                }
+                recursive.content_due = None;
+                recursive.scan_done = false;
+                recursive.scan_truncated = false;
+                recursive.list.done = false;
+                recursive
+                    .list
+                    .replace_content(std::iter::empty(), &recursive.root.path);
+                if query.is_empty() || recursive.content_missing {
+                    recursive.applied_generation = generation;
+                    recursive.scan_done = true;
+                    recursive.list.done = true;
+                } else {
+                    recursive.content_due = Some(Instant::now() + CONTENT_DEBOUNCE);
+                }
+            }
+            self.stale = true;
+            self.overlay = self.derive_overlay();
+            return true;
         }
         let mut start_error = None;
         let mut send_failed = false;
@@ -1470,7 +1981,7 @@ impl Root {
             let Some(recursive) = self
                 .search
                 .as_mut()
-                .filter(|ui| ui.mode == SearchMode::Recursive)
+                .filter(|ui| matches!(ui.mode, SearchMode::Recursive | SearchMode::Content))
                 .and_then(|ui| ui.recursive.as_mut())
             else {
                 return false;
@@ -1492,13 +2003,14 @@ impl Root {
         changed
     }
 
-    /// Select one recursive result row under the pointer (R-215).
+    /// Select one recursive or content result row under the pointer (R-215,
+    /// R-10).
     pub fn select_recursive_row(&mut self, index: usize) -> bool {
         let changed = {
             let Some(recursive) = self
                 .search
                 .as_mut()
-                .filter(|ui| ui.mode == SearchMode::Recursive)
+                .filter(|ui| matches!(ui.mode, SearchMode::Recursive | SearchMode::Content))
                 .and_then(|ui| ui.recursive.as_mut())
             else {
                 return false;
@@ -1516,7 +2028,8 @@ impl Root {
         changed
     }
 
-    /// Open one recursive result row under a double click (R-215).
+    /// Open one recursive or content result row under a double click (R-215,
+    /// R-10).
     pub fn open_recursive_row(&mut self, index: usize) -> bool {
         if !self.select_recursive_row(index) {
             return false;
@@ -1524,13 +2037,19 @@ impl Root {
         self.open_recursive_selected()
     }
 
-    /// Open the selected recursive file on a worker (R-212, D-212, N-44).
+    /// Open the selected recursive result in the captured pane (R-212).
+    pub fn open_recursive_selected(&mut self) -> bool {
+        self.open_search_target(SearchOpenTarget::CurrentPane)
+    }
+
+    /// Open the selected search result in the chosen target (R-212, R-10,
+    /// N-3).
     ///
     /// A pending open ignores a second request. The parent read runs on its
     /// own thread, so the UI keeps drawing and taking keys.
-    pub fn open_recursive_selected(&mut self) -> bool {
+    pub fn open_search_target(&mut self, target: SearchOpenTarget) -> bool {
         let Some((pane_id, file, opening)) = self.search.as_ref().and_then(|ui| {
-            if ui.mode != SearchMode::Recursive {
+            if !matches!(ui.mode, SearchMode::Recursive | SearchMode::Content) {
                 return None;
             }
             let recursive = ui.recursive.as_ref()?;
@@ -1568,6 +2087,7 @@ impl Root {
                     file,
                     parent: reply_parent,
                     listing,
+                    target,
                 };
                 let mut guard = lock_value(&slot);
                 if guard
@@ -1589,7 +2109,8 @@ impl Root {
         true
     }
 
-    /// Move the recursive visible window by `delta` rows (R-215, D-207).
+    /// Move the recursive or content visible window by `delta` rows
+    /// (R-215, D-207, R-10).
     ///
     /// The selection stays unchanged. A positive delta shows later rows.
     pub fn scroll_recursive(&mut self, delta: i32) -> bool {
@@ -1597,7 +2118,7 @@ impl Root {
             let Some(recursive) = self
                 .search
                 .as_mut()
-                .filter(|ui| ui.mode == SearchMode::Recursive)
+                .filter(|ui| matches!(ui.mode, SearchMode::Recursive | SearchMode::Content))
                 .and_then(|ui| ui.recursive.as_mut())
             else {
                 return false;
@@ -1619,12 +2140,13 @@ impl Root {
         self.scroll_recursive(steps)
     }
 
-    /// Set the recursive result row under the pointer (R-214).
+    /// Set the recursive or content result row under the pointer (R-214,
+    /// R-10).
     pub fn hover_recursive_row(&mut self, row: usize, hovered: bool) {
         let Some(ui) = self.search.as_mut() else {
             return;
         };
-        if ui.mode != SearchMode::Recursive {
+        if !matches!(ui.mode, SearchMode::Recursive | SearchMode::Content) {
             return;
         }
         let control = SearchHover::Row(row);
@@ -1633,6 +2155,282 @@ impl Root {
         } else if ui.hover == Some(control) {
             ui.hover = None;
         }
+    }
+
+    /// Switch the open centered modal between name and content mode
+    /// (R-10, A-6, N-3).
+    pub fn set_search_mode(&mut self, mode: SearchMode) -> bool {
+        let now = Instant::now();
+        let current = match self.search.as_ref() {
+            Some(ui) if ui.mode == mode => return true,
+            Some(ui)
+                if matches!(ui.mode, SearchMode::Recursive | SearchMode::Content)
+                    && matches!(mode, SearchMode::Recursive | SearchMode::Content) =>
+            {
+                ui.mode
+            }
+            _ => return false,
+        };
+        let had_opening = self
+            .search
+            .as_ref()
+            .and_then(|ui| ui.recursive.as_ref())
+            .is_some_and(|recursive| recursive.opening.is_some());
+        if had_opening {
+            self.open_generation = self.open_generation.wrapping_add(1);
+            self.open_pending = None;
+            *lock_value(&self.open_slot) = None;
+        }
+        if mode == SearchMode::Content {
+            let missing = !content_rg_available();
+            let mut notify_missing = false;
+            {
+                let Some(ui) = self.search.as_mut() else {
+                    return false;
+                };
+                ui.mode = SearchMode::Content;
+                ui.menu = None;
+                ui.generation = ui.generation.wrapping_add(1);
+                let generation = ui.generation;
+                let query = ui.query.clone();
+                let Some(recursive) = ui.recursive.as_mut() else {
+                    return false;
+                };
+                if let Some(workers) = recursive.workers.take() {
+                    workers.cancel();
+                }
+                if let Some(mut workers) = recursive.content_workers.take() {
+                    workers.cancel();
+                }
+                recursive.opening = None;
+                recursive.content_due = None;
+                recursive.content_missing = missing;
+                recursive.applied_generation = 0;
+                recursive.scan_done = false;
+                recursive.scan_truncated = false;
+                recursive.list.done = false;
+                recursive
+                    .list
+                    .replace_content(std::iter::empty(), &recursive.root.path);
+                if missing {
+                    recursive.content_missing = true;
+                    recursive.applied_generation = generation;
+                    recursive.scan_done = true;
+                    recursive.list.done = true;
+                    notify_missing = true;
+                } else if !query.is_empty() {
+                    recursive.content_due = Some(now + CONTENT_DEBOUNCE);
+                }
+            }
+            if notify_missing {
+                self.notify_error("content search needs rg on PATH");
+            }
+            self.stale = true;
+            self.overlay = self.derive_overlay();
+            self.sync_prewarm_change(now);
+            return true;
+        }
+        if current == SearchMode::Content {
+            let mut start_error = None;
+            let mut send_failed = false;
+            {
+                let Some(ui) = self.search.as_mut() else {
+                    return false;
+                };
+                ui.mode = SearchMode::Recursive;
+                ui.menu = None;
+                ui.generation = ui.generation.wrapping_add(1);
+                let generation = ui.generation;
+                let query = ui.query.clone();
+                let Some(recursive) = ui.recursive.as_mut() else {
+                    return false;
+                };
+                if let Some(mut workers) = recursive.content_workers.take() {
+                    workers.cancel();
+                }
+                recursive.content_due = None;
+                recursive.content_missing = false;
+                recursive.opening = None;
+                recursive.applied_generation = 0;
+                recursive.scan_done = false;
+                recursive.scan_truncated = false;
+                recursive.list.done = false;
+                recursive.list.replace(std::iter::empty());
+                if recursive.workers.is_none() && !query.is_empty() {
+                    match SearchWorkers::start(
+                        &recursive.root,
+                        self.search_engine,
+                        self.search_max_depth,
+                    ) {
+                        Ok(workers) => recursive.workers = Some(workers),
+                        Err(error) => {
+                            recursive.scan_done = true;
+                            recursive.list.done = true;
+                            start_error = Some(error);
+                        }
+                    }
+                }
+                if start_error.is_none()
+                    && let Some(workers) = recursive.workers.as_ref()
+                    && !workers.send_query(&query, generation)
+                {
+                    recursive.scan_done = true;
+                    recursive.list.done = true;
+                    recursive.workers = None;
+                    send_failed = true;
+                }
+            }
+            if let Some(error) = start_error {
+                self.notify_error(format!("the recursive search starts no scan: {error}"));
+            } else if send_failed {
+                self.notify_error("the recursive search worker stops");
+            }
+            self.stale = true;
+            self.overlay = self.derive_overlay();
+            self.sync_prewarm_change(now);
+            return true;
+        }
+        false
+    }
+
+    /// Open the context menu of one result row (R-10, N-3).
+    pub fn right_click_recursive_row(&mut self, index: usize, anchor: (f32, f32)) {
+        let Some(ui) = self.search.as_mut() else {
+            return;
+        };
+        if !matches!(ui.mode, SearchMode::Recursive | SearchMode::Content) {
+            return;
+        }
+        let Some(recursive) = ui.recursive.as_ref() else {
+            return;
+        };
+        if index >= recursive.list.rows.len() {
+            return;
+        }
+        ui.menu = Some(SearchMenu {
+            row: index,
+            actions: vec![
+                SearchMenuAction::Open,
+                SearchMenuAction::OpenInNewTab,
+                SearchMenuAction::OpenInSplit,
+                SearchMenuAction::CopyPath,
+            ],
+            cursor: 0,
+            hover: None,
+            anchor,
+        });
+        self.stale = true;
+    }
+
+    /// Close the search result context menu (R-10, N-3).
+    pub fn close_search_menu(&mut self) -> bool {
+        let Some(ui) = self.search.as_mut() else {
+            return false;
+        };
+        if ui.menu.take().is_some() {
+            self.stale = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Set one search menu row hover state (R-10, N-3).
+    pub(super) fn hover_search_menu_row(&mut self, index: usize, hovered: bool) {
+        let Some(menu) = self.search.as_mut().and_then(|ui| ui.menu.as_mut()) else {
+            return;
+        };
+        if hovered {
+            menu.hover = Some(index);
+        } else if menu.hover == Some(index) {
+            menu.hover = None;
+        }
+    }
+
+    /// Run one search menu row action (R-10, N-3).
+    pub(super) fn click_search_menu_row(&mut self, index: usize) {
+        let Some(ui) = self.search.as_mut() else {
+            return;
+        };
+        let Some(menu) = ui.menu.take() else {
+            return;
+        };
+        self.stale = true;
+        let Some(action) = menu.actions.get(index).copied() else {
+            return;
+        };
+        match action.target() {
+            Some(target) => {
+                if self.select_recursive_row(menu.row) {
+                    let _ = self.open_search_target(target);
+                }
+            }
+            None => {
+                let _ = self.copy_search_row_path(menu.row);
+            }
+        }
+    }
+
+    /// Put the selected search result path on the clipboard (R-10, N-3).
+    pub fn copy_search_path(&mut self) -> bool {
+        let index = self.search.as_ref().and_then(|ui| {
+            if !matches!(ui.mode, SearchMode::Recursive | SearchMode::Content) {
+                return None;
+            }
+            ui.recursive.as_ref().map(|recursive| recursive.list.cursor)
+        });
+        let Some(index) = index else {
+            return false;
+        };
+        self.copy_search_row_path(index)
+    }
+
+    /// Put one search result row path text on the system clipboard
+    /// (R-10, N-3).
+    fn copy_search_row_path(&mut self, index: usize) -> bool {
+        let Some(at) = self.search.as_ref().and_then(|ui| {
+            if !matches!(ui.mode, SearchMode::Recursive | SearchMode::Content) {
+                return None;
+            }
+            ui.recursive
+                .as_ref()?
+                .list
+                .rows
+                .get(index)
+                .map(|row| row.at.clone())
+        }) else {
+            return false;
+        };
+        match self.clipboard.copy(&at.to_string()) {
+            Ok(Some(())) => true,
+            Ok(None) => {
+                self.notify_error("the desktop holds no wl-copy program");
+                false
+            }
+            Err(error) => {
+                self.notify_error(error.to_string());
+                false
+            }
+        }
+    }
+
+    /// Run one footer or header action from its pointer control (R-10, N-3).
+    pub(super) fn click_search_modal_action(&mut self, hover: SearchHover) {
+        let now = Instant::now();
+        self.note_search_activity(now);
+        match hover {
+            SearchHover::Open(target) => {
+                let _ = self.open_search_target(target);
+            }
+            SearchHover::CopyPath => {
+                let _ = self.copy_search_path();
+            }
+            SearchHover::Mode(mode) => {
+                let _ = self.set_search_mode(mode);
+            }
+            _ => {}
+        }
+        self.sync_prewarm_change(now);
     }
 }
 

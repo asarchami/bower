@@ -25,8 +25,8 @@ flag, and the root paints it. The IDs and the section number continue
 - `crates/bower-ui/src/root.rs`: `Root` holds the four models, the time of the
   prefix press, the open input spec, the typed text, and the command id.
 - `crates/bower-core/src/catalog.rs`: `CatalogCommand` answers `<id> lands in
-  a later wave`, and 12 rows are stubs. `drag:cancel` holds a real command
-  that `full_registry` never registers.
+  a later wave`. `drag:cancel` holds a real command and is registered in
+  `full_registry`.
 - `crates/bower-config/src/defaults.rs`: `KEYMAP_TEXT` holds the shipped
   chords. `[mgr]` holds `C-w v`, `C-w s`, `C-w c`, and `C-w f`. The plain `p`
   key is free.
@@ -252,8 +252,8 @@ W11-T3. The wave files name each missing test.
   flex column at the split share (R-11).
 - The palette centering has no automated test. The workspace holds no gpui
   render harness, so M-1 stays a live check.
-- `drag:cancel` holds a real command and no registry row, so the palette hides
-  it. A later fix registers `DragCancel` in `full_registry` (D-29).
+- `drag:cancel` holds a real command and is registered in `full_registry` by
+  `ux-ergonomics` (D-29).
 
 ## Manual checks
 

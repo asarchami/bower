@@ -11,6 +11,7 @@ pub mod cli;
 pub mod crash;
 pub mod favorites;
 pub mod file_manager;
+pub mod frecency;
 pub mod instance;
 pub mod persist;
 #[cfg(feature = "portal")]

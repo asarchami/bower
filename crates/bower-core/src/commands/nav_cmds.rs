@@ -288,14 +288,11 @@ fn extract_archive(cx: &mut CmdCtx, at: Location) -> Outcome {
     let beside = cx.state.config.extract_beside;
     let mut to = extract_target_with(&at, beside);
     if beside && cx.storage.stat(&to).is_ok() {
-        let value = match cx.ask("The target holds an entry with this name", "replace") {
-            Ok(value) => value,
+        let choice = match conflict_choice(cx, &at, &to, 1) {
+            Ok(choice) => choice,
             Err(outcome) => return outcome,
         };
-        let Some(policy) = conflict_policy_of(&value) else {
-            return Outcome::rejected("the answer names no conflict policy");
-        };
-        match policy {
+        match choice.policy {
             ConflictPolicy::Replace => {}
             ConflictPolicy::KeepBoth => {
                 let Some(parent) = to.parent() else {

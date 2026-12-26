@@ -32,6 +32,7 @@ pub(super) fn row_source(state: &AppState, pane: &Pane, linemode: LineMode) -> R
         at: pane.at.clone(),
     })
     .with_clip(clip_rows(state, pane))
+    .with_trash_meta(state.trash_meta.clone())
 }
 
 /// The row text of the focused pane of the active tab (design section 5).

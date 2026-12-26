@@ -1,11 +1,16 @@
 //! State and commands. No gpui view code and no `std::fs` (design section 2).
 
+// `Outcome::Conflict` keeps the full `ConflictPrompt` contract (R-6, A-8).
+#![allow(clippy::result_large_err)]
+
 pub mod catalog;
 pub mod chord;
 pub mod command;
 pub mod commands;
 pub mod drag;
+pub mod editor_rename;
 pub mod focus;
+pub mod frecency;
 pub mod history;
 pub mod i18n;
 pub mod io;
@@ -27,6 +32,7 @@ pub mod tabs;
 pub mod task;
 pub mod undo;
 
+pub use bower_fs::SortOptions;
 pub use catalog::{CommandRow, full_registry, rows};
 pub use chord::{Chord, ChordError, Mods, Sequence, Trie, expand_leader, parse_sequence};
 pub use command::{Answer, CmdCtx, Command, CommandId, Group, InputSpec, Outcome};
@@ -41,8 +47,12 @@ pub use commands::{
     TaskList, ToggleHidden, ViewFilter, app_commands, apply_filter, file_commands, search_commands,
     shell_spec, sidebar_commands, tab_commands, task_commands, view_commands,
 };
-pub use drag::{DragAction, DragOrigin, DragSession, DropZone, START_PX, plan_of, zone_for};
+pub use drag::{
+    DragAction, DragCancel, DragOrigin, DragSession, DropZone, START_PX, plan_of, zone_for,
+};
+pub use editor_rename::{editor_launch_spec, plan_editor_rename};
 pub use focus::FocusId;
+pub use frecency::{FrecencyRow, FrecencyStore};
 pub use history::DirHistory;
 pub use i18n::Bundle;
 pub use io::{InlineSubmit, IoJob, IoReply, IoSubmit};
@@ -55,7 +65,10 @@ pub use picker::{
     MAX_TEXT_BYTES, PickerMode, PickerOutcome, PickerRequest, filter_matches, initial_choice_value,
     mime_matches, unique_file_name, valid_file_name,
 };
-pub use plan::{ConflictPolicy, Plan, PlanItem, PlanKind, PlanRequest, build_plan, keep_both_name};
+pub use plan::{
+    ConflictChoice, ConflictPolicy, ConflictPrompt, Plan, PlanItem, PlanKind, PlanRequest,
+    build_plan, keep_both_name,
+};
 pub use preview::{PreviewOpen, PreviewRules, preview_spec};
 pub use process::{ProcessSpec, SpawnMode, run_feed, run_read, spawn, spec_of};
 pub use register::{

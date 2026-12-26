@@ -7,6 +7,7 @@ use bower_shared::{Location, Scheme};
 use crate::FocusId;
 use crate::io::IoSubmit;
 use crate::notifier::Notifier;
+use crate::plan::ConflictPrompt;
 use crate::state::AppState;
 use crate::task::TaskEngine;
 
@@ -203,6 +204,7 @@ impl PaletteContext {
 pub enum Outcome {
     Handled,
     NeedsInput(InputSpec),
+    Conflict(ConflictPrompt),
     Rejected(String),
 }
 
@@ -218,6 +220,9 @@ impl fmt::Display for Outcome {
         match self {
             Outcome::Handled => f.write_str("handled"),
             Outcome::NeedsInput(spec) => write!(f, "needs input: {}", spec.prompt),
+            Outcome::Conflict(prompt) => {
+                write!(f, "conflict: {} -> {}", prompt.source, prompt.target)
+            }
             Outcome::Rejected(reason) => write!(f, "rejected: {reason}"),
         }
     }
@@ -366,8 +371,10 @@ fn remote_inapplicable(id: CommandId) -> bool {
             | "archive:browse"
             | "app:terminal"
             | "app:shell"
-            | "find:current"
             | "find:recursive"
+            | "find:content"
+            | "file:bulk-rename"
+            | "file:editor-rename"
             | "preview:open"
             | "pane:elevate"
             | "pane:drop-elevation"

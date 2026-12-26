@@ -1,10 +1,12 @@
 //! File, paste, clipboard, duplicate, and trash commands.
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use bower_fs::Storage;
-use bower_shared::{ErrorKind, Kind, Location, Scheme};
+use bower_shared::{Entry, ErrorKind, Kind, Listing, Location, Scheme};
 
 use crate::command::SchemeClass;
 use crate::notifier::{Notice, NoticeKind};
@@ -23,9 +25,6 @@ use super::common::*;
 use super::nav_cmds::extract_target_with;
 use super::operation_cmds::item_plan;
 use super::ssh_cmds::{MIXED_SCHEMES, REMOTE_TRASH};
-
-/// The prompt of one existing archive target (R-8, A-6).
-const ARCHIVE_CONFLICT_PROMPT: &str = "The target holds an entry with this name";
 
 /// The byte count that makes one delete large (R-27, A-4).
 pub(crate) const BIG_DELETE_BYTES: u64 = 100 * 1024 * 1024;
@@ -394,12 +393,52 @@ impl Command for TrashBrowse {
             }
             Err(error) => return Outcome::rejected(error.to_string()),
         };
+        let (listing, meta) = trash_listing(cx.storage.as_ref(), &at, listing);
         let Some(pane) = focused_pane(cx.state) else {
             return Outcome::rejected("the pane is gone");
         };
         pane.move_to(at, listing);
+        cx.state.trash_meta = meta;
         Outcome::Handled
     }
+}
+
+/// One Trash listing and the metadata of each item (R-9).
+type TrashListing = (
+    Listing,
+    HashMap<Location, (Option<Location>, Option<SystemTime>)>,
+);
+
+/// Merge every trash root into one listing and keep the item metadata (R-9).
+fn trash_listing(storage: &dyn Storage, at: &Location, mut listing: Listing) -> TrashListing {
+    let items = storage.trash_items().unwrap_or_default();
+    let mut meta = HashMap::new();
+    let mut entries: Vec<Entry> = listing.entries.iter().cloned().collect();
+    for item in items {
+        let path = item.path.clone();
+        let deleted_at = item.deleted_at;
+        meta.insert(path.clone(), (item.original, deleted_at));
+        if entries.iter().any(|entry| at.join(&entry.name) == path) {
+            continue;
+        }
+        let mut entry = Entry::file(trash_entry_name(at, &path));
+        entry.modified = deleted_at;
+        entries.push(entry);
+    }
+    listing.entries = entries.into();
+    (listing, meta)
+}
+
+/// The entry name of one trash item in the Trash pane (R-9).
+///
+/// A home trash item uses its base name. A per-mount item keeps its absolute
+/// path, so the pane path resolves to the real item.
+fn trash_entry_name(at: &Location, path: &Location) -> OsString {
+    let relative = path
+        .path
+        .strip_prefix(&at.path)
+        .unwrap_or(path.path.as_path());
+    relative.as_os_str().to_os_string()
 }
 
 /// The trash `files` folder of the user (R-115).
@@ -506,16 +545,21 @@ fn extract_items(cx: &mut CmdCtx) -> Outcome {
         Ok(targets) => targets,
         Err(outcome) => return outcome,
     };
-    let has_conflict = targets.iter().any(|(_, _, exists)| *exists);
-    let policy = if has_conflict {
-        match archive_conflict_policy(cx, ARCHIVE_CONFLICT_PROMPT) {
-            Ok(policy) => policy,
-            Err(outcome) => return outcome,
-        }
-    } else {
-        ConflictPolicy::Replace
+    let Some((source, to, _)) = targets.iter().find(|(_, _, exists)| *exists) else {
+        let items = choose_extract_items(cx.storage.as_ref(), targets, ConflictPolicy::Replace);
+        return submit_extract_plan(cx, items);
+    };
+    let remaining = targets.iter().filter(|(_, _, exists)| *exists).count();
+    let policy = match conflict_choice(cx, source, to, remaining) {
+        Ok(choice) => choice.policy,
+        Err(outcome) => return outcome,
     };
     let items = choose_extract_items(cx.storage.as_ref(), targets, policy);
+    submit_extract_plan(cx, items)
+}
+
+/// Submit one extract plan for the chosen items (R-38, R-195).
+fn submit_extract_plan(cx: &mut CmdCtx, items: Vec<PlanItem>) -> Outcome {
     if items.is_empty() {
         return Outcome::Handled;
     }
@@ -585,20 +629,6 @@ fn choose_extract_items(
     items
 }
 
-/// The conflict policy for one existing archive target (R-8, A-6).
-fn archive_conflict_policy(
-    cx: &mut CmdCtx,
-    prompt: &str,
-) -> std::result::Result<ConflictPolicy, Outcome> {
-    let value = cx.ask(prompt, "replace")?;
-    match conflict_policy_of(&value) {
-        Some(
-            policy @ (ConflictPolicy::Replace | ConflictPolicy::KeepBoth | ConflictPolicy::Skip),
-        ) => Ok(policy),
-        _ => Err(Outcome::rejected("the answer names no conflict policy")),
-    }
-}
-
 /// The next free path beside `to` with the same parent (R-8, A-6).
 fn keep_both_path(storage: &dyn Storage, to: &Location) -> Location {
     let Some(name) = to.file_name() else {
@@ -656,7 +686,7 @@ fn compress_items(cx: &mut CmdCtx) -> Outcome {
         Ok(inputs) => inputs,
         Err(outcome) => return outcome,
     };
-    let value = match compress_name(cx, &default) {
+    let (value, name_answered) = match compress_name_input(cx, &default) {
         Ok(value) => value,
         Err(outcome) => return outcome,
     };
@@ -668,8 +698,7 @@ fn compress_items(cx: &mut CmdCtx) -> Outcome {
     if !preview::is_archive(&archive) {
         return Outcome::rejected("the archive name must use an archive suffix");
     }
-    let prompt = compress_conflict_prompt(&default, &name);
-    let archive = match resolve_compress_archive(cx, &archive, &prompt) {
+    let archive = match resolve_compress_archive(cx, &archive, &sources, name_answered) {
         Ok(Some(archive)) => archive,
         Ok(None) => return Outcome::Handled,
         Err(outcome) => return outcome,
@@ -695,12 +724,24 @@ fn compress_items(cx: &mut CmdCtx) -> Outcome {
 fn resolve_compress_archive(
     cx: &mut CmdCtx,
     archive: &Location,
-    prompt: &str,
+    sources: &[Location],
+    name_answered: bool,
 ) -> std::result::Result<Option<Location>, Outcome> {
     if cx.storage.stat(archive).is_err() {
         return Ok(Some(archive.clone()));
     }
-    match archive_conflict_policy(cx, prompt)? {
+    let source = sources.first().cloned().unwrap_or_else(|| archive.clone());
+    let prompt = conflict_prompt_of(cx.storage.as_ref(), &source, archive, 1);
+    if name_answered || cx.answer.is_none() {
+        return Err(Outcome::Conflict(prompt));
+    }
+    let Some(choice) = cx
+        .answer
+        .and_then(|answer| conflict_choice_of(&answer.text))
+    else {
+        return Err(Outcome::rejected("the answer names no conflict policy"));
+    };
+    match choice.policy {
         ConflictPolicy::Replace => Ok(Some(archive.clone())),
         ConflictPolicy::KeepBoth => Ok(Some(keep_both_archive(cx.storage.as_ref(), archive))),
         ConflictPolicy::Skip => Ok(None),
@@ -710,33 +751,34 @@ fn resolve_compress_archive(
 
 /// The archive name of one compress run (R-197, D-192).
 ///
-/// A later call answers the conflict prompt from the previous call, so the
-/// prompt text carries the chosen custom archive name (R-8).
-fn compress_name(cx: &CmdCtx, default: &str) -> std::result::Result<String, Outcome> {
-    if let Some(answer) = cx.answer
-        && let Some(name) = compress_name_from_prompt(&answer.prompt, default)
-    {
-        return Ok(name);
+/// The first call asks for the name. A conflict re-invocation recovers the
+/// chosen archive name from the conflict prompt, so a custom name stays.
+fn compress_name_input(cx: &CmdCtx, default: &str) -> std::result::Result<(String, bool), Outcome> {
+    let Some(answer) = cx.answer else {
+        return cx.ask("Archive name", default).map(|name| (name, true));
+    };
+    if answer.prompt == "Archive name" {
+        return Ok((answer.text.clone(), true));
     }
-    cx.ask("Archive name", default)
+    let name =
+        archive_name_from_conflict_prompt(&answer.prompt).unwrap_or_else(|| default.to_string());
+    Ok((name, false))
 }
 
-/// The conflict prompt of one compress archive name (R-8).
-fn compress_conflict_prompt(default: &str, name: &str) -> String {
-    if name == default {
-        return ARCHIVE_CONFLICT_PROMPT.to_string();
+/// The archive name held by one conflict answer prompt (R-8).
+fn archive_name_from_conflict_prompt(prompt: &str) -> Option<String> {
+    let candidate = prompt
+        .rsplit_once(" -> ")
+        .map_or(prompt, |(_, target)| target);
+    let candidate = candidate.strip_prefix("conflict: ").unwrap_or(candidate);
+    let archive = Location::new_local(candidate);
+    if !preview::is_archive(&archive) {
+        return None;
     }
-    format!("{ARCHIVE_CONFLICT_PROMPT} (archive name: {name})")
-}
-
-/// The archive name held by one conflict prompt (R-8).
-fn compress_name_from_prompt(prompt: &str, default: &str) -> Option<String> {
-    if prompt == ARCHIVE_CONFLICT_PROMPT {
-        return Some(default.to_string());
-    }
-    let rest = prompt.strip_prefix(ARCHIVE_CONFLICT_PROMPT)?;
-    let rest = rest.strip_prefix(" (archive name: ")?;
-    rest.strip_suffix(')').map(str::to_string)
+    Path::new(candidate)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
 }
 
 /// The next free archive path beside `archive` with its archive suffix (R-8).
@@ -762,9 +804,12 @@ fn keep_both_archive(storage: &dyn Storage, archive: &Location) -> Location {
 }
 
 /// The archive stem and suffix of one archive name (R-8, A-6).
-fn split_archive_suffix(name: &str) -> (&str, &str) {
+pub(super) fn split_archive_suffix(name: &str) -> (&str, &str) {
     let lower = name.to_ascii_lowercase();
-    for suffix in [".tar.gz", ".tgz", ".zip", ".tar"] {
+    for suffix in [
+        ".tar.zst", ".tzst", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.gz", ".tgz", ".7z",
+        ".zip", ".tar",
+    ] {
         if lower.ends_with(suffix) {
             let at = name.len() - suffix.len();
             return (&name[..at], &name[at..]);

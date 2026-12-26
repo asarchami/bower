@@ -122,16 +122,18 @@ pub struct DropZone {
 /// source directory only, so the drop zones of W7-T2 pass their session through
 /// this seam.
 pub fn zone_for(
-    _session: &DragSession,
+    session: &DragSession,
     target: Location,
     source_dir: Option<&Location>,
 ) -> DropZone {
-    let inside = source_dir.is_some_and(|dir| {
-        dir.scheme == target.scheme && target.path.starts_with(dir.path.as_path())
+    let source_target =
+        source_dir.is_some_and(|dir| dir.scheme == target.scheme && target.path == dir.path);
+    let entry_contains_target = session.entries.iter().any(|entry| {
+        entry.scheme == target.scheme && target.path.starts_with(entry.path.as_path())
     });
     DropZone {
         target,
-        accepts: !inside,
+        accepts: !(source_target || entry_contains_target),
     }
 }
 
@@ -239,13 +241,21 @@ mod tests {
     }
 
     #[test]
-    fn a_target_inside_the_source_directory_is_rejected_and_a_sibling_is_accepted() {
+    fn a_directory_target_inside_a_dragged_directory_is_rejected_and_a_sibling_is_accepted() {
+        let drag = session(vec![Location::new_local("/src/sub")]);
+        let source = Location::new_local("/src");
+        let inside = zone_for(&drag, Location::new_local("/src/sub/deep"), Some(&source));
+        assert!(!inside.accepts);
+        let sibling = zone_for(&drag, Location::new_local("/src/other"), Some(&source));
+        assert!(sibling.accepts);
+    }
+
+    #[test]
+    fn a_file_can_drop_into_a_child_directory_of_its_parent() {
         let drag = session(vec![entry("a.txt")]);
         let source = Location::new_local("/src");
-        let inside = zone_for(&drag, Location::new_local("/src/sub"), Some(&source));
-        assert!(!inside.accepts);
-        let sibling = zone_for(&drag, Location::new_local("/srcx"), Some(&source));
-        assert!(sibling.accepts);
+        let child = zone_for(&drag, Location::new_local("/src/sub"), Some(&source));
+        assert!(child.accepts);
     }
 
     #[test]

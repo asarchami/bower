@@ -147,8 +147,19 @@ impl Storage for Local {
     }
 
     fn trash_items(&self) -> Result<Vec<TrashItem>> {
-        let items = trash::os_limited::list().map_err(trash_fail)?;
-        Ok(items.iter().filter_map(visible_trash_item).collect())
+        let listed = trash::os_limited::list().map_err(trash_fail)?;
+        let mut items: Vec<TrashItem> = listed.iter().filter_map(visible_trash_item).collect();
+        let uid = nix::unistd::Uid::current().as_raw();
+        let mounts = self.mounts().unwrap_or_default();
+        let xdg_trash = xdg_trash_dir().unwrap_or_default();
+        for root in crate::trash::trash_roots(&mounts, &xdg_trash, uid) {
+            for item in crate::trash::list_at(&root).unwrap_or_default() {
+                if !items.iter().any(|known| known.path == item.path) {
+                    items.push(item);
+                }
+            }
+        }
+        Ok(items)
     }
 
     fn restore_trash(&self, items: &[Location]) -> Result<usize> {
@@ -603,13 +614,33 @@ fn trashed_path(info: &Path) -> Option<PathBuf> {
     Some(folder.join("files").join(info.file_stem()?))
 }
 
+/// The freedesktop home trash folder of the current user (R-9).
+fn xdg_trash_dir() -> Option<PathBuf> {
+    if let Some(base) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(base).join("Trash"));
+    }
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
+    Some(
+        PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("Trash"),
+    )
+}
+
 /// One visible trash item from the trash crate item.
 fn visible_trash_item(item: &trash::TrashItem) -> Option<TrashItem> {
     let path = trashed_path(Path::new(&item.id))?;
     Some(TrashItem {
         path: Location::new_local(path),
         original: Some(Location::new_local(item.original_path())),
+        deleted_at: deleted_at_of(item.time_deleted),
     })
+}
+
+/// The deletion time of one crate item, when the crate reports one.
+fn deleted_at_of(seconds: i64) -> Option<SystemTime> {
+    (seconds >= 0).then(|| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds as u64))
 }
 
 /// Find the trash item that one mark or undo path names (R-115, R-128).
