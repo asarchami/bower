@@ -10,9 +10,9 @@ Bower's core engine, Wayland integration, and live system watchers are in place,
 
 | ID | Requirement |
 | --- | --- |
-| R-1 | Main panes render a clickable breadcrumb path bar (with hover state and right-click menu) and support `Ctrl+L` editable path entry / `pane:goto` (`cd`) with `~` expansion and `Tab` path completion. |
-| R-2 | Bower records visited local directories in a frecency index (`$XDG_STATE_HOME/bower/frecency.toml`) and exposes a recent/frecency jump overlay (`nav:frecency`) with keyboard and pointer selection. |
-| R-3 | `bower-fs::sort` supports natural sort (`file2` before `file10`), directories-first grouping, and case-insensitive name comparison, configurable via `[general]` keys and toggleable at runtime via commands and context menus. |
+| R-1 | Main panes render a clickable breadcrumb path bar with visible segment separators, hover state, and right-click menu, and support `Ctrl+L` editable path entry / `pane:goto` (`cd`) with `~` expansion and `Tab` path completion. |
+| R-2 | Bower records visited local directories in a frecency index (`$XDG_STATE_HOME/bower/frecency.toml`) and exposes a recent/frecency jump overlay (`nav:frecency`, shown as "Recent folders" in the palette) with keyboard, pointer, and wheel selection. |
+| R-3 | `bower-fs::sort` supports natural sort (`file2` before `file10`), directories-first grouping, and case-insensitive name comparison, configurable via `[general]` keys and toggleable at runtime via commands and every pane context menu. |
 | R-4 | `PaneView` and `StatusView` display symlink targets (`-> target`) with distinct broken/dangling symlink styling, and `PaneView` supports aligned multi-column metadata display. |
 | R-5 | Sidebar and split-pane dividers are draggable with the pointer to resize ratios live (with hover feedback and min/max clamping, closing `initial` R-1). |
 | R-6 | File conflicts open a visual conflict-resolution modal showing source vs target size and modified time, clickable `Replace` / `Keep Both` / `Skip` / `Cancel` buttons with keyboard shortcuts, and an `Apply to all` toggle. |
