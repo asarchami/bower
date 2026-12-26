@@ -2,7 +2,7 @@
 
 **Status:** draft
 
-The sidebar currently mixes unheaded built-in folders, a separate `Favorites` section with mismatched icon colors, an `SSH` label, no mounted `Devices` section, no drag-to-reorder, truncated names with no hover preview, and a hard-to-reach `Ctrl+Shift+M` context-menu binding. This feature reorganizes the sidebar sections, restores live mounted devices, adds persistent drag-and-drop reordering, unifies and enlarges sidebar glyphs, adds full-name hover tooltips, and binds `,,` to open the context menu from the keyboard.
+The sidebar currently mixes unheaded built-in folders, a separate `Favorites` section with mismatched icon colours, an `SSH` label, no mounted `Devices` section, no drag-to-reorder, no open-in-new-tab action, truncated names with no hover preview, and a hard-to-reach `Ctrl+Shift+M` context-menu binding. This feature reorganizes the sidebar sections, restores live external mounts with free space and quick eject, adds persistent drag-and-drop and keyboard reordering, unifies and enlarges sidebar icons, adds status cues, collapsible sections, vertical scrolling, hover tooltips, open-in-new-tab, and binds `,,` to open the context menu.
 
 ## Behaviours
 
@@ -13,17 +13,24 @@ The sidebar currently mixes unheaded built-in folders, a separate `Favorites` se
 | R-3 | User-added directories in `Places` can be renamed and removed; built-in places remain non-removable. |
 | R-4 | A `Devices` section lists mounted external/user disks and hides completely when none are mounted; mount changes update it live via the existing UDisks2 watcher. |
 | R-5 | The `SSH` section is renamed to `Remote`. |
-| R-6 | Section headings (`Places`, `Devices`, `Remote`, `Favorite files`) each display a small leading glyph matching the `Favorite files` heading style. |
-| R-7 | Dragging a sidebar item within its section reorders it; the new order persists across sessions for `Places`, `Devices`, `Remote`, and `Favorite files`. |
+| R-6 | Section headings (`Places`, `Devices`, `Remote`, `Favorite files`) render as plain text with no leading glyph. |
+| R-7 | Dragging a sidebar item within its section—or pressing `J`/`K`—reorders it; the new order persists across sessions for `Places`, `Devices`, `Remote`, and `Favorite files`. |
 | R-8 | All sidebar row icons render in one uniform colour and at a slightly larger glyph size than before. |
 | R-9 | Hovering a sidebar row whose name is truncated displays the full name in a floating tooltip without shifting or resizing the sidebar layout. |
 | R-10 | Pressing `,,` opens the context menu for the currently selected item (in the sidebar, panes, and future focus surfaces), invoking the same `input:context-menu` command as right-click. |
+| R-11 | Any sidebar item (`Places`, `Devices`, `Remote`, `Favorite files`) can be opened in a new tab via `sidebar:open-in-new-tab` (`t` / `Ctrl+Enter`), middle-click, or the context menu. |
+| R-12 | The sidebar highlights the row matching the active pane's current directory even when focus is outside the sidebar. |
+| R-13 | `Devices` rows show a compact muted free-space suffix (from `Mount.free`) and reveal a hover unmount/eject button calling `device:unmount` / `device:eject`. |
+| R-14 | The sidebar scrolls vertically via wheel and keeps the keyboard cursor visible when rows exceed the window height. |
+| R-15 | Sections (`Places`, `Devices`, `Remote`, `Favorite files`) can be collapsed and expanded by clicking the heading or pressing `z` (`sidebar:toggle-section`), persisted in `sidebar.toml`. |
+| R-16 | `Remote` rows show a subtle connection status indicator when the active tab holds a live SSH session for that destination. |
+| R-17 | User-added `Places` and `Favorite files` whose local target is missing on disk render dimmed; `Trash` shows a subtle non-empty indicator when it contains items. |
 
 ## Quality attributes
 
 | ID | Requirement |
 | --- | --- |
-| N-1 | Reordering a row persists atomically on drop with no perceptible UI stall; existing `favorites.toml` and `servers.toml` files load without migration errors. |
+| N-1 | Reordering or collapsing persists atomically with no perceptible UI stall; existing `favorites.toml` and `servers.toml` files load without migration errors. |
 | N-2 | All sidebar colours, spacing, font sizes, and icon sizes resolve through `surface::resolve` / `colour::token` so `crates/bower-ui/tests/theme.rs` passes with zero literal style violations. |
 
 ## Out of scope
@@ -33,7 +40,7 @@ The sidebar currently mixes unheaded built-in folders, a separate `Favorites` se
 | NG-1 | Repo-wide theme reorganization and cleanup (tracked as a separate future feature; sidebar theming notes are recorded in `design.md`). |
 | NG-2 | Unmounted block devices or partition-level management in `Devices`. |
 | AG-1 | Binding bare `,` in `Mgr` or `Sidebar`, which would shadow the existing `,`-prefixed chord family (`,l`, `,M`, `,U`, `,X`, etc.). |
-| AG-2 | Layout jitter or horizontal overflow when hovering long sidebar names. |
+| AG-2 | Layout jitter or horizontal overflow when hovering long sidebar names or showing badges/eject controls. |
 
 ## Constraints
 
@@ -57,7 +64,7 @@ Override any row by telling me the ID and what you want instead.
 | --- | --- | --- | --- |
 | A-1 | Feature and branch name | `sidebar` (`feat/sidebar`) | Short, matches `docs/sidebar/` and existing single-word feature names. |
 | A-2 | Section order in the sidebar | `Places`, `Devices` (when non-empty), `Remote` (when non-empty), `Favorite files` (when non-empty) | Keeps primary navigation on top, transient mounts below, remote and files after. |
-| A-3 | Where `Places` and `Devices` order is persisted | `$XDG_DATA_HOME/bower/sidebar.toml` | Keeps `favorites.toml` and `servers.toml` backward-compatible while storing mixed built-in + user-added order and remembered mount order. |
-| A-4 | Dropping a folder from a pane onto the sidebar to favorite it | Drop onto the `Places` heading (or a `Places` row with drag-to-favorite) | Replaces the removed `Favorites` heading drop target after merging `Favorites` into `Places`. |
-| A-5 | Keep `Ctrl+Shift+M` alongside `,,`? | Keep `Ctrl+Shift+M` as a secondary default binding alongside `,,` | Zero breakage for existing muscle memory while making `,,` the primary keyboard shortcut. |
-| A-6 | Section heading glyphs | Unicode symbols matching `★ Favorite files`: `⌂ Places`, `⏏ Devices`, `⇄ Remote`, `★ Favorite files` | Matches existing heading text rendering without extra layout complexity. |
+| A-3 | Where `Places`/`Devices` order and collapsed sections persist | `$XDG_DATA_HOME/bower/sidebar.toml` | Keeps `favorites.toml` and `servers.toml` backward-compatible while storing mixed order and collapsed section state. |
+| A-4 | Dropping a folder from a pane onto the sidebar to favorite it | Drop onto the `Places` heading | Replaces the removed `Favorites` heading drop target after merging `Favorites` into `Places`. |
+| A-5 | Default keys for new sidebar commands | `,,` (+ `Ctrl+Shift+M`) for context menu, `t` / `Ctrl+Enter` for open-in-new-tab, `z` for toggle-section, existing `J`/`K` for reorder | Conflict-free in `[sidebar]` and idiomatic for Vim-style navigation. |
+| A-6 | Hover eject button action on `Devices` | Calls `device:unmount` on click (and `device:eject` on `Shift`-click or via context menu) | Safe default for both fixed mounts and USB drives; full eject remains one click/key away. |
