@@ -33,9 +33,9 @@ impl Command for AppPalette {
 #[derive(Clone, Copy, Debug, Default)]
 /// Open the context menu at its first row (R-40, R-143).
 ///
-/// The default chord `Ctrl+Shift+M` lives in `keymap.toml` and in design
-/// section 9.1. The context menu reads the state flags and the focused pane on
-/// each draw.
+/// The default chords `,,` and `Ctrl+Shift+M` live in `keymap.toml` and in
+/// design section 9.1. The context menu reads the state flags and the focused
+/// pane on each draw.
 pub struct InputContextMenu;
 
 impl Command for InputContextMenu {
@@ -43,7 +43,7 @@ impl Command for InputContextMenu {
         "input:context-menu",
         "Context menu",
         Group::App,
-        &["Ctrl+Shift+M"]
+        &[",,", "Ctrl+Shift+M"]
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {

@@ -4,7 +4,7 @@ Depends on: W2
 Delivers: `sidebar:open-in-new-tab`, `sidebar:toggle-section`, generalized `J`/`K` reorder across all sections, `,,` on `InputContextMenu`, new sidebar icons & uniform enlarged sidebar surface tokens, and `Dispatcher::hints` `Mgr` fallback.
 Shared interfaces: `docs/sidebar/design.md` (`Approach` steps 2–3, `Data and interfaces`)
 
-- [ ] W3-T1 Add `sidebar:open-in-new-tab`, `sidebar:toggle-section`, generalized `J`/`K` reorder, and `,,` context menu in `bower-core` | files: crates/bower-core/src/commands/sidebar_cmds.rs, crates/bower-core/src/commands/favorite_cmds.rs, crates/bower-core/src/commands/app_cmds.rs, crates/bower-core/src/commands/mod.rs, crates/bower-core/src/catalog.rs, crates/bower-core/tests/registry.rs, crates/bower-core/src/commands/tests/favorite.rs | test: cargo test -p bower-core | commit: feat(core): add open-in-new-tab, toggle-section, all-section reorder, and ,, key
+- [x] W3-T1 Add `sidebar:open-in-new-tab`, `sidebar:toggle-section`, generalized `J`/`K` reorder, and `,,` context menu in `bower-core` | files: crates/bower-core/src/commands/sidebar_cmds.rs, crates/bower-core/src/commands/favorite_cmds.rs, crates/bower-core/src/commands/app_cmds.rs, crates/bower-core/src/commands/mod.rs, crates/bower-core/src/catalog.rs, crates/bower-core/tests/registry.rs, crates/bower-core/src/commands/tests/favorite.rs | test: cargo test -p bower-core | commit: feat(core): add open-in-new-tab, toggle-section, all-section reorder, and ,, key
   - Why: R-3, R-7, R-10, R-11, R-15, AG-1, A-5, A-7, D-5, D-6
   - Context: Read `crates/bower-core/src/commands/sidebar_cmds.rs`, `favorite_cmds.rs`, `app_cmds.rs` (lines 36–55), `commands/mod.rs` (lines 172–184), `catalog.rs`, `tests/registry.rs` (`ADDED_IDS`, lines 33–81, 142–164), and `commands/tests/favorite.rs` (lines 6–29).
   - Steps:
@@ -38,3 +38,15 @@ Shared interfaces: `docs/sidebar/design.md` (`Approach` steps 2–3, `Data and i
     1. Update `Dispatcher::hints(&self)` so when `self.section != Section::Mgr`, it collects children from `self.section` first and appends non-shadowed children from `Section::Mgr` for `self.pending`.
     2. Add unit tests verifying that in `Section::Sidebar`, pressing `,` enters `Step::Prefix`, `hints()` includes `,` -> `input:context-menu`, pressing `,` again returns `Step::Run(CommandId("input:context-menu"))`, and `,M` / `,U` / `,X` still resolve cleanly.
   - Done when: `cargo test -p bower-ui dispatch` passes.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W3-T1 | Updated `crates/bower-core/src/commands/tests/app.rs` outside the listed files. | The `InputContextMenu` default chords changed, so the expected-chord test needed the new pair. |
+| W3-T1 | Recorded `smells.function-length` on `sidebar_open_in_new_tab_server_creates_tab_and_submits_remote_read` in `crates/bower-core/src/commands/sidebar_cmds.rs:642`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/sidebar_cmds.rs:645`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/sidebar_cmds.rs:676`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/favorite.rs:571`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/sidebar_cmds.rs:204`. | Existing test or implementation style extended by this task. |
+| W3-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/commands/tests/sidebar_cmds.rs:222`. | Existing test or implementation style extended by this task. |

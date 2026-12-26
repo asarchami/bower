@@ -28,19 +28,29 @@ fn favorite_at_cursor(state: &AppState) -> Option<(PlaceKind, usize, String)> {
     Some((kind, index, place.name.clone()))
 }
 
-/// The number of favorite rows of one kind in the sidebar.
-fn favorite_count(state: &AppState, kind: PlaceKind) -> usize {
-    match kind {
-        PlaceKind::Favorite => state
-            .sidebar
-            .places
-            .iter()
-            .filter(|place| place.kind == PlaceKind::Favorite)
-            .count(),
-        PlaceKind::FavoriteFile => state.sidebar.favorite_files.len(),
-        PlaceKind::Fixed | PlaceKind::Device | PlaceKind::Server | PlaceKind::FavoriteFilesMore => {
-            0
-        }
+/// Move the sidebar row at the cursor one place inside its section (R-7).
+fn move_row_at_cursor(cx: &mut CmdCtx, step: i32) -> Outcome {
+    let from = cx.state.sidebar.cursor;
+    let Some(place) = cx.state.sidebar.places.get(from) else {
+        return Outcome::rejected("the sidebar row is not a favorite");
+    };
+    if place.kind == PlaceKind::FavoriteFilesMore {
+        return Outcome::rejected("the sidebar row is not a favorite");
+    }
+    let section = sidebar::section_of(place.kind);
+    let target = from as i64 + i64::from(step);
+    let to = usize::try_from(target)
+        .ok()
+        .filter(|&index| index < cx.state.sidebar.places.len())
+        .filter(|&index| {
+            let next = &cx.state.sidebar.places[index];
+            next.kind != PlaceKind::FavoriteFilesMore && sidebar::section_of(next.kind) == section
+        })
+        .unwrap_or(from);
+    if sidebar::move_in_section(&mut cx.state.sidebar, from, to) {
+        Outcome::Handled
+    } else {
+        Outcome::rejected("the sidebar row is not a favorite")
     }
 }
 
@@ -245,7 +255,7 @@ impl Command for FavoriteRename {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-/// Move the favorite row at the sidebar cursor one place up (R-7).
+/// Move the sidebar row at the cursor one place up (R-7).
 ///
 /// The default chord `K` lives in `keymap.toml` and in design section 9.1.
 pub struct FavoriteMoveUp;
@@ -254,30 +264,12 @@ impl Command for FavoriteMoveUp {
     command_meta!("sidebar:favorite-move-up", "Move up", Group::File, &["K"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some((kind, index, _)) = favorite_at_cursor(cx.state) else {
-            return Outcome::rejected("the sidebar row is not a favorite");
-        };
-        let to = index.saturating_sub(1);
-        let moved = match kind {
-            PlaceKind::Favorite => sidebar::move_favorite(&mut cx.state.sidebar, index, to),
-            PlaceKind::FavoriteFile => {
-                sidebar::move_favorite_file(&mut cx.state.sidebar, index, to)
-            }
-            PlaceKind::Fixed
-            | PlaceKind::Device
-            | PlaceKind::Server
-            | PlaceKind::FavoriteFilesMore => false,
-        };
-        if moved {
-            Outcome::Handled
-        } else {
-            Outcome::rejected("the sidebar row is not a favorite")
-        }
+        move_row_at_cursor(cx, -1)
     }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-/// Move the favorite row at the sidebar cursor one place down (R-7).
+/// Move the sidebar row at the cursor one place down (R-7).
 ///
 /// The default chord `J` lives in `keymap.toml` and in design section 9.1.
 pub struct FavoriteMoveDown;
@@ -291,25 +283,6 @@ impl Command for FavoriteMoveDown {
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some((kind, index, _)) = favorite_at_cursor(cx.state) else {
-            return Outcome::rejected("the sidebar row is not a favorite");
-        };
-        let last = favorite_count(cx.state, kind).saturating_sub(1);
-        let to = (index + 1).min(last);
-        let moved = match kind {
-            PlaceKind::Favorite => sidebar::move_favorite(&mut cx.state.sidebar, index, to),
-            PlaceKind::FavoriteFile => {
-                sidebar::move_favorite_file(&mut cx.state.sidebar, index, to)
-            }
-            PlaceKind::Fixed
-            | PlaceKind::Device
-            | PlaceKind::Server
-            | PlaceKind::FavoriteFilesMore => false,
-        };
-        if moved {
-            Outcome::Handled
-        } else {
-            Outcome::rejected("the sidebar row is not a favorite")
-        }
+        move_row_at_cursor(cx, 1)
     }
 }

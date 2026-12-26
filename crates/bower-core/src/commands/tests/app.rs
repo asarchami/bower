@@ -11,7 +11,11 @@ fn the_app_commands_hold_their_ids_and_groups() {
         ("app:shell", "Shell command", &[][..]),
         ("app:terminal", "Terminal", &[][..]),
         ("app:palette", "Command palette", &[":"][..]),
-        ("input:context-menu", "Context menu", &["Ctrl+Shift+M"][..]),
+        (
+            "input:context-menu",
+            "Context menu",
+            &[",,", "Ctrl+Shift+M"][..],
+        ),
         ("app:quit", "Quit", &["q"][..]),
     ];
     assert_eq!(commands.len(), rows.len());

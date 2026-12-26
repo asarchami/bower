@@ -352,6 +352,22 @@ const ROWS: &[CommandRow] = &[
         "R-8",
     ),
     row(
+        "sidebar:open-in-new-tab",
+        "Open in new tab",
+        Group::Navigate,
+        "sidebar",
+        &["t", "Ctrl+Enter"],
+        "R-11",
+    ),
+    row(
+        "sidebar:toggle-section",
+        "Toggle section",
+        Group::Navigate,
+        "sidebar",
+        &["z"],
+        "R-15",
+    ),
+    row(
         "sidebar:favorite-add",
         "Add current directory to Favorites",
         Group::File,
@@ -900,7 +916,7 @@ const ROWS: &[CommandRow] = &[
         "Context menu",
         Group::App,
         "mgr",
-        &["Ctrl+Shift+M"],
+        &[",,", "Ctrl+Shift+M"],
         "R-40",
     ),
     row(
