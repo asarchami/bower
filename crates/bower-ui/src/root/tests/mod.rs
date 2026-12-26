@@ -256,6 +256,7 @@ struct TestStorage {
     read_release: Option<Mutex<mpsc::Receiver<()>>>,
     read_steps: Mutex<VecDeque<ReadStep>>,
     disk_space: Option<DiskSpace>,
+    trash_items: Option<Vec<bower_fs::storage::TrashItem>>,
 }
 
 impl TestStorage {
@@ -270,6 +271,7 @@ impl TestStorage {
             read_release: None,
             read_steps: Mutex::new(VecDeque::new()),
             disk_space: None,
+            trash_items: None,
         }
     }
 
@@ -280,6 +282,16 @@ impl TestStorage {
 
     fn push_read(&self, step: ReadStep) {
         lock_value(&self.read_steps).push_back(step);
+    }
+
+    fn with_read_listing(mut self, listing: Listing) -> Self {
+        self.read_listing = Some(listing);
+        self
+    }
+
+    fn with_trash_items(mut self, items: Vec<bower_fs::storage::TrashItem>) -> Self {
+        self.trash_items = Some(items);
+        self
     }
 
     fn with_mounts(mounts: Vec<Mount>) -> Self {
@@ -412,5 +424,12 @@ impl Storage for TestStorage {
 
     fn watch(&self, at: &Location, sink: WatchSink) -> bower_shared::Result<WatcherHandle> {
         self.inner.watch(at, sink)
+    }
+
+    fn trash_items(&self) -> bower_shared::Result<Vec<bower_fs::storage::TrashItem>> {
+        match &self.trash_items {
+            Some(items) => Ok(items.clone()),
+            None => self.inner.trash_items(),
+        }
     }
 }

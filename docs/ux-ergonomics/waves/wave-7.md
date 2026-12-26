@@ -49,3 +49,42 @@ Run on a live Hyprland desktop session after W7-T1 passes:
 | W7-T1 | Left the 10 live desktop manual checks unchecked. | They need a live Hyprland desktop window and no unit test closes them. |
 | W7-T1 | Reviewed the final codescan diff against base `36b2001`: 224 new findings. The wave 1-6 tables record 223 of them. | Every finding has a decision row. |
 | W7-T1 | Recorded `complexity.cyclomatic` on `write_fixture` in `crates/bower-fs/src/archive.rs:1697`. | This test fixture adds format branches for the four new archive formats. |
+| Review fix | Routed async `trash:browse` through a worker that merges Trash items and returns metadata into `state.trash_meta`, with a new async test. | Live desktop mode bypassed the core TrashBrowse metadata path. |
+| Review fix | Registered ready root-handled commands for `pane:goto`, `nav:frecency`, `file:bulk-rename`, `file:editor-rename`, and `find:content`; marked local-only commands remote-inapplicable; guarded bulk/editor rename against non-local panes; removed `--wait` for `emacsclient`. | Commands must be discoverable, local-only operations must reject SSH/archive panes, and GNU emacsclient rejects `--wait`. |
+| Review fix | Made Esc and backdrop clicks close the picker context menu without closing the picker. | The picker menu needs a dismissal path that keeps the dialog open. |
+| Review fix | Streamed content search matches with a `MAX_CONTENT_MATCHES` cap, early kill on cap/cancel, and surfaced ripgrep exit errors. | Avoid unbounded reads and silent empty results on ripgrep syntax errors. |
+| Review fix | Applied `Apply to all = false` choices to one conflict and prompted for the next conflict in paste and drag flows. | Unchecking Apply to all must not apply the policy to the whole plan. |
+| Review fix | Routed breadcrumb nav-menu keys when `Overlay::None`, added frecency wheel scrolling, added breadcrumb drop targets, and resolved relative per-mount `.trashinfo` paths against the mount root. | Close the remaining minor review findings and support relative per-mount Trash records. |
+| Review fix | Reviewed the follow-up codescan diff: 32 new findings, recorded below. | Every new finding has a decision row. |
+| Review fix | Recorded `duplication.block` on `duplicate` in `crates/bower-core/src/catalog.rs:998`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `complexity.cyclomatic` on `apply_conflict_to_first` in `crates/bower-core/src/commands/common.rs:583`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.function-length` on `editor_launch_spec` in `crates/bower-core/src/editor_rename.rs:187`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.function-length` on `start_program` in `crates/bower-fs/src/find.rs:466`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.parameter-count` on `run_content_search` in `crates/bower-fs/src/find.rs:546`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `complexity.cyclomatic` on `stream_content_matches` in `crates/bower-fs/src/find.rs:581`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/picker/tests.rs:2030`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.function-length` on `context_menu` in `crates/bower-ui/src/picker/view.rs:1831`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.function-length` on `start_editor_rename` in `crates/bower-ui/src/root/bulk_rename.rs:577`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.function-length` on `submit_drag_conflict` in `crates/bower-ui/src/root/drag.rs:942`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/drag.rs:1267`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `complexity.cyclomatic` on `frecency_key` in `crates/bower-ui/src/root/frecency.rs:455`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `complexity.cyclomatic` on `overlay_panel_key` in `crates/bower-ui/src/root/keys.rs:204`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.nesting-depth` on `frecency_overlay_element` in `crates/bower-ui/src/root/overlay.rs:884`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.function-length` on `frecency_overlay_element` in `crates/bower-ui/src/root/overlay.rs:884`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.function-length` on `breadcrumb_element` in `crates/bower-ui/src/root/render.rs:149`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `complexity.cyclomatic` on `begin_local_read` in `crates/bower-ui/src/root/root_mode.rs:159`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.function-length` on `begin_local_read` in `crates/bower-ui/src/root/root_mode.rs:159`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/root_mode.rs:210`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/root_mode.rs:300`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/root_mode.rs:317`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `complexity.cyclomatic` on `apply_local_listing` in `crates/bower-ui/src/root/root_mode.rs:340`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.function-length` on `apply_local_listing` in `crates/bower-ui/src/root/root_mode.rs:340`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/root_mode.rs:344`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `complexity.cyclomatic` on `entry_navigation` in `crates/bower-ui/src/root/root_mode.rs:566`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.function-length` on `entry_navigation` in `crates/bower-ui/src/root/root_mode.rs:566`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `complexity.cyclomatic` on `sidebar_navigation` in `crates/bower-ui/src/root/root_mode.rs:679`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/root_mode.rs:789`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/root_mode.rs:809`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `complexity.cyclomatic` on `tick_content_search` in `crates/bower-ui/src/root/search.rs:1087`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.nesting-depth` on `tick_content_search` in `crates/bower-ui/src/root/search.rs:1087`. | Existing test or implementation style extended by this review fix. |
+| Review fix | Recorded `smells.function-length` on `tick_content_search` in `crates/bower-ui/src/root/search.rs:1087`. | Existing test or implementation style extended by this review fix. |

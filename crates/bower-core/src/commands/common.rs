@@ -539,20 +539,82 @@ pub(super) fn paste_plan(
     call: PasteCall<'_>,
 ) -> std::result::Result<Plan, Outcome> {
     let plan = build_paste_plan(&call, &**cx.storage)?;
-    let conflicts: Vec<&PlanItem> = plan
+    let conflicts: Vec<(Location, Location)> = plan
         .items
         .iter()
         .filter(|item| item.policy == ConflictPolicy::Ask)
+        .map(|item| (item.from.clone(), item.to.clone()))
         .collect();
-    let Some(first) = conflicts.first() else {
+    let Some((first_from, first_to)) = conflicts.first().cloned() else {
         return Ok(plan);
     };
-    let choice = conflict_choice(cx, &first.from, &first.to, conflicts.len())?;
-    let call = PasteCall {
-        policy: choice.policy,
-        ..call
-    };
-    build_paste_plan(&call, &**cx.storage)
+    let choice = conflict_choice(cx, &first_from, &first_to, conflicts.len())?;
+    if choice.apply_all {
+        let call = PasteCall {
+            policy: choice.policy,
+            ..call
+        };
+        return build_paste_plan(&call, &**cx.storage);
+    }
+    let mut plan = plan;
+    apply_conflict_to_first(&mut plan, &first_from, choice.policy, cx.storage.as_ref())?;
+    let remaining_count = plan
+        .items
+        .iter()
+        .filter(|item| item.policy == ConflictPolicy::Ask)
+        .count();
+    let next = plan
+        .items
+        .iter()
+        .find(|item| item.policy == ConflictPolicy::Ask)
+        .map(|item| (item.from.clone(), item.to.clone()));
+    if let Some((source, target)) = next {
+        return Err(Outcome::Conflict(conflict_prompt_of(
+            cx.storage.as_ref(),
+            &source,
+            &target,
+            remaining_count,
+        )));
+    }
+    Ok(plan)
+}
+
+/// Apply one conflict choice to the first unresolved plan item (R-6).
+fn apply_conflict_to_first(
+    plan: &mut Plan,
+    first_from: &Location,
+    policy: ConflictPolicy,
+    storage: &dyn Storage,
+) -> std::result::Result<(), Outcome> {
+    let index = plan
+        .items
+        .iter()
+        .position(|item| item.from == *first_from && item.policy == ConflictPolicy::Ask)
+        .ok_or_else(|| Outcome::rejected("the conflict entry is gone"))?;
+    match policy {
+        ConflictPolicy::Replace => plan.items[index].policy = ConflictPolicy::Replace,
+        ConflictPolicy::Skip => {
+            plan.items.remove(index);
+        }
+        ConflictPolicy::KeepBoth => {
+            let item = &mut plan.items[index];
+            let parent = item
+                .to
+                .parent()
+                .ok_or_else(|| Outcome::rejected("the conflict target has no parent folder"))?;
+            let name = item
+                .to
+                .file_name()
+                .ok_or_else(|| Outcome::rejected("the conflict target has no name"))?;
+            let taken = |candidate: &std::ffi::OsStr| storage.stat(&parent.join(candidate)).is_ok();
+            item.to = parent.join(crate::plan::keep_both_name(name, &taken));
+            item.policy = ConflictPolicy::Replace;
+        }
+        ConflictPolicy::Ask => {
+            return Err(Outcome::rejected("the answer names no conflict policy"));
+        }
+    }
+    Ok(())
 }
 
 /// Submit one plan and drop the marks of the entries that it removes.

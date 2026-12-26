@@ -282,3 +282,30 @@ fn drag_cancel_is_registered_and_ready_in_the_full_registry() {
     assert_eq!(command.group(), bower_core::Group::File);
     assert_eq!(command.default_keys(), &["Esc"][..]);
 }
+
+#[test]
+fn root_handled_commands_are_ready_in_the_palette_and_local_only_when_required() {
+    let registry = full_registry();
+    let local = bower_core::command::PaletteContext::local();
+    let ssh = bower_core::command::PaletteContext::ssh();
+    for id in [
+        "pane:goto",
+        "nav:frecency",
+        "file:bulk-rename",
+        "file:editor-rename",
+        "find:content",
+    ] {
+        let command = registry
+            .get(CommandId(id))
+            .unwrap_or_else(|| panic!("the registry holds {id}"));
+        assert!(command.is_ready(), "{id}");
+        assert!(command.in_palette(), "{id}");
+        assert!(command.available(&local), "{id}");
+    }
+    for id in ["file:bulk-rename", "file:editor-rename", "find:content"] {
+        let command = registry
+            .get(CommandId(id))
+            .unwrap_or_else(|| panic!("the registry holds {id}"));
+        assert!(!command.available(&ssh), "{id} hides on SSH");
+    }
+}

@@ -94,6 +94,7 @@ fn unmodified_action(model: &PickerModel, chord: KeyChord<'_>) -> Option<PickerA
     match chord.key {
         "Tab" if chord.shift => Some(PickerAction::FocusPrev),
         "Tab" => Some(PickerAction::FocusNext),
+        "Esc" if model.menu_open => Some(PickerAction::CloseMenu),
         "Esc" => Some(PickerAction::Cancel),
         _ => plain_action(model, chord.key),
     }

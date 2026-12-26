@@ -923,7 +923,11 @@ impl Root {
                     .child("No recent folders"),
             );
         } else {
-            for (index, row) in self.frecency.rows.iter().enumerate() {
+            let start = self.frecency.scroll;
+            let end =
+                (start + super::frecency::FRECENCY_VISIBLE_ROWS).min(self.frecency.rows.len());
+            for index in start..end {
+                let row = &self.frecency.rows[index];
                 let mut line = div()
                     .flex()
                     .flex_row()
@@ -971,6 +975,17 @@ impl Root {
                     column = column.child(line);
                 }
             }
+        }
+        if let Some(context) = cx.as_mut() {
+            let context: &mut Context<Self> = context;
+            column = column.on_scroll(context.listener(
+                move |root, event: &ScrollEvent, _window, cx| {
+                    cx.stop_propagation();
+                    if root.scroll_frecency_wheel(event.delta) {
+                        cx.notify();
+                    }
+                },
+            ));
         }
         overlay_layer(column, style.shape.width_share, cx)
     }

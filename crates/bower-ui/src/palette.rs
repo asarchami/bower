@@ -672,7 +672,7 @@ mod tests {
             .map(|row| row.id)
             .collect();
         assert_eq!(add_favorites, vec!["file:favorite-add"]);
-        assert_eq!(palette.rows.len(), 87);
+        assert_eq!(palette.rows.len(), 92);
     }
 
     #[test]

@@ -205,7 +205,7 @@ pub fn editor_launch_spec(
     let manifest = manifest_path.to_string_lossy().into_owned();
     if let Some(wait_flag) = gui_wait_flag(program) {
         let mut args = editor_args.to_vec();
-        if !args.iter().any(|arg| arg == wait_flag) {
+        if !wait_flag.is_empty() && !args.iter().any(|arg| arg == wait_flag) {
             args.push(wait_flag.to_string());
         }
         args.push(manifest);
@@ -251,9 +251,8 @@ fn gui_wait_flag(program: &str) -> Option<&'static str> {
         .and_then(|name| name.to_str())
         .unwrap_or(program);
     match name {
-        "code" | "zed" | "subl" | "gedit" | "gnome-text-editor" | "neovide" | "emacsclient" => {
-            Some("--wait")
-        }
+        "code" | "zed" | "subl" | "gedit" | "gnome-text-editor" | "neovide" => Some("--wait"),
+        "emacsclient" => Some(""),
         "kate" => Some("--block"),
         "gvim" => Some("-f"),
         _ => None,
@@ -445,6 +444,15 @@ mod tests {
                 Some("/tmp/manifest.txt")
             );
         }
+    }
+
+    #[test]
+    fn emacsclient_starts_without_a_wait_flag() {
+        let manifest = Path::new("/tmp/manifest.txt");
+        let spec = editor_launch_spec("emacsclient", "", manifest, |_| false)
+            .expect("the emacsclient spec");
+        assert_eq!(spec.program, "emacsclient");
+        assert_eq!(spec.args, vec!["/tmp/manifest.txt".to_string()]);
     }
 
     #[test]

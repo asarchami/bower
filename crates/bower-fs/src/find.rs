@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::env;
 use std::ffi::OsStr;
-use std::io::{BufReader, Read};
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -23,6 +23,9 @@ pub const MAX_ROWS: usize = 100_000;
 
 /// The row count of one result chunk (design section 22).
 pub const CHUNK: usize = 512;
+
+/// The largest match count of one content search (R-10, N-2).
+pub const MAX_CONTENT_MATCHES: usize = 10_000;
 
 /// The program that runs one recursive search.
 ///
@@ -362,6 +365,13 @@ impl ScanCancel {
             let _ = child.wait();
         }
     }
+
+    fn take_child(&self) -> Option<Child> {
+        self.child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
 }
 
 /// One line match from one content search.
@@ -442,6 +452,7 @@ fn parse_content_number(bytes: &[u8]) -> Option<u32> {
 pub struct ContentSearchJob {
     cancel: ScanCancel,
     receiver: mpsc::Receiver<Vec<ContentMatch>>,
+    error: Arc<Mutex<Option<String>>>,
 }
 
 impl ContentSearchJob {
@@ -490,15 +501,21 @@ impl ContentSearchJob {
         };
         let cancel = ScanCancel::new(Some(child));
         let (sender, receiver) = mpsc::channel();
+        let error = Arc::new(Mutex::new(None));
         let worker_cancel = cancel.clone();
+        let worker_error = Arc::clone(&error);
         let spawned = std::thread::Builder::new()
             .name("bower-content-search".to_string())
-            .spawn(move || run_content_search(stdout, &root, &worker_cancel, sender));
+            .spawn(move || run_content_search(stdout, &root, &worker_cancel, sender, worker_error));
         if let Err(error) = spawned {
             cancel.cancel();
             return Err(BowerError::from(error));
         }
-        Ok(Self { cancel, receiver })
+        Ok(Self {
+            cancel,
+            receiver,
+            error,
+        })
     }
 
     /// Give a cloneable cancel handle for this job.
@@ -509,6 +526,14 @@ impl ContentSearchJob {
     /// Give the receiver of match chunks.
     pub fn receiver(&self) -> &mpsc::Receiver<Vec<ContentMatch>> {
         &self.receiver
+    }
+
+    /// The ripgrep failure message after the output closes (R-10).
+    pub fn error(&self) -> Option<String> {
+        self.error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 }
 
@@ -523,23 +548,78 @@ fn run_content_search(
     root: &Path,
     cancel: &ScanCancel,
     sender: mpsc::Sender<Vec<ContentMatch>>,
+    error: Arc<Mutex<Option<String>>>,
 ) {
     let mut reader = BufReader::new(stdout);
-    let mut bytes = Vec::new();
-    let read = reader.read_to_end(&mut bytes);
-    cancel.kill_child();
-    if read.is_err() || cancel.is_cancelled() {
+    let capped = stream_content_matches(&mut reader, root, cancel, &sender);
+    if capped || cancel.is_cancelled() {
+        cancel.kill_child();
         return;
     }
-    let matches = parse_rg_vimgrep_null(&bytes, root);
-    for chunk in matches.chunks(CHUNK) {
-        if cancel.is_cancelled() {
-            break;
-        }
-        if sender.send(chunk.to_vec()).is_err() {
-            break;
+    if let Some(mut child) = cancel.take_child() {
+        match child.wait() {
+            Ok(status) if status.code().is_some_and(|code| code > 1) => {
+                let code = status.code().unwrap_or(0);
+                *error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(format!(
+                    "ripgrep content search failed with exit code {code}"
+                ));
+            }
+            Ok(_) => {}
+            Err(failure) => {
+                *error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(format!("ripgrep content search failed: {failure}"));
+            }
         }
     }
+}
+
+/// Stream content matches in bounded chunks and stop at the global cap (R-10).
+fn stream_content_matches(
+    reader: &mut impl BufRead,
+    root: &Path,
+    cancel: &ScanCancel,
+    sender: &mpsc::Sender<Vec<ContentMatch>>,
+) -> bool {
+    let mut line = Vec::new();
+    let mut pending = Vec::new();
+    let mut total = 0usize;
+    loop {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        line.clear();
+        let read = match reader.read_until(b'\n', &mut line) {
+            Ok(read) => read,
+            Err(_) => return false,
+        };
+        if read == 0 {
+            break;
+        }
+        for found in parse_rg_vimgrep_null(&line, root) {
+            if total >= MAX_CONTENT_MATCHES {
+                return true;
+            }
+            pending.push(found);
+            total += 1;
+            if pending.len() >= CHUNK && sender.send(std::mem::take(&mut pending)).is_err() {
+                return false;
+            }
+            if total >= MAX_CONTENT_MATCHES {
+                if !pending.is_empty() && sender.send(std::mem::take(&mut pending)).is_err() {
+                    return false;
+                }
+                return true;
+            }
+        }
+    }
+    if !pending.is_empty() && sender.send(pending).is_err() {
+        return false;
+    }
+    false
 }
 
 /// One raw file listing job below one local directory.
@@ -956,6 +1036,66 @@ mod tests {
                 snippet: "alpha needle beta".to_string(),
             }]
         );
+    }
+
+    #[test]
+    fn content_search_stream_caps_matches_and_honors_cancel() {
+        let mut input = Vec::new();
+        for index in 0..(MAX_CONTENT_MATCHES + 25) {
+            input.extend_from_slice(
+                format!("/root/file.txt\0{}:1:match {index}\n", index + 1).as_bytes(),
+            );
+        }
+        let root = Path::new("/root");
+        let cancel = ScanCancel::new(None);
+        let (sender, receiver) = mpsc::channel();
+        let capped = stream_content_matches(
+            &mut std::io::Cursor::new(input.clone()),
+            root,
+            &cancel,
+            &sender,
+        );
+        assert!(capped);
+        let mut count = 0usize;
+        while let Ok(chunk) = receiver.try_recv() {
+            count += chunk.len();
+        }
+        assert_eq!(count, MAX_CONTENT_MATCHES);
+        let cancelling = ScanCancel::new(None);
+        cancelling.cancel();
+        let (sender, receiver) = mpsc::channel();
+        assert!(!stream_content_matches(
+            &mut std::io::Cursor::new(input),
+            root,
+            &cancelling,
+            &sender
+        ));
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn content_search_job_surfaces_a_regex_error_exit() {
+        if !program_on_path("rg") {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("the test root starts");
+        std::fs::write(dir.path().join("sample.txt"), "alpha needle beta\n")
+            .expect("the file writes");
+        let job = ContentSearchJob::start(dir.path(), "(").expect("the job starts");
+        loop {
+            match job
+                .receiver()
+                .recv_timeout(std::time::Duration::from_secs(10))
+            {
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("the content search stops")
+                }
+            }
+        }
+        let message = job.error().expect("the rg error surfaces");
+        assert!(message.contains("exit code 2"), "{message}");
     }
 
     #[test]

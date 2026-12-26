@@ -76,6 +76,8 @@ pub(super) enum ContentReply {
     },
     /// The content search child closed its output.
     Done { generation: u64 },
+    /// The content search child failed.
+    Failed { generation: u64, message: String },
 }
 
 /// One content search job and its cancel handle (R-10, A-6, N-2).
@@ -126,8 +128,15 @@ impl ContentWorkers {
             }
         }
         if disconnected {
+            let error = job.error();
             self.cancel();
-            replies.push(ContentReply::Done { generation });
+            match error {
+                Some(message) => replies.push(ContentReply::Failed {
+                    generation,
+                    message,
+                }),
+                None => replies.push(ContentReply::Done { generation }),
+            }
         }
         replies
     }

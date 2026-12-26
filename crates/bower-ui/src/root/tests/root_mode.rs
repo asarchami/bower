@@ -1,4 +1,5 @@
 use super::*;
+use std::time::SystemTime;
 
 /// Write one executable fake `pkexec` script in `dir`.
 fn fake_pkexec(dir: &Path, body: &str) -> PathBuf {
@@ -395,4 +396,42 @@ fn elevation_disabled_skips_probe_and_retry_prompt() {
             .iter()
             .any(|notice| notice.text.contains("elevation is disabled"))
     );
+}
+
+#[test]
+fn async_trash_browse_merges_trash_items_and_populates_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Local::new();
+    let root_at = Location::new_local(dir.path());
+    let listing = storage.read_dir(&root_at).unwrap();
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let mut window_handles = handles();
+    window_handles.async_local_reads = true;
+    let mut root = Root::new(state, Theme::default(), window_handles);
+    let trash_path = Location::new_local("/tmp/fake-trash/files/item.txt");
+    let original = Location::new_local("/mnt/usb/item.txt");
+    let deleted_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(123));
+    let fake = TestStorage::new()
+        .with_read_listing(Listing::empty(
+            Location::new_local("/tmp/fake-trash/files"),
+            1,
+        ))
+        .with_trash_items(vec![bower_fs::storage::TrashItem {
+            path: trash_path.clone(),
+            original: Some(original.clone()),
+            deleted_at,
+        }]);
+    root.storage = Arc::new(fake);
+    assert!(root.run_command(bower_core::CommandId("trash:browse"), None));
+    assert!(wait_until(|| {
+        root.poll_root_mode();
+        !root.read_pending
+    }));
+    assert_eq!(
+        root.state.trash_meta.get(&trash_path),
+        Some(&(Some(original), deleted_at))
+    );
+    let pane = focus_pane(&root.state).expect("the pane");
+    assert_eq!(pane.listing.entries.len(), 1);
+    assert_eq!(pane.listing.entries[0].modified, deleted_at);
 }

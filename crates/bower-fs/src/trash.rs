@@ -81,6 +81,26 @@ fn send_required(at: &Location, backend: &dyn TrashBackend) -> Result<TrashOutco
     }
 }
 
+/// The mount top folder of one per-mount Trash root, when known.
+fn trash_mount_root(trash_root: &Path) -> Option<&Path> {
+    if trash_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(".Trash-"))
+    {
+        return trash_root.parent();
+    }
+    if trash_root
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        == Some(".Trash")
+    {
+        return trash_root.parent()?.parent();
+    }
+    None
+}
+
 /// List every item of one trash folder (R-115).
 ///
 /// An item sits in `<root>/files/`, and its record sits in
@@ -104,9 +124,18 @@ pub fn list_at(trash_root: &Path) -> Result<Vec<TrashItem>> {
     let mut items = Vec::new();
     for row in rows {
         let name = row.map_err(fail)?.file_name();
-        let (original, deleted_at) =
+        let (original_path, deleted_at) =
             std::fs::read_to_string(trash_root.join("info").join(record_name(&name)))
-                .map_or((None, None), |text| parse_trashinfo(&text));
+                .map_or((None, None), |text| parse_trashinfo_raw(&text));
+        let original = original_path.map(|path| {
+            if path.is_absolute() {
+                Location::new_local(path)
+            } else if let Some(root) = trash_mount_root(trash_root) {
+                Location::new_local(root.join(path))
+            } else {
+                Location::new_local(path)
+            }
+        });
         items.push(TrashItem {
             path: Location::new_local(files.join(&name)),
             original,
@@ -254,7 +283,14 @@ fn record_name(name: &OsStr) -> OsString {
 /// and the first `Path` and `DeletionDate` keys win. A path with no leading `/`
 /// answers `None`, because the mount top directory is unknown here. A malformed
 /// deletion date answers `None` and does not change the original path.
+#[cfg(test)]
 fn parse_trashinfo(text: &str) -> (Option<Location>, Option<SystemTime>) {
+    let (path, deleted_at) = parse_trashinfo_raw(text);
+    (path.map(Location::new_local), deleted_at)
+}
+
+/// Read the raw path and deletion time from one `.trashinfo` record.
+fn parse_trashinfo_raw(text: &str) -> (Option<PathBuf>, Option<SystemTime>) {
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("[Trash Info]") {
         return (None, None);
@@ -270,7 +306,7 @@ fn parse_trashinfo(text: &str) -> (Option<Location>, Option<SystemTime>) {
         match key.trim() {
             "Path" if !path_seen => {
                 path_seen = true;
-                original = decode_percent(value.trim()).map(Location::new_local);
+                original = decode_percent(value.trim());
             }
             "DeletionDate" if !date_seen => {
                 date_seen = true;
@@ -440,7 +476,8 @@ fn system_time(seconds: i64, nanos: u32) -> Option<SystemTime> {
 /// Decode one percent-encoded path from a record.
 ///
 /// A `%` that two hexadecimal digits do not follow stays a literal `%`. A path
-/// with a NUL byte or with no leading `/` answers `None`.
+/// with a NUL byte answers `None`. A relative path stays relative for the
+/// per-mount resolver in `list_at`.
 fn decode_percent(value: &str) -> Option<PathBuf> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -471,11 +508,7 @@ fn decode_percent(value: &str) -> Option<PathBuf> {
     if out.contains(&0) {
         return None;
     }
-    let path = PathBuf::from(OsString::from_vec(out));
-    if !path.is_absolute() {
-        return None;
-    }
-    Some(path)
+    Some(PathBuf::from(OsString::from_vec(out)))
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -784,6 +817,27 @@ mod tests {
             deleted_at,
             Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_770_091_506)),
             "the record parses the deletion date"
+        );
+    }
+
+    #[test]
+    fn a_per_mount_relative_path_resolves_against_the_mount_root() {
+        let mount = tempfile::tempdir().expect("the mount directory");
+        let trash_root = mount.path().join(".Trash-1000");
+        std::fs::create_dir_all(trash_root.join("files")).expect("the trash files folder");
+        std::fs::create_dir_all(trash_root.join("info")).expect("the trash info folder");
+        std::fs::write(trash_root.join("files").join("entry.txt"), b"data")
+            .expect("the trash entry");
+        std::fs::write(
+            trash_root.join("info").join("entry.txt.trashinfo"),
+            "[Trash Info]\nPath=docs/entry.txt\nDeletionDate=2026-02-03T04:05:06\n",
+        )
+        .expect("the trash record");
+        let items = list_at(&trash_root).expect("the trash list call succeeds");
+        let item = items.first().expect("the trash holds one item");
+        assert_eq!(
+            item.original,
+            Some(Location::new_local(mount.path().join("docs/entry.txt")))
         );
     }
 

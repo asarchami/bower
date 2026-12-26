@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bower_core::{Plan, Priority, ProcessSpec};
 use bower_fs::Storage;
-use bower_shared::Location;
+use bower_shared::{Location, Scheme};
 
 use crate::gpui_prelude::ScrollDelta;
 use crate::input::edit_text;
@@ -280,6 +280,15 @@ impl BulkRenameState {
 impl Root {
     /// Open the bulk rename modal over the item list (R-7).
     pub(super) fn open_bulk_rename(&mut self) -> bool {
+        let local_pane = self
+            .state
+            .active_tab()
+            .and_then(|tab| tab.focused())
+            .is_some_and(|pane| matches!(pane.at.scheme, Scheme::Local));
+        if !local_pane {
+            self.notify_error("bulk rename works on local panes only");
+            return false;
+        }
         let items = bower_core::item_list(&self.state);
         if items.is_empty() {
             self.notify_error("the pane holds no entry to act on");
@@ -566,6 +575,15 @@ impl Root {
     /// Write the manifest, launch the editor worker, and return when the
     /// launch started (R-7, A-7, N-2, C-2).
     pub(super) fn start_editor_rename(&mut self, sources: &[Location]) -> bool {
+        let local_pane = self
+            .state
+            .active_tab()
+            .and_then(|tab| tab.focused())
+            .is_some_and(|pane| matches!(pane.at.scheme, Scheme::Local));
+        if !local_pane || sources.iter().any(|at| !matches!(at.scheme, Scheme::Local)) {
+            self.notify_error("editor rename works on local panes only");
+            return false;
+        }
         if sources.is_empty() {
             self.notify_error("the pane holds no entry to act on");
             return false;

@@ -2019,3 +2019,39 @@ fn picker_broken_symlink_uses_the_file_x_icon() {
     };
     assert_eq!(entry_icon(&linked), IconName::Link);
 }
+
+#[gpui_kit::test]
+fn escape_and_backdrop_close_the_picker_menu_without_closing_the_picker(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let (view, _outcomes, _delivered) = new_view(
+        "menu-close",
+        open_request(&at, false, true),
+        storage,
+        vec![place("Home", &at.to_string())],
+    );
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.right_click(("picker-row", 0usize), cx);
+        window.render_frame(cx);
+        entity.read_with(cx, |view, _| assert!(view.model.menu_open));
+        window.press("escape", cx);
+        entity.read_with(cx, |view, _| {
+            assert!(!view.model.menu_open);
+            assert!(!view.model.is_closed());
+        });
+        window.right_click(("picker-row", 0usize), cx);
+        window.render_frame(cx);
+        entity.read_with(cx, |view, _| assert!(view.model.menu_open));
+        window.click("picker-menu-backdrop", cx);
+        entity.read_with(cx, |view, _| {
+            assert!(!view.model.menu_open);
+            assert!(!view.model.is_closed());
+        });
+    })
+    .unwrap();
+    let _ = view;
+}

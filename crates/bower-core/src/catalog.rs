@@ -979,10 +979,52 @@ impl Command for CatalogCommand {
     }
 }
 
+/// The root-handled commands that are shipped and ready in the palette.
+const READY_ROOT_IDS: &[&str] = &[
+    "pane:goto",
+    "nav:frecency",
+    "file:bulk-rename",
+    "file:editor-rename",
+    "find:content",
+];
+
+/// One ready command that the root handles before the normal dispatch.
+#[derive(Clone, Copy, Debug)]
+struct ReadyRootCommand {
+    row: CommandRow,
+}
+
+impl Command for ReadyRootCommand {
+    fn id(&self) -> CommandId {
+        CommandId(self.row.id)
+    }
+
+    fn title(&self) -> &'static str {
+        self.row.title
+    }
+
+    fn group(&self) -> Group {
+        self.row.group
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        self.row.chords
+    }
+
+    fn in_palette(&self) -> bool {
+        true
+    }
+
+    fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+        Outcome::Handled
+    }
+}
+
 /// Build the registry of design section 9.1 (D-29).
 ///
-/// A real command of `commands.rs` keeps its own row. A row without a real
-/// command gets a `CatalogCommand`.
+/// A real command of `commands.rs` keeps its own row. A root-handled ready
+/// row joins with `ReadyRootCommand`. A row without a real command gets a
+/// `CatalogCommand`.
 pub fn full_registry() -> Registry {
     let mut registry = Registry::new();
     let shipped = commands::task_commands()
@@ -1013,7 +1055,11 @@ pub fn full_registry() -> Registry {
             continue;
         }
         // The id is new, so this add cannot fail.
-        let _ = registry.add(Box::new(CatalogCommand { row: *row }));
+        if READY_ROOT_IDS.contains(&row.id) {
+            let _ = registry.add(Box::new(ReadyRootCommand { row: *row }));
+        } else {
+            let _ = registry.add(Box::new(CatalogCommand { row: *row }));
+        }
     }
     registry
 }

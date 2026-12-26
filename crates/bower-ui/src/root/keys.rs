@@ -203,7 +203,7 @@ impl Root {
     /// Give one unmodified key to the open overlay (R-83).
     fn overlay_panel_key(&mut self, key: &str) -> Option<bool> {
         match self.overlay {
-            Overlay::None => None,
+            Overlay::None => self.nav_menu_key(key),
             Overlay::Palette => self.palette_key(key),
             Overlay::FavoriteFiles => self.favorite_files_key(key),
             Overlay::Tasks => self.task_key(key),

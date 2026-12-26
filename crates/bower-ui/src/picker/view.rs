@@ -1880,16 +1880,26 @@ impl PickerView {
             .id("picker-menu")
             .role(Role::Group)
             .aria_label("Picker context menu")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .test_support();
         let anchored_menu = anchored()
             .position(point(style.shape.padding_x, style.shape.padding_y))
             .child(panel);
         div()
+            .id("picker-menu-backdrop")
             .absolute()
             .top(ZERO_MIN)
             .left(ZERO_MIN)
             .w_full()
             .h_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    view.perform(PickerAction::CloseMenu, window, cx);
+                }),
+            )
+            .test_support()
             .child(deferred(anchored_menu))
             .into_any_element()
     }

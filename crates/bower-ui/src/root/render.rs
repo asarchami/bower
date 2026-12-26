@@ -172,6 +172,7 @@ impl Root {
         let mut bar = apply_font(bar, &style);
         let segments = self.breadcrumb_segments(pane_id);
         for (index, segment) in segments.into_iter().enumerate() {
+            let drop_at = segment.at.clone();
             let mut line = div()
                 .px(style.shape.item_padding_x)
                 .py(style.shape.item_padding_y)
@@ -210,6 +211,10 @@ impl Root {
                             cx.notify();
                         }),
                     )
+                    .on_drop(cx.listener(move |root, paths: &ExternalPaths, window, cx| {
+                        cx.stop_propagation();
+                        root.drop_external_on_location(drop_at.clone(), paths, window, cx);
+                    }))
                     .test_support(),
             );
         }

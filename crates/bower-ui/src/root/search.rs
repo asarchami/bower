@@ -1088,6 +1088,7 @@ impl Root {
         let mut changed = false;
         let mut due_ready = false;
         let mut replies = Vec::new();
+        let mut content_error = None;
         {
             let Some(ui) = self.search.as_mut() else {
                 return;
@@ -1118,6 +1119,15 @@ impl Root {
                             changed = true;
                         }
                     }
+                    ContentReply::Failed {
+                        generation: reply_generation,
+                        message,
+                    } => {
+                        recursive.content_workers = None;
+                        if reply_generation == generation {
+                            content_error = Some(message);
+                        }
+                    }
                     ContentReply::Done {
                         generation: reply_generation,
                     } => {
@@ -1139,6 +1149,10 @@ impl Root {
                     }
                 }
             }
+        }
+        if let Some(message) = content_error {
+            self.notify_error(format!("content search fails: {message}"));
+            changed = true;
         }
         if due_ready && self.start_content_job() {
             changed = true;

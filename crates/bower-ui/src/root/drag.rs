@@ -7,8 +7,8 @@
 use std::time::{Instant, SystemTime};
 
 use bower_core::{
-    Axis, ConflictPolicy, ConflictPrompt, DragAction, Node, Pane, PlaceKind, Plan, PlanKind,
-    PlanRequest, Priority, build_plan,
+    Axis, ConflictChoice, ConflictPolicy, ConflictPrompt, DragAction, Node, Pane, PlaceKind, Plan,
+    PlanKind, PlanRequest, Priority, build_plan, keep_both_name,
 };
 use bower_fs::Storage;
 use bower_shared::{Kind, Location, PaneId, Scheme};
@@ -498,6 +498,17 @@ impl Root {
         let Some(target) = self.pane_at_of(pane_id) else {
             return;
         };
+        self.drop_external_on_location(target, paths, _window, cx);
+    }
+
+    /// Drop external paths onto one directory location (R-1, R-5).
+    pub(super) fn drop_external_on_location(
+        &mut self,
+        target: Location,
+        paths: &ExternalPaths,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.reject_nonlocal_drop(&target.scheme, cx) || paths.paths().is_empty() {
             return;
         }
@@ -932,18 +943,99 @@ impl Root {
         let Some(pending) = self.pending_drop.take() else {
             return false;
         };
-        let Some(policy) = conflict_policy(answer) else {
+        let Some(choice) = conflict_choice(answer) else {
             self.notify_error("the answer names no conflict policy");
             return false;
         };
-        let request = PlanRequest {
+        if choice.apply_all {
+            let request = PlanRequest {
+                kind: pending.kind,
+                sources: pending.entries,
+                target: pending.target,
+                policy: choice.policy,
+                storage: self.storage.as_ref(),
+            };
+            return self.submit_drag_plan(build_plan(&request));
+        }
+        let ask = PlanRequest {
             kind: pending.kind,
-            sources: pending.entries,
-            target: pending.target,
-            policy,
+            sources: pending.entries.clone(),
+            target: pending.target.clone(),
+            policy: ConflictPolicy::Ask,
             storage: self.storage.as_ref(),
         };
-        match build_plan(&request) {
+        let mut plan = match build_plan(&ask) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.notify_error(error.to_string());
+                return false;
+            }
+        };
+        let Some(index) = plan
+            .items
+            .iter()
+            .position(|item| item.policy == ConflictPolicy::Ask)
+        else {
+            return self.submit_drag_plan(Ok(plan));
+        };
+        match choice.policy {
+            ConflictPolicy::Replace => plan.items[index].policy = ConflictPolicy::Replace,
+            ConflictPolicy::Skip => {
+                plan.items.remove(index);
+            }
+            ConflictPolicy::KeepBoth => {
+                let item = &mut plan.items[index];
+                let Some(parent) = item.to.parent() else {
+                    self.notify_error("the conflict target has no parent folder");
+                    return false;
+                };
+                let Some(name) = item.to.file_name() else {
+                    self.notify_error("the conflict target has no name");
+                    return false;
+                };
+                let taken = |candidate: &std::ffi::OsStr| {
+                    self.storage.stat(&parent.join(candidate)).is_ok()
+                };
+                item.to = parent.join(keep_both_name(name, &taken));
+                item.policy = ConflictPolicy::Replace;
+            }
+            ConflictPolicy::Ask => {
+                self.notify_error("the answer names no conflict policy");
+                return false;
+            }
+        }
+        let remaining: Vec<(Location, Location)> = plan
+            .items
+            .iter()
+            .filter(|item| item.policy == ConflictPolicy::Ask)
+            .map(|item| (item.from.clone(), item.to.clone()))
+            .collect();
+        let remaining_len = remaining.len();
+        if let Some((source, target)) = remaining.into_iter().next() {
+            let (source_size, source_mtime) =
+                drop_conflict_metadata(self.storage.as_ref(), &source);
+            let (target_size, target_mtime) =
+                drop_conflict_metadata(self.storage.as_ref(), &target);
+            let prompt = ConflictPrompt {
+                source,
+                target,
+                source_size,
+                source_mtime,
+                target_size,
+                target_mtime,
+                remaining: remaining_len,
+            };
+            self.pending_drop = Some(pending);
+            self.open_conflict_modal(prompt, bower_core::CommandId(DRAG_DROP_COMMAND));
+            self.stale = true;
+            return false;
+        }
+        self.submit_drag_plan(Ok(plan))
+    }
+
+    /// Submit one drag plan or show its error (R-27).
+    fn submit_drag_plan(&mut self, result: bower_shared::Result<Plan>) -> bool {
+        match result {
             Ok(plan) if !plan.is_empty() => {
                 self.tasks.submit(plan, Priority::User);
                 self.stale = true;
@@ -1170,16 +1262,26 @@ fn clear_ask_policy(plan: &mut Plan) {
     }
 }
 
-/// One conflict policy from a typed answer (R-27, DR-9).
-fn conflict_policy(answer: &str) -> Option<ConflictPolicy> {
+/// One conflict choice from a typed answer (R-27, DR-9).
+fn conflict_choice(answer: &str) -> Option<ConflictChoice> {
     let lower = answer.trim().to_ascii_lowercase();
-    let lower = lower.strip_suffix(":all").unwrap_or(&lower).trim();
-    match lower {
-        "replace" => Some(ConflictPolicy::Replace),
-        "keep both" | "keep-both" => Some(ConflictPolicy::KeepBoth),
-        "skip" => Some(ConflictPolicy::Skip),
-        _ => None,
-    }
+    let (choice, apply_all) = match lower.strip_suffix(":all") {
+        Some(choice) => (choice.trim(), true),
+        None => (lower.as_str(), false),
+    };
+    let policy = match choice {
+        "replace" => ConflictPolicy::Replace,
+        "keep both" | "keep-both" => ConflictPolicy::KeepBoth,
+        "skip" => ConflictPolicy::Skip,
+        _ => return None,
+    };
+    Some(ConflictChoice { policy, apply_all })
+}
+
+/// One conflict policy from a typed answer (R-27, DR-9).
+#[cfg(test)]
+fn conflict_policy(answer: &str) -> Option<ConflictPolicy> {
+    conflict_choice(answer).map(|choice| choice.policy)
 }
 
 /// Build the structured conflict prompt of one drop (R-6, D-3).

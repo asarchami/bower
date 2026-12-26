@@ -13,7 +13,7 @@ use bower_core::{AppState, CommandId, FocusId, FrecencyRow, FrecencyStore, Pane}
 use bower_fs::Storage;
 use bower_shared::{Location, PaneId, Scheme};
 
-use crate::gpui_prelude::{App, Global, KeyBinding};
+use crate::gpui_prelude::{App, Global, KeyBinding, ScrollDelta};
 use crate::input::edit_text;
 
 use super::Root;
@@ -24,6 +24,9 @@ crate::gpui_prelude::actions!(bower_root, [PathBarComplete]);
 
 /// The key context of the active path bar (R-1).
 pub(super) const PATH_BAR_KEY_CONTEXT: &str = "PathBar";
+
+/// The visible row count of the recent-folder overlay (R-2).
+pub(super) const FRECENCY_VISIBLE_ROWS: usize = 10;
 
 /// The marker that the path bar Tab binding is installed.
 struct PathBarKeysInstalled;
@@ -62,6 +65,7 @@ pub(super) struct FrecencyUi {
     pub(super) cursor: usize,
     pub(super) hover: Option<usize>,
     pub(super) rows: Vec<FrecencyRow>,
+    pub(super) scroll: usize,
 }
 
 impl FrecencyUi {
@@ -74,6 +78,7 @@ impl FrecencyUi {
             cursor: 0,
             hover: None,
             rows: Vec::new(),
+            scroll: 0,
         };
         ui.refresh(now_epoch());
         ui
@@ -86,6 +91,8 @@ impl FrecencyUi {
         if self.rows.is_empty() || self.hover.is_some_and(|index| index >= self.rows.len()) {
             self.hover = None;
         }
+        let max_scroll = self.rows.len().saturating_sub(FRECENCY_VISIBLE_ROWS);
+        self.scroll = self.scroll.min(max_scroll);
     }
 }
 
@@ -398,37 +405,56 @@ impl Root {
         self.stale = true;
     }
 
+    /// Route one unmodified key to the open navigation menu (R-1, R-2).
+    pub(super) fn nav_menu_key(&mut self, key: &str) -> Option<bool> {
+        self.nav_menu.as_ref()?;
+        match key {
+            "Esc" => self.close_nav_menu(),
+            "Down" => {
+                let last = self
+                    .nav_menu
+                    .as_ref()
+                    .map_or(0, |menu| menu.actions.len().saturating_sub(1));
+                if let Some(menu) = self.nav_menu.as_mut() {
+                    menu.cursor = (menu.cursor + 1).min(last);
+                }
+            }
+            "Up" => {
+                if let Some(menu) = self.nav_menu.as_mut() {
+                    menu.cursor = menu.cursor.saturating_sub(1);
+                }
+            }
+            "Enter" => {
+                let index = self.nav_menu.as_ref().map_or(0, |menu| menu.cursor);
+                self.click_nav_menu_row(index);
+            }
+            _ => self.close_nav_menu(),
+        }
+        Some(true)
+    }
+
+    /// Scroll the recent-folder rows by one wheel step (R-2).
+    pub(super) fn scroll_frecency_wheel(&mut self, delta: ScrollDelta) -> bool {
+        let pane_style = crate::surface::resolve(&self.theme, "pane");
+        let steps = super::list::wheel_row_steps(delta, crate::pane::row_height(&pane_style));
+        let max_scroll = self
+            .frecency
+            .rows
+            .len()
+            .saturating_sub(FRECENCY_VISIBLE_ROWS);
+        let next = (self.frecency.scroll as i32 + steps).clamp(0, max_scroll as i32) as usize;
+        if next == self.frecency.scroll {
+            return false;
+        }
+        self.frecency.scroll = next;
+        self.stale = true;
+        true
+    }
+
     /// Give one unmodified key to the recent-folder overlay (R-2).
     pub(super) fn frecency_key(&mut self, key: &str) -> Option<bool> {
-        if self.nav_menu.is_some() {
-            match key {
-                "Esc" => {
-                    self.close_nav_menu();
-                    return Some(true);
-                }
-                "Down" => {
-                    let last = self
-                        .nav_menu
-                        .as_ref()
-                        .map_or(0, |menu| menu.actions.len().saturating_sub(1));
-                    if let Some(menu) = self.nav_menu.as_mut() {
-                        menu.cursor = (menu.cursor + 1).min(last);
-                    }
-                    return Some(true);
-                }
-                "Up" => {
-                    if let Some(menu) = self.nav_menu.as_mut() {
-                        menu.cursor = menu.cursor.saturating_sub(1);
-                    }
-                    return Some(true);
-                }
-                "Enter" => {
-                    let index = self.nav_menu.as_ref().map_or(0, |menu| menu.cursor);
-                    self.click_nav_menu_row(index);
-                    return Some(true);
-                }
-                _ => self.close_nav_menu(),
-            }
+        if let Some(taken) = self.nav_menu_key(key) {
+            return Some(taken);
         }
         match key {
             "Esc" => {

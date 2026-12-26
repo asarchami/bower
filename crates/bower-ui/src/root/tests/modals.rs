@@ -660,3 +660,41 @@ fn editor_manifest_location_is_pid_scoped() {
             .is_some_and(|name| name.contains("editor-rename"))
     );
 }
+
+#[test]
+fn bulk_rename_rejects_ssh_and_archive_panes() {
+    use bower_shared::{Listing, Scheme, SshSession};
+    let at_ssh = Location::from_parts(
+        Scheme::Ssh {
+            destination: "box".to_string(),
+            session: SshSession(1),
+        },
+        PathBuf::from("/remote"),
+    );
+    let at_archive = Location::from_parts(
+        Scheme::Archive {
+            container: PathBuf::from("/tmp/one.zip"),
+        },
+        PathBuf::from("/inside"),
+    );
+    let local = Location::new_local("/tmp/local.txt");
+    for at in [at_ssh, at_archive] {
+        let listing = Listing::empty(at.clone(), 1);
+        let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+        let mut root = Root::new(state, Theme::default(), handles());
+        assert!(!root.open_bulk_rename(), "bulk rename rejects {at:?}");
+        assert!(
+            root.notifier
+                .snapshot()
+                .iter()
+                .any(|notice| notice.text.contains("local panes"))
+        );
+        assert!(!root.start_editor_rename(std::slice::from_ref(&local)));
+        assert!(
+            root.notifier
+                .snapshot()
+                .iter()
+                .any(|notice| notice.text.contains("local panes"))
+        );
+    }
+}
