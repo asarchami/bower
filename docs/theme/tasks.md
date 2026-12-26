@@ -6,7 +6,7 @@ The waves build the schema first. Then the default text and helper API run in pa
 
 - [x] W1 1/1 [wave-1.md](waves/wave-1.md) Theme schema, validation, and line lookup
 - [x] W2 2/2 [wave-2.md](waves/wave-2.md) Default theme text and shared colour helpers
-- [x] W3 1/7 [wave-3.md](waves/wave-3.md) View audit for tokens, borders, radius, and shadow
+- [x] W3 7/7 [wave-3.md](waves/wave-3.md) View audit for tokens, borders, radius, and shadow
 - [x] W4 2/2 [wave-4.md](waves/wave-4.md) Source-scan test and README update
 
 ## Manual checks

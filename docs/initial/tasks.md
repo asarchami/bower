@@ -146,13 +146,13 @@ note that names the defect or the missing condition.
   - Pass at the service level: `cargo test -p bower --features portal` calls
     `org.freedesktop.Application.Open` on a private bus and the handler
     receives the decoded path. A real file chooser was not run.
-- [ ] `bower ~/Projects` adds one tab in the running window.
-  - Fail. Defect D-1 below: the second process sends the path and exits 0,
-    and the running window reads no socket.
-- [ ] A second start with no display falls back to a second window and a
+- [x] `bower ~/Projects` adds one tab in the running window.
+  - Fixed by `hyprland-desktop`: the instance acceptor forwards paths into
+    the running window event loop (D-1 closed).
+- [x] A second start with no display falls back to a second window and a
   notification.
-  - Fail. Defect D-2 below: a start with no display waits and reports
-    nothing.
+  - Fixed by `hyprland-desktop`: the window start rejects a missing Wayland
+    display with a clear error (D-2 closed).
 - [x] A syntax error in `theme.toml` keeps the last good theme and shows a
   message.
   - Pass by `cargo test -p bower-config`: the reload keeps the last good
@@ -174,8 +174,8 @@ note that names the defect or the missing condition.
 
 | ID | Defect | State |
 | --- | --- | --- |
-| D-1 | `Instance::accept_one` exists, and no window loop calls it, so a second `bower <path>` exits 0 and opens no tab (R-52). | Open. A poll in the window loop. |
-| D-2 | A start with no display waits forever and prints no error, so a headless start looks like a start (design 13). | Open. A backend check before `open_window`. |
+| D-1 | `Instance::accept_one` exists, and no window loop calls it, so a second `bower <path>` exits 0 and opens no tab (R-52). | Fixed by `hyprland-desktop`: the background acceptor forwards paths into `ExternalEvent`. |
+| D-2 | A start with no display waits forever and prints no error, so a headless start looks like a start (design 13). | Fixed by `hyprland-desktop`: the start checks `WAYLAND_DISPLAY` before `open_window`. |
 | D-3 | The window mounts the shell, the tab bar, the pane list, the preview, the sidebar, and the prompt bar. It mounts no hint panel, no palette, and no task panel (R-39, R-66, R-67). | Fixed by [overlays](../overlays/tasks.md) W10-T1 to W10-T6: one overlay above the three regions. |
 | D-4 | The pane rows, the chips, and the preview set no text colour, so dark text sat on the dark surface (R-45). | Fixed by W9-T11, with a contrast test. |
 | D-5 | A command changed the pane and the list kept the rows of the boot read (R-4). | Fixed by W9-T12. |

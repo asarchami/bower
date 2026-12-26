@@ -1,6 +1,6 @@
 # ux-ergonomics: requirements
 
-**Status:** planned
+**Status:** done
 **Feature:** ux-ergonomics
 **Builds on:** [initial](../initial/requirements.md), [mouse](../mouse/requirements.md), [search](../search/requirements.md), [file-picker](../file-picker/requirements.md), [live-system](../live-system/requirements.md)
 
