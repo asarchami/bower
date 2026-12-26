@@ -2,7 +2,7 @@
 
 **Progress:** 0/11 tasks across 7 waves
 
-- [ ] W1 0/2 [wave-1.md](waves/wave-1.md) Config schema for `sidebar.toml` and default keymap bindings (`,,`, `t`, `z`)
+- [x] W1 1/2 [wave-1.md](waves/wave-1.md) Config schema for `sidebar.toml` and default keymap bindings (`,,`, `t`, `z`)
 - [ ] W2 0/1 [wave-2.md](waves/wave-2.md) Core sidebar model (`PlaceKind::Device`, `SidebarSection`, Videos/Music, mount filter, merged `Places`, reorder/collapse)
 - [ ] W3 0/3 [wave-3.md](waves/wave-3.md) Core sidebar/context-menu commands, UI icons & sidebar surface tokens, and dispatch hint fallback
 - [ ] W4 0/2 [wave-4.md](waves/wave-4.md) Sidebar view overhaul (headings, collapse, scroll, cues, tooltip) and context menu targets

@@ -4,7 +4,7 @@ Depends on: none
 Delivers: `SidebarPersist` (`sidebar.toml` parse/format) in `bower-config` and default keymap entries (`,,`, `t`, `Ctrl+Enter`, `z`).
 Shared interfaces: `docs/sidebar/design.md` (`Data and interfaces`)
 
-- [ ] W1-T1 Add `SidebarPersist` schema, parser, and formatter for `sidebar.toml` | files: crates/bower-config/src/sidebar.rs, crates/bower-config/src/lib.rs | test: cargo test -p bower-config sidebar | commit: feat(config): add sidebar.toml order and collapse persistence schema
+- [x] W1-T1 Add `SidebarPersist` schema, parser, and formatter for `sidebar.toml` | files: crates/bower-config/src/sidebar.rs, crates/bower-config/src/lib.rs | test: cargo test -p bower-config sidebar | commit: feat(config): add sidebar.toml order and collapse persistence schema
   - Why: R-7, R-15, N-1, C-1, D-2
   - Context: Read `crates/bower-config/src/favorites.rs` and `crates/bower-config/src/servers.rs` for the `serde` + `toml_edit` style (`#[serde(default, deny_unknown_fields)]`, pure functions taking `&str` + `&Path`, no FS I/O) and `docs/sidebar/design.md` (`Data and interfaces`).
   - Steps:
