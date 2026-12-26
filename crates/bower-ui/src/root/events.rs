@@ -443,7 +443,13 @@ impl Root {
                 let exists =
                     move |at: &Location| storage.stat(at).is_ok_and(|entry| entry.kind.is_dir());
                 let folders = self.fixed_folders.clone();
-                bower_core::sidebar::load_into(&mut self.state.sidebar, &folders, exists);
+                bower_core::sidebar::load_into(
+                    &mut self.state.sidebar,
+                    &folders,
+                    &[],
+                    &bower_config::SidebarPersist::default(),
+                    exists,
+                );
                 self.stale = true;
                 true
             }

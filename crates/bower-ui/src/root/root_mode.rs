@@ -703,6 +703,7 @@ impl Root {
                 Some(Outcome::Handled)
             }
             bower_core::PlaceKind::Fixed
+            | bower_core::PlaceKind::Device
             | bower_core::PlaceKind::Server
             | bower_core::PlaceKind::Favorite => {
                 if matches!(place.at.scheme, Scheme::Ssh { .. }) && !pane.root {

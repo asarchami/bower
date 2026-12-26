@@ -84,7 +84,7 @@ impl Command for SidebarGoto {
                 cx.state.menu_open = false;
                 Outcome::Handled
             }
-            PlaceKind::Fixed | PlaceKind::Server | PlaceKind::Favorite => {
+            PlaceKind::Fixed | PlaceKind::Device | PlaceKind::Server | PlaceKind::Favorite => {
                 goto_folder_place(cx, &place.at)
             }
         }

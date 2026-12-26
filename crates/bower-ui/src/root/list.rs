@@ -520,7 +520,7 @@ impl Root {
                 self.state.menu_open = false;
                 self.overlay = self.derive_overlay();
             }
-            PlaceKind::Fixed | PlaceKind::Server | PlaceKind::Favorite => {
+            PlaceKind::Fixed | PlaceKind::Device | PlaceKind::Server | PlaceKind::Favorite => {
                 self.open_folder_place(place.at)
             }
         }

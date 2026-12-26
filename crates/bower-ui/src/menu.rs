@@ -289,7 +289,7 @@ pub fn target_of_place(sidebar: &SidebarState, index: usize) -> MenuTarget {
         Some(PlaceKind::Favorite) => MenuTarget::SidebarFolder,
         Some(PlaceKind::FavoriteFile) => MenuTarget::SidebarFile,
         Some(PlaceKind::FavoriteFilesMore) => MenuTarget::SidebarMore,
-        Some(PlaceKind::Fixed) | None => MenuTarget::SidebarFixed,
+        Some(PlaceKind::Device) | Some(PlaceKind::Fixed) | None => MenuTarget::SidebarFixed,
     }
 }
 
@@ -1724,6 +1724,7 @@ mod tests {
             cursor: 0,
             collapsed: false,
             favorite_files: Vec::new(),
+            ..SidebarState::default()
         };
         assert_eq!(target_of_place(&sidebar, 0), MenuTarget::SidebarFixed);
         assert_eq!(target_of_place(&sidebar, 1), MenuTarget::SidebarServer);

@@ -50,13 +50,13 @@ fn sidebar_focus_down_and_up_jump_between_sections() {
     state.sidebar.cursor = 0;
     let mut run = TestRun::new(state);
     assert_eq!(run.run(&FocusDown), Outcome::Handled);
-    assert_eq!(run.state.sidebar.cursor, 1);
+    assert_eq!(run.state.sidebar.cursor, 2);
     assert_eq!(run.run(&FocusDown), Outcome::Handled);
     assert_eq!(run.state.sidebar.cursor, 2);
     assert_eq!(run.run(&FocusDown), Outcome::Handled);
     assert_eq!(run.state.sidebar.cursor, 2);
     assert_eq!(run.run(&FocusUp), Outcome::Handled);
-    assert_eq!(run.state.sidebar.cursor, 1);
+    assert_eq!(run.state.sidebar.cursor, 0);
     assert_eq!(run.run(&FocusUp), Outcome::Handled);
     assert_eq!(run.state.sidebar.cursor, 0);
     assert_eq!(run.run(&FocusUp), Outcome::Handled);

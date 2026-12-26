@@ -877,6 +877,8 @@ fn build_fixed_folders(paths: &BootPaths, dirs: &[(&str, PathBuf)]) -> bower_cor
         downloads: folder("Downloads"),
         documents: folder("Documents"),
         pictures: folder("Pictures"),
+        videos: None,
+        music: None,
         trash: Some(Location::new_local(
             paths.data_home.join("Trash").join("files"),
         )),

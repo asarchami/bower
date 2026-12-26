@@ -82,14 +82,16 @@ pub use search::{
     match_indices, match_name, score, search_entries,
 };
 pub use sidebar::{
-    FixedFolders, add_favorite, add_favorite_file, favorite_file_places, favorite_file_rows,
-    favorite_places, favorite_rows, fixed_places, mount_places, move_favorite, move_favorite_file,
-    remove_favorite, remove_favorite_file, rename_favorite, rename_favorite_file,
-    set_favorite_files, sync_favorite_files,
+    FixedFolders, add_favorite, add_favorite_file, apply_order, favorite_file_places,
+    favorite_file_rows, favorite_places, favorite_rows, filter_device_mounts, fixed_places,
+    mount_places, move_favorite, move_favorite_file, move_in_section, persist_snapshot,
+    place_order_key, remove_favorite, remove_favorite_file, rename_favorite, rename_favorite_file,
+    section_of, set_favorite_files, sync_favorite_files, toggle_section, visible_indices,
 };
 pub use ssh::{SshSessionEntry, SshState, allocate_session, bind, bind_in_tab, rebind};
 pub use state::{
-    AppState, MarkSet, Place, PlaceKind, RuntimeConfig, SIDEBAR_FILE_ROWS, SidebarState,
+    AppState, MarkSet, Place, PlaceKind, RuntimeConfig, SIDEBAR_FILE_ROWS, SidebarSection,
+    SidebarState,
 };
 pub use tabs::{activate, close, duplicate, next, prev, rename, swap};
 pub use task::{Priority, TaskEngine, TaskId, TaskState, TaskView};

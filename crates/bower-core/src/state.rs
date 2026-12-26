@@ -1,7 +1,7 @@
 //! The app state: tabs, marks, the focus ring, and the region flags
 //! (design section 3.4, D-32).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -29,10 +29,43 @@ pub use bower_shared::CancelToken;
 /// The kind of one sidebar row.
 pub enum PlaceKind {
     Fixed,
+    Device,
     Server,
     Favorite,
     FavoriteFile,
     FavoriteFilesMore,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// One of the four sidebar sections (R-1, R-4, R-5, R-15, D-1).
+pub enum SidebarSection {
+    Places,
+    Devices,
+    Remote,
+    FavoriteFiles,
+}
+
+impl SidebarSection {
+    /// Read one persisted section key (R-15).
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "places" => Some(Self::Places),
+            "devices" => Some(Self::Devices),
+            "remote" => Some(Self::Remote),
+            "favorite_files" => Some(Self::FavoriteFiles),
+            _ => None,
+        }
+    }
+
+    /// The persisted key of one section (R-15).
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::Places => "places",
+            Self::Devices => "devices",
+            Self::Remote => "remote",
+            Self::FavoriteFiles => "favorite_files",
+        }
+    }
 }
 
 /// The number of file favorite rows that the sidebar shows (R-162, D-159).
@@ -55,6 +88,14 @@ pub struct SidebarState {
     pub collapsed: bool,
     /// The full list of file favorites (R-162, D-163).
     pub favorite_files: Vec<Place>,
+    /// The free bytes of each visible device mount (R-13, D-7).
+    pub device_free: HashMap<Location, u64>,
+    /// The local favorite targets that are missing on disk (R-17, D-7).
+    pub missing_places: HashSet<Location>,
+    /// True when the Trash folder holds at least one item (R-17, D-7).
+    pub trash_has_items: bool,
+    /// The collapsed sidebar sections (R-15, D-7).
+    pub collapsed_sections: BTreeSet<SidebarSection>,
 }
 
 impl SidebarState {
