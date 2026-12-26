@@ -1,6 +1,6 @@
 # sidebar: requirements
 
-**Status:** draft
+**Status:** planned
 
 The sidebar currently mixes unheaded built-in folders, a separate `Favorites` section with mismatched icon colours, an `SSH` label, no mounted `Devices` section, no drag-to-reorder, no open-in-new-tab action, truncated names with no hover preview, and a hard-to-reach `Ctrl+Shift+M` context-menu binding. This feature reorganizes the sidebar sections, restores live external mounts with free space and quick eject, adds persistent drag-and-drop and keyboard reordering, unifies and enlarges sidebar icons, adds status cues, collapsible sections, vertical scrolling, hover tooltips, open-in-new-tab, and binds `,,` to open the context menu.
 
@@ -68,3 +68,4 @@ Override any row by telling me the ID and what you want instead.
 | A-4 | Dropping a folder from a pane onto the sidebar to favorite it | Drop onto the `Places` heading | Replaces the removed `Favorites` heading drop target after merging `Favorites` into `Places`. |
 | A-5 | Default keys for new sidebar commands | `,,` (+ `Ctrl+Shift+M`) for context menu, `t` / `Ctrl+Enter` for open-in-new-tab, `z` for toggle-section, existing `J`/`K` for reorder | Conflict-free in `[sidebar]` and idiomatic for Vim-style navigation. |
 | A-6 | Hover eject button action on `Devices` | Calls `device:unmount` on click (and `device:eject` on `Shift`-click or via context menu) | Safe default for both fixed mounts and USB drives; full eject remains one click/key away. |
+| A-7 | Expanding a collapsed section via keyboard | Pressing `z` toggles the cursor's section; if all sections are collapsed, `z` expands all; clicking any collapsed heading always toggles it | Keeps a single keybinding without trapping the keyboard user when all rows are hidden. |

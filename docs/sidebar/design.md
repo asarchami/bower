@@ -18,10 +18,10 @@ This feature restructures the sidebar into four collapsible, scrollable sections
 ## Approach
 
 1. **Core state, XDG folders, mount filtering, and section state (`bower-core`, `bower-config`)**:
-   - Add `PlaceKind::Device` and `SidebarSection` (`Places`, `Devices`, `Remote`, `FavoriteFiles`) to `crates/bower-core/src/state.rs`. Add optional metadata fields on `Place` (e.g. `free: Option<u64>`, `missing: bool`, `has_items: bool`) or a lightweight `SidebarMeta` map so `bower-core` stays pure. Add `collapsed_sections: BTreeSet<SidebarSection>` to `SidebarState`.
+   - Add `PlaceKind::Device` and `SidebarSection` (`Places`, `Devices`, `Remote`, `FavoriteFiles`) to `crates/bower-core/src/state.rs`. Keep `Place { name, icon, at, kind }` unchanged and store runtime metadata on `SidebarState` (`device_free: HashMap<Location, u64>`, `missing_places: HashSet<Location>`, `trash_has_items: bool`, `collapsed_sections: BTreeSet<SidebarSection>`) so existing `Place` struct literals across all crates remain valid (D-7).
    - Add `videos` (`VIDEOS`) and `music` (`MUSIC`) to `FixedFolders` and `USER_FOLDERS` in `crates/bower-core/src/sidebar.rs`.
    - Add `filter_device_mounts(mounts: &[Mount]) -> Vec<Mount>` in `crates/bower-core/src/sidebar.rs` (drops system paths `/`, `/boot`, `/boot/*`, `/home`, `/var`, `/usr`, `/nix`, `/opt`, `/srv`, `/tmp`, `/etc`, `/snap/*`, `/efi`).
-   - Merge `PlaceKind::Fixed` and `PlaceKind::Favorite` into `SidebarSection::Places` (rank 0), `PlaceKind::Device` into `Devices` (rank 1), `PlaceKind::Server` into `Remote` (rank 2), `PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore` into `FavoriteFiles` (rank 3).
+   - Merge `PlaceKind::Fixed` and `PlaceKind::Favorite` into `SidebarSection::Places` (rank 0), `PlaceKind::Device` into `Devices` (rank 1), `PlaceKind::Server` into `Remote` (rank 2), `PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore` into `FavoriteFiles` (rank 3). Update `add_favorite` to insert at the end of `Places` (before `Device`/`Server`/`FavoriteFile`), and `ssh_cmds::remember_server` to insert at the end of `Remote` (before `FavoriteFile`).
    - Add `crates/bower-config/src/sidebar.rs` with `SidebarPersist { places: Vec<String>, devices: Vec<String>, collapsed: Vec<String> }` for `$XDG_DATA_HOME/bower/sidebar.toml`.
    - Add `move_in_section`, `toggle_section`, and `apply_order` in `crates/bower-core/src/sidebar.rs`. Extend `load_into` to take `mounts: &[Mount]` and `order: &SidebarPersist`.
 2. **Commands & keybindings (`bower-core`, `bower-config`, `bower-ui`)**:
@@ -73,6 +73,12 @@ pub enum PlaceKind { Fixed, Device, Server, Favorite, FavoriteFile, FavoriteFile
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SidebarSection { Places, Devices, Remote, FavoriteFiles }
 
+// Added to SidebarState (Place struct fields stay unchanged, D-7):
+// pub device_free: HashMap<Location, u64>,
+// pub missing_places: HashSet<Location>,
+// pub trash_has_items: bool,
+// pub collapsed_sections: BTreeSet<SidebarSection>,
+
 // crates/bower-config/src/sidebar.rs
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SidebarPersist {
@@ -80,6 +86,9 @@ pub struct SidebarPersist {
     pub devices: Vec<String>,
     pub collapsed: Vec<String>, // "places", "devices", "remote", "favorite_files"
 }
+
+// crates/bower-ui/src/root/mod.rs (Persist trait addition)
+// fn sidebar(&self, data: &bower_config::SidebarPersist);
 
 // crates/bower-core/src/sidebar.rs
 pub fn place_order_key(place: &Place) -> String;
@@ -127,6 +136,7 @@ Hover states: every clickable row, section heading, and `Devices` eject button u
 | D-4 | Uniform sidebar icon colour via `style.muted_fg` (overridable via `icon.sidebar`) | Fixes gold-vs-white mismatch while obeying `tests/theme.rs` | Hardcoded hex colour | R-8, N-2 |
 | D-5 | Bind `,,` to `input:context-menu` and extend `Dispatcher::hints` with `Mgr` fallback | Uniform across sidebar, panes, and future surfaces; zero conflict with `,x` | Separate sidebar-only command | R-10, AG-1 |
 | D-6 | Generalize `K`/`J` (`sidebar:favorite-move-up`/`down`) via `move_in_section` | Zero new key conflicts and full keyboard parity with drag-reorder | Adding duplicate reorder commands | R-7, C-2 |
+| D-7 | Store `device_free`, `missing_places`, `trash_has_items`, and `collapsed_sections` on `SidebarState` rather than `Place` | Avoids breaking dozens of `Place { .. }` struct literals across 4 crates while keeping `SidebarState::default()` clean | Adding 3 fields to `Place` | R-13, R-15, R-17 |
 
 ## Sidebar theming notes (for future theme cleanup feature)
 
@@ -150,13 +160,16 @@ Per Q-1, repo-wide theming cleanup is deferred. Carry forward into the theming f
 | Risk | Mitigation |
 | --- | --- |
 | Left-button reorder drag conflicts with normal click or eject button | Require `START_PX` (`4.0`) threshold; stop propagation on eject button click |
-| Existing `bower-ui` sidebar tests assert old headings (`"SSH"`, `"★ Favorites"`) and `icon.dir` colour | Update affected unit tests in W2 alongside the sidebar view changes |
+| Existing `bower-ui` sidebar tests assert old headings (`"SSH"`, `"★ Favorites"`) and `icon.dir` colour | Update affected unit tests in W4 alongside the sidebar view changes |
 | `tests/theme.rs` rejects any literal px/colour for tooltip, status dot, or icon size | Put all new sizes/colours in `crates/bower-ui/src/surface.rs` built-in `"sidebar"` style |
 
 ## Wave order
 
-W1 -> W2 -> W3 -> W4.
-- **W1** (Config & core): `bower-config/src/sidebar.rs` + `bower-core` (`PlaceKind::Device`, `SidebarSection`, Videos/Music, mount filter, merged `Places`, `move_in_section`, `toggle_section`, `sidebar:open-in-new-tab`, `sidebar:toggle-section`, `,,` default key).
-- **W2** (UI primitives & menu): `bower-ui` (`icons.rs`, `surface.rs`, `sidebar.rs`, `menu.rs`, `dispatch.rs`) — depends on W1's core types and commands.
-- **W3** (Root wiring & persistence): `crates/bower` (`persist.rs`, `main.rs`) + `crates/bower-ui/src/root/` (`drag.rs`, `render.rs`, `events.rs`, `keys.rs`, `commands.rs`) — depends on W1 and W2.
-- **W4** (Verification): Full workspace test suite, `tests/theme.rs`, clippy, and manual check list.
+W1 -> W2 -> W3 -> W4 -> W5 -> W6 -> W7.
+- **W1** (`bower-config`, 2 parallel tasks): `sidebar.rs` (`SidebarPersist`) and `defaults.rs` (`KEYMAP_TEXT` with `,,`, `t`, `z`).
+- **W2** (`bower-core` model + compile-preserving `Device` arms): `state.rs`, `sidebar.rs`, `lib.rs`, `ssh_cmds.rs`, plus `PlaceKind::Device` arms in `bower-core` and `bower-ui` so the workspace stays green. Depends on W1 (`SidebarPersist`).
+- **W3** (`bower-core` commands + `bower-ui` icons/surface + `bower-ui` dispatch, 3 parallel tasks): depends on W2 (`PlaceKind::Device`, `SidebarSection`, `move_in_section`, `toggle_section`).
+- **W4** (`bower-ui` sidebar view + `bower-ui` menu, 2 parallel tasks): depends on W3 (new commands, icons, surface tokens).
+- **W5** (`Persist` trait + `bower` binary boot/storage): depends on W1 (`SidebarPersist`) and W2 (`load_into` with mounts & order).
+- **W6** (`bower-ui` `Root` events, keys, commands, list, root_mode): depends on W3, W4, and W5.
+- **W7** (`bower-ui` `Root` drag-reorder & render + full workspace verification gate): depends on W6's `Root` helper methods.
