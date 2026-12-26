@@ -156,10 +156,12 @@ impl Root {
             .flex()
             .flex_row()
             .items_center()
-            .gap(style.shape.item_gap)
+            .gap(style.shape.gap)
             .px(style.shape.padding_x)
             .py(style.shape.padding_y)
             .bg(style.bg)
+            .border_b(style.border.width)
+            .border_color(style.border.color)
             .rounded(style.radius)
             .opacity(style.opacity)
             .shadow(style.shadow.boxes.clone())
@@ -171,12 +173,24 @@ impl Root {
         }
         let mut bar = apply_font(bar, &style);
         let segments = self.breadcrumb_segments(pane_id);
+        let last_index = segments.len().saturating_sub(1);
         for (index, segment) in segments.into_iter().enumerate() {
+            if index > 0 {
+                bar = bar.child(
+                    div()
+                        .px(style.shape.item_padding_x)
+                        .text_color(style.muted_fg)
+                        .child("›"),
+                );
+            }
             let drop_at = segment.at.clone();
             let mut line = div()
                 .px(style.shape.item_padding_x)
                 .py(style.shape.item_padding_y)
                 .child(segment.label.clone());
+            if index == last_index {
+                line = line.text_color(style.fg);
+            }
             if self.breadcrumb_hover == Some((pane_id, index)) {
                 line = line.bg(style.hover_bg);
             }

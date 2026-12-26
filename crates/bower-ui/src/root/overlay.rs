@@ -462,20 +462,54 @@ impl Root {
         let Some(state) = self.bulk_rename.as_ref() else {
             return div();
         };
-        let style = surface::resolve(&self.theme, "input");
+        let style = surface::resolve(&self.theme, "search_modal");
+        let button_style = surface::resolve(&self.theme, "input");
         let field_style = surface::resolve(&self.theme, "input_field");
         let accent = style.accent;
         let meta = style.muted_fg;
+        let text = style.fg;
+        let mut cx = cx;
+        let separator = || div().h(style.separator.height).bg(style.separator.color);
         let mut column = self.panel_with(&style).child(
             div()
                 .flex()
-                .flex_row()
-                .gap(style.shape.item_gap)
-                .text_color(accent)
-                .child(format!("Bulk rename {} items", state.form.rows.len())),
+                .flex_col()
+                .gap(style.shape.gap)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_color(accent)
+                                .text_size(px(style.heading.size))
+                                .child("Bulk rename"),
+                        )
+                        .child(
+                            div()
+                                .text_color(meta)
+                                .child(format!("{} items", state.form.rows.len())),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_color(meta)
+                        .child("Edit names inline or apply a replace/template transform"),
+                ),
         );
-        let mut rows = div().flex().flex_col().gap(style.shape.item_gap);
-        let mut cx = cx;
+        column = column.child(separator());
+        let mut rows = div()
+            .flex()
+            .flex_col()
+            .gap(style.shape.item_gap)
+            .px(style.shape.item_padding_x)
+            .py(style.shape.item_padding_y)
+            .bg(field_style.bg)
+            .border(field_style.border.width)
+            .border_color(field_style.border.color)
+            .rounded(style.radius);
         for index in state.visible_rows() {
             let row = &state.form.rows[index];
             let editing = state.edit.is_some() && state.form.cursor == index;
@@ -486,8 +520,15 @@ impl Root {
                 .gap(style.shape.item_gap)
                 .px(style.shape.item_padding_x)
                 .py(style.shape.item_padding_y)
-                .child(div().child(row.old.clone()))
-                .child(div().text_color(meta).child("->"));
+                .rounded(style.radius)
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_color(meta)
+                        .child(row.old.clone()),
+                )
+                .child(div().text_color(accent).child("→"));
             if editing {
                 let text = state.edit.as_deref().unwrap_or("");
                 let chars: Vec<char> = text.chars().collect();
@@ -507,7 +548,13 @@ impl Root {
                 .test_support();
                 line = line.child(field);
             } else {
-                line = line.child(div().child(row.new.clone()));
+                line = line.child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_color(text)
+                        .child(row.new.clone()),
+                );
             }
             if index == state.form.cursor {
                 line = line.bg(style.active_bg);
@@ -539,7 +586,7 @@ impl Root {
             }
             rows = rows.child(line);
         }
-        column = column.child(rows);
+        column = column.child(rows).child(separator());
         let find_focused = state.field == BulkRenameField::Find;
         let find_cursor = state.field_cursor_position(find_focused);
         let find_field = self.bulk_rename_field_element(
@@ -561,7 +608,11 @@ impl Root {
                 .gap(style.shape.item_gap)
                 .px(style.shape.item_padding_x)
                 .py(style.shape.item_padding_y)
-                .child(div().text_color(meta).child("Find"))
+                .child(
+                    div()
+                        .text_color(if find_focused { accent } else { meta })
+                        .child("Find"),
+                )
                 .child(find_field),
         );
         let replace_focused = state.field == BulkRenameField::Replace;
@@ -585,7 +636,11 @@ impl Root {
                 .gap(style.shape.item_gap)
                 .px(style.shape.item_padding_x)
                 .py(style.shape.item_padding_y)
-                .child(div().text_color(meta).child("Replace"))
+                .child(
+                    div()
+                        .text_color(if replace_focused { accent } else { meta })
+                        .child("Replace"),
+                )
                 .child(replace_field),
         );
         let template_focused = state.field == BulkRenameField::Template;
@@ -609,28 +664,63 @@ impl Root {
                 .gap(style.shape.item_gap)
                 .px(style.shape.item_padding_x)
                 .py(style.shape.item_padding_y)
-                .child(div().text_color(meta).child("Template"))
+                .child(
+                    div()
+                        .text_color(if template_focused { accent } else { meta })
+                        .child("Template"),
+                )
                 .child(template_field),
         );
-        column = column.child(div().text_color(meta).child("Preview {old} -> {new}"));
+        column = column.child(
+            div()
+                .text_color(meta)
+                .px(style.shape.item_padding_x)
+                .child("Use {{n}} or {{n:03}} with {{stem}} and {{ext}} in Template".to_string()),
+        );
+        column = column.child(separator());
         let preview = state.form.preview();
+        let mut preview_box = div()
+            .flex()
+            .flex_col()
+            .gap(style.shape.item_gap)
+            .px(style.shape.item_padding_x)
+            .py(style.shape.item_padding_y)
+            .bg(field_style.bg)
+            .border(field_style.border.width)
+            .border_color(field_style.border.color)
+            .rounded(style.radius)
+            .child(div().text_color(meta).child("Preview"));
         if preview.is_empty() {
-            column = column.child(div().text_color(meta).child("No changes"));
+            preview_box = preview_box.child(div().text_color(meta).child("No changes"));
         } else {
-            for (index, line) in preview.into_iter().enumerate() {
-                column = column.child(
+            let total = preview.len();
+            for (index, line) in preview
+                .into_iter()
+                .take(super::bulk_rename::BULK_RENAME_WINDOW)
+                .enumerate()
+            {
+                preview_box = preview_box.child(
                     div()
-                        .text_color(meta)
+                        .text_color(text)
                         .child(line)
                         .id(("bulk-rename-preview", index))
                         .test_support(),
                 );
             }
+            if total > super::bulk_rename::BULK_RENAME_WINDOW {
+                preview_box = preview_box.child(div().text_color(meta).child(format!(
+                    "… {} more",
+                    total - super::bulk_rename::BULK_RENAME_WINDOW
+                )));
+            }
         }
+        column = column.child(preview_box);
         if state.form.has_collisions() {
             column = column.child(
                 div()
                     .text_color(style.rejected)
+                    .px(style.shape.item_padding_x)
+                    .py(style.shape.item_padding_y)
                     .child("Name collision: two rows share the same target")
                     .id("bulk-rename-collision")
                     .aria_label("Name collision")
@@ -642,7 +732,7 @@ impl Root {
         } else {
             "Regex: off".to_string()
         };
-        let mut controls = div().flex().flex_row().gap(style.shape.control_gap);
+        column = column.child(separator());
         if let Some(context) = cx.as_deref_mut() {
             let regex = self.bulk_rename_button(
                 regex_label,
@@ -650,7 +740,7 @@ impl Root {
                 "bulk-rename-regex",
                 BulkRenameControl::Regex,
                 state.regex,
-                &style,
+                &button_style,
                 context,
             );
             let apply = self.bulk_rename_button(
@@ -659,7 +749,7 @@ impl Root {
                 "bulk-rename-apply",
                 BulkRenameControl::Apply,
                 true,
-                &style,
+                &button_style,
                 context,
             );
             let editor = self.bulk_rename_button(
@@ -668,7 +758,7 @@ impl Root {
                 "bulk-rename-editor",
                 BulkRenameControl::Editor,
                 false,
-                &style,
+                &button_style,
                 context,
             );
             let cancel = self.bulk_rename_button(
@@ -677,42 +767,43 @@ impl Root {
                 "bulk-rename-cancel",
                 BulkRenameControl::Cancel,
                 false,
-                &style,
+                &button_style,
                 context,
             );
-            controls = controls
-                .child(regex)
+            let buttons = div()
+                .flex()
+                .flex_row()
+                .gap(style.shape.control_gap)
                 .child(apply)
                 .child(editor)
                 .child(cancel);
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(regex)
+                    .child(buttons),
+            );
         } else {
-            controls = controls
-                .child(
-                    div()
-                        .px(style.shape.button_padding_x)
-                        .py(style.shape.button_padding_y)
-                        .child(regex_label),
-                )
-                .child(
-                    div()
-                        .px(style.shape.button_padding_x)
-                        .py(style.shape.button_padding_y)
-                        .child("Apply"),
-                )
-                .child(
-                    div()
-                        .px(style.shape.button_padding_x)
-                        .py(style.shape.button_padding_y)
-                        .child("Open in $EDITOR"),
-                )
-                .child(
-                    div()
-                        .px(style.shape.button_padding_x)
-                        .py(style.shape.button_padding_y)
-                        .child(NO_LABEL),
-                );
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .child(regex_label)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(style.shape.control_gap)
+                            .child("Apply")
+                            .child("Open in $EDITOR")
+                            .child(NO_LABEL),
+                    ),
+            );
         }
-        column = column.child(controls);
         if let Some(context) = cx.as_deref_mut() {
             let context: &mut Context<Self> = context;
             column = column.on_scroll(context.listener(
@@ -1549,29 +1640,33 @@ impl Root {
             &style,
             cx,
         );
-        let paste = self.input_button(
-            InputButton {
-                label: PASTE_LABEL,
-                id: "input-paste",
-                key: "Paste",
-                accent: false,
-            },
-            &style,
-            cx,
-        );
+        let show_paste = spec.prompt != "Archive name";
+        let paste = show_paste.then(|| {
+            self.input_button(
+                InputButton {
+                    label: PASTE_LABEL,
+                    id: "input-paste",
+                    key: "Paste",
+                    accent: false,
+                },
+                &style,
+                cx,
+            )
+        });
+        let mut buttons = div()
+            .flex()
+            .flex_row()
+            .gap(style.shape.control_gap)
+            .child(ok)
+            .child(cancel);
+        if let Some(paste) = paste {
+            buttons = buttons.child(paste);
+        }
         let panel = self
             .panel_with(&style)
             .child(div().text_color(accent).child(spec.prompt.clone()))
             .child(self.input_field())
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(style.shape.control_gap)
-                    .child(ok)
-                    .child(cancel)
-                    .child(paste),
-            );
+            .child(buttons);
         overlay_layer(panel, style.shape.width_share, Some(cx))
     }
 

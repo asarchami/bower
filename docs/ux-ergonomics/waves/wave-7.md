@@ -88,3 +88,33 @@ Run on a live Hyprland desktop session after W7-T1 passes:
 | Review fix | Recorded `complexity.cyclomatic` on `tick_content_search` in `crates/bower-ui/src/root/search.rs:1087`. | Existing test or implementation style extended by this review fix. |
 | Review fix | Recorded `smells.nesting-depth` on `tick_content_search` in `crates/bower-ui/src/root/search.rs:1087`. | Existing test or implementation style extended by this review fix. |
 | Review fix | Recorded `smells.function-length` on `tick_content_search` in `crates/bower-ui/src/root/search.rs:1087`. | Existing test or implementation style extended by this review fix. |
+| Manual test fix | Added breadcrumb separators, bar divider, and `pane_header` spacing. | Breadcrumb segments were jammed together with no visual divider. |
+| Manual test fix | Allowed a file drop into a child directory of its parent in `zone_for`, and kept native drag-out wiring. | The old zone rule rejected same-parent child targets, so dropped files did nothing after spring-load. |
+| Manual test fix | Showed an empty `★ Favorites` heading as a drop target and accepted drops on it. | Users need a visible favorite target before any favorites exist. |
+| Manual test fix | Added the Sort section to all pane-row context menus. | Sort controls were only in the empty-pane menu. |
+| Manual test fix | Redesigned the bulk rename modal with sections, spacing, preview box, mode hint, and aligned footer actions. | The old layout was cramped and showed raw fields without structure. |
+| Manual test fix | Hid the Paste button for the Archive name prompt. | The clipboard button added noise to the compress name dialog. |
+| Manual test fix | Recorded `complexity.cyclomatic` on `ids_for_target` in `crates/bower-ui/src/menu.rs:300`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `smells.function-length` on `ids_for_target` in `crates/bower-ui/src/menu.rs:300`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:303`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:385`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:419`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:478`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `smells.function-length` on `every_target_builds_the_expected_entries` in `crates/bower-ui/src/menu.rs:1158`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/menu.rs:1436`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `complexity.cyclomatic` on `bulk_rename_overlay_element` in `crates/bower-ui/src/root/overlay.rs:461`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `smells.function-length` on `bulk_rename_overlay_element` in `crates/bower-ui/src/root/overlay.rs:461`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/overlay.rs:504`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/overlay.rs:517`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/overlay.rs:599`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/overlay.rs:627`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/overlay.rs:655`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/overlay.rs:683`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `smells.function-length` on `text_element` in `crates/bower-ui/src/root/overlay.rs:1617`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `smells.function-length` on `breadcrumb_element` in `crates/bower-ui/src/root/render.rs:149`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/render.rs:156`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `complexity.cyclomatic` on `element_with` in `crates/bower-ui/src/sidebar.rs:251`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `smells.function-length` on `element_with` in `crates/bower-ui/src/sidebar.rs:251`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/sidebar.rs:348`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `complexity.cyclomatic` on `builtin` in `crates/bower-ui/src/surface.rs:236`. | Existing test or implementation style extended by this manual-test fix. |
+| Manual test fix | Recorded `smells.function-length` on `builtin` in `crates/bower-ui/src/surface.rs:236`. | Existing test or implementation style extended by this manual-test fix. |

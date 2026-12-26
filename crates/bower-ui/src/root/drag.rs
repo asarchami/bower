@@ -769,12 +769,19 @@ impl Root {
         if self.drag.is_none() {
             return false;
         }
-        let favorite_heading = self.state.sidebar.places.get(anchor).is_some_and(|place| {
+        let places = &self.state.sidebar.places;
+        let favorite_heading = places.get(anchor).is_some_and(|place| {
             matches!(
                 place.kind,
                 bower_core::PlaceKind::Favorite | bower_core::PlaceKind::FavoriteFile
             )
-        });
+        }) || (anchor == places.len()
+            && !places.iter().any(|place| {
+                matches!(
+                    place.kind,
+                    bower_core::PlaceKind::Favorite | bower_core::PlaceKind::FavoriteFile
+                )
+            }));
         if !favorite_heading {
             return false;
         }

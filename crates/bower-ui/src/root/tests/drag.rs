@@ -532,6 +532,21 @@ fn a_favorites_heading_adds_a_directory_before_file_favorites() {
 }
 
 #[test]
+fn a_drop_on_the_empty_favorites_heading_adds_a_file_favorite() {
+    let src = tempfile::tempdir().unwrap();
+    let mut root = single_file_root(&src);
+    let a = row_index(&root, PaneId(1), "a.txt");
+    assert!(root.begin_pane_drag(PaneId(1), a, (10.0, 10.0), no_mods()));
+    let start = Instant::now();
+    assert!(root.drag_sidebar_heading(0, (30.0, 30.0), no_mods(), start));
+    assert_eq!(root.drag_look(), Some(DropLook::Accept));
+    assert!(root.drag_release((30.0, 30.0), no_mods()));
+    let rows = bower_core::sidebar::favorite_file_rows(&root.state.sidebar);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "a.txt");
+}
+
+#[test]
 fn a_file_favorite_row_and_more_row_take_favorite_drops() {
     let src = tempfile::tempdir().unwrap();
     let storage = Local::new();
