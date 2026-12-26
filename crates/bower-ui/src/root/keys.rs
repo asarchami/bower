@@ -13,10 +13,16 @@ use crate::input::{edit_text, insert_pasted};
 use crate::menu::{self, MenuContext, MenuEntry, MenuPanel, MenuRow, MenuTarget};
 use crate::palette;
 use crate::properties::{ChecksumPanel, PropertiesPanel};
+use crate::surface;
 
 use super::Overlay;
 use super::Root;
 use super::search::SearchOpenTarget;
+
+/// The horizontal origin of a keyboard-opened sidebar menu (R-10, D-174).
+const SIDEBAR_MENU_X: f32 = 24.0;
+/// The vertical origin of the first visible sidebar row (R-10, D-174).
+const SIDEBAR_MENU_TOP: f32 = 96.0;
 
 /// One key press with its modifiers (design section 3.7).
 pub(super) struct KeyPress<'a> {
@@ -340,13 +346,10 @@ impl Root {
         let place = self.state.sidebar.current();
         let (is_favorite, is_trash_place, is_mount_place) = match target {
             MenuTarget::SidebarFixed => {
-                let is_mount = place.is_some_and(|place| place.icon.as_str() == "mount");
                 let is_trash = place.is_some_and(|place| {
-                    !is_mount
-                        && (place.icon.as_str() == "trash"
-                            || place.name.eq_ignore_ascii_case("trash"))
+                    place.icon.as_str() == "trash" || place.name.eq_ignore_ascii_case("trash")
                 });
-                (false, is_trash, is_mount)
+                (false, is_trash, false)
             }
             MenuTarget::SidebarDevice => (false, false, true),
             MenuTarget::SidebarServer => (false, false, false),
@@ -430,10 +433,38 @@ impl Root {
         }
     }
 
-    /// A fallback menu position near the focused region (R-181, D-174).
+    /// The row height of one drawn sidebar row (R-10, D-174).
+    fn sidebar_row_height(&self) -> f32 {
+        let sidebar = surface::resolve(&self.theme, "sidebar");
+        if sidebar.shape.row_height.as_f32() > 0.0 {
+            sidebar.shape.row_height.as_f32()
+        } else {
+            crate::pane::row_height(&surface::resolve(&self.theme, "pane"))
+        }
+    }
+
+    /// A fallback menu position near the focused region (R-10, R-181, D-174).
+    ///
+    /// The sidebar anchor follows the cursor's visible row, clamped inside the
+    /// sidebar viewport when a frame has measured it.
     pub fn keyboard_menu_anchor(&self) -> (f32, f32) {
         match self.state.focus {
-            FocusId::Sidebar => (24.0, 96.0),
+            FocusId::Sidebar => {
+                let visible = bower_core::sidebar::visible_indices(&self.state.sidebar);
+                let row = visible
+                    .iter()
+                    .position(|index| *index == self.state.sidebar.cursor)
+                    .unwrap_or(0);
+                let row_height = self.sidebar_row_height();
+                let scroll = self.sidebar.scroll_handle.offset().y.as_f32();
+                let mut y = SIDEBAR_MENU_TOP + row as f32 * row_height + scroll;
+                let bottom = self.sidebar.scroll_handle.bounds().bottom().as_f32();
+                let margin = crate::menu::MENU_WINDOW_MARGIN;
+                if bottom > 0.0 {
+                    y = y.min(bottom - margin);
+                }
+                (SIDEBAR_MENU_X, y.max(margin))
+            }
             FocusId::Pane(_) => (260.0, 112.0),
         }
     }

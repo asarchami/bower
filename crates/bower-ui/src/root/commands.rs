@@ -97,6 +97,23 @@ impl Root {
         }
     }
 
+    /// Save the sidebar order and collapse state, and keep the mount-refresh
+    /// order in sync with the live state (R-7, R-15, D-2).
+    pub(super) fn persist_sidebar(&mut self) {
+        let snapshot = bower_core::sidebar::persist_snapshot(&self.state.sidebar);
+        self.sidebar_order = snapshot.clone();
+        (self.persist).sidebar(&snapshot);
+    }
+
+    /// Save the favorite and server rows after a sidebar reorder (R-7).
+    pub(super) fn persist_sidebar_rows(&mut self) {
+        (self.persist).favorites(
+            &bower_core::sidebar::favorite_rows(&self.state.sidebar),
+            &bower_core::sidebar::favorite_file_rows(&self.state.sidebar),
+        );
+        (self.persist).servers(&server_rows(&self.state.sidebar));
+    }
+
     /// Draw the result of one command run and answer true when it took the key
     /// (design section 9).
     fn apply_outcome(&mut self, id: bower_core::CommandId, outcome: Outcome) -> bool {
@@ -126,6 +143,16 @@ impl Root {
                         &bower_core::sidebar::favorite_rows(&self.state.sidebar),
                         &bower_core::sidebar::favorite_file_rows(&self.state.sidebar),
                     );
+                }
+                // Reordering a row or toggling a section saves the sidebar
+                // order and collapse state (R-7, R-15, D-2).
+                if matches!(
+                    id.as_str(),
+                    "sidebar:favorite-move-up"
+                        | "sidebar:favorite-move-down"
+                        | "sidebar:toggle-section"
+                ) {
+                    self.persist_sidebar();
                 }
                 // A create writes on the command thread, so the pane reads
                 // its directory again here (R-29, N-16).

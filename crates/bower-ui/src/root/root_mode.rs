@@ -95,6 +95,37 @@ struct LocalListing {
 }
 
 impl Root {
+    /// Sync the sidebar view from the app state (R-12, R-14, R-16).
+    ///
+    /// The call keeps the scroll handle, updates the active location and
+    /// ready remote sessions, and scrolls to a moved keyboard cursor.
+    pub(super) fn sync_sidebar_view(&mut self, focused: bool) {
+        let cursor_changed = self.sidebar.state.cursor != self.state.sidebar.cursor;
+        self.sidebar.state = self.state.sidebar.clone();
+        self.sidebar.focused = focused;
+        self.sidebar.theme = self.theme.clone();
+        self.sidebar.active_location = focus_pane(&self.state).map(|pane| pane.at.clone());
+        self.sidebar.connected_destinations = self
+            .state
+            .active_tab()
+            .map(|tab| {
+                tab.ssh_sessions
+                    .values()
+                    .filter(|entry| entry.state == bower_core::SshState::Ready)
+                    .map(|entry| entry.destination.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.sidebar.highlight = None;
+        self.sidebar.heading_highlight = None;
+        self.sidebar.hover = None;
+        self.sidebar.reorder_target = None;
+        self.sidebar.hover_tooltip = None;
+        if cursor_changed {
+            self.sidebar.scroll_to_cursor();
+        }
+    }
+
     /// True while a probe or a local read waits on a worker (N-16, R-8).
     pub(super) fn background_pending(&self) -> bool {
         self.probe_pending || self.read_pending || self.io_pending
