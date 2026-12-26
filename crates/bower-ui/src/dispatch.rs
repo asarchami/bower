@@ -4,6 +4,8 @@
 //! The module holds plain data and pure functions, so a test walks the keymap
 //! with no window.
 
+use std::collections::BTreeSet;
+
 use bower_core::{Bindings, Chord, CmdCtx, CommandId, Outcome, Registry, Section, Sequence};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,13 +87,23 @@ impl Dispatcher {
     /// The children of the pending prefix, for the hint panel (R-67).
     ///
     /// The list is empty while no chord waits, because the panel draws no row
-    /// before the first chord of a sequence.
+    /// before the first chord of a sequence. A focus section other than `mgr`
+    /// appends the `mgr` children that its own children do not shadow (D-5).
     pub fn hints(&self) -> Vec<(String, Option<CommandId>)> {
         if self.pending.is_empty() {
             return Vec::new();
         }
-        self.bindings
-            .children(self.section, &self.pending)
+        let mut children = self.bindings.children(self.section, &self.pending);
+        if self.section != Section::Mgr {
+            let held: BTreeSet<Chord> = children.iter().map(|(chord, _)| chord.clone()).collect();
+            children.extend(
+                self.bindings
+                    .children(Section::Mgr, &self.pending)
+                    .into_iter()
+                    .filter(|(chord, _)| !held.contains(chord)),
+            );
+        }
+        children
             .into_iter()
             .map(|(chord, id)| (chord.to_string(), id))
             .collect()
@@ -232,6 +244,57 @@ mod tests {
         );
         dispatcher.reset();
         assert!(dispatcher.hints().is_empty());
+    }
+
+    #[test]
+    fn the_sidebar_section_shows_the_shared_context_menu_hint() {
+        let mut dispatcher = dispatcher();
+        dispatcher.section = Section::Sidebar;
+        assert_eq!(dispatcher.press(chord(",")), Step::Prefix);
+        assert!(
+            dispatcher
+                .hints()
+                .contains(&(",".to_string(), Some(CommandId("input:context-menu"))))
+        );
+        assert_eq!(
+            dispatcher.press(chord(",")),
+            Step::Run(CommandId("input:context-menu"))
+        );
+        assert!(dispatcher.pending.is_empty());
+    }
+
+    #[test]
+    fn the_sidebar_section_keeps_the_mgr_comma_chords() {
+        for (key, id) in [
+            ("M", "device:mount"),
+            ("U", "device:unmount"),
+            ("X", "device:eject"),
+        ] {
+            let mut dispatcher = dispatcher();
+            dispatcher.section = Section::Sidebar;
+            assert_eq!(dispatcher.press(chord(",")), Step::Prefix);
+            assert_eq!(dispatcher.press(chord(key)), Step::Run(CommandId(id)));
+        }
+    }
+
+    #[test]
+    fn the_sidebar_section_shadows_the_mgr_children_with_its_own() {
+        let text = r#"
+[mgr]
+",," = "input:context-menu"
+",M" = "device:mount"
+[sidebar]
+",M" = "sidebar:goto"
+"#;
+        let keymap = Keymap::from_text(Path::new("keymap.toml"), text).unwrap();
+        let bindings = build_keymap(&keymap, &bower_core::full_registry(), LEADER).unwrap();
+        let mut dispatcher = Dispatcher::new(bindings, bower_core::full_registry());
+        dispatcher.section = Section::Sidebar;
+        assert_eq!(dispatcher.press(chord(",")), Step::Prefix);
+        let hints = dispatcher.hints();
+        assert!(hints.contains(&(",".to_string(), Some(CommandId("input:context-menu")))));
+        assert!(hints.contains(&("M".to_string(), Some(CommandId("sidebar:goto")))));
+        assert_eq!(hints.iter().filter(|(key, _)| key == "M").count(), 1);
     }
 
     /// One test state with its storage, task engine, notifier, and rules.

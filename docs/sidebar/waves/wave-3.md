@@ -31,7 +31,7 @@ Shared interfaces: `docs/sidebar/design.md` (`Approach` steps 2–3, `Data and i
   - Done when: `cargo test -p bower-ui icons && cargo test -p bower-ui surface && cargo test -p bower-ui --test theme` all pass.
   - Watch: Do not add unknown surface names outside `KNOWN_SURFACES`. Keep all numeric sizes inside `surface.rs` so `tests/theme.rs` passes.
 
-- [ ] W3-T3 Include `Section::Mgr` fallback children in `Dispatcher::hints` | files: crates/bower-ui/src/dispatch.rs | test: cargo test -p bower-ui dispatch | commit: feat(ui): show Mgr fallback chord hints while focused in sidebar
+- [x] W3-T3 Include `Section::Mgr` fallback children in `Dispatcher::hints` | files: crates/bower-ui/src/dispatch.rs | test: cargo test -p bower-ui dispatch | commit: feat(ui): show Mgr fallback chord hints while focused in sidebar
   - Why: R-10, AG-1, D-5
   - Context: Read `crates/bower-ui/src/dispatch.rs` (`press` lines 49–71 and `hints` lines 84–93). `press` checks `[self.section, Section::Mgr]`, but `hints` only queries `self.section`.
   - Steps:
@@ -56,3 +56,4 @@ Shared interfaces: `docs/sidebar/design.md` (`Approach` steps 2–3, `Data and i
 | W3-T2 | Recorded `complexity.cyclomatic` on `builtin` in `crates/bower-ui/src/surface.rs:253`. | Existing test or implementation style extended by this task. |
 | W3-T2 | Recorded `smells.function-length` on `builtin` in `crates/bower-ui/src/surface.rs:253`. | Existing test or implementation style extended by this task. |
 | W3-T2 | Recorded `smells.function-length` on `the_shipped_theme_keeps_the_current_view_defaults` in `crates/bower-ui/src/surface.rs:844`. | Existing test or implementation style extended by this task. |
+
