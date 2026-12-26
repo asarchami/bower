@@ -16,6 +16,7 @@ use crate::properties::{ChecksumPanel, PropertiesPanel};
 
 use super::Overlay;
 use super::Root;
+use super::search::SearchOpenTarget;
 
 /// One key press with its modifiers (design section 3.7).
 pub(super) struct KeyPress<'a> {
@@ -1013,7 +1014,7 @@ impl Root {
 /// `n` and `p` keys, and ends on any other key so the normal key path runs
 /// (D-199, A-83).
 fn search_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
-    if root.recursive_search_open() {
+    if root.search_modal_open() {
         recursive_modal_key(root, press);
         return true;
     }
@@ -1036,10 +1037,25 @@ fn search_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
     false
 }
 
-/// Apply one key to the open recursive modal (R-208, R-211 to R-215).
+/// Apply one key to the open recursive or content modal (R-208, R-211 to
+/// R-215, R-10).
 ///
-/// A chord with `Ctrl` or `Alt` changes nothing.
+/// `Esc` closes the result context menu before the modal. `Ctrl+Enter` opens
+/// the selected row in a new tab, `Alt+Enter` opens it in a split, and any
+/// other chord changes nothing.
 fn recursive_modal_key(root: &mut Root, press: &KeyPress<'_>) {
+    if press.key == "Esc" && root.close_search_menu() {
+        return;
+    }
+    let _ = root.close_search_menu();
+    if press.ctrl && !press.alt && press.key == "Enter" {
+        let _ = root.open_search_target(SearchOpenTarget::NewTab);
+        return;
+    }
+    if press.alt && !press.ctrl && press.key == "Enter" {
+        let _ = root.open_search_target(SearchOpenTarget::SplitPane);
+        return;
+    }
     if press.ctrl || press.alt {
         return;
     }

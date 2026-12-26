@@ -25,6 +25,7 @@ use super::Root;
 use super::SearchHover;
 use super::SearchMode;
 use super::bulk_rename::{BulkRenameControl, BulkRenameField};
+use super::search::{SearchMenu, SearchOpenTarget};
 
 /// The label of the yes button of a confirm row (R-70).
 const YES_LABEL: &str = "Yes";
@@ -136,6 +137,9 @@ impl Root {
         self.menu_first = 0;
         self.frecency.open = false;
         self.nav_menu = None;
+        if let Some(ui) = self.search.as_mut() {
+            ui.menu = None;
+        }
         self.conflict = None;
         self.bulk_rename = None;
         self.pending_drop = None;
@@ -150,7 +154,7 @@ impl Root {
         if self.conflict.is_some() {
             return Overlay::Conflict;
         }
-        if self.recursive_search_open() {
+        if self.search_modal_open() {
             return Overlay::RecursiveSearch;
         }
         if self.search_dialog_open() {
@@ -973,6 +977,9 @@ impl Root {
 
     /// The small navigation context menu over the panes (R-1, R-2).
     pub(super) fn nav_menu_element_for(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(menu) = self.search.as_ref().and_then(|ui| ui.menu.as_ref()) {
+            return Some(self.search_menu_element_for(menu, cx));
+        }
         let menu = self.nav_menu.as_ref()?;
         let style = surface::resolve(&self.theme, "menu");
         let cursor = style.active_bg;
@@ -1025,6 +1032,61 @@ impl Root {
             )
             .child(deferred(anchored_menu));
         Some(layer)
+    }
+
+    /// The search result context menu layer (R-10, N-3).
+    fn search_menu_element_for(&self, menu: &SearchMenu, cx: &mut Context<Self>) -> Div {
+        let style = surface::resolve(&self.theme, "menu");
+        let cursor = style.active_bg;
+        let hover = style.hover_bg;
+        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
+        for (index, action) in menu.actions().iter().enumerate() {
+            let mut line = div()
+                .px(style.shape.item_padding_x)
+                .py(style.shape.item_padding_y)
+                .child(action.label());
+            if index == menu.cursor {
+                line = line.bg(cursor);
+            } else if menu.hover == Some(index) {
+                line = line.bg(hover);
+            }
+            column = column.child(
+                line.id(("search-menu-row", index))
+                    .on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        root.click_search_menu_row(index);
+                        if root.needs_rebuild() {
+                            root.rebuild_views(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                        root.hover_search_menu_row(index, *hovered);
+                        cx.notify();
+                    }))
+                    .test_support(),
+            );
+        }
+        let anchor = menu.anchor;
+        let anchored_menu = anchored()
+            .position(point(px(anchor.0), px(anchor.1)))
+            .snap_to_window_with_margin(px(crate::menu::MENU_WINDOW_MARGIN))
+            .child(stop_pointer(column).id("search-menu-panel").test_support());
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    root.close_search_menu();
+                    cx.notify();
+                }),
+            )
+            .child(deferred(anchored_menu))
     }
 
     /// Draw the open input row as a centered element (R-70).
@@ -1830,16 +1892,23 @@ impl Root {
         overlay_backdrop(layer, cx)
     }
 
-    /// Draw the recursive search modal as one large centered panel
-    /// (R-208, R-214, R-215).
+    /// Draw the recursive or content search modal as one large centered
+    /// panel (R-208, R-10, R-214, R-215, N-3).
     ///
-    /// The field sits above the twelve-row result window. Each row takes a
-    /// left click to select and a double click to open.
+    /// The header holds the name and content mode buttons, the field sits
+    /// below it, and the twelve-row result window sits above the footer
+    /// open and copy actions. Each row takes a left click to select, a right
+    /// click for its menu, and a double click to open.
     fn recursive_search_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
         let modal = surface::resolve(&self.theme, "search_modal");
         let field_style = surface::resolve(&self.theme, "search_field");
         let accent = modal.accent;
         let meta = modal.muted_fg;
+        let mode = self
+            .search
+            .as_ref()
+            .map(|ui| ui.mode)
+            .unwrap_or(SearchMode::Recursive);
         let query = self
             .search
             .as_ref()
@@ -1850,6 +1919,31 @@ impl Root {
             .as_ref()
             .filter(|ui| ui.mode == SearchMode::Recursive && !ui.query.is_empty())
             .map(|ui| compile_query(&ui.query));
+        let name_mode = self.search_modal_button(
+            "Name",
+            "search-mode-name",
+            SearchHover::Mode(SearchMode::Recursive),
+            mode == SearchMode::Recursive,
+            false,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let content_mode = self.search_modal_button(
+            "Content",
+            "search-mode-content",
+            SearchHover::Mode(SearchMode::Content),
+            mode == SearchMode::Content,
+            false,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(modal.shape.control_gap)
+            .child(name_mode)
+            .child(content_mode);
         let field = field_element(
             div().flex().flex_row().items_center().w_full(),
             &field_style,
@@ -1860,7 +1954,7 @@ impl Root {
         .role(Role::TextInput)
         .aria_label(accessibility::RECURSIVE_SEARCH_FIELD)
         .test_support();
-        let mut column = self.panel_with(&modal).child(field);
+        let mut column = self.panel_with(&modal).child(header).child(field);
         if let Some(recursive) = self.search.as_ref().and_then(|ui| ui.recursive.as_ref()) {
             let cursor = recursive.list.cursor;
             let first = recursive.list.first;
@@ -1871,43 +1965,59 @@ impl Root {
                 .enumerate()
             {
                 let absolute = first + offset;
-                let name = match highlight.as_ref() {
-                    Some(query) => {
-                        let segments = crate::pane::name_segments(&row.name, query);
-                        if segments.iter().any(|(_, matched)| *matched) {
-                            let mut name = div().flex().flex_row();
-                            for (part, matched) in segments {
-                                let span = if matched {
-                                    div().text_color(accent).child(part)
-                                } else {
-                                    div().child(part)
-                                };
-                                name = name.child(span);
+                let mut line = if let Some(text) = row.content_text() {
+                    let label = accessibility::row_label(&text, false, absolute == cursor);
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(modal.shape.item_gap)
+                        .px(modal.shape.item_padding_x)
+                        .py(modal.shape.item_padding_y)
+                        .child(div().text_color(accent).child(text))
+                        .id(("recursive-row", absolute))
+                        .role(Role::ListItem)
+                        .aria_label(label)
+                        .test_support()
+                } else {
+                    let name = match highlight.as_ref() {
+                        Some(query) => {
+                            let segments = crate::pane::name_segments(&row.name, query);
+                            if segments.iter().any(|(_, matched)| *matched) {
+                                let mut name = div().flex().flex_row();
+                                for (part, matched) in segments {
+                                    let span = if matched {
+                                        div().text_color(accent).child(part)
+                                    } else {
+                                        div().child(part)
+                                    };
+                                    name = name.child(span);
+                                }
+                                name
+                            } else {
+                                div().child(row.name.clone())
                             }
-                            name
-                        } else {
-                            div().child(row.name.clone())
                         }
-                    }
-                    None => div().child(row.name.clone()),
+                        None => div().child(row.name.clone()),
+                    };
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(modal.shape.item_gap)
+                        .px(modal.shape.item_padding_x)
+                        .py(modal.shape.item_padding_y)
+                        .child(name)
+                        .child(div().text_color(meta).child(row.dir.clone()))
+                        .id(("recursive-row", absolute))
+                        .role(Role::ListItem)
+                        .aria_label(accessibility::recursive_row_label(
+                            &row.name,
+                            &row.dir,
+                            absolute == cursor,
+                        ))
+                        .test_support()
                 };
-                let mut line = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(modal.shape.item_gap)
-                    .px(modal.shape.item_padding_x)
-                    .py(modal.shape.item_padding_y)
-                    .child(name)
-                    .child(div().text_color(meta).child(row.dir.clone()))
-                    .id(("recursive-row", absolute))
-                    .role(Role::ListItem)
-                    .aria_label(accessibility::recursive_row_label(
-                        &row.name,
-                        &row.dir,
-                        absolute == cursor,
-                    ))
-                    .test_support();
                 if let Some(fill) = self.search_row_background_with(absolute, &modal) {
                     line = line.bg(fill);
                 }
@@ -1930,11 +2040,68 @@ impl Root {
                         .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
                             root.hover_recursive_row(absolute, *hovered);
                             cx.notify();
-                        }));
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            context.listener(move |root, event: &MouseDownEvent, _window, cx| {
+                                cx.stop_propagation();
+                                root.right_click_recursive_row(
+                                    absolute,
+                                    (event.position.x.as_f32(), event.position.y.as_f32()),
+                                );
+                                cx.notify();
+                            }),
+                        );
                 }
                 column = column.child(line);
             }
         }
+        let open = self.search_modal_button(
+            "Open",
+            "search-open",
+            SearchHover::Open(SearchOpenTarget::CurrentPane),
+            false,
+            true,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let open_tab = self.search_modal_button(
+            SearchOpenTarget::NewTab.label(),
+            "search-open-new-tab",
+            SearchHover::Open(SearchOpenTarget::NewTab),
+            false,
+            true,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let open_split = self.search_modal_button(
+            SearchOpenTarget::SplitPane.label(),
+            "search-open-split",
+            SearchHover::Open(SearchOpenTarget::SplitPane),
+            false,
+            true,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let copy_path = self.search_modal_button(
+            "Copy path",
+            "search-copy-path",
+            SearchHover::CopyPath,
+            false,
+            true,
+            &modal,
+            cx.as_deref_mut(),
+        );
+        let footer = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(modal.shape.control_gap)
+            .child(open)
+            .child(open_tab)
+            .child(open_split)
+            .child(copy_path);
+        column = column.child(footer);
         if let Some(context) = cx.as_mut() {
             let context: &mut Context<Self> = context;
             column = column.on_scroll(context.listener(
@@ -1959,6 +2126,56 @@ impl Root {
             .justify_center()
             .child(panel);
         overlay_backdrop(layer, cx)
+    }
+
+    /// Build one clickable header or footer button of the search modal
+    /// (R-10, N-3).
+    #[allow(clippy::too_many_arguments)]
+    fn search_modal_button(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        hover: SearchHover,
+        active: bool,
+        filled: bool,
+        style: &ResolvedSurface,
+        cx: Option<&mut Context<Self>>,
+    ) -> impl IntoElement + use<> {
+        let hovered = self
+            .search
+            .as_ref()
+            .is_some_and(|ui| ui.hover == Some(hover));
+        let colour = if active { style.accent } else { style.fg };
+        let mut button = div()
+            .px(style.shape.button_padding_x)
+            .py(style.shape.button_padding_y)
+            .text_color(colour)
+            .child(label)
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label);
+        if hovered {
+            button = button.bg(style.hover_bg);
+        } else if filled || active {
+            button = button.bg(style.active_bg);
+        }
+        if let Some(context) = cx {
+            let context: &mut Context<Self> = context;
+            button = button
+                .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    root.click_search_modal_action(hover);
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    cx.notify();
+                }))
+                .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                    root.hover_search_control(hover, *hovered);
+                    cx.notify();
+                }));
+        }
+        button.test_support()
     }
 
     /// Build one current-search button with its hover tint and action
@@ -2073,7 +2290,10 @@ impl Root {
             SearchHover::SelectAll => {
                 self.select_all_current();
             }
-            SearchHover::Row(_) => {}
+            SearchHover::Row(_)
+            | SearchHover::Open(_)
+            | SearchHover::CopyPath
+            | SearchHover::Mode(_) => {}
         }
         self.sync_prewarm_change(now);
     }
