@@ -748,6 +748,7 @@ impl Root {
                             cx.notify();
                         },
                     ))
+                    .test_support()
                     .into_any_element()
             },
         )
@@ -1245,7 +1246,7 @@ impl Render for Root {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|root, event: &MouseUpEvent, _window, cx| {
+                cx.listener(|root, event: &MouseUpEvent, window, cx| {
                     if root.resize_release() {
                         cx.notify();
                     }
@@ -1259,6 +1260,9 @@ impl Render for Root {
                     };
                     root.drag_release(at, mods);
                     root.sync_drag_lists(cx);
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
                     cx.notify();
                 }),
             )

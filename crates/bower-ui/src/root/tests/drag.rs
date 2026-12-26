@@ -1084,3 +1084,30 @@ fn a_live_local_drag_out_produces_a_payload_and_clears_the_drag(cx: &mut TestApp
         });
     }));
 }
+
+#[gpui_kit::test]
+fn a_live_favorite_drop_rebuilds_the_sidebar_view_immediately(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = single_file_root(&dir);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let row = window.find(("row", 0usize)).bounds().center();
+        let heading = window.find(("sidebar-heading", 0usize)).bounds().center();
+        window.drag(row, heading, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert!(
+                root.sidebar
+                    .state
+                    .places
+                    .iter()
+                    .any(|place| place.kind == bower_core::PlaceKind::FavoriteFile
+                        && place.name == "a.txt"),
+                "the sidebar view shows the dropped favorite"
+            );
+        });
+    })
+    .unwrap();
+}
