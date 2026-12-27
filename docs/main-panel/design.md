@@ -138,10 +138,11 @@ Hover states: every toolbar button, popover row, column header, icon tile, colum
 
 ## Wave order
 
-W1 -> W2 -> W3 -> W4 -> W5 -> W6.
+W1 -> W2 -> W3 -> W4 -> W5 -> W6 -> W7.
 - **W1** (`bower-config` & `bower-fs`, 2 parallel tasks): `ViewMode`/`DetailsColumn`/`auto_hide_single_tab` config + `desktop_apps.rs` `.desktop`/MIME discovery.
-- **W2** (`bower-core`, 1 task + compile-preserving `FocusId::Breadcrumb` arms): `FocusId::Breadcrumb`, per-pane `ViewMode`/`DetailsColumn`/`columns_trail`, wrapping `C-h`/`C-l`, `C-k`/`C-j`, view-mode/column commands, `catalog.rs` & `registry.rs`.
+- **W2** (`bower-core`, 1 task + compile-preserving workspace arms): `FocusId::Breadcrumb`, per-pane `ViewMode`/`DetailsColumn`/`columns_trail`/`breadcrumb_cursor`, wrapping `C-h`/`C-l`, `C-k`/`C-j`, view-mode/column commands, `catalog.rs` & `registry.rs`, plus all 4 exhaustive `FocusId` matches and 8 `PaneDefaults` literals.
 - **W3** (`bower-ui` primitives, 3 parallel tasks): `icons.rs` & `surface.rs` tokens, `tabbar.rs` (`+` button), `menu.rs` (`PaneEmpty` view modes) & `properties.rs` (structured dialog).
-- **W4** (`bower-ui` view modes, 1 task): `pane.rs` (`Details` sortable headers + configurable columns, `Icons` virtualized responsive grid, `Columns` Miller tree strip).
-- **W5** (`bower-ui` `Root` overlays & focus/keys, 2 parallel tasks): `overlay.rs` (`ViewSettings` popover, `OpenWith` `.desktop` chooser without `Paste`, structured `Properties` modal) and `keys.rs`/`frecency.rs`/`list.rs` (remove `C-l` hijack, `C-k`/`h`/`l`/`Enter`/`Esc`/`C-j` breadcrumb nav, item-anchored `,,` menu).
-- **W6** (`bower-ui` `Root` render & full verification): `render.rs` (breadcrumb right-side toolbar buttons + tooltips, auto-hide single tab, view-mode dispatch, pointer tests) + workspace test/theme/clippy gate.
+- **W4** (`bower-ui` view modes, 1 task): `pane.rs` (`Details` sortable headers + configurable columns, `Icons` virtualized responsive grid, `Columns` Miller strip).
+- **W5** (`bower-ui` `Root` state/actions & `bower` boot, 1 task): `root/{mod,events,list,commands,frecency,root_mode}.rs` + `crates/bower/src/main.rs` (config wiring, Miller column async reads, `OpenWith` discovery/launch, `Properties` MIME + folder size, breadcrumb/view-settings helpers).
+- **W6** (`bower-ui` `Root` overlays & keys, 1 task): `root/{overlay,keys}.rs` (`Overlay::ViewSettings`, `Overlay::OpenWith` without `Paste`, structured `Properties` dialog, remove `C-l` hijack, breadcrumb keyboard nav, item-anchored `,,`).
+- **W7** (`bower-ui` `Root` render & verification gate, 1 task): `root/render.rs` (breadcrumb toolbar buttons + tooltips, `+` & auto-hide tab bar, view-mode pointer handlers, pointer tests) + full workspace test/theme/clippy/fmt gate.
