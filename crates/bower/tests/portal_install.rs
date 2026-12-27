@@ -219,7 +219,7 @@ fn expected_dbus_service(binary: &Path) -> String {
 
 fn expected_unit(binary: &Path) -> String {
     format!(
-        "[Unit]\nDescription=Bower file chooser portal backend\nPartOf=graphical-session.target\nAfter=graphical-session.target\n[Service]\nType=dbus\nBusName={DBUS_NAME}\nExecStart={} __portal\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=Bower file chooser portal backend\nPartOf=graphical-session.target\nAfter=graphical-session.target\n[Service]\nType=dbus\nBusName={DBUS_NAME}\nExecStart={} __portal\n[Install]\nWantedBy=graphical-session.target\n",
         binary.display()
     )
 }
@@ -538,7 +538,7 @@ fn portal_install_restart_calls_systemctl_and_prints_rollback() {
         fixture.systemctl_calls(),
         vec![
             "--user daemon-reload",
-            "--user enable bower-portal.service",
+            "--user reenable bower-portal.service",
             "--user restart bower-portal.service",
             "--user restart xdg-desktop-portal.service",
         ]

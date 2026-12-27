@@ -178,7 +178,7 @@ print_systemd_unit() {
         'BusName=org.freedesktop.impl.portal.desktop.bower' \
         "ExecStart=$(format_exec "$BOWER_PATH")" \
         '[Install]' \
-        'WantedBy=default.target'
+        'WantedBy=graphical-session.target'
 }
 
 print_portal_config() {
@@ -480,8 +480,8 @@ restart_portal() {
     if [[ "$action" == install ]]; then
         if ! systemctl --user daemon-reload; then
             failed='the systemd user manager reload'
-        elif ! systemctl --user enable bower-portal.service; then
-            failed='the unit bower-portal.service enable'
+        elif ! systemctl --user reenable bower-portal.service; then
+            failed='the unit bower-portal.service reenable'
         elif ! systemctl --user restart bower-portal.service; then
             failed='the unit bower-portal.service restart'
         fi
