@@ -30,6 +30,9 @@ Shared interfaces: `docs/theming/design.md` (`Approach` step 4, `Mouse support`,
 | W4-T2 | Mapped the picker context menu to `OverlayMenu` | R-9 and AG-2 require picker parity with the main app menu section. |
 | W4-T2 | Used `cargo test -p bower-ui --lib picker` as the task proof | `tests/theme.rs` is a stale integration test owned by W6 and does not compile before W6. |
 | W4-T2 | Did not refactor pre-existing long functions and duplication blocks in picker files | Baseline codescan has the same rule categories. These findings are existing debt. |
+| W4-T3 | Removed `named_panel` and `Root::panel` | The overlay now resolves typed sections directly. W6 replaces the old test assertion. |
+| W4-T3 | Kept legacy `ResolvedSurface` helpers in `overlay.rs` for `render.rs` | W5 migrates the remaining root callers. The helpers do not call `surface::resolve`. |
+| W4-T3 | Did not refactor pre-existing long functions and duplication blocks in `overlay.rs` | Baseline codescan has the same rule and symbol categories. These findings are existing debt. |
 
 - [x] W4-T2 Unify picker on shared sections | files: crates/bower-ui/src/picker/{view,run,tests}.rs | test: cargo test -p bower-ui picker | commit: feat(picker): share main theme sections
   - Why: R-1, R-3, R-6, R-7, R-9, AG-2, D-2
@@ -45,7 +48,7 @@ Shared interfaces: `docs/theming/design.md` (`Approach` step 4, `Mouse support`,
   - Done when: `cargo test -p bower-ui picker` passes.
   - Watch: Keep `Picker` parent as `OverlayInput`. Do not add picker-only duplication.
 
-- [ ] W4-T3 Overlays and theme row | files: crates/bower-ui/src/root/{overlay,mod,commands}.rs | test: cargo test -p bower-ui --lib | commit: feat(ui): overlay theme row
+- [x] W4-T3 Overlays and theme row | files: crates/bower-ui/src/root/{overlay,mod,commands}.rs | test: cargo test -p bower-ui --lib | commit: feat(ui): overlay theme row
   - Why: R-1, R-2, R-6, R-8, R-10, C-2, A-4, A-6, D-7
   - Context: Read `root/overlay.rs` (`surface::resolve` sites, `view_settings_rows`, `view_settings_element`, pointer tests), `root/commands.rs` (`run_command`), and `root/mod.rs` (`Persist`, `Root`).
   - Steps:

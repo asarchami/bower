@@ -95,6 +95,10 @@ pub trait Persist: Send + Sync {
     fn frecency(&self, rows: &[FrecencyRow]);
     /// Save the sidebar order and collapse state (R-7, R-15, D-2).
     fn sidebar(&self, data: &bower_config::SidebarPersist);
+    /// Save the selected theme mode to `config.toml` (R-8, A-6, D-7).
+    fn theme_mode(&self, _mode: bower_config::ThemeMode) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The handles that one window gives to the root (design section 3.3).

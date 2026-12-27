@@ -141,58 +141,7 @@ impl Root {
             Outcome::Handled => {
                 // The key handler holds no window, so the next render rebuilds
                 // the list and the other views from the state (R-4).
-                self.stale = true;
-                if id.as_str() == "pane:elevate" {
-                    self.start_elevation_probe();
-                }
-                if id.as_str() == "pane:drop-elevation" {
-                    self.cancel_root_background();
-                }
-                // Each handled favorite command saves the new rows (R-155,
-                // R-167).
-                if matches!(
-                    id.as_str(),
-                    "sidebar:favorite-add"
-                        | "file:favorite-add"
-                        | "sidebar:favorite-remove"
-                        | "sidebar:favorite-rename"
-                        | "sidebar:favorite-move-up"
-                        | "sidebar:favorite-move-down"
-                ) {
-                    (self.persist).favorites(
-                        &bower_core::sidebar::favorite_rows(&self.state.sidebar),
-                        &bower_core::sidebar::favorite_file_rows(&self.state.sidebar),
-                    );
-                }
-                // Reordering a row or toggling a section saves the sidebar
-                // order and collapse state (R-7, R-15, D-2).
-                if matches!(
-                    id.as_str(),
-                    "sidebar:favorite-move-up"
-                        | "sidebar:favorite-move-down"
-                        | "sidebar:toggle-section"
-                ) {
-                    self.persist_sidebar();
-                }
-                // A create writes on the command thread, so the pane reads
-                // its directory again here (R-29, N-16).
-                if matches!(
-                    id.as_str(),
-                    "file:create-dir"
-                        | "file:create-file"
-                        | "file:create-symlink"
-                        | "file:create-hardlink"
-                ) {
-                    self.reload_panes();
-                }
-                // A child that exited frees the slot, so the next request
-                // works (R-99).
-                self.sync_preview_child();
-                // D-43: a command never starts a child. The frame starts the
-                // request and clears the field.
-                if let Some(spec) = self.state.open_request.take() {
-                    self.start_request(spec);
-                }
+                self.apply_handled_command(id);
                 true
             }
             Outcome::Rejected(reason) => {
@@ -215,6 +164,79 @@ impl Root {
                 self.open_conflict_modal(prompt, id);
                 true
             }
+        }
+    }
+
+    /// Apply the follow-up side effects of one handled command run (R-4, R-8).
+    fn apply_handled_command(&mut self, id: bower_core::CommandId) {
+        self.stale = true;
+        self.sync_theme_toggle(id);
+        self.apply_handled_elevation(id);
+        self.persist_handled_rows(id);
+        self.apply_handled_create(id);
+        // A child that exited frees the slot, so the next request works
+        // (R-99).
+        self.sync_preview_child();
+        // D-43: a command never starts a child. The frame starts the request
+        // and clears the field.
+        if let Some(spec) = self.state.open_request.take() {
+            self.start_request(spec);
+        }
+    }
+
+    /// Sync the live theme and save the mode after a theme toggle (R-8, A-6).
+    fn sync_theme_toggle(&mut self, id: bower_core::CommandId) {
+        if id.as_str() != "view:toggle-theme" {
+            return;
+        }
+        let mode = self.state.theme_mode;
+        self.theme.mode = mode;
+        if let Err(error) = (self.persist).theme_mode(mode) {
+            self.notify_error(error);
+        }
+    }
+
+    /// Apply the elevation follow-up of one handled command (R-103, R-104).
+    fn apply_handled_elevation(&mut self, id: bower_core::CommandId) {
+        if id.as_str() == "pane:elevate" {
+            self.start_elevation_probe();
+        }
+        if id.as_str() == "pane:drop-elevation" {
+            self.cancel_root_background();
+        }
+    }
+
+    /// Save the sidebar rows that a handled command changed (R-155, R-167).
+    fn persist_handled_rows(&mut self, id: bower_core::CommandId) {
+        if matches!(
+            id.as_str(),
+            "sidebar:favorite-add"
+                | "file:favorite-add"
+                | "sidebar:favorite-remove"
+                | "sidebar:favorite-rename"
+                | "sidebar:favorite-move-up"
+                | "sidebar:favorite-move-down"
+        ) {
+            (self.persist).favorites(
+                &bower_core::sidebar::favorite_rows(&self.state.sidebar),
+                &bower_core::sidebar::favorite_file_rows(&self.state.sidebar),
+            );
+        }
+        if matches!(
+            id.as_str(),
+            "sidebar:favorite-move-up" | "sidebar:favorite-move-down" | "sidebar:toggle-section"
+        ) {
+            self.persist_sidebar();
+        }
+    }
+
+    /// Reload the panes after a handled create command (R-29, N-16).
+    fn apply_handled_create(&mut self, id: bower_core::CommandId) {
+        if matches!(
+            id.as_str(),
+            "file:create-dir" | "file:create-file" | "file:create-symlink" | "file:create-hardlink"
+        ) {
+            self.reload_panes();
         }
     }
 }
@@ -573,18 +595,41 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
+    use bower_config::ThemeMode;
     use bower_core::{AppState, CommandId, NoticeKind, Pane, Tab};
     use bower_fs::Storage;
     use bower_fs::desktop_apps::DesktopApp;
     use bower_shared::{Location, PaneId, TabId};
 
     use crate::root::{
-        CUSTOM_COMMAND_LABEL, CUSTOM_COMMAND_PROMPT, Overlay, test_root, wait_until,
+        CUSTOM_COMMAND_LABEL, CUSTOM_COMMAND_PROMPT, Overlay, Persist, test_root, wait_until,
     };
 
     use super::*;
+
+    struct RecordingPersist {
+        modes: Mutex<Vec<ThemeMode>>,
+        result: Result<(), String>,
+    }
+
+    impl Persist for RecordingPersist {
+        fn session(&self, _state: &AppState) {}
+
+        fn favorites(&self, _folders: &[(String, String)], _files: &[(String, String)]) {}
+
+        fn servers(&self, _rows: &[bower_config::ServerRow]) {}
+
+        fn frecency(&self, _rows: &[bower_core::frecency::FrecencyRow]) {}
+
+        fn sidebar(&self, _data: &bower_config::SidebarPersist) {}
+
+        fn theme_mode(&self, mode: ThemeMode) -> Result<(), String> {
+            self.modes.lock().expect("the persist lock").push(mode);
+            self.result.clone()
+        }
+    }
 
     fn root_over(dir: &Path) -> Root {
         let storage = bower_fs::Local::new();
@@ -699,6 +744,40 @@ mod tests {
         let notices = root.notifier.snapshot();
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].kind, NoticeKind::Error);
+    }
+
+    fn toggled_light_root(dir: &Path, result: Result<(), String>) -> Root {
+        let mut root = root_over(dir);
+        let persist = Arc::new(RecordingPersist {
+            modes: Mutex::new(Vec::new()),
+            result,
+        });
+        root.persist = persist.clone();
+        assert!(root.run_command(CommandId("view:toggle-theme"), None));
+        assert_eq!(root.state.theme_mode, ThemeMode::Light);
+        assert_eq!(root.theme.mode, ThemeMode::Light);
+        assert_eq!(
+            *persist.modes.lock().expect("the persist lock"),
+            vec![ThemeMode::Light]
+        );
+        root
+    }
+
+    #[test]
+    fn view_toggle_theme_syncs_theme_and_persists_the_mode() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let root = toggled_light_root(dir.path(), Ok(()));
+        assert!(root.notifier.snapshot().is_empty());
+    }
+
+    #[test]
+    fn view_toggle_theme_keeps_the_mode_and_reports_a_persist_error() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let root = toggled_light_root(dir.path(), Err("the config does not write".to_string()));
+        let notices = root.notifier.snapshot();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Error);
+        assert_eq!(notices[0].text, "the config does not write");
     }
 
     #[test]

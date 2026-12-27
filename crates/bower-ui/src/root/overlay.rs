@@ -2,7 +2,7 @@
 
 use std::time::{Instant, SystemTime};
 
-use bower_config::{DetailsColumn, Theme};
+use bower_config::{DetailsColumn, Theme, ThemeMode};
 use bower_core::{ConflictPrompt, PlanKind, TaskState, TaskView, compile_query};
 use bower_fs::SortKey;
 use bower_shared::Location;
@@ -16,7 +16,8 @@ use crate::gpui_prelude::{
     StatefulInteractiveElement, Styled, TestSupportExt, Window, anchored, deferred, div, point, px,
     relative,
 };
-use crate::surface::{self, ResolvedSurface};
+use crate::layout_metrics::{LayoutMetrics, LayoutRole, RoleMetrics};
+use crate::surface::{ResolvedSection, ResolvedSurface, SectionId, resolve_section};
 
 use crate::menu::{MENU_WINDOW_ROWS, MenuEntry, MenuPanel};
 use crate::properties::ChecksumPanel;
@@ -69,6 +70,8 @@ pub(super) enum ViewSettingsAction {
     DirsFirst,
     /// Flip the hidden-file filter.
     ShowHidden,
+    /// Toggle the light and dark themes (R-8, C-2).
+    ToggleTheme,
 }
 
 /// One drawn row of the view-settings popover (R-2, R-3, R-13).
@@ -140,13 +143,13 @@ fn push_toggle_rows(rows: &mut Vec<ViewSettingsRow>, pane: Option<&bower_core::P
 }
 
 /// One padded flex row of a popover or menu (R-2, R-6, R-7).
-fn padded_row(style: &ResolvedSurface, row: Div) -> Div {
+fn padded_row(role: &RoleMetrics, row: Div) -> Div {
     row.flex()
         .flex_row()
         .items_center()
-        .gap(style.shape.item_gap)
-        .px(style.shape.item_padding_x)
-        .py(style.shape.item_padding_y)
+        .gap(role.item_gap)
+        .px(role.item_padding_x)
+        .py(role.item_padding_y)
 }
 
 /// One full-window absolute layer (R-82).
@@ -194,25 +197,26 @@ fn attach_overlay_row_events(
 }
 
 /// One muted note row inside a popover (R-6).
-fn open_with_note(style: &ResolvedSurface, text: &str) -> Div {
+fn open_with_note(style: &ResolvedSection, role: &RoleMetrics, text: &str) -> Div {
     div()
-        .px(style.shape.item_padding_x)
-        .py(style.shape.item_padding_y)
-        .text_color(style.muted_fg)
+        .px(role.item_padding_x)
+        .py(role.item_padding_y)
+        .text_color(style.muted)
         .child(text.to_string())
 }
 
 /// One app or custom row of the `Open with` chooser (R-6).
 fn open_with_line(
-    style: &ResolvedSurface,
+    style: &ResolvedSection,
     label: String,
     index: usize,
     cursor_hover: (usize, Option<usize>),
 ) -> Stateful<Div> {
+    let role = LayoutMetrics::for_text_size(style.font.size).role(LayoutRole::Menu);
     let (cursor, hover) = cursor_hover;
     let mut line = div()
-        .px(style.shape.item_padding_x)
-        .py(style.shape.item_padding_y)
+        .px(role.item_padding_x)
+        .py(role.item_padding_y)
         .child(label.clone());
     if hover == Some(index) {
         line = line.bg(style.hover_bg);
@@ -550,10 +554,12 @@ impl Root {
         let Some(state) = self.conflict.as_ref() else {
             return div();
         };
-        let style = surface::resolve(&self.theme, "input");
+        let style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Input);
         let accent = style.accent;
         let text = style.fg;
-        let meta = style.muted_fg;
+        let meta = style.muted;
         let prompt = &state.prompt;
         let source = conflict_card_element(
             "Source",
@@ -581,8 +587,7 @@ impl Root {
         } else {
             "Apply to all [ ]".to_string()
         };
-        let mut column = self
-            .panel_with(&style)
+        let mut column = panel_element(&style, &role)
             .child(
                 div()
                     .text_color(accent)
@@ -593,7 +598,7 @@ impl Root {
                 div()
                     .flex()
                     .flex_row()
-                    .gap(style.shape.control_gap)
+                    .gap(role.control_gap)
                     .child(source)
                     .child(target),
             );
@@ -606,6 +611,7 @@ impl Root {
                 "a",
                 state.apply_all,
                 &style,
+                &role,
                 context,
             );
             let replace = self.conflict_button(
@@ -615,6 +621,7 @@ impl Root {
                 "r",
                 true,
                 &style,
+                &role,
                 context,
             );
             let keep = self.conflict_button(
@@ -624,6 +631,7 @@ impl Root {
                 "k",
                 false,
                 &style,
+                &role,
                 context,
             );
             let skip = self.conflict_button(
@@ -633,6 +641,7 @@ impl Root {
                 "s",
                 false,
                 &style,
+                &role,
                 context,
             );
             let cancel = self.conflict_button(
@@ -642,13 +651,14 @@ impl Root {
                 "Esc",
                 false,
                 &style,
+                &role,
                 context,
             );
             column = column.child(apply).child(
                 div()
                     .flex()
                     .flex_row()
-                    .gap(style.shape.control_gap)
+                    .gap(role.control_gap)
                     .child(replace)
                     .child(keep)
                     .child(skip)
@@ -661,34 +671,34 @@ impl Root {
                     div()
                         .flex()
                         .flex_row()
-                        .gap(style.shape.control_gap)
+                        .gap(role.control_gap)
                         .child(
                             div()
-                                .px(style.shape.button_padding_x)
-                                .py(style.shape.button_padding_y)
+                                .px(role.button_padding_x)
+                                .py(role.button_padding_y)
                                 .child("Replace"),
                         )
                         .child(
                             div()
-                                .px(style.shape.button_padding_x)
-                                .py(style.shape.button_padding_y)
+                                .px(role.button_padding_x)
+                                .py(role.button_padding_y)
                                 .child("Keep Both"),
                         )
                         .child(
                             div()
-                                .px(style.shape.button_padding_x)
-                                .py(style.shape.button_padding_y)
+                                .px(role.button_padding_x)
+                                .py(role.button_padding_y)
                                 .child("Skip"),
                         )
                         .child(
                             div()
-                                .px(style.shape.button_padding_x)
-                                .py(style.shape.button_padding_y)
+                                .px(role.button_padding_x)
+                                .py(role.button_padding_y)
                                 .child(NO_LABEL),
                         ),
                 );
         }
-        overlay_layer(column, style.shape.width_share, cx)
+        overlay_layer(column, role.width_share, cx)
     }
 
     /// Draw the bulk rename modal with live rows, transforms, preview,
@@ -697,19 +707,25 @@ impl Root {
         let Some(state) = self.bulk_rename.as_ref() else {
             return div();
         };
-        let style = surface::resolve(&self.theme, "search_modal");
-        let button_style = surface::resolve(&self.theme, "input");
-        let field_style = surface::resolve(&self.theme, "input_field");
+        let style = resolve_section(&self.theme, SectionId::OverlayPanel);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::SearchModal);
+        let button_style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let button_metrics = LayoutMetrics::for_text_size(button_style.font.size);
+        let button_role = button_metrics.role(LayoutRole::Input);
+        let field_style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let field_metrics = LayoutMetrics::for_text_size(field_style.font.size);
+        let field_role = field_metrics.role(LayoutRole::InputField);
         let accent = style.accent;
-        let meta = style.muted_fg;
+        let meta = style.muted;
         let text = style.fg;
         let mut cx = cx;
         let separator = || div().h(style.separator.height).bg(style.separator.color);
-        let mut column = self.panel_with(&style).child(
+        let mut column = panel_element(&style, &role).child(
             div()
                 .flex()
                 .flex_col()
-                .gap(style.shape.gap)
+                .gap(role.gap)
                 .child(
                     div()
                         .flex()
@@ -719,7 +735,7 @@ impl Root {
                         .child(
                             div()
                                 .text_color(accent)
-                                .text_size(px(style.heading.size))
+                                .text_size(px(style.heading_size))
                                 .child("Bulk rename"),
                         )
                         .child(
@@ -738,9 +754,9 @@ impl Root {
         let mut rows = div()
             .flex()
             .flex_col()
-            .gap(style.shape.item_gap)
-            .px(style.shape.item_padding_x)
-            .py(style.shape.item_padding_y)
+            .gap(role.item_gap)
+            .px(role.item_padding_x)
+            .py(role.item_padding_y)
             .bg(field_style.bg)
             .border(field_style.border.width)
             .border_color(field_style.border.color)
@@ -752,9 +768,9 @@ impl Root {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(style.shape.item_gap)
-                .px(style.shape.item_padding_x)
-                .py(style.shape.item_padding_y)
+                .gap(role.item_gap)
+                .px(role.item_padding_x)
+                .py(role.item_padding_y)
                 .rounded(style.radius)
                 .child(
                     div()
@@ -770,12 +786,13 @@ impl Root {
                 let cursor = state.edit_cursor.min(chars.len());
                 let before: String = chars[..cursor].iter().collect();
                 let after: String = chars[cursor..].iter().collect();
-                let field = field_element(
+                let field = section_field_element(
                     div().flex().flex_row().items_center().flex_1(),
                     &field_style,
+                    &field_role,
                 )
                 .child(div().child(before))
-                .child(caret_element(&field_style))
+                .child(section_caret_element(&field_style))
                 .child(div().child(after))
                 .id(("bulk-rename-edit", index))
                 .role(Role::TextInput)
@@ -833,6 +850,7 @@ impl Root {
             BulkRenameControl::Find,
             &style,
             &field_style,
+            &field_role,
             cx.as_deref_mut(),
         );
         column = column.child(
@@ -840,9 +858,9 @@ impl Root {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(style.shape.item_gap)
-                .px(style.shape.item_padding_x)
-                .py(style.shape.item_padding_y)
+                .gap(role.item_gap)
+                .px(role.item_padding_x)
+                .py(role.item_padding_y)
                 .child(
                     div()
                         .text_color(if find_focused { accent } else { meta })
@@ -861,6 +879,7 @@ impl Root {
             BulkRenameControl::Replace,
             &style,
             &field_style,
+            &field_role,
             cx.as_deref_mut(),
         );
         column = column.child(
@@ -868,9 +887,9 @@ impl Root {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(style.shape.item_gap)
-                .px(style.shape.item_padding_x)
-                .py(style.shape.item_padding_y)
+                .gap(role.item_gap)
+                .px(role.item_padding_x)
+                .py(role.item_padding_y)
                 .child(
                     div()
                         .text_color(if replace_focused { accent } else { meta })
@@ -889,6 +908,7 @@ impl Root {
             BulkRenameControl::Template,
             &style,
             &field_style,
+            &field_role,
             cx.as_deref_mut(),
         );
         column = column.child(
@@ -896,9 +916,9 @@ impl Root {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(style.shape.item_gap)
-                .px(style.shape.item_padding_x)
-                .py(style.shape.item_padding_y)
+                .gap(role.item_gap)
+                .px(role.item_padding_x)
+                .py(role.item_padding_y)
                 .child(
                     div()
                         .text_color(if template_focused { accent } else { meta })
@@ -909,7 +929,7 @@ impl Root {
         column = column.child(
             div()
                 .text_color(meta)
-                .px(style.shape.item_padding_x)
+                .px(role.item_padding_x)
                 .child("Use {{n}} or {{n:03}} with {{stem}} and {{ext}} in Template".to_string()),
         );
         column = column.child(separator());
@@ -917,9 +937,9 @@ impl Root {
         let mut preview_box = div()
             .flex()
             .flex_col()
-            .gap(style.shape.item_gap)
-            .px(style.shape.item_padding_x)
-            .py(style.shape.item_padding_y)
+            .gap(role.item_gap)
+            .px(role.item_padding_x)
+            .py(role.item_padding_y)
             .bg(field_style.bg)
             .border(field_style.border.width)
             .border_color(field_style.border.color)
@@ -953,9 +973,9 @@ impl Root {
         if state.form.has_collisions() {
             column = column.child(
                 div()
-                    .text_color(style.rejected)
-                    .px(style.shape.item_padding_x)
-                    .py(style.shape.item_padding_y)
+                    .text_color(style.danger)
+                    .px(role.item_padding_x)
+                    .py(role.item_padding_y)
                     .child("Name collision: two rows share the same target")
                     .id("bulk-rename-collision")
                     .aria_label("Name collision")
@@ -976,6 +996,7 @@ impl Root {
                 BulkRenameControl::Regex,
                 state.regex,
                 &button_style,
+                &button_role,
                 context,
             );
             let apply = self.bulk_rename_button(
@@ -985,6 +1006,7 @@ impl Root {
                 BulkRenameControl::Apply,
                 true,
                 &button_style,
+                &button_role,
                 context,
             );
             let editor = self.bulk_rename_button(
@@ -994,6 +1016,7 @@ impl Root {
                 BulkRenameControl::Editor,
                 false,
                 &button_style,
+                &button_role,
                 context,
             );
             let cancel = self.bulk_rename_button(
@@ -1003,12 +1026,13 @@ impl Root {
                 BulkRenameControl::Cancel,
                 false,
                 &button_style,
+                &button_role,
                 context,
             );
             let buttons = div()
                 .flex()
                 .flex_row()
-                .gap(style.shape.control_gap)
+                .gap(role.control_gap)
                 .child(apply)
                 .child(editor)
                 .child(cancel);
@@ -1032,7 +1056,7 @@ impl Root {
                         div()
                             .flex()
                             .flex_row()
-                            .gap(style.shape.control_gap)
+                            .gap(role.control_gap)
                             .child("Apply")
                             .child("Open in $EDITOR")
                             .child(NO_LABEL),
@@ -1049,7 +1073,7 @@ impl Root {
                 },
             ));
         }
-        overlay_layer(column, style.shape.width_share, cx)
+        overlay_layer(column, role.width_share, cx)
     }
 
     /// Build one clickable transform field of the bulk rename modal (R-7).
@@ -1062,8 +1086,9 @@ impl Root {
         cursor: usize,
         focused: bool,
         control: BulkRenameControl,
-        style: &ResolvedSurface,
-        field_style: &ResolvedSurface,
+        style: &ResolvedSection,
+        field_style: &ResolvedSection,
+        field_role: &RoleMetrics,
         cx: Option<&mut Context<Self>>,
     ) -> impl IntoElement + use<> {
         let chars: Vec<char> = value.chars().collect();
@@ -1071,10 +1096,14 @@ impl Root {
         let before: String = chars[..cursor].iter().collect();
         let after: String = chars[cursor..].iter().collect();
         let hovered = self.bulk_rename.as_ref().and_then(|state| state.hover) == Some(control);
-        let mut field = field_element(div().flex().flex_row().items_center().flex_1(), field_style)
-            .child(div().child(before));
+        let mut field = section_field_element(
+            div().flex().flex_row().items_center().flex_1(),
+            field_style,
+            field_role,
+        )
+        .child(div().child(before));
         if focused {
-            field = field.child(caret_element(field_style));
+            field = field.child(section_caret_element(field_style));
         }
         field = field.child(div().child(after));
         let mut field = field.id(id).role(Role::TextInput).aria_label(label);
@@ -1105,7 +1134,8 @@ impl Root {
         id: &'static str,
         key: &'static str,
         accent: bool,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
+        role: &RoleMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colour = if accent { style.accent } else { style.fg };
@@ -1116,8 +1146,8 @@ impl Root {
             style.active_bg
         };
         div()
-            .px(style.shape.button_padding_x)
-            .py(style.shape.button_padding_y)
+            .px(role.button_padding_x)
+            .py(role.button_padding_y)
             .bg(background)
             .text_color(colour)
             .child(label)
@@ -1143,7 +1173,8 @@ impl Root {
         id: &'static str,
         control: BulkRenameControl,
         accent: bool,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
+        role: &RoleMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colour = if accent { style.accent } else { style.fg };
@@ -1154,8 +1185,8 @@ impl Root {
             style.active_bg
         };
         div()
-            .px(style.shape.button_padding_x)
-            .py(style.shape.button_padding_y)
+            .px(role.button_padding_x)
+            .py(role.button_padding_y)
             .bg(background)
             .text_color(colour)
             .child(label)
@@ -1208,17 +1239,21 @@ impl Root {
     /// The recent-folder overlay with its filter field and pointer rows
     /// (R-2).
     fn frecency_overlay_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let style = surface::resolve(&self.theme, "favorite_files");
-        let meta = style.muted_fg;
+        let style = resolve_section(&self.theme, SectionId::OverlayPanel);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::FavoriteFiles);
+        let meta = style.muted;
         let cursor = style.active_bg;
         let hover = style.hover_bg;
-        let field_style = surface::resolve(&self.theme, "input_field");
-        let mut column = self.panel_with(&style);
+        let field_style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let field_metrics = LayoutMetrics::for_text_size(field_style.font.size);
+        let field_role = field_metrics.role(LayoutRole::InputField);
+        let mut column = panel_element(&style, &role);
         column = column.child(
             div()
                 .flex()
                 .flex_row()
-                .gap(style.shape.item_gap)
+                .gap(role.item_gap)
                 .text_color(meta)
                 .child("Recent folders")
                 .child(format!("{} rows", self.frecency.rows.len())),
@@ -1226,12 +1261,13 @@ impl Root {
         let query_chars: Vec<char> = self.frecency.query.chars().collect();
         let query_cursor = query_chars.len();
         let before: String = query_chars[..query_cursor].iter().collect();
-        let field = field_element(
+        let field = section_field_element(
             div().flex().flex_row().items_center().w_full(),
             &field_style,
+            &field_role,
         )
         .child(div().child(before))
-        .child(caret_element(&field_style));
+        .child(section_caret_element(&field_style));
         column = column.child(
             field
                 .id("frecency-filter")
@@ -1243,8 +1279,8 @@ impl Root {
         if self.frecency.rows.is_empty() {
             column = column.child(
                 div()
-                    .px(style.shape.item_padding_x)
-                    .py(style.shape.item_padding_y)
+                    .px(role.item_padding_x)
+                    .py(role.item_padding_y)
                     .text_color(meta)
                     .child("No recent folders"),
             );
@@ -1257,9 +1293,9 @@ impl Root {
                 let mut line = div()
                     .flex()
                     .flex_row()
-                    .gap(style.shape.item_gap)
-                    .px(style.shape.item_padding_x)
-                    .py(style.shape.item_padding_y)
+                    .gap(role.item_gap)
+                    .px(role.item_padding_x)
+                    .py(role.item_padding_y)
                     .child(row.path.to_string_lossy().into_owned());
                 if index == self.frecency.cursor {
                     line = line.bg(cursor);
@@ -1313,7 +1349,7 @@ impl Root {
                 },
             ));
         }
-        overlay_layer(column, style.shape.width_share, cx)
+        overlay_layer(column, role.width_share, cx)
     }
 
     /// The small navigation context menu over the panes (R-1, R-2).
@@ -1322,14 +1358,16 @@ impl Root {
             return Some(self.search_menu_element_for(menu, cx));
         }
         let menu = self.nav_menu.as_ref()?;
-        let style = surface::resolve(&self.theme, "menu");
+        let style = resolve_section(&self.theme, SectionId::OverlayMenu);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Menu);
         let cursor = style.active_bg;
         let hover = style.hover_bg;
-        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
+        let mut column = panel_element(&style, &role).min_w(role.min_width);
         for (index, action) in menu.actions().iter().enumerate() {
             let mut line = div()
-                .px(style.shape.item_padding_x)
-                .py(style.shape.item_padding_y)
+                .px(role.item_padding_x)
+                .py(role.item_padding_y)
                 .child(action.label());
             if index == menu.cursor {
                 line = line.bg(cursor);
@@ -1377,14 +1415,16 @@ impl Root {
 
     /// The search result context menu layer (R-10, N-3).
     fn search_menu_element_for(&self, menu: &SearchMenu, cx: &mut Context<Self>) -> Div {
-        let style = surface::resolve(&self.theme, "menu");
+        let style = resolve_section(&self.theme, SectionId::OverlayMenu);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Menu);
         let cursor = style.active_bg;
         let hover = style.hover_bg;
-        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
+        let mut column = panel_element(&style, &role).min_w(role.min_width);
         for (index, action) in menu.actions().iter().enumerate() {
             let mut line = div()
-                .px(style.shape.item_padding_x)
-                .py(style.shape.item_padding_y)
+                .px(role.item_padding_x)
+                .py(role.item_padding_y)
                 .child(action.label());
             if index == menu.cursor {
                 line = line.bg(cursor);
@@ -1444,6 +1484,18 @@ impl Root {
 /// Apply the resolved body font size, family, and weight to one element
 /// (D-258).
 pub(super) fn apply_font(element: Div, style: &ResolvedSurface) -> Div {
+    let mut element = element.text_size(px(style.font.size));
+    if let Some(family) = &style.font.family {
+        element = element.font_family(family.clone());
+    }
+    if let Some(weight) = style.font.weight {
+        element = element.font_weight(FontWeight(weight));
+    }
+    element
+}
+
+/// Apply the resolved body font of one section to an element.
+fn apply_section_font(element: Div, style: &ResolvedSection) -> Div {
     let mut element = element.text_size(px(style.font.size));
     if let Some(family) = &style.font.family {
         element = element.font_family(family.clone());
@@ -1564,7 +1616,7 @@ pub(super) fn border_override_set(theme: &Theme, surface: &str) -> bool {
 }
 
 /// The border and shadow shell of a keyboard-opened context-menu card.
-fn menu_card_element(style: &ResolvedSurface) -> Div {
+fn menu_card_element(style: &ResolvedSection) -> Div {
     let card = div()
         .flex()
         .flex_col()
@@ -1575,11 +1627,29 @@ fn menu_card_element(style: &ResolvedSurface) -> Div {
         .opacity(style.opacity)
         .shadow(style.shadow.boxes.clone())
         .text_color(style.fg);
-    apply_font(card, style)
+    apply_section_font(card, style)
 }
 
-/// Build one panel from its resolved surface (D-62, D-255).
-fn panel_element(style: &ResolvedSurface) -> Div {
+/// Build one panel from its resolved section and role (D-62, D-255).
+fn panel_element(style: &ResolvedSection, role: &RoleMetrics) -> Div {
+    let panel = div()
+        .flex()
+        .flex_col()
+        .gap(role.gap)
+        .px(role.padding_x)
+        .py(role.padding_y)
+        .bg(style.bg)
+        .border(style.border.width)
+        .border_color(style.border.color)
+        .rounded(style.radius)
+        .opacity(style.opacity)
+        .shadow(style.shadow.boxes.clone())
+        .text_color(style.fg);
+    apply_section_font(panel, style)
+}
+
+/// Build the legacy panel of one flat surface for the shared render helpers.
+fn legacy_panel_element(style: &ResolvedSurface) -> Div {
     let panel = div()
         .flex()
         .flex_col()
@@ -1596,7 +1666,23 @@ fn panel_element(style: &ResolvedSurface) -> Div {
     apply_font(panel, style)
 }
 
-/// Style one text field from its resolved surface (R-257, R-258).
+/// Style one text field from its resolved section and role (R-257, R-258).
+fn section_field_element(field: Div, style: &ResolvedSection, role: &RoleMetrics) -> Div {
+    let field = field
+        .min_h(role.min_height)
+        .px(role.padding_x)
+        .py(role.padding_y)
+        .bg(style.bg)
+        .border(style.border.width)
+        .border_color(style.border.color)
+        .rounded(style.radius)
+        .opacity(style.opacity)
+        .shadow(style.shadow.boxes.clone())
+        .text_color(style.fg);
+    apply_section_font(field, style)
+}
+
+/// Style one text field from its resolved flat surface (R-257, R-258).
 pub(super) fn field_element(field: Div, style: &ResolvedSurface) -> Div {
     let field = field
         .min_h(style.shape.min_height)
@@ -1612,6 +1698,14 @@ pub(super) fn field_element(field: Div, style: &ResolvedSurface) -> Div {
     apply_font(field, style)
 }
 
+/// The caret box of one resolved section (R-258).
+fn section_caret_element(style: &ResolvedSection) -> Div {
+    div()
+        .w(style.caret.width)
+        .h(style.caret.height)
+        .bg(style.caret.color)
+}
+
 /// The caret box of one text field (R-258).
 pub(super) fn caret_element(style: &ResolvedSurface) -> Div {
     div()
@@ -1620,34 +1714,22 @@ pub(super) fn caret_element(style: &ResolvedSurface) -> Div {
         .bg(style.caret.color)
 }
 
-/// Build one panel for a named surface (D-62, D-255).
-#[allow(dead_code)]
-fn named_panel(theme: &Theme, surface: &str) -> Div {
-    panel_element(&surface::resolve(theme, surface))
-}
-
 impl Root {
-    /// The panel surface: the pane colour, the border, the radius, and the
-    /// shadow (D-62). The surface name selects the built-in or override
-    /// style.
-    #[allow(dead_code)]
-    pub(super) fn panel(&self, surface: &str) -> Div {
-        named_panel(&self.theme, surface)
-    }
-
-    /// Build one panel from a surface that the caller resolved one time
+    /// Build one panel from a flat surface that the caller resolved one time
     /// (D-255).
     pub(super) fn panel_with(&self, style: &ResolvedSurface) -> Div {
-        panel_element(style)
+        legacy_panel_element(style)
     }
 
     /// The hint panel near the bottom of the pane column (R-67).
     fn hint_element(&self, cx: Option<&mut Context<Self>>) -> Div {
-        let style = surface::resolve(&self.theme, "hint");
+        let style = resolve_section(&self.theme, SectionId::OverlayPanel);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Hint);
         let accent = style.accent;
         let text = style.fg;
-        let quiet = style.muted_fg;
-        let mut column = self.panel_with(&style);
+        let quiet = style.muted;
+        let mut column = panel_element(&style, &role);
         for row in &self.hint.rows {
             // A command that cannot run now draws dim (R-95).
             let key_colour = if row.disabled { quiet } else { accent };
@@ -1656,10 +1738,10 @@ impl Root {
                 div()
                     .flex()
                     .flex_row()
-                    .gap(style.shape.item_gap)
+                    .gap(role.item_gap)
                     .child(
                         div()
-                            .w(style.shape.key_width)
+                            .w(role.key_width)
                             .text_color(key_colour)
                             .child(row.key.clone()),
                     )
@@ -1670,17 +1752,19 @@ impl Root {
         // The layer draws in the middle of the window, over the two regions
         // and the status row. Design section 18 records the middle position
         // that the user asked for.
-        overlay_layer(column, style.shape.width_share, cx)
+        overlay_layer(column, role.width_share, cx)
     }
 
     /// The palette at the top of the pane column (R-42).
     fn palette_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let style = surface::resolve(&self.theme, "palette");
+        let style = resolve_section(&self.theme, SectionId::OverlayPanel);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Palette);
         let accent = style.accent;
         let cursor = style.active_bg;
         let hover = style.hover_bg;
-        let meta = style.muted_fg;
-        let mut column = self.panel_with(&style);
+        let meta = style.muted;
+        let mut column = panel_element(&style, &role);
         column = column.child(
             div()
                 .text_color(accent)
@@ -1691,7 +1775,7 @@ impl Root {
             div()
                 .flex()
                 .flex_row()
-                .gap(style.shape.item_gap)
+                .gap(role.item_gap)
                 .text_color(meta)
                 .child(format!("{} commands", self.palette.rows.len()))
                 .child(format!(
@@ -1707,9 +1791,9 @@ impl Root {
             let mut line = div()
                 .flex()
                 .flex_row()
-                .gap(style.shape.item_gap)
-                .px(style.shape.item_padding_x)
-                .py(style.shape.item_padding_y)
+                .gap(role.item_gap)
+                .px(role.item_padding_x)
+                .py(role.item_padding_y)
                 .child(div().child(row.title.clone()))
                 .child(div().text_color(meta).child(row.group.label()));
             if absolute == self.palette.cursor {
@@ -1741,7 +1825,7 @@ impl Root {
         // A full-window container centers the panel, and the panel keeps the
         // 55% width (R-89, D-70). The container stays absolute, so the overlay
         // holds no layout space (R-82).
-        overlay_layer(column, style.shape.width_share, cx)
+        overlay_layer(column, role.width_share, cx)
     }
 
     /// The full favorite-file list in the middle of the window (R-164, R-165).
@@ -1760,15 +1844,17 @@ impl Root {
     /// Draw the favorite-file rows with or without the window context
     /// (R-165).
     fn favorite_files_view(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let style = surface::resolve(&self.theme, "favorite_files");
-        let meta = style.muted_fg;
+        let style = resolve_section(&self.theme, SectionId::OverlayPanel);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::FavoriteFiles);
+        let meta = style.muted;
         let cursor = style.active_bg;
         let total = self.favorite_files.rows.len();
-        let mut column = self.panel_with(&style);
+        let mut column = panel_element(&style, &role);
         let mut header = div()
             .flex()
             .flex_row()
-            .gap(style.shape.item_gap)
+            .gap(role.item_gap)
             .text_color(meta)
             .child(self.favorite_files.count_line());
         if total > 0 {
@@ -1782,8 +1868,8 @@ impl Root {
         if total == 0 {
             column = column.child(
                 div()
-                    .px(style.shape.item_padding_x)
-                    .py(style.shape.item_padding_y)
+                    .px(role.item_padding_x)
+                    .py(role.item_padding_y)
                     .text_color(meta)
                     .child(EMPTY_ROW),
             );
@@ -1793,9 +1879,9 @@ impl Root {
                 let mut line = div()
                     .flex()
                     .flex_row()
-                    .gap(style.shape.item_gap)
-                    .px(style.shape.item_padding_x)
-                    .py(style.shape.item_padding_y)
+                    .gap(role.item_gap)
+                    .px(role.item_padding_x)
+                    .py(role.item_padding_y)
                     .child(div().child(row.name.clone()))
                     .child(div().text_color(meta).child(row.parent.clone()));
                 if index == self.favorite_files.cursor {
@@ -1819,7 +1905,7 @@ impl Root {
                 }
             }
         }
-        overlay_layer(column, style.shape.width_share, cx)
+        overlay_layer(column, role.width_share, cx)
     }
 
     /// The item header of one keyboard-opened sidebar context menu (R-181).
@@ -1853,18 +1939,18 @@ impl Root {
     }
 
     /// The card shell and header of the keyboard sidebar menu (R-10).
-    fn menu_card(&self, style: &ResolvedSurface) -> Div {
+    fn menu_card(&self, style: &ResolvedSection, role: &RoleMetrics) -> Div {
         let Some((title, icon)) = self.menu_keyboard_header() else {
-            return self.panel_with(style).min_w(style.shape.min_width);
+            return panel_element(style, role).min_w(role.min_width);
         };
         let width = self
             .menu_width
-            .map(|width| width.max(style.shape.min_width.as_f32()));
+            .map(|width| width.max(role.min_width.as_f32()));
         let card = match width {
             Some(width) => menu_card_element(style).w(px(width)),
-            None => menu_card_element(style).min_w(style.shape.min_width),
+            None => menu_card_element(style).min_w(role.min_width),
         };
-        let header = self.menu_header_row(style, &title, icon);
+        let header = self.menu_header_row(role, &title, icon);
         let divider = div()
             .w_full()
             .h(style.separator.height)
@@ -1875,24 +1961,22 @@ impl Root {
     /// The highlighted item header of one keyboard sidebar menu (R-10).
     fn menu_header_row(
         &self,
-        style: &ResolvedSurface,
+        role: &RoleMetrics,
         title: &str,
         icon: crate::gpui_prelude::assets::IconName,
     ) -> AnyElement {
-        let sidebar = surface::resolve(&self.theme, "sidebar");
-        let icon_colour = sidebar
-            .icon
-            .get("sidebar")
-            .copied()
-            .unwrap_or(sidebar.muted_fg);
+        let sidebar = resolve_section(&self.theme, SectionId::Sidebar);
+        let metrics = LayoutMetrics::for_text_size(sidebar.font.size);
+        let sidebar_role = metrics.role(LayoutRole::Sidebar);
+        let icon_colour = sidebar.icons.sidebar;
         div()
             .flex()
             .flex_row()
             .items_center()
             .w_full()
-            .gap(sidebar.shape.item_gap)
-            .px(style.shape.item_padding_x)
-            .py(style.shape.item_padding_y)
+            .gap(sidebar_role.item_gap)
+            .px(role.item_padding_x)
+            .py(role.item_padding_y)
             .bg(sidebar.active_bg)
             .border_l(sidebar.border.focus_width)
             .border_color(sidebar.border.focus_color)
@@ -1900,8 +1984,8 @@ impl Root {
             .child(
                 div()
                     .flex_shrink_0()
-                    .w(sidebar.shape.icon_width)
-                    .text_size(px(sidebar.shape.icon_size))
+                    .w(sidebar_role.icon_width)
+                    .text_size(px(sidebar.icon_size))
                     .text_color(icon_colour)
                     .child(icon),
             )
@@ -1914,13 +1998,14 @@ impl Root {
     /// The action rows of one open context menu (R-181, R-192).
     fn menu_body(
         &self,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
+        role: &RoleMetrics,
         panel_state: &MenuPanel,
         mut cx: Option<&mut Context<Self>>,
     ) -> Div {
-        let mut body = div().flex().flex_col().gap(style.shape.gap);
+        let mut body = div().flex().flex_col().gap(role.gap);
         if self.menu_keyboard_header().is_some() {
-            body = body.px(style.shape.padding_x).py(style.shape.padding_y);
+            body = body.px(role.padding_x).py(role.padding_y);
         }
         debug_assert!(panel_state.window().len() <= MENU_WINDOW_ROWS);
         for (offset, entry) in panel_state.window().iter().enumerate() {
@@ -1939,7 +2024,7 @@ impl Root {
     }
 
     /// One separator row of the open context menu (R-181).
-    fn menu_separator(&self, style: &ResolvedSurface, absolute: usize) -> AnyElement {
+    fn menu_separator(&self, style: &ResolvedSection, absolute: usize) -> AnyElement {
         div()
             .h(style.separator.height)
             .mx(style.separator.margin_x)
@@ -1953,23 +2038,24 @@ impl Root {
     /// One interactive action row of the open context menu (R-181).
     fn menu_row_element(
         &self,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
         row: &crate::menu::MenuRow,
         absolute: usize,
         cx: Option<&mut Context<Self>>,
     ) -> AnyElement {
+        let role = LayoutMetrics::for_text_size(style.font.size).role(LayoutRole::Menu);
         let cursor = self.state.menu_cursor;
         let mut line = div()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(style.shape.item_gap)
-            .px(style.shape.item_padding_x)
-            .py(style.shape.item_padding_y)
+            .gap(role.item_gap)
+            .px(role.item_padding_x)
+            .py(role.item_padding_y)
             .child(div().child(row.title.clone()));
         if let Some(shortcut) = &row.shortcut {
-            line = line.child(div().text_color(style.muted_fg).child(shortcut.clone()));
+            line = line.child(div().text_color(style.muted).child(shortcut.clone()));
         }
         if absolute == cursor {
             line = line.bg(style.active_bg);
@@ -1997,10 +2083,12 @@ impl Root {
 
     /// The anchored context menu in its ten-row window (R-181, R-192).
     fn menu_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let style = surface::resolve(&self.theme, "menu");
+        let style = resolve_section(&self.theme, SectionId::OverlayMenu);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Menu);
         let panel_state = self.menu_panel();
-        let column = self.menu_card(&style);
-        let column = column.child(self.menu_body(&style, &panel_state, cx.as_deref_mut()));
+        let column = self.menu_card(&style, &role);
+        let column = column.child(self.menu_body(&style, &role, &panel_state, cx.as_deref_mut()));
         let anchor = self.menu_anchor.unwrap_or((0.0, 0.0));
         let panel = stop_pointer(column)
             .id(("menu-panel", 0usize))
@@ -2014,7 +2102,9 @@ impl Root {
         let Some(spec) = &self.input else {
             return div();
         };
-        let style = surface::resolve(&self.theme, "input");
+        let style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Input);
         let text = style.fg;
         let delete = self
             .input_origin
@@ -2032,6 +2122,7 @@ impl Root {
                 accent: true,
             },
             &style,
+            &role,
             cx,
         );
         let no = self.input_button(
@@ -2042,20 +2133,20 @@ impl Root {
                 accent: false,
             },
             &style,
+            &role,
             cx,
         );
-        let panel = self
-            .panel_with(&style)
+        let panel = panel_element(&style, &role)
             .child(div().text_color(text).child(spec.prompt.clone()))
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .gap(style.shape.control_gap)
+                    .gap(role.control_gap)
                     .child(yes)
                     .child(no),
             );
-        overlay_layer(panel, style.shape.width_share, Some(cx))
+        overlay_layer(panel, role.width_share, Some(cx))
     }
 
     /// The centered text input row with OK and Cancel buttons (R-70).
@@ -2063,19 +2154,26 @@ impl Root {
         let Some(spec) = &self.input else {
             return div();
         };
-        let style = surface::resolve(&self.theme, "input");
+        let style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Input);
         let accent = style.accent;
-        let buttons = self.text_buttons(&style, &spec.prompt, cx);
-        let panel = self
-            .panel_with(&style)
+        let buttons = self.text_buttons(&style, &role, &spec.prompt, cx);
+        let panel = panel_element(&style, &role)
             .child(div().text_color(accent).child(spec.prompt.clone()))
             .child(self.input_field())
             .child(buttons);
-        overlay_layer(panel, style.shape.width_share, Some(cx))
+        overlay_layer(panel, role.width_share, Some(cx))
     }
 
     /// The OK, Cancel, and optional Paste buttons of the text input row (R-70).
-    fn text_buttons(&self, style: &ResolvedSurface, prompt: &str, cx: &mut Context<Self>) -> Div {
+    fn text_buttons(
+        &self,
+        style: &ResolvedSection,
+        role: &RoleMetrics,
+        prompt: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let ok = self.input_button(
             InputButton {
                 label: OK_LABEL,
@@ -2084,6 +2182,7 @@ impl Root {
                 accent: true,
             },
             style,
+            role,
             cx,
         );
         let cancel = self.input_button(
@@ -2094,12 +2193,13 @@ impl Root {
                 accent: false,
             },
             style,
+            role,
             cx,
         );
         let mut buttons = div()
             .flex()
             .flex_row()
-            .gap(style.shape.control_gap)
+            .gap(role.control_gap)
             .child(ok)
             .child(cancel);
         if !NO_PASTE_PROMPTS.contains(&prompt) {
@@ -2111,6 +2211,7 @@ impl Root {
                     accent: false,
                 },
                 style,
+                role,
                 cx,
             ));
         }
@@ -2121,7 +2222,8 @@ impl Root {
     fn input_button(
         &self,
         button: InputButton,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
+        role: &RoleMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colour = if button.accent {
@@ -2136,8 +2238,8 @@ impl Root {
             style.active_bg
         };
         div()
-            .px(style.shape.button_padding_x)
-            .py(style.shape.button_padding_y)
+            .px(role.button_padding_x)
+            .py(role.button_padding_y)
             .bg(background)
             .text_color(colour)
             .child(button.label)
@@ -2179,15 +2281,21 @@ impl Root {
     ///
     /// The text splits at the caret, so the user sees where a key lands.
     fn input_field(&self) -> Div {
-        let style = surface::resolve(&self.theme, "input_field");
+        let style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::InputField);
         let chars: Vec<char> = self.input_text.chars().collect();
         let cursor = self.input_cursor.min(chars.len());
         let before: String = chars[..cursor].iter().collect();
         let after: String = chars[cursor..].iter().collect();
-        let field = field_element(div().flex().flex_row().items_center().w_full(), &style);
+        let field = section_field_element(
+            div().flex().flex_row().items_center().w_full(),
+            &style,
+            &role,
+        );
         field
             .child(div().child(before))
-            .child(caret_element(&style))
+            .child(section_caret_element(&style))
             .child(div().child(after))
     }
 
@@ -2196,31 +2304,36 @@ impl Root {
         let Some(spec) = &self.input else {
             return div();
         };
-        let style = surface::resolve(&self.theme, "input");
-        let mut panel = self
-            .panel_with(&style)
+        let style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Input);
+        let mut panel = panel_element(&style, &role)
             .child(div().text_color(style.accent).child(spec.prompt.clone()));
         if !spec.confirm {
             panel = panel.child(self.input_field());
         }
         // Every input row draws in the center of the window (R-70).
-        overlay_layer(panel, style.shape.width_share, None)
+        overlay_layer(panel, role.width_share, None)
     }
 }
 
 impl Root {
     /// The task list on the right (R-30).
     fn task_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let style = surface::resolve(&self.theme, "tasks");
-        let body = self
-            .panel_with(&style)
-            .child(self.task_panel_element(&style, cx.as_deref_mut()));
+        let style = resolve_section(&self.theme, SectionId::OverlayPanel);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Tasks);
+        let body = panel_element(&style, &role).child(self.task_panel_element(
+            &style,
+            &role,
+            cx.as_deref_mut(),
+        ));
         let panel = stop_pointer(
             div()
                 .absolute()
                 .right(px(8.0))
                 .top(px(24.0))
-                .w(relative(style.shape.width_share))
+                .w(relative(role.width_share))
                 .child(body),
         );
         let layer = div()
@@ -2237,19 +2350,20 @@ impl Root {
     /// (R-30, R-179).
     fn task_panel_element(
         &self,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
+        role: &RoleMetrics,
         mut cx: Option<&mut Context<Self>>,
     ) -> Div {
         let text_colour = style.fg;
         let cursor_colour = style.active_bg;
-        let cancel_colour = style.muted_fg;
-        let error_colour = style.rejected;
+        let cancel_colour = style.muted;
+        let error_colour = style.danger;
         let mut column = div().flex().flex_col();
         for (index, row) in self.task_panel.rows().into_iter().enumerate() {
             let mut line = div()
                 .flex()
                 .flex_row()
-                .gap(style.shape.control_gap)
+                .gap(role.control_gap)
                 .text_size(px(style.font.size))
                 .text_color(if row.failed {
                     error_colour
@@ -2265,7 +2379,7 @@ impl Root {
                     let context: &mut Context<Self> = context;
                     line = line.child(
                         div()
-                            .text_size(px(style.heading.size))
+                            .text_size(px(style.heading_size))
                             .text_color(cancel_colour)
                             .child(accessibility::CANCEL_ACTION)
                             .id(("task-cancel", index))
@@ -2282,7 +2396,7 @@ impl Root {
                 } else {
                     line = line.child(
                         div()
-                            .text_size(px(style.heading.size))
+                            .text_size(px(style.heading_size))
                             .text_color(cancel_colour)
                             .child(accessibility::CANCEL_ACTION),
                     );
@@ -2314,13 +2428,15 @@ impl Root {
     /// (R-82). An empty journal draws its one empty row. The row text comes
     /// from the journal, so the view holds no drawn literal (N-8, D-28).
     fn history_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let style = surface::resolve(&self.theme, "history");
+        let style = resolve_section(&self.theme, SectionId::OverlayPanel);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::History);
         let cursor = style.active_bg;
-        let mut column = self.panel_with(&style);
+        let mut column = panel_element(&style, &role);
         for (index, line) in self.history.lines().iter().enumerate() {
             let mut row = div()
-                .px(style.shape.item_padding_x)
-                .py(style.shape.item_padding_y)
+                .px(role.item_padding_x)
+                .py(role.item_padding_y)
                 .child(line.text.clone());
             if index == self.history.cursor {
                 row = row.bg(cursor);
@@ -2342,7 +2458,7 @@ impl Root {
                 column = column.child(row);
             }
         }
-        overlay_layer(column, style.shape.width_share, cx)
+        overlay_layer(column, role.width_share, cx)
     }
 
     /// The view-settings rows for the open pane (R-2, R-3, R-13).
@@ -2358,6 +2474,11 @@ impl Root {
         push_details_column_rows(&mut rows, pane);
         push_sort_rows(&mut rows, pane);
         push_toggle_rows(&mut rows, pane);
+        rows.push(ViewSettingsRow {
+            label: "Light theme",
+            checked: self.state.theme_mode == ThemeMode::Light,
+            action: ViewSettingsAction::ToggleTheme,
+        });
         rows
     }
 
@@ -2388,6 +2509,9 @@ impl Root {
             }
             ViewSettingsAction::ShowHidden => {
                 let _ = self.toggle_show_hidden(pane_id);
+            }
+            ViewSettingsAction::ToggleTheme => {
+                let _ = self.run_command(bower_core::CommandId("view:toggle-theme"), None);
             }
         }
         self.overlay = self.derive_overlay();
@@ -2420,9 +2544,11 @@ impl Root {
         else {
             return div();
         };
-        let style = surface::resolve(&self.theme, "menu");
+        let style = resolve_section(&self.theme, SectionId::OverlayMenu);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Menu);
         let rows = self.view_settings_rows();
-        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
+        let mut column = panel_element(&style, &role).min_w(role.min_width);
         column = column.child(div().text_color(style.accent).child("View settings"));
         for (index, row) in rows.iter().enumerate() {
             let line = self.view_settings_line(&style, row, index, (cursor, hover));
@@ -2439,19 +2565,20 @@ impl Root {
     /// One view-settings row before its pointer handlers (R-2, R-3, R-13).
     fn view_settings_line(
         &self,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
         row: &ViewSettingsRow,
         index: usize,
         cursor_hover: (usize, Option<usize>),
     ) -> Stateful<Div> {
+        let role = LayoutMetrics::for_text_size(style.font.size).role(LayoutRole::Menu);
         let (cursor, hover) = cursor_hover;
         let mark = if row.checked { "[x]" } else { "[ ]" };
         let mark_colour = if row.checked {
             style.accent
         } else {
-            style.muted_fg
+            style.muted
         };
-        let mut line = padded_row(style, div())
+        let mut line = padded_row(&role, div())
             .child(div().text_color(mark_colour).child(mark))
             .child(div().child(row.label));
         if hover == Some(index) {
@@ -2487,8 +2614,10 @@ impl Root {
         else {
             return div();
         };
-        let style = surface::resolve(&self.theme, "menu");
-        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
+        let style = resolve_section(&self.theme, SectionId::OverlayMenu);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Menu);
+        let mut column = panel_element(&style, &role).min_w(role.min_width);
         column = column.child(self.open_with_header(&style, &target_label, &mime, loading));
         for (index, label) in labels.into_iter().enumerate() {
             let line = open_with_line(&style, label, index, (cursor, hover));
@@ -2504,25 +2633,26 @@ impl Root {
     /// The title, MIME, and loading rows of the `Open with` chooser (R-6).
     fn open_with_header(
         &self,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
         target_label: &str,
         mime: &str,
         loading: bool,
     ) -> Div {
-        let header = padded_row(style, div())
+        let role = LayoutMetrics::for_text_size(style.font.size).role(LayoutRole::Menu);
+        let header = padded_row(&role, div())
             .text_color(style.accent)
             .child("Open with")
             .child(
                 div()
-                    .text_color(style.muted_fg)
+                    .text_color(style.muted)
                     .child(target_label.to_string()),
             );
-        let mut column = div().flex().flex_col().gap(style.shape.gap).child(header);
+        let mut column = div().flex().flex_col().gap(role.gap).child(header);
         if !mime.is_empty() {
-            column = column.child(open_with_note(style, mime));
+            column = column.child(open_with_note(style, &role, mime));
         }
         if loading {
-            column = column.child(open_with_note(style, "Looking for applications…"));
+            column = column.child(open_with_note(style, &role, "Looking for applications…"));
         }
         column
     }
@@ -2564,34 +2694,37 @@ impl Root {
     /// Copyable fields take a hover tint and copy on click. The Close button
     /// and Esc close the dialog.
     fn properties_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let style = surface::resolve(&self.theme, "properties");
-        let mut column = self.panel_with(&style);
+        let style = resolve_section(&self.theme, SectionId::OverlayPanel);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Properties);
+        let mut column = panel_element(&style, &role);
         for (index, field) in self.properties.fields.iter().enumerate() {
             let row = self.property_field_element(&style, field, index, cx.as_deref_mut());
             column = column.child(row.test_support());
         }
         if let Some(rest) = self.properties.rest_line() {
-            column = column.child(open_with_note(&style, &rest));
+            column = column.child(open_with_note(&style, &role, &rest));
         }
-        let close = self.properties_close_element(&style, cx.as_deref_mut());
+        let close = self.properties_close_element(&style, &role, cx.as_deref_mut());
         column = column.child(close.test_support());
-        overlay_layer(column, style.shape.width_share, cx)
+        overlay_layer(column, role.width_share, cx)
     }
 
     /// One two-column properties field row before its test handle (R-7).
     fn property_field_element(
         &self,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
         field: &crate::properties::PropertyField,
         index: usize,
         cx: Option<&mut Context<Self>>,
     ) -> Stateful<Div> {
+        let role = LayoutMetrics::for_text_size(style.font.size).role(LayoutRole::Properties);
         let hovered = field.copyable && self.input_hover == Some(field.label);
-        let mut row = padded_row(style, div())
+        let mut row = padded_row(&role, div())
             .child(
                 div()
-                    .w(style.shape.label_column_width)
-                    .text_color(style.muted_fg)
+                    .w(role.label_column_width)
+                    .text_color(style.muted)
                     .child(field.label),
             )
             .child(div().flex_1().child(field.value.clone()));
@@ -2624,13 +2757,14 @@ impl Root {
     /// The Close button of the properties dialog before its test handle (R-7).
     fn properties_close_element(
         &self,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
+        role: &RoleMetrics,
         cx: Option<&mut Context<Self>>,
     ) -> Stateful<Div> {
         let close_hovered = self.input_hover == Some("properties-close");
         let close = div()
-            .px(style.shape.item_padding_x)
-            .py(style.shape.item_padding_y)
+            .px(role.item_padding_x)
+            .py(role.item_padding_y)
             .bg(if close_hovered {
                 style.hover_bg
             } else {
@@ -2678,17 +2812,19 @@ impl Root {
     /// The container stays absolute, so the panel holds no layout space
     /// (R-82). The row text comes from the model.
     fn checksum_element(&self, cx: Option<&mut Context<Self>>) -> Div {
-        let style = surface::resolve(&self.theme, "checksum");
-        let mut column = self.panel_with(&style);
+        let style = resolve_section(&self.theme, SectionId::OverlayPanel);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.role(LayoutRole::Checksum);
+        let mut column = panel_element(&style, &role);
         for line in self.checksum.lines() {
             column = column.child(
                 div()
-                    .px(style.shape.item_padding_x)
-                    .py(style.shape.item_padding_y)
+                    .px(role.item_padding_x)
+                    .py(role.item_padding_y)
                     .child(line),
             );
         }
-        overlay_layer(column, style.shape.width_share, cx)
+        overlay_layer(column, role.width_share, cx)
     }
 }
 
@@ -2696,19 +2832,24 @@ impl Root {
     /// Draw the current-directory search dialog as one top-center line
     /// (R-201, R-214, D-194).
     fn current_search_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let bar = surface::resolve(&self.theme, "search_bar");
-        let field_style = surface::resolve(&self.theme, "search_field");
+        let bar = resolve_section(&self.theme, SectionId::OverlayInput);
+        let bar_metrics = LayoutMetrics::for_text_size(bar.font.size);
+        let bar_role = bar_metrics.role(LayoutRole::SearchBar);
+        let field_style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let field_metrics = LayoutMetrics::for_text_size(field_style.font.size);
+        let field_role = field_metrics.role(LayoutRole::InputField);
         let query = self
             .search
             .as_ref()
             .map(|ui| ui.query.clone())
             .unwrap_or_default();
-        let field = field_element(
+        let field = section_field_element(
             div().flex().flex_row().items_center().flex_1(),
             &field_style,
+            &field_role,
         )
         .child(div().child(query))
-        .child(caret_element(&field_style))
+        .child(section_caret_element(&field_style))
         .id("search-field")
         .role(Role::TextInput)
         .aria_label(accessibility::SEARCH_FIELD)
@@ -2727,12 +2868,11 @@ impl Root {
             &bar,
             cx.as_deref_mut(),
         );
-        let line = self
-            .panel_with(&bar)
+        let line = panel_element(&bar, &bar_role)
             .flex_row()
             .items_center()
-            .gap(bar.shape.control_gap)
-            .w(relative(bar.shape.width_share))
+            .gap(bar_role.control_gap)
+            .w(relative(bar_role.width_share))
             .child(field)
             .child(ok)
             .child(select_all);
@@ -2754,15 +2894,19 @@ impl Root {
     /// Draw the recursive or content search modal as one large centered
     /// panel (R-208, R-10, R-214, R-215, N-3).
     ///
-    /// The header holds the name and content mode buttons, the field sits
-    /// below it, and the twelve-row result window sits above the footer
-    /// open and copy actions. Each row takes a left click to select, a right
+    /// The header holds the name and content mode buttons. The field sits
+    /// below it. The twelve-row result window sits above the footer open
+    /// and copy actions. Each row takes a left click to select, a right
     /// click for its menu, and a double click to open.
     fn recursive_search_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let modal = surface::resolve(&self.theme, "search_modal");
-        let field_style = surface::resolve(&self.theme, "search_field");
+        let modal = resolve_section(&self.theme, SectionId::OverlayPanel);
+        let modal_metrics = LayoutMetrics::for_text_size(modal.font.size);
+        let modal_role = modal_metrics.role(LayoutRole::SearchModal);
+        let field_style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let field_metrics = LayoutMetrics::for_text_size(field_style.font.size);
+        let field_role = field_metrics.role(LayoutRole::InputField);
         let accent = modal.accent;
-        let meta = modal.muted_fg;
+        let meta = modal.muted;
         let mode = self
             .search
             .as_ref()
@@ -2785,6 +2929,7 @@ impl Root {
             mode == SearchMode::Recursive,
             false,
             &modal,
+            &modal_role,
             cx.as_deref_mut(),
         );
         let content_mode = self.search_modal_button(
@@ -2794,26 +2939,30 @@ impl Root {
             mode == SearchMode::Content,
             false,
             &modal,
+            &modal_role,
             cx.as_deref_mut(),
         );
         let header = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(modal.shape.control_gap)
+            .gap(modal_role.control_gap)
             .child(name_mode)
             .child(content_mode);
-        let field = field_element(
+        let field = section_field_element(
             div().flex().flex_row().items_center().w_full(),
             &field_style,
+            &field_role,
         )
         .child(div().child(query))
-        .child(caret_element(&field_style))
+        .child(section_caret_element(&field_style))
         .id("recursive-field")
         .role(Role::TextInput)
         .aria_label(accessibility::RECURSIVE_SEARCH_FIELD)
         .test_support();
-        let mut column = self.panel_with(&modal).child(header).child(field);
+        let mut column = panel_element(&modal, &modal_role)
+            .child(header)
+            .child(field);
         if let Some(recursive) = self.search.as_ref().and_then(|ui| ui.recursive.as_ref()) {
             let cursor = recursive.list.cursor;
             let first = recursive.list.first;
@@ -2830,9 +2979,9 @@ impl Root {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(modal.shape.item_gap)
-                        .px(modal.shape.item_padding_x)
-                        .py(modal.shape.item_padding_y)
+                        .gap(modal_role.item_gap)
+                        .px(modal_role.item_padding_x)
+                        .py(modal_role.item_padding_y)
                         .child(div().text_color(accent).child(text))
                         .id(("recursive-row", absolute))
                         .role(Role::ListItem)
@@ -2863,9 +3012,9 @@ impl Root {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(modal.shape.item_gap)
-                        .px(modal.shape.item_padding_x)
-                        .py(modal.shape.item_padding_y)
+                        .gap(modal_role.item_gap)
+                        .px(modal_role.item_padding_x)
+                        .py(modal_role.item_padding_y)
                         .child(name)
                         .child(div().text_color(meta).child(row.dir.clone()))
                         .id(("recursive-row", absolute))
@@ -2922,6 +3071,7 @@ impl Root {
             false,
             true,
             &modal,
+            &modal_role,
             cx.as_deref_mut(),
         );
         let open_tab = self.search_modal_button(
@@ -2931,6 +3081,7 @@ impl Root {
             false,
             true,
             &modal,
+            &modal_role,
             cx.as_deref_mut(),
         );
         let open_split = self.search_modal_button(
@@ -2940,6 +3091,7 @@ impl Root {
             false,
             true,
             &modal,
+            &modal_role,
             cx.as_deref_mut(),
         );
         let copy_path = self.search_modal_button(
@@ -2949,13 +3101,14 @@ impl Root {
             false,
             true,
             &modal,
+            &modal_role,
             cx.as_deref_mut(),
         );
         let footer = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(modal.shape.control_gap)
+            .gap(modal_role.control_gap)
             .child(open)
             .child(open_tab)
             .child(open_split)
@@ -2971,7 +3124,7 @@ impl Root {
                 },
             ));
         }
-        let panel = stop_pointer(column.w(relative(modal.shape.width_share)))
+        let panel = stop_pointer(column.w(relative(modal_role.width_share)))
             .id("recursive-panel")
             .test_support();
         let layer = div()
@@ -2997,7 +3150,8 @@ impl Root {
         hover: SearchHover,
         active: bool,
         filled: bool,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
+        role: &RoleMetrics,
         cx: Option<&mut Context<Self>>,
     ) -> impl IntoElement + use<> {
         let hovered = self
@@ -3006,8 +3160,8 @@ impl Root {
             .is_some_and(|ui| ui.hover == Some(hover));
         let colour = if active { style.accent } else { style.fg };
         let mut button = div()
-            .px(style.shape.button_padding_x)
-            .py(style.shape.button_padding_y)
+            .px(role.button_padding_x)
+            .py(role.button_padding_y)
             .text_color(colour)
             .child(label)
             .id(id)
@@ -3044,17 +3198,18 @@ impl Root {
         label: &'static str,
         id: &'static str,
         control: SearchHover,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
         cx: Option<&mut Context<Self>>,
     ) -> impl IntoElement + use<> {
+        let role = LayoutMetrics::for_text_size(style.font.size).role(LayoutRole::SearchBar);
         let colour = if control == SearchHover::Ok {
             style.accent
         } else {
             style.fg
         };
         let mut button = div()
-            .px(style.shape.button_padding_x)
-            .py(style.shape.button_padding_y)
+            .px(role.button_padding_x)
+            .py(role.button_padding_y)
             .text_color(colour)
             .child(label)
             .id(id)
@@ -3087,7 +3242,7 @@ impl Root {
     fn search_button_background_with(
         &self,
         control: SearchHover,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
     ) -> Option<Rgba> {
         let hovered = self
             .search
@@ -3100,13 +3255,13 @@ impl Root {
     /// (R-214).
     #[cfg(test)]
     pub(super) fn search_button_background(&self, control: SearchHover) -> Option<Rgba> {
-        let style = surface::resolve(&self.theme, "search_bar");
+        let style = resolve_section(&self.theme, SectionId::OverlayInput);
         self.search_button_background_with(control, &style)
     }
 
-    /// The fill of one recursive result row from its resolved surface
+    /// The fill of one recursive result row from its resolved section
     /// (R-214, R-215).
-    fn search_row_background_with(&self, index: usize, style: &ResolvedSurface) -> Option<Rgba> {
+    fn search_row_background_with(&self, index: usize, style: &ResolvedSection) -> Option<Rgba> {
         let ui = self.search.as_ref()?;
         let recursive = ui.recursive.as_ref()?;
         if recursive.list.cursor == index {
@@ -3122,7 +3277,7 @@ impl Root {
     /// hover tint, or none (R-214, R-215).
     #[cfg(test)]
     pub(super) fn search_row_background(&self, index: usize) -> Option<Rgba> {
-        let style = surface::resolve(&self.theme, "search_modal");
+        let style = resolve_section(&self.theme, SectionId::OverlayPanel);
         self.search_row_background_with(index, &style)
     }
 
@@ -3170,9 +3325,10 @@ fn conflict_card_element(
     at: &Location,
     size: Option<u64>,
     modified: Option<SystemTime>,
-    style: &ResolvedSurface,
+    style: &ResolvedSection,
     id: &'static str,
 ) -> impl IntoElement + use<> {
+    let role = LayoutMetrics::for_text_size(style.font.size).role(LayoutRole::Input);
     let name = at
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -3183,20 +3339,20 @@ fn conflict_card_element(
     div()
         .flex()
         .flex_col()
-        .gap(style.shape.item_gap)
-        .px(style.shape.item_padding_x)
-        .py(style.shape.item_padding_y)
+        .gap(role.item_gap)
+        .px(role.item_padding_x)
+        .py(role.item_padding_y)
         .bg(style.active_bg)
-        .child(div().text_color(style.muted_fg).child(title))
+        .child(div().text_color(style.muted).child(title))
         .child(div().text_color(style.fg).child(name))
         .child(
             div()
-                .text_color(style.muted_fg)
+                .text_color(style.muted)
                 .child(format!("size {size_text}")),
         )
         .child(
             div()
-                .text_color(style.muted_fg)
+                .text_color(style.muted)
                 .child(format!("modified {time_text}")),
         )
         .id(id)
@@ -3287,28 +3443,47 @@ mod tests {
     use crate::colour::{hex, token};
     use crate::gpui_prelude::Styled;
 
-    const OVERLAY_SURFACES: &[&str] = &[
-        "hint",
-        "palette",
-        "favorite_files",
-        "tasks",
-        "history",
-        "properties",
-        "checksum",
-        "menu",
-        "input",
-        "search_bar",
-        "search_modal",
-        "notices",
+    const OVERLAY_SURFACES: &[(&str, SectionId, LayoutRole)] = &[
+        ("hint", SectionId::OverlayPanel, LayoutRole::Hint),
+        ("tasks", SectionId::OverlayPanel, LayoutRole::Tasks),
+        ("palette", SectionId::OverlayPanel, LayoutRole::Palette),
+        ("history", SectionId::OverlayPanel, LayoutRole::History),
+        (
+            "favorite_files",
+            SectionId::OverlayPanel,
+            LayoutRole::FavoriteFiles,
+        ),
+        ("checksum", SectionId::OverlayPanel, LayoutRole::Checksum),
+        ("menu", SectionId::OverlayMenu, LayoutRole::Menu),
+        ("input", SectionId::OverlayInput, LayoutRole::Input),
+        ("search_bar", SectionId::OverlayInput, LayoutRole::SearchBar),
+        (
+            "search_modal",
+            SectionId::OverlayPanel,
+            LayoutRole::SearchModal,
+        ),
+        (
+            "properties",
+            SectionId::OverlayPanel,
+            LayoutRole::Properties,
+        ),
+        ("notices", SectionId::OverlayNotice, LayoutRole::Notices),
     ];
 
     fn theme_with(text: &str) -> Theme {
         Theme::from_text(Path::new("/tmp/theme-overlay.toml"), text).expect("the theme text parses")
     }
 
-    fn assert_default_panel_matches(theme: &Theme, name: &str) {
-        let expected = surface::resolve(theme, name);
-        let mut panel = named_panel(theme, name);
+    fn assert_default_panel_matches(
+        theme: &Theme,
+        name: &str,
+        section: SectionId,
+        role: LayoutRole,
+    ) {
+        let expected = resolve_section(theme, section);
+        let metrics = LayoutMetrics::for_text_size(expected.font.size);
+        let role = metrics.role(role);
+        let mut panel = panel_element(&expected, &role);
         let drawn = panel.style();
         assert_eq!(drawn.background, Some(expected.bg.into()), "{name} bg");
         assert_eq!(drawn.text.color, Some(expected.fg.into()), "{name} fg");
@@ -3319,19 +3494,15 @@ mod tests {
         );
         assert_eq!(
             drawn.padding.left,
-            Some(expected.shape.padding_x.into()),
+            Some(role.padding_x.into()),
             "{name} padding x"
         );
         assert_eq!(
             drawn.padding.top,
-            Some(expected.shape.padding_y.into()),
+            Some(role.padding_y.into()),
             "{name} padding y"
         );
-        assert_eq!(
-            drawn.gap.width,
-            Some(expected.shape.gap.into()),
-            "{name} gap"
-        );
+        assert_eq!(drawn.gap.width, Some(role.gap.into()), "{name} gap");
         assert_eq!(
             drawn.border_widths.left,
             Some(expected.border.width.into()),
@@ -3355,23 +3526,25 @@ mod tests {
     #[test]
     fn the_default_panel_keeps_the_current_look_for_every_overlay_surface() {
         let theme = Theme::default();
-        for &name in OVERLAY_SURFACES {
-            assert_default_panel_matches(&theme, name);
+        for &(name, section, role) in OVERLAY_SURFACES {
+            assert_default_panel_matches(&theme, name, section, role);
         }
-        let default = surface::resolve(&theme, "palette");
+        let metrics = LayoutMetrics::for_text_size(13.0);
+        let default = resolve_section(&theme, SectionId::OverlayPanel);
         assert_eq!(default.bg, token(&theme, "region", "pane_bg"));
         assert_eq!(default.fg, token(&theme, "row", "name"));
-        assert_eq!(default.shape.gap, px(2.0));
-        assert_eq!(default.shape.padding_x, px(8.0));
-        assert_eq!(default.shape.padding_y, px(6.0));
+        let palette = metrics.role(LayoutRole::Palette);
+        assert_eq!(palette.gap, px(2.0));
+        assert_eq!(palette.padding_x, px(8.0));
+        assert_eq!(palette.padding_y, px(6.0));
         assert_eq!(default.font.size, 13.0);
         assert_eq!(default.radius, crate::colour::radius(&theme, "panel"));
-        let notices = surface::resolve(&theme, "notices");
-        assert_eq!(notices.shape.padding_x, px(16.0));
-        assert_eq!(notices.shape.padding_y, px(12.0));
-        let tasks = surface::resolve(&theme, "tasks");
-        assert_eq!(tasks.shape.padding_x, px(16.0));
-        assert_eq!(tasks.shape.padding_y, px(12.0));
+        let notices = metrics.role(LayoutRole::Notices);
+        assert_eq!(notices.padding_x, px(16.0));
+        assert_eq!(notices.padding_y, px(12.0));
+        let tasks = metrics.role(LayoutRole::Tasks);
+        assert_eq!(tasks.padding_x, px(16.0));
+        assert_eq!(tasks.padding_y, px(12.0));
     }
 
     #[test]
@@ -3386,7 +3559,10 @@ mod tests {
              font_weight = 500.0\n\
              radius = 5.0\n",
         );
-        let mut palette_panel = named_panel(&theme, "palette");
+        let panel_style = resolve_section(&theme, SectionId::OverlayPanel);
+        let metrics = LayoutMetrics::for_text_size(panel_style.font.size);
+        let palette_role = metrics.role(LayoutRole::Palette);
+        let mut palette_panel = panel_element(&panel_style, &palette_role);
         let drawn = palette_panel.style();
         assert_eq!(drawn.background, Some(hex("#101112").into()));
         assert_eq!(drawn.text.color, Some(hex("#202122").into()));
@@ -3398,44 +3574,37 @@ mod tests {
         assert_eq!(drawn.padding.top, Some(px(6.0).into()));
         assert_eq!(drawn.gap.width, Some(px(2.0).into()));
 
-        let hint = surface::resolve(&theme, "hint");
+        let hint = resolve_section(&theme, SectionId::OverlayPanel);
         assert_eq!(hint.bg, hex("#101112"));
         assert_eq!(hint.fg, hex("#202122"));
-        assert_eq!(hint.shape.gap, px(2.0));
+        let hint_role = metrics.role(LayoutRole::Hint);
+        assert_eq!(hint_role.gap, px(2.0));
         assert_eq!(hint.radius, px(5.0));
-        let mut hint_panel = named_panel(&theme, "hint");
+        let mut hint_panel = panel_element(&hint, &hint_role);
         assert_eq!(hint_panel.style().background, Some(hint.bg.into()));
-        let tasks = surface::resolve(&theme, "tasks");
+        let tasks = resolve_section(&theme, SectionId::OverlayPanel);
         assert_eq!(tasks.bg, hex("#101112"));
         assert_eq!(tasks.font.size, 14.0);
-        let window = surface::resolve(&theme, "window");
+        let window = resolve_section(&theme, SectionId::Window);
         assert_eq!(window.bg, token(&theme, "region", "pane_bg"));
         assert_eq!(window.font.size, 13.0);
     }
 
     #[test]
-    fn the_global_shadow_reaches_only_floating_panels_and_explicit_shadow_any() {
+    fn the_global_shadow_reaches_every_overlay_panel_and_an_explicit_shadow_draws() {
         let global = theme_with(
             "[metrics.shadow]\ncolor = \"#11223380\"\noffset_x = 2.0\noffset_y = 4.0\nblur = 8.0\nspread = 1.0\n",
         );
-        for &name in OVERLAY_SURFACES {
-            let mut panel = named_panel(&global, name);
+        for &(name, section, role) in OVERLAY_SURFACES {
+            let style = resolve_section(&global, section);
+            let metrics = LayoutMetrics::for_text_size(style.font.size);
+            let role = metrics.role(role);
+            let mut panel = panel_element(&style, &role);
             assert_eq!(
                 panel.style().box_shadow.as_ref().map_or(0, Vec::len),
                 1,
                 "{name} draws shadow"
             );
-        }
-        for name in [
-            "window",
-            "pane_empty",
-            "pane_header",
-            "prompt",
-            "status",
-            "drag",
-        ] {
-            let style = surface::resolve(&global, name);
-            assert!(style.shadow.boxes.is_empty(), "{name} stays clear");
         }
         let explicit = theme_with(
             "[window]\n\
@@ -3443,11 +3612,15 @@ mod tests {
              \n[main.pane]\n\
              shadow = { color = \"#11223380\", offset_y = 2.0, blur = 4.0 }\n",
         );
-        let mut window = panel_element(&surface::resolve(&explicit, "window"));
+        let window_style = resolve_section(&explicit, SectionId::Window);
+        let window_metrics = LayoutMetrics::for_text_size(window_style.font.size);
+        let mut window = panel_element(&window_style, &window_metrics.role(LayoutRole::Window));
         assert_eq!(window.style().box_shadow.as_ref().map_or(0, Vec::len), 1);
-        let mut empty = panel_element(&surface::resolve(&explicit, "pane_empty"));
+        let pane_style = resolve_section(&explicit, SectionId::MainPane);
+        let pane_metrics = LayoutMetrics::for_text_size(pane_style.font.size);
+        let mut empty = panel_element(&pane_style, &pane_metrics.role(LayoutRole::PaneEmpty));
         assert_eq!(empty.style().box_shadow.as_ref().map_or(0, Vec::len), 1);
-        let hint = surface::resolve(&explicit, "hint");
+        let hint = resolve_section(&explicit, SectionId::OverlayPanel);
         assert!(hint.shadow.boxes.is_empty());
     }
 
@@ -3556,9 +3729,11 @@ mod w6_tests {
         assert_eq!(root.overlay, Overlay::ViewSettings);
         assert!(root.overlay_element().is_some());
         let rows = root.view_settings_rows();
-        assert_eq!(rows.len(), 17);
+        assert_eq!(rows.len(), 18);
         assert_eq!(rows[0].label, "Size");
         assert_eq!(rows[16].label, "Show hidden");
+        assert_eq!(rows[17].label, "Light theme");
+        assert!(!rows[17].checked);
 
         assert!(root.on_key("j", false, false, false));
         assert_eq!(
@@ -3580,6 +3755,11 @@ mod w6_tests {
             root.view_settings.as_ref().map(|state| state.cursor),
             Some(rows.len() - 1)
         );
+        assert!(root.on_key("Enter", false, false, false));
+        assert_eq!(root.state.theme_mode, bower_config::ThemeMode::Light);
+        assert_eq!(root.theme.mode, bower_config::ThemeMode::Light);
+        assert!(root.view_settings_rows()[rows.len() - 1].checked);
+        assert!(root.on_key("k", false, false, false));
         assert!(root.on_key("Enter", false, false, false));
         let pane = focused_pane(&root);
         assert!(pane.show_hidden);
@@ -3666,6 +3846,33 @@ mod w6_tests {
                 let pane = focused_pane(root);
                 assert!(pane.details_columns.contains(&DetailsColumn::Permissions));
                 assert_eq!(root.overlay, Overlay::ViewSettings);
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn view_settings_light_theme_row_hovers_and_clicks(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut root = temp_root(&dir);
+        assert!(root.open_view_settings(PaneId(1), (20.0, 30.0)));
+        let light_row = root.view_settings_rows().len() - 1;
+        let (window, view) = live_window(root, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("view-settings-panel").is_some());
+            window.hover(("view-settings-row", light_row), cx);
+            view.read_with(cx, |root, _| {
+                let state = root.view_settings.as_ref().expect("the open popover");
+                assert_eq!(state.cursor, light_row);
+                assert_eq!(state.hover, Some(light_row));
+            });
+            window.click(("view-settings-row", light_row), cx);
+            view.read_with(cx, |root, _| {
+                assert_eq!(root.theme.mode, bower_config::ThemeMode::Light);
+                assert_eq!(root.state.theme_mode, bower_config::ThemeMode::Light);
+                assert!(root.view_settings_rows()[light_row].checked);
             });
         })
         .unwrap();
