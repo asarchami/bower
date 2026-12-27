@@ -1566,7 +1566,7 @@ mod tests {
         let style = surface::resolve(&theme, "pane");
         assert_eq!(row_height(&style), ROW_HEIGHT);
         let mut larger = theme.clone();
-        larger.text.size = 15.0;
+        larger.typography.size = Some(15.0);
         let style = surface::resolve(&larger, "pane");
         assert_eq!(row_height(&style), 24.0);
     }
@@ -1575,7 +1575,6 @@ mod tests {
     fn the_default_pane_surface_matches_the_current_look() {
         let theme = shipped();
         let style = surface::resolve(&theme, "pane");
-        let drag = surface::resolve(&theme, "drag");
         assert_eq!(style.bg, token(&theme, "region", "pane_bg"));
         assert_eq!(style.fg, token(&theme, "row", "name"));
         assert_eq!(style.muted_fg, token(&theme, "row", "meta"));
@@ -1583,14 +1582,23 @@ mod tests {
         assert_eq!(style.accent, token(&theme, "palette", "accent"));
         assert_eq!(style.marked_bg, token(&theme, "row", "marked_bg"));
         assert_eq!(style.border.focus_color, token(&theme, "palette", "accent"));
-        assert_eq!(style.border.focus_width, px(theme.border.focus_width));
+        assert_eq!(
+            style.border.focus_width,
+            px(theme.metrics.focus_width.unwrap_or(2.0))
+        );
         assert_eq!(style.radius, radius(&theme, "row"));
-        assert_eq!(style.font.size, theme.text.size);
+        assert_eq!(style.font.size, theme.typography.size.unwrap_or(13.0));
         assert_eq!(style.shape.row_height, px(ROW_HEIGHT));
         assert_eq!(style.shape.item_gap, px(6.0));
         assert_eq!(style.shape.icon_width, px(14.0));
         assert_eq!(style.icon.get("dir"), Some(&token(&theme, "icon", "dir")));
+    }
 
+    #[test]
+    fn the_default_pane_delegate_uses_the_section_colours() {
+        let theme = shipped();
+        let style = surface::resolve(&theme, "pane");
+        let drag = surface::resolve(&theme, "drag");
         let mut delegate = delegate_of(&theme);
         let plain = RowState {
             current: false,
@@ -1623,27 +1631,28 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_pane_override_changes_the_row_style_and_row_height() {
-        let theme = inline(
-            "[surface.pane]\n\
+    fn pane_override_theme() -> Theme {
+        inline(
+            "[icons]\ndir = \"#131415\"\n\
+             \n[main.pane]\n\
              bg = \"#010203\"\n\
              fg = \"#040506\"\n\
-             muted_fg = \"#0d0e0f\"\n\
+             muted = \"#0d0e0f\"\n\
              accent = \"#0a0b0c\"\n\
-             hidden_fg = \"#101112\"\n\
+             hidden = \"#101112\"\n\
              marked_bg = \"#070809\"\n\
-             icon.dir = \"#131415\"\n\
-             font.family = \"monospace\"\n\
-             font.size = 15.0\n\
-             font.weight = 500.0\n\
-             border.focus_color = \"#161718\"\n\
-             border.focus_width = 3.0\n\
-             radius = 4.0\n\
-             shape.row_height = 26.0\n\
-             shape.item_gap = 8.0\n\
-             shape.icon_width = 18.0\n",
-        );
+             font_family = \"monospace\"\n\
+             font_size = 17.0\n\
+             font_weight = 500.0\n\
+             focus_color = \"#161718\"\n\
+             focus_width = 3.0\n\
+             radius = 4.0\n",
+        )
+    }
+
+    #[test]
+    fn a_pane_override_changes_the_row_style_and_row_height() {
+        let theme = pane_override_theme();
         let style = surface::resolve(&theme, "pane");
         assert_eq!(style.bg, hex("#010203"));
         assert_eq!(style.fg, hex("#040506"));
@@ -1653,17 +1662,22 @@ mod tests {
         assert_eq!(style.marked_bg, hex("#070809"));
         assert_eq!(style.icon.get("dir"), Some(&hex("#131415")));
         assert_eq!(style.font.family.as_deref(), Some("monospace"));
-        assert_eq!(style.font.size, 15.0);
+        assert_eq!(style.font.size, 17.0);
         assert_eq!(style.font.weight, Some(500.0));
         assert_eq!(style.border.focus_color, hex("#161718"));
         assert_eq!(style.border.focus_width, px(3.0));
         assert_eq!(style.radius, px(4.0));
-        assert_eq!(style.shape.item_gap, px(8.0));
-        assert_eq!(style.shape.icon_width, px(18.0));
+        assert_eq!(style.shape.item_gap, px(6.0));
+        assert_eq!(style.shape.icon_width, px(14.0));
         assert_eq!(row_height(&style), 26.0);
+    }
 
+    #[test]
+    fn a_pane_override_reaches_the_drag_and_delegate() {
+        let theme = pane_override_theme();
+        let style = surface::resolve(&theme, "pane");
         let drag = surface::resolve(&theme, "drag");
-        assert_eq!(drag.marked_bg, token(&theme, "row", "marked_bg"));
+        assert_eq!(drag.marked_bg, style.marked_bg);
         let delegate = delegate_of(&theme);
         let plain = RowState {
             current: false,
@@ -1683,12 +1697,11 @@ mod tests {
     }
 
     #[test]
-    fn pane_drop_marks_read_the_drag_surface() {
+    fn pane_drop_marks_read_the_pane_section() {
         let theme = inline(
-            "[surface.pane]\nbg = \"#010203\"\n\
-             \n[surface.drag]\n\
+            "[main.pane]\nbg = \"#010203\"\n\
              marked_bg = \"#111213\"\n\
-             rejected = \"#212223\"\n\
+             danger = \"#212223\"\n\
              accent = \"#313233\"\n",
         );
         let pane = surface::resolve(&theme, "pane");

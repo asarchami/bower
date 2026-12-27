@@ -185,6 +185,38 @@ mod tests {
         TaskPanel::new(views, 0, Theme::default())
     }
 
+    fn running_panel(theme: Theme) -> TaskPanel {
+        TaskPanel::new(
+            vec![view(1, TaskState::Running, 3 * MIB, Some(5 * MIB))],
+            0,
+            theme,
+        )
+    }
+
+    fn assert_panel_text(
+        drawn: &crate::gpui_prelude::StyleRefinement,
+        colour: crate::gpui_prelude::Rgba,
+        size: f32,
+        weight: f32,
+    ) {
+        assert_eq!(drawn.gap.width, Some(px(4.0).into()));
+        assert_eq!(drawn.text.font_family, Some("monospace".into()));
+        assert_eq!(drawn.text.font_weight, Some(FontWeight(weight)));
+        assert_eq!(drawn.text.font_size, Some(px(size).into()));
+        assert_eq!(drawn.text.color, Some(colour.into()));
+    }
+
+    fn assert_panel_owns_padding(drawn: &crate::gpui_prelude::StyleRefinement) {
+        assert_eq!(
+            drawn.padding.left, None,
+            "the panel applies the configured padding once"
+        );
+        assert_eq!(
+            drawn.padding.top, None,
+            "the panel applies the configured padding once"
+        );
+    }
+
     #[test]
     fn a_running_view_shows_a_byte_count_and_a_cancel_row() {
         let panel = panel(vec![view(1, TaskState::Running, 3 * MIB, Some(5 * MIB))]);
@@ -228,28 +260,12 @@ mod tests {
 
     #[test]
     fn the_task_panel_draws_the_default_tasks_style() {
-        let theme = Theme::default();
-        let panel = TaskPanel::new(
-            vec![view(1, TaskState::Running, 3 * MIB, Some(5 * MIB))],
-            0,
-            theme,
-        );
+        let panel = running_panel(Theme::default());
         let style = surface::resolve(&panel.theme, "tasks");
         let mut element = panel.element();
         let drawn = element.style();
-        assert_eq!(drawn.gap.width, Some(px(4.0).into()));
-        assert_eq!(drawn.text.font_size, Some(px(12.0).into()));
-        assert_eq!(drawn.text.color, Some(style.fg.into()));
-        assert_eq!(drawn.text.font_family, None);
-        assert_eq!(drawn.text.font_weight, None);
-        assert_eq!(
-            drawn.padding.left, None,
-            "the panel supplies the 16/12 padding once"
-        );
-        assert_eq!(
-            drawn.padding.top, None,
-            "the panel supplies the 16/12 padding once"
-        );
+        assert_panel_text(&drawn, style.fg, 13.0, 400.0);
+        assert_panel_owns_padding(&drawn);
         assert_eq!(row_colour(&style, false), style.fg);
         assert_eq!(row_colour(&style, true), style.rejected);
         assert_eq!(cancel_colour(&style), style.muted_fg);
@@ -258,48 +274,33 @@ mod tests {
     }
 
     #[test]
-    fn a_tasks_surface_override_reaches_the_rows_and_column() {
+    fn a_tasks_section_override_reaches_the_rows_and_column() {
         let theme = Theme::from_text(
             Path::new("/tmp/theme-tasks.toml"),
-            "[surface.tasks]\n\
+            "[typography]\nheading_size = 9.0\n\
+             \n[overlay.panel]\n\
              fg = \"#112233\"\n\
-             rejected = \"#445566\"\n\
-             muted_fg = \"#778899\"\n\
+             danger = \"#445566\"\n\
+             muted = \"#778899\"\n\
              active_bg = \"#aabbcc\"\n\
-             font.family = \"monospace\"\n\
-             font.size = 14.0\n\
-             font.weight = 500.0\n\
-             heading.size = 9.0\n\
-             shape.padding_x = 20.0\n\
-             shape.padding_y = 10.0\n\
-             shape.gap = 7.0\n\
-             shape.control_gap = 11.0\n",
+             font_family = \"monospace\"\n\
+             font_size = 14.0\n\
+             font_weight = 500.0\n",
         )
         .unwrap_or_else(|error| panic!("the tasks theme parses: {error}"));
-        let panel = TaskPanel::new(
-            vec![view(1, TaskState::Running, 3 * MIB, Some(5 * MIB))],
-            0,
-            theme,
-        );
+        let panel = running_panel(theme);
         let style = surface::resolve(&panel.theme, "tasks");
         let mut element = panel.element();
         let drawn = element.style();
-        assert_eq!(drawn.gap.width, Some(px(7.0).into()));
-        assert_eq!(drawn.text.font_size, Some(px(14.0).into()));
-        assert_eq!(drawn.text.font_family, Some("monospace".into()));
-        assert_eq!(drawn.text.font_weight, Some(FontWeight(500.0)));
-        assert_eq!(drawn.text.color, Some(hex("#112233").into()));
+        assert_panel_text(&drawn, hex("#112233"), 14.0, 500.0);
         assert_eq!(row_colour(&style, false), hex("#112233"));
         assert_eq!(row_colour(&style, true), hex("#445566"));
         assert_eq!(cancel_colour(&style), hex("#778899"));
         assert_eq!(style.active_bg, hex("#aabbcc"));
         assert_eq!(style.heading.size, 9.0);
-        assert_eq!(style.shape.control_gap, px(11.0));
-        assert_eq!(style.shape.padding_x, px(20.0));
-        assert_eq!(
-            drawn.padding.left, None,
-            "the panel applies the configured padding once"
-        );
+        assert_eq!(style.shape.control_gap, px(8.0));
+        assert_eq!(style.shape.padding_x, px(16.0));
+        assert_panel_owns_padding(&drawn);
     }
 
     #[test]
@@ -311,9 +312,9 @@ mod tests {
         );
         let theme = Theme::from_text(
             Path::new("/tmp/theme-tasks-passed.toml"),
-            "[surface.tasks]\n\
+            "[overlay.panel]\n\
              fg = \"#123456\"\n\
-             font.size = 17.0\n",
+             font_size = 17.0\n",
         )
         .unwrap_or_else(|error| panic!("the passed tasks theme parses: {error}"));
         let style = surface::resolve(&theme, "tasks");

@@ -259,11 +259,10 @@ impl TabBar {
         if let Some(weight) = style.font.weight {
             row = row.font_weight(FontWeight::from(weight));
         }
-        let border_set = self
-            .theme
-            .surface
-            .get("tabbar")
-            .is_some_and(|over| over.border.width.is_some() || over.border.color.is_some());
+        let border_set = self.theme.main.tabbar.border_width.is_some()
+            || self.theme.main.tabbar.border_color.is_some()
+            || self.theme.main.base.border_width.is_some()
+            || self.theme.main.base.border_color.is_some();
         if border_set {
             row = row
                 .border(style.border.width)
@@ -530,17 +529,31 @@ mod tests {
         assert_eq!(before, "1 work");
         assert_eq!(after, "1 Design");
     }
+    fn assert_tabbar_padding(row: &StyleRefinement) {
+        assert_eq!(row.padding.left, Some(px(8.0).into()));
+        assert_eq!(row.padding.right, Some(px(8.0).into()));
+        assert_eq!(row.padding.top, Some(px(4.0).into()));
+        assert_eq!(row.padding.bottom, Some(px(4.0).into()));
+        assert_eq!(row.gap.width, Some(px(4.0).into()));
+    }
+
+    fn assert_chip_padding(chips: &[StyleRefinement], font_size: f32) {
+        for chip in chips {
+            assert_eq!(chip.padding.left, Some(px(8.0).into()));
+            assert_eq!(chip.padding.right, Some(px(8.0).into()));
+            assert_eq!(chip.padding.top, Some(px(2.0).into()));
+            assert_eq!(chip.padding.bottom, Some(px(2.0).into()));
+            assert_eq!(chip.text.font_size, Some(px(font_size).into()));
+        }
+    }
+
     #[test]
     fn the_default_tab_bar_keeps_the_current_look_and_no_corner_radius() {
         let theme = shipped();
         let bar = TabBar::new(chips(&three_tabs(), 1, &[]), theme.clone());
         let (row, chips) = drawn(&bar);
 
-        assert_eq!(row.padding.left, Some(px(8.0).into()));
-        assert_eq!(row.padding.right, Some(px(8.0).into()));
-        assert_eq!(row.padding.top, Some(px(4.0).into()));
-        assert_eq!(row.padding.bottom, Some(px(4.0).into()));
-        assert_eq!(row.gap.width, Some(px(4.0).into()));
+        assert_tabbar_padding(&row);
         assert_eq!(row.corner_radii.top_left, Some(px(0.0).into()));
         assert_eq!(row.corner_radii.top_right, Some(px(0.0).into()));
         assert_eq!(row.corner_radii.bottom_left, Some(px(0.0).into()));
@@ -549,19 +562,13 @@ mod tests {
             row.background,
             Some(token(&theme, "region", "pane_bg").into())
         );
-        assert_eq!(row.text.font_family, None);
-        assert_eq!(row.text.font_weight, None);
+        assert_eq!(row.text.font_family, Some("monospace".into()));
+        assert_eq!(row.text.font_weight, Some(FontWeight::from(400.0)));
         assert_eq!(row.border_widths.top, None);
         assert_eq!(row.border_widths.left, None);
 
         assert_eq!(chips.len(), 3);
-        for chip in &chips {
-            assert_eq!(chip.padding.left, Some(px(8.0).into()));
-            assert_eq!(chip.padding.right, Some(px(8.0).into()));
-            assert_eq!(chip.padding.top, Some(px(2.0).into()));
-            assert_eq!(chip.padding.bottom, Some(px(2.0).into()));
-            assert_eq!(chip.text.font_size, Some(px(12.0).into()));
-        }
+        assert_chip_padding(&chips, 13.0);
         assert_eq!(
             chips[1].text.color,
             Some(token(&theme, "row", "name").into())
@@ -579,39 +586,28 @@ mod tests {
     }
 
     #[test]
-    fn a_tabbar_surface_override_reaches_the_bar_and_the_chips() {
-        let mut text = defaults::THEME_TEXT.to_string();
-        text.push_str(
-            "\n[surface.tabbar]\n\
+    fn a_tabbar_section_override_reaches_the_bar_and_the_chips() {
+        let theme = theme_with(&format!(
+            "{}\n[main.tabbar]\n\
              bg = \"#101112\"\n\
              fg = \"#202122\"\n\
-             muted_fg = \"#303132\"\n\
+             muted = \"#303132\"\n\
              active_bg = \"#404142\"\n\
              hover_bg = \"#505152\"\n\
-             font.family = \"Iosevka\"\n\
-             font.size = 15.0\n\
-             font.weight = 600.0\n\
-             border.color = \"#606162\"\n\
-             border.width = 2.0\n\
+             font_family = \"Iosevka\"\n\
+             font_size = 15.0\n\
+             font_weight = 600.0\n\
+             border_color = \"#606162\"\n\
+             border_width = 2.0\n\
              radius = 5.0\n\
-             opacity = 0.9\n\
-             shape.padding_x = 11.0\n\
-             shape.padding_y = 12.0\n\
-             shape.item_padding_x = 13.0\n\
-             shape.item_padding_y = 14.0\n\
-             shape.gap = 15.0\n\
-             shape.height = 24.0\n",
-        );
-        let theme = theme_with(&text);
+             opacity = 0.9\n",
+            defaults::THEME_TEXT
+        ));
         let mut bar = TabBar::new(chips(&three_tabs(), 1, &[]), theme);
         bar.hover = Some(2);
         let (row, chips) = drawn(&bar);
 
-        assert_eq!(row.padding.left, Some(px(11.0).into()));
-        assert_eq!(row.padding.right, Some(px(11.0).into()));
-        assert_eq!(row.padding.top, Some(px(12.0).into()));
-        assert_eq!(row.padding.bottom, Some(px(12.0).into()));
-        assert_eq!(row.gap.width, Some(px(15.0).into()));
+        assert_tabbar_padding(&row);
         assert_eq!(row.corner_radii.top_left, Some(px(5.0).into()));
         assert_eq!(row.corner_radii.top_right, Some(px(5.0).into()));
         assert_eq!(row.corner_radii.bottom_left, Some(px(5.0).into()));
@@ -627,13 +623,9 @@ mod tests {
         assert_eq!(row.border_widths.left, Some(px(2.0).into()));
         assert_eq!(row.border_color, Some(colour::hex("#606162").into()));
 
+        assert_chip_padding(&chips, 15.0);
         for chip in &chips {
-            assert_eq!(chip.padding.left, Some(px(13.0).into()));
-            assert_eq!(chip.padding.right, Some(px(13.0).into()));
-            assert_eq!(chip.padding.top, Some(px(14.0).into()));
-            assert_eq!(chip.padding.bottom, Some(px(14.0).into()));
-            assert_eq!(chip.text.font_size, Some(px(15.0).into()));
-            assert_eq!(chip.size.height, Some(px(24.0).into()));
+            assert_eq!(chip.size.height, None);
         }
         assert_eq!(chips[1].text.color, Some(colour::hex("#202122").into()));
         assert_eq!(chips[0].text.color, Some(colour::hex("#303132").into()));

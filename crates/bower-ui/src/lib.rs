@@ -12,6 +12,7 @@ pub mod hints;
 pub mod icons;
 pub mod input;
 pub mod keymap_editor;
+pub mod layout_metrics;
 pub mod menu;
 pub mod native_drag;
 pub mod notification;
@@ -32,7 +33,8 @@ pub mod undo;
 
 pub use root::ExternalEvent;
 
+pub use layout_metrics::{LayoutMetrics, LayoutRole, RoleMetrics};
 pub use surface::{
-    ResolvedBorder, ResolvedCaret, ResolvedFont, ResolvedHeading, ResolvedSeparator,
-    ResolvedShadow, ResolvedShape, ResolvedSurface,
+    ResolvedBorder, ResolvedCaret, ResolvedFont, ResolvedHeading, ResolvedIcons, ResolvedSection,
+    ResolvedSeparator, ResolvedShadow, ResolvedShape, ResolvedSurface, SectionId, resolve_section,
 };

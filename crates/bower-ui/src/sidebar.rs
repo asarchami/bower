@@ -793,33 +793,26 @@ mod tests {
         Theme::from_text(
             Path::new("/tmp/sidebar-theme.toml"),
             &format!(
-                "{}\n[surface.sidebar]\n\
+                "{}\n[typography]\nheading_size = 10.0\n\
+                 \n[icons]\ndir = \"#616263\"\nsidebar = \"#212223\"\n\
+                 \n[sidebar]\n\
                  bg = \"#010203\"\n\
                  fg = \"#111213\"\n\
-                 muted_fg = \"#212223\"\n\
+                 muted = \"#212223\"\n\
                  hover_bg = \"#313233\"\n\
                  active_bg = \"#414243\"\n\
                  marked_bg = \"#515253\"\n\
-                 icon.dir = \"#616263\"\n\
-                 font.family = \"Iosevka\"\n\
-                 font.size = 14.0\n\
-                 font.weight = 600.0\n\
-                 heading.size = 10.0\n\
-                 heading.color = \"#717273\"\n\
-                 heading.margin_top = 2.0\n\
-                 heading.padding_top = 3.0\n\
-                 heading.border_color = \"#818283\"\n\
-                 heading.border_width = 4.0\n\
-                 border.focus_color = \"#919293\"\n\
-                 border.focus_width = 5.0\n\
+                 font_family = \"Iosevka\"\n\
+                 font_size = 14.0\n\
+                 font_weight = 600.0\n\
+                 focus_color = \"#919293\"\n\
+                 focus_width = 5.0\n\
                  radius = 7.0\n\
-                 shape.padding_x = 11.0\n\
-                 shape.padding_y = 12.0\n\
-                 shape.gap = 8.0\n\
-                 shape.item_gap = 9.0\n\
-                 shape.icon_width = 15.0\n\
-                 shape.min_width = 13.0\n\
-                 opacity = 0.8\n",
+                 opacity = 0.8\n\
+                 \n[sidebar.heading]\n\
+                 fg = \"#717273\"\n\
+                 border_color = \"#818283\"\n\
+                 border_width = 4.0\n",
                 defaults::THEME_TEXT
             ),
         )
@@ -852,29 +845,30 @@ mod tests {
         }
     }
 
+    fn assert_default_column_padding(column: &StyleRefinement) {
+        assert_eq!(column.padding.left, Some(px(8.0).into()));
+        assert_eq!(column.padding.right, Some(px(8.0).into()));
+        assert_eq!(column.padding.top, Some(px(6.0).into()));
+        assert_eq!(column.padding.bottom, Some(px(6.0).into()));
+        assert_eq!(column.gap.width, Some(px(2.0).into()));
+        assert_eq!(column.gap.height, Some(px(2.0).into()));
+    }
+
     #[test]
-    fn the_default_sidebar_keeps_the_surface_map_look() {
+    fn the_default_sidebar_column_and_heading_keep_the_look() {
         let theme = shipped_theme();
         let view = SidebarView::new(state(), true, theme.clone());
         let captured = capture(&view);
         let bg = token(&theme, "region", "sidebar_bg");
         let fg = token(&theme, "row", "name");
         let meta = token(&theme, "row", "meta");
-        let accent = token(&theme, "palette", "accent");
-        let cursor_bg = token(&theme, "row", "cursor_bg");
-        let transparent = token(&theme, "palette", "transparent");
 
         assert_eq!(captured.column.background, Some(bg.into()));
-        assert_eq!(captured.column.padding.left, Some(px(8.0).into()));
-        assert_eq!(captured.column.padding.right, Some(px(8.0).into()));
-        assert_eq!(captured.column.padding.top, Some(px(6.0).into()));
-        assert_eq!(captured.column.padding.bottom, Some(px(6.0).into()));
-        assert_eq!(captured.column.gap.width, Some(px(2.0).into()));
-        assert_eq!(captured.column.gap.height, Some(px(2.0).into()));
-        assert_eq!(captured.column.text.font_size, Some(px(12.0).into()));
+        assert_default_column_padding(&captured.column);
+        assert_eq!(captured.column.text.font_size, Some(px(13.0).into()));
         assert_eq!(captured.column.text.color, Some(fg.into()));
-        assert_eq!(captured.column.text.font_family, None);
-        assert_eq!(captured.column.text.font_weight, None);
+        assert_eq!(captured.column.text.font_family, Some("monospace".into()));
+        assert_eq!(captured.column.text.font_weight, Some(FontWeight(400.0)));
         assert_eq!(captured.column.opacity, Some(1.0));
         assert!(
             captured
@@ -890,9 +884,24 @@ mod tests {
         assert_eq!(heading.margin.top, Some(px(4.0).into()));
         assert_eq!(heading.padding.top, Some(px(6.0).into()));
         assert_eq!(heading.border_widths.top, Some(px(1.0).into()));
-        assert_eq!(heading.border_color, Some(meta.into()));
+        assert_eq!(
+            heading.border_color,
+            Some(token(&theme, "region", "border").into())
+        );
         assert_eq!(heading.text.font_size, Some(px(11.0).into()));
         assert_eq!(heading.text.color, Some(meta.into()));
+    }
+
+    #[test]
+    fn the_default_sidebar_rows_and_icons_keep_the_look() {
+        let theme = shipped_theme();
+        let view = SidebarView::new(state(), true, theme.clone());
+        let captured = capture(&view);
+        let fg = token(&theme, "row", "name");
+        let meta = token(&theme, "row", "meta");
+        let accent = token(&theme, "palette", "accent");
+        let cursor_bg = token(&theme, "row", "cursor_bg");
+        let transparent = token(&theme, "palette", "transparent");
 
         let (index, current) = &captured.rows[0];
         assert_eq!(*index, 0);
@@ -922,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sidebar_surface_override_reaches_the_drawn_sidebar() {
+    fn a_sidebar_section_override_reaches_the_drawn_sidebar() {
         let theme = sidebar_override_theme();
         let mut view = SidebarView::new(state(), true, theme);
         view.heading_highlight = Some(0);
@@ -931,13 +940,8 @@ mod tests {
         let captured = capture(&view);
 
         assert_eq!(captured.column.background, Some(hex("#010203").into()));
-        assert_eq!(captured.column.padding.left, Some(px(11.0).into()));
-        assert_eq!(captured.column.padding.right, Some(px(11.0).into()));
-        assert_eq!(captured.column.padding.top, Some(px(12.0).into()));
-        assert_eq!(captured.column.padding.bottom, Some(px(12.0).into()));
-        assert_eq!(captured.column.gap.width, Some(px(8.0).into()));
-        assert_eq!(captured.column.gap.height, Some(px(8.0).into()));
-        assert_eq!(captured.column.min_size.width, Some(px(13.0).into()));
+        assert_default_column_padding(&captured.column);
+        assert_eq!(captured.column.min_size.width, Some(px(0.0).into()));
         assert_eq!(captured.column.text.font_family.as_deref(), Some("Iosevka"));
         assert_eq!(captured.column.text.font_weight, Some(FontWeight(600.0)));
         assert_eq!(captured.column.text.font_size, Some(px(14.0).into()));
@@ -945,8 +949,8 @@ mod tests {
         assert_eq!(captured.column.opacity, Some(0.8));
 
         let (_, heading) = &captured.headings[0];
-        assert_eq!(heading.margin.top, Some(px(2.0).into()));
-        assert_eq!(heading.padding.top, Some(px(3.0).into()));
+        assert_eq!(heading.margin.top, Some(px(4.0).into()));
+        assert_eq!(heading.padding.top, Some(px(6.0).into()));
         assert_eq!(heading.border_widths.top, Some(px(4.0).into()));
         assert_eq!(heading.border_color, Some(hex("#818283").into()));
         assert_eq!(heading.text.font_size, Some(px(10.0).into()));
@@ -957,7 +961,7 @@ mod tests {
         assert_eq!(current.background, Some(hex("#414243").into()));
         assert_eq!(current.border_color, Some(hex("#919293").into()));
         assert_eq!(current.border_widths.left, Some(px(5.0).into()));
-        assert_eq!(current.gap.width, Some(px(9.0).into()));
+        assert_eq!(current.gap.width, Some(px(6.0).into()));
         assert_eq!(current.corner_radii.top_left, Some(px(7.0).into()));
         assert_eq!(current.corner_radii.bottom_right, Some(px(7.0).into()));
         assert_eq!(current.text.color, Some(hex("#111213").into()));
@@ -972,7 +976,7 @@ mod tests {
         let style = surface::resolve(&view.theme, "sidebar");
         let rows = view.rows();
         let mut work = view.icon_element(&style, &rows[1]);
-        assert_eq!(work.style().size.width, Some(px(15.0).into()));
+        assert_eq!(work.style().size.width, Some(px(18.0).into()));
         assert_eq!(work.style().text.color, Some(hex("#212223").into()));
     }
 

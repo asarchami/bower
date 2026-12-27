@@ -4,7 +4,7 @@ Depends on: W2
 Delivers: `LayoutMetrics` and the 15-section `SectionId`/`ResolvedSection` engine. It adds the complete Dark and Light contrast matrix. It keeps a temporary string bridge for W4 and W5.
 Shared interfaces: `docs/theming/design.md` (`Approach` step 3, `Data and interfaces`)
 
-- [ ] W3-T1 LayoutMetrics and SectionId resolver | files: crates/bower-ui/src/{layout_metrics,lib,surface,colour,palette,shell,status,pane,root/keys,root/drag,picker/tests}.rs | test: cargo test -p bower-ui --lib | commit: feat(ui): add theme resolver
+- [x] W3-T1 LayoutMetrics and SectionId resolver | files: crates/bower-ui/src/{layout_metrics,lib,surface,colour,palette,shell,status,pane,root/keys,root/drag,picker/tests}.rs | test: cargo test -p bower-ui --lib | commit: feat(ui): add theme resolver
   - Why: R-1, R-2, R-4, R-5, R-6, R-7, R-10, N-1, AG-1, C-1, D-1, D-3, D-5, D-6, D-8, D-10
   - Context: Read `surface.rs`, `colour.rs`, and `docs/theming/design.md` (`Approach` step 3, `Data and interfaces`). Also read `builtin` in `surface.rs` for current geometry.
   - Steps:
@@ -24,3 +24,11 @@ Shared interfaces: `docs/theming/design.md` (`Approach` step 3, `Data and interf
     14. Update the palette row count in `palette.rs` for `view:toggle-theme`.
   - Done when: `cargo check --workspace && cargo test -p bower-ui --lib` passes.
   - Watch: W6-T1 deletes the bridge. Keep it isolated and thin. Do not let W4 or W5 add `LayoutMetrics` fields.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W3-T1 | Updated direct old-schema reads in `tabbar.rs` and `root/overlay.rs` | The workspace did not compile without those two minimal fixes. W4 migrates both files fully. |
+| W3-T1 | Updated test fixtures in `notification.rs`, `sidebar.rs`, `tasks.rs`, and `root/render.rs`, plus picker tests | The old flat fixtures and expectations conflicted with the W1 schema. W4/W5 still own the production migration. |
+| W3-T1 | `root/keys.rs` line height uses the GPUI golden-ratio line height and resolved header font size | The new app-wide typography requires the resolved font size. |

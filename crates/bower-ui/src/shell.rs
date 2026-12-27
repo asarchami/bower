@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn a_theme_border_width_of_three_gives_a_three_px_region_border() {
         let mut theme = Theme::default();
-        theme.border.width = 3.0;
+        theme.metrics.border_width = Some(3.0);
         let shell = Shell::new(layout(), theme);
         let window = surface::resolve(&shell.theme, "window");
         let region = shell.layout.regions()[0];
@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(window.border.width, px(1.0));
         assert_eq!(window.shape.padding_x, px(8.0));
         assert_eq!(window.shape.padding_y, px(4.0));
-        assert_eq!(window.font.size, 12.0);
+        assert_eq!(window.font.size, 13.0);
         assert_eq!(window.radius, px(0.0));
         assert!(window.shadow.boxes.is_empty());
         assert_eq!(shell.status_height(), STATUS_HEIGHT);
@@ -306,19 +306,15 @@ mod tests {
     }
 
     #[test]
-    fn a_window_surface_override_reaches_the_shell_frame() {
+    fn a_window_section_override_reaches_the_shell_frame() {
         let theme = theme_with(
-            "[surface.window]\n\
+            "[window]\n\
              bg = \"#102030\"\n\
              fg = \"#f0f1f2\"\n\
-             border.color = \"#405060\"\n\
-             border.width = 3.0\n\
+             border_color = \"#405060\"\n\
+             border_width = 3.0\n\
              radius = 4.0\n\
-             shape.padding_x = 12.0\n\
-             shape.padding_y = 5.0\n\
-             font.size = 15.0\n\
-             \n[surface.status]\n\
-             shape.height = 30.0\n",
+             font_size = 15.0\n",
         );
         let shell = Shell::new(layout(), theme);
         let window = surface::resolve(&shell.theme, "window");
@@ -326,8 +322,8 @@ mod tests {
         assert_eq!(window.fg, crate::colour::hex("#f0f1f2"));
         assert_eq!(window.border.width, px(3.0));
         assert_eq!(window.border.color, crate::colour::hex("#405060"));
-        assert_eq!(window.shape.padding_x, px(12.0));
-        assert_eq!(window.shape.padding_y, px(5.0));
+        assert_eq!(window.shape.padding_x, px(8.0));
+        assert_eq!(window.shape.padding_y, px(4.0));
         assert_eq!(window.font.size, 15.0);
         assert_eq!(window.radius, px(4.0));
 
@@ -338,12 +334,13 @@ mod tests {
         assert_eq!(style.border_widths.left, Some(px(3.0).into()));
         assert_eq!(style.border_color, Some(window.border.color.into()));
         assert_eq!(style.corner_radii.top_left, Some(px(4.0).into()));
-        assert_eq!(shell.status_height(), 30.0);
+        assert_eq!(shell.status_height(), STATUS_HEIGHT);
     }
 
     #[test]
     fn the_global_shadow_does_not_reach_the_window_frame() {
-        let theme = theme_with("[shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
+        let theme =
+            theme_with("[metrics.shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
         let window = surface::resolve(&theme, "window");
         assert!(window.shadow.boxes.is_empty());
     }

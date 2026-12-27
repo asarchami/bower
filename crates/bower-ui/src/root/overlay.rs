@@ -1458,11 +1458,109 @@ pub(super) fn apply_font(element: Div, style: &ResolvedSurface) -> Div {
 ///
 /// A surface that draws no border with the shipped theme keeps the old look
 /// until a theme sets a border value on it.
+fn main_section<'a>(
+    theme: &'a Theme,
+    surface: &str,
+) -> Option<&'a bower_config::theme::SectionStyle> {
+    if ["window", "picker_window"].contains(&surface) {
+        return Some(&theme.window);
+    }
+    if ["sidebar", "picker_places"].contains(&surface) {
+        return Some(&theme.sidebar.base);
+    }
+    if surface == "tabbar" {
+        return Some(&theme.main.tabbar);
+    }
+    if ["pane_header", "picker_path"].contains(&surface) {
+        return Some(&theme.main.header);
+    }
+    if ["pane", "pane_empty", "drag", "picker_entries"].contains(&surface) {
+        return Some(&theme.main.pane);
+    }
+    if ["status", "prompt"].contains(&surface) {
+        return Some(&theme.main.status);
+    }
+    None
+}
+
+fn overlay_section<'a>(
+    theme: &'a Theme,
+    surface: &str,
+) -> Option<&'a bower_config::theme::SectionStyle> {
+    if surface == "menu" {
+        return Some(&theme.overlay.menu);
+    }
+    if ["input", "input_field", "search_bar", "search_field"].contains(&surface) {
+        return Some(&theme.overlay.input);
+    }
+    if ["notices", "picker_messages"].contains(&surface) {
+        return Some(&theme.overlay.notice);
+    }
+    if [
+        "picker_filter",
+        "picker_choices",
+        "picker_save",
+        "picker_new_folder",
+        "picker_dialog",
+    ]
+    .contains(&surface)
+    {
+        return Some(&theme.picker);
+    }
+    None
+}
+
+fn section_by_surface<'a>(
+    theme: &'a Theme,
+    surface: &str,
+) -> &'a bower_config::theme::SectionStyle {
+    main_section(theme, surface)
+        .or_else(|| overlay_section(theme, surface))
+        .unwrap_or(&theme.overlay.panel)
+}
+
+fn surface_parent<'a>(
+    theme: &'a Theme,
+    surface: &str,
+) -> Option<&'a bower_config::theme::SectionStyle> {
+    if [
+        "pane_header",
+        "picker_path",
+        "pane",
+        "pane_empty",
+        "drag",
+        "picker_entries",
+        "tabbar",
+        "status",
+        "prompt",
+    ]
+    .contains(&surface)
+    {
+        return Some(&theme.main.base);
+    }
+    if [
+        "menu",
+        "input",
+        "input_field",
+        "search_bar",
+        "search_field",
+        "notices",
+        "picker_messages",
+    ]
+    .contains(&surface)
+    {
+        return Some(&theme.overlay.base);
+    }
+    None
+}
+
+fn border_key_set(style: &bower_config::theme::SectionStyle) -> bool {
+    style.border_width.is_some() || style.border_color.is_some()
+}
+
 pub(super) fn border_override_set(theme: &Theme, surface: &str) -> bool {
-    theme
-        .surface
-        .get(surface)
-        .is_some_and(|over| over.border.width.is_some() || over.border.color.is_some())
+    border_key_set(section_by_surface(theme, surface))
+        || surface_parent(theme, surface).is_some_and(border_key_set)
 }
 
 /// The border and shadow shell of a keyboard-opened context-menu card.
@@ -3208,53 +3306,57 @@ mod tests {
         Theme::from_text(Path::new("/tmp/theme-overlay.toml"), text).expect("the theme text parses")
     }
 
+    fn assert_default_panel_matches(theme: &Theme, name: &str) {
+        let expected = surface::resolve(theme, name);
+        let mut panel = named_panel(theme, name);
+        let drawn = panel.style();
+        assert_eq!(drawn.background, Some(expected.bg.into()), "{name} bg");
+        assert_eq!(drawn.text.color, Some(expected.fg.into()), "{name} fg");
+        assert_eq!(
+            drawn.text.font_size,
+            Some(px(expected.font.size).into()),
+            "{name} font size"
+        );
+        assert_eq!(
+            drawn.padding.left,
+            Some(expected.shape.padding_x.into()),
+            "{name} padding x"
+        );
+        assert_eq!(
+            drawn.padding.top,
+            Some(expected.shape.padding_y.into()),
+            "{name} padding y"
+        );
+        assert_eq!(
+            drawn.gap.width,
+            Some(expected.shape.gap.into()),
+            "{name} gap"
+        );
+        assert_eq!(
+            drawn.border_widths.left,
+            Some(expected.border.width.into()),
+            "{name} border width"
+        );
+        assert_eq!(
+            drawn.border_color,
+            Some(expected.border.color.into()),
+            "{name} border color"
+        );
+        assert_eq!(
+            drawn.corner_radii.top_left,
+            Some(expected.radius.into()),
+            "{name} radius"
+        );
+        assert_eq!(drawn.opacity, Some(expected.opacity), "{name} opacity");
+        let boxes = drawn.box_shadow.clone().unwrap_or_default();
+        assert_eq!(boxes, expected.shadow.boxes, "{name} shadow");
+    }
+
     #[test]
     fn the_default_panel_keeps_the_current_look_for_every_overlay_surface() {
         let theme = Theme::default();
         for &name in OVERLAY_SURFACES {
-            let expected = surface::resolve(&theme, name);
-            let mut panel = named_panel(&theme, name);
-            let drawn = panel.style();
-            assert_eq!(drawn.background, Some(expected.bg.into()), "{name} bg");
-            assert_eq!(drawn.text.color, Some(expected.fg.into()), "{name} fg");
-            assert_eq!(
-                drawn.text.font_size,
-                Some(px(expected.font.size).into()),
-                "{name} font size"
-            );
-            assert_eq!(
-                drawn.padding.left,
-                Some(expected.shape.padding_x.into()),
-                "{name} padding x"
-            );
-            assert_eq!(
-                drawn.padding.top,
-                Some(expected.shape.padding_y.into()),
-                "{name} padding y"
-            );
-            assert_eq!(
-                drawn.gap.width,
-                Some(expected.shape.gap.into()),
-                "{name} gap"
-            );
-            assert_eq!(
-                drawn.border_widths.left,
-                Some(expected.border.width.into()),
-                "{name} border width"
-            );
-            assert_eq!(
-                drawn.border_color,
-                Some(expected.border.color.into()),
-                "{name} border color"
-            );
-            assert_eq!(
-                drawn.corner_radii.top_left,
-                Some(expected.radius.into()),
-                "{name} radius"
-            );
-            assert_eq!(drawn.opacity, Some(expected.opacity), "{name} opacity");
-            let boxes = drawn.box_shadow.clone().unwrap_or_default();
-            assert_eq!(boxes, expected.shadow.boxes, "{name} shadow");
+            assert_default_panel_matches(&theme, name);
         }
         let default = surface::resolve(&theme, "palette");
         assert_eq!(default.bg, token(&theme, "region", "pane_bg"));
@@ -3262,7 +3364,7 @@ mod tests {
         assert_eq!(default.shape.gap, px(2.0));
         assert_eq!(default.shape.padding_x, px(8.0));
         assert_eq!(default.shape.padding_y, px(6.0));
-        assert_eq!(default.font.size, 12.0);
+        assert_eq!(default.font.size, 13.0);
         assert_eq!(default.radius, crate::colour::radius(&theme, "panel"));
         let notices = surface::resolve(&theme, "notices");
         assert_eq!(notices.shape.padding_x, px(16.0));
@@ -3273,19 +3375,16 @@ mod tests {
     }
 
     #[test]
-    fn a_surface_override_changes_only_its_own_panel() {
+    fn an_overlay_panel_override_reaches_the_panel_sections() {
         let theme = theme_with(
-            "[surface.palette]\n\
+            "[overlay.panel]\n\
              bg = \"#101112\"\n\
              fg = \"#202122\"\n\
              accent = \"#303132\"\n\
-             font.family = \"Iosevka\"\n\
-             font.size = 14.0\n\
-             font.weight = 500.0\n\
-             radius = 5.0\n\
-             shape.padding_x = 11.0\n\
-             shape.padding_y = 12.0\n\
-             shape.gap = 3.0\n",
+             font_family = \"Iosevka\"\n\
+             font_size = 14.0\n\
+             font_weight = 500.0\n\
+             radius = 5.0\n",
         );
         let mut palette_panel = named_panel(&theme, "palette");
         let drawn = palette_panel.style();
@@ -3295,26 +3394,29 @@ mod tests {
         assert_eq!(drawn.text.font_weight, Some(FontWeight(500.0)));
         assert_eq!(drawn.text.font_size, Some(px(14.0).into()));
         assert_eq!(drawn.corner_radii.top_left, Some(px(5.0).into()));
-        assert_eq!(drawn.padding.left, Some(px(11.0).into()));
-        assert_eq!(drawn.padding.top, Some(px(12.0).into()));
-        assert_eq!(drawn.gap.width, Some(px(3.0).into()));
+        assert_eq!(drawn.padding.left, Some(px(8.0).into()));
+        assert_eq!(drawn.padding.top, Some(px(6.0).into()));
+        assert_eq!(drawn.gap.width, Some(px(2.0).into()));
 
         let hint = surface::resolve(&theme, "hint");
-        assert_eq!(hint.bg, token(&theme, "region", "pane_bg"));
-        assert_eq!(hint.fg, token(&theme, "row", "name"));
+        assert_eq!(hint.bg, hex("#101112"));
+        assert_eq!(hint.fg, hex("#202122"));
         assert_eq!(hint.shape.gap, px(2.0));
-        assert_eq!(hint.radius, crate::colour::radius(&theme, "panel"));
+        assert_eq!(hint.radius, px(5.0));
         let mut hint_panel = named_panel(&theme, "hint");
         assert_eq!(hint_panel.style().background, Some(hint.bg.into()));
         let tasks = surface::resolve(&theme, "tasks");
-        assert_eq!(tasks.bg, token(&theme, "region", "pane_bg"));
-        assert_eq!(tasks.font.size, 12.0);
+        assert_eq!(tasks.bg, hex("#101112"));
+        assert_eq!(tasks.font.size, 14.0);
+        let window = surface::resolve(&theme, "window");
+        assert_eq!(window.bg, token(&theme, "region", "pane_bg"));
+        assert_eq!(window.font.size, 13.0);
     }
 
     #[test]
     fn the_global_shadow_reaches_only_floating_panels_and_explicit_shadow_any() {
         let global = theme_with(
-            "[shadow]\ncolor = \"#11223380\"\noffset_x = 2.0\noffset_y = 4.0\nblur = 8.0\nspread = 1.0\n",
+            "[metrics.shadow]\ncolor = \"#11223380\"\noffset_x = 2.0\noffset_y = 4.0\nblur = 8.0\nspread = 1.0\n",
         );
         for &name in OVERLAY_SURFACES {
             let mut panel = named_panel(&global, name);
@@ -3336,14 +3438,10 @@ mod tests {
             assert!(style.shadow.boxes.is_empty(), "{name} stays clear");
         }
         let explicit = theme_with(
-            "[surface.window]\n\
-             shadow.color = \"#11223380\"\n\
-             shadow.offset_y = 2.0\n\
-             shadow.blur = 4.0\n\
-             \n[surface.pane_empty]\n\
-             shadow.color = \"#11223380\"\n\
-             shadow.offset_y = 2.0\n\
-             shadow.blur = 4.0\n",
+            "[window]\n\
+             shadow = { color = \"#11223380\", offset_y = 2.0, blur = 4.0 }\n\
+             \n[main.pane]\n\
+             shadow = { color = \"#11223380\", offset_y = 2.0, blur = 4.0 }\n",
         );
         let mut window = panel_element(&surface::resolve(&explicit, "window"));
         assert_eq!(window.style().box_shadow.as_ref().map_or(0, Vec::len), 1);
@@ -3356,11 +3454,11 @@ mod tests {
     #[test]
     fn a_border_override_is_detected_only_when_a_border_key_is_set() {
         assert!(!border_override_set(&Theme::default(), "pane_header"));
-        let padding_only = theme_with("[surface.pane_header]\nshape.padding_x = 4.0\n");
+        let padding_only = theme_with("[main.header]\nfont_size = 15.0\n");
         assert!(!border_override_set(&padding_only, "pane_header"));
-        let width = theme_with("[surface.pane_header]\nborder.width = 2.0\n");
+        let width = theme_with("[main.header]\nborder_width = 2.0\n");
         assert!(border_override_set(&width, "pane_header"));
-        let colour = theme_with("[surface.pane_header]\nborder.color = \"#303132\"\n");
+        let colour = theme_with("[main.header]\nborder_color = \"#303132\"\n");
         assert!(border_override_set(&colour, "pane_header"));
         assert!(!border_override_set(&colour, "pane_empty"));
     }

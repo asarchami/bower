@@ -1911,18 +1911,21 @@ mod tests {
             drag_colour_from(&style, DropLook::Duplicate),
             token(&theme, "palette", "accent")
         );
-        assert_eq!(style.border.width, px(theme.border.width));
+        assert_eq!(
+            style.border.width,
+            px(theme.metrics.border_width.unwrap_or(1.0))
+        );
         assert!(style.shadow.boxes.is_empty());
     }
 
     #[test]
-    fn a_drag_surface_override_changes_only_the_drag_marks() {
+    fn a_pane_section_override_sets_the_drag_marks() {
         let theme = theme_with(
-            "[surface.drag]\n\
+            "[main.pane]\n\
              marked_bg = \"#101112\"\n\
              accent = \"#202122\"\n\
-             rejected = \"#303132\"\n\
-             border.width = 3.0\n",
+             danger = \"#303132\"\n\
+             border_width = 3.0\n",
         );
         let style = surface::resolve(&theme, "drag");
         assert_eq!(drag_colour_from(&style, DropLook::Accept), hex("#101112"));
@@ -1933,8 +1936,8 @@ mod tests {
         );
         assert_eq!(style.border.width, px(3.0));
         let pane = surface::resolve(&theme, "pane");
-        assert_eq!(pane.marked_bg, token(&theme, "row", "marked_bg"));
-        assert_eq!(pane.accent, token(&theme, "palette", "accent"));
+        assert_eq!(pane.marked_bg, hex("#101112"));
+        assert_eq!(pane.accent, hex("#202122"));
     }
 
     #[test]
@@ -1950,7 +1953,8 @@ mod tests {
 
     #[test]
     fn the_global_shadow_does_not_reach_the_drag_surface() {
-        let theme = theme_with("[shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
+        let theme =
+            theme_with("[metrics.shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
         let style = surface::resolve(&theme, "drag");
         assert!(style.shadow.boxes.is_empty());
     }

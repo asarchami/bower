@@ -819,7 +819,8 @@ impl Root {
         let main_width = (window_width - main_left).max(0.0);
         let status = surface::resolve(&self.theme, "status");
         let regions_height = (window_height - status.shape.height.as_f32()).max(0.0);
-        let line_height = self.theme.text.size * 1.5;
+        let header = surface::resolve(&self.theme, "pane_header");
+        let line_height = (header.font.size * std::f32::consts::GOLDEN_RATIO).round();
         let body_top = if self.tab_bar_visible() {
             let tabbar = surface::resolve(&self.theme, "tabbar");
             let chip_height = line_height + 2.0 * tabbar.shape.item_padding_y.as_f32();
@@ -831,7 +832,6 @@ impl Root {
         let body_height = (regions_height - body_top).max(0.0);
         let rect = (main_left, body_top, main_width, body_height);
         let (left, mut top, width, mut height) = self.split_pane_rect(pane_id, rect);
-        let header = surface::resolve(&self.theme, "pane_header");
         let header_height = line_height
             + 2.0 * header.shape.item_padding_y.as_f32()
             + 2.0 * header.shape.padding_y.as_f32()

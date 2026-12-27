@@ -194,24 +194,23 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_theme_gives_the_shared_fallback_pair() {
+    fn the_default_notice_rows_use_the_danger_and_muted_colours() {
         let theme = Theme::default();
         let style = surface::resolve(&theme, "notices");
-        let fallback = hex("#e8e6e3");
         assert_eq!(
             row_colour(&style, NoticeKind::Error),
-            fallback,
-            "an error row takes the shared fallback text"
+            style.rejected,
+            "an error row takes the danger colour"
         );
         assert_eq!(
             row_colour(&style, NoticeKind::Info),
-            fallback,
-            "an info row takes the shared fallback text"
+            style.muted_fg,
+            "an info row takes the muted colour"
         );
         assert_eq!(
             row_colour(&style, NoticeKind::Task),
-            fallback,
-            "a task row takes the shared fallback text"
+            style.muted_fg,
+            "a task row takes the muted colour"
         );
     }
 
@@ -226,10 +225,10 @@ mod tests {
         let mut element = area.element();
         let drawn = element.style();
         assert_eq!(drawn.gap.width, Some(px(4.0).into()));
-        assert_eq!(drawn.text.font_size, Some(px(12.0).into()));
+        assert_eq!(drawn.text.font_size, Some(px(13.0).into()));
         assert_eq!(drawn.text.color, Some(style.fg.into()));
-        assert_eq!(drawn.text.font_family, None);
-        assert_eq!(drawn.text.font_weight, None);
+        assert_eq!(drawn.text.font_family, Some("monospace".into()));
+        assert_eq!(drawn.text.font_weight, Some(FontWeight(400.0)));
         assert_eq!(
             drawn.padding.left, None,
             "the panel supplies the 16/12 padding once"
@@ -244,17 +243,16 @@ mod tests {
     }
 
     #[test]
-    fn a_notices_surface_override_reaches_the_rows_and_column() {
+    fn a_notices_section_override_reaches_the_rows_and_column() {
         let theme = Theme::from_text(
             Path::new("/tmp/theme-notices.toml"),
-            "[surface.notices]\n\
-             rejected = \"#ff0000\"\n\
-             muted_fg = \"#00ff00\"\n\
+            "[overlay.notice]\n\
+             danger = \"#ff0000\"\n\
+             muted = \"#00ff00\"\n\
              fg = \"#0000ff\"\n\
-             font.family = \"monospace\"\n\
-             font.size = 15.0\n\
-             font.weight = 600.0\n\
-             shape.gap = 9.0\n",
+             font_family = \"monospace\"\n\
+             font_size = 15.0\n\
+             font_weight = 600.0\n",
         )
         .unwrap_or_else(|error| panic!("the notices theme parses: {error}"));
         let area = NotificationArea {
@@ -266,7 +264,7 @@ mod tests {
         let drawn = element.style();
         assert_eq!(row_colour(&style, NoticeKind::Error), hex("#ff0000"));
         assert_eq!(row_colour(&style, NoticeKind::Info), hex("#00ff00"));
-        assert_eq!(drawn.gap.width, Some(px(9.0).into()));
+        assert_eq!(drawn.gap.width, Some(px(4.0).into()));
         assert_eq!(drawn.text.font_size, Some(px(15.0).into()));
         assert_eq!(drawn.text.font_family, Some("monospace".into()));
         assert_eq!(drawn.text.font_weight, Some(FontWeight(600.0)));
@@ -281,9 +279,9 @@ mod tests {
         };
         let theme = Theme::from_text(
             Path::new("/tmp/theme-notices-passed.toml"),
-            "[surface.notices]\n\
+            "[overlay.notice]\n\
              fg = \"#123456\"\n\
-             font.size = 17.0\n",
+             font_size = 17.0\n",
         )
         .unwrap_or_else(|error| panic!("the passed notices theme parses: {error}"));
         let style = surface::resolve(&theme, "notices");

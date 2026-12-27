@@ -2095,7 +2095,7 @@ mod tests {
             Some(token(&theme, "region", "pane_bg").into())
         );
         assert_eq!(style.text.color, Some(token(&theme, "row", "meta").into()));
-        assert_eq!(style.text.font_size, Some(px(12.0).into()));
+        assert_eq!(style.text.font_size, Some(px(13.0).into()));
         assert_eq!(style.padding.left, Some(px(8.0).into()));
         assert_eq!(style.padding.top, Some(px(2.0).into()));
         assert_eq!(style.border_widths.left, None);
@@ -2108,7 +2108,7 @@ mod tests {
             Some(token(&theme, "region", "pane_bg").into())
         );
         assert_eq!(style.text.color, Some(token(&theme, "row", "name").into()));
-        assert_eq!(style.text.font_size, Some(px(12.0).into()));
+        assert_eq!(style.text.font_size, Some(px(13.0).into()));
         assert_eq!(style.padding.left, Some(px(8.0).into()));
         assert_eq!(style.padding.top, Some(px(4.0).into()));
         assert!(no_shadow(style));
@@ -2121,38 +2121,30 @@ mod tests {
             style.text.color,
             Some(token(&theme, "palette", "accent").into())
         );
-        assert_eq!(style.text.font_size, Some(px(12.0).into()));
+        assert_eq!(style.text.font_size, Some(px(13.0).into()));
         assert!(no_shadow(style));
         assert_eq!(status_bar_height(&theme), crate::shell::STATUS_HEIGHT);
     }
 
     #[test]
-    fn a_surface_override_reaches_the_header_empty_column_and_prompt() {
+    fn a_section_override_reaches_the_header_empty_column_and_prompt() {
         let theme = theme_with(
-            "[surface.pane_header]\n\
+            "[main.header]\n\
              bg = \"#101112\"\n\
              fg = \"#202122\"\n\
-             border.color = \"#303132\"\n\
-             border.width = 2.0\n\
-             font.family = \"Iosevka\"\n\
-             font.size = 14.0\n\
-             font.weight = 500.0\n\
-             shape.padding_x = 11.0\n\
-             shape.padding_y = 12.0\n\
-             \n[surface.pane_empty]\n\
+             border_color = \"#303132\"\n\
+             border_width = 2.0\n\
+             font_family = \"Iosevka\"\n\
+             font_size = 14.0\n\
+             font_weight = 500.0\n\
+             \n[main.pane]\n\
              bg = \"#404142\"\n\
              fg = \"#505152\"\n\
-             shape.padding_x = 13.0\n\
-             shape.padding_y = 14.0\n\
-             font.size = 15.0\n\
-             \n[surface.prompt]\n\
+             font_size = 15.0\n\
+             \n[main.status]\n\
              bg = \"#606162\"\n\
-             fg = \"#707172\"\n\
-             shape.height = 26.0\n\
-             shape.padding_x = 15.0\n\
-             font.size = 16.0\n\
-             \n[surface.status]\n\
-             shape.height = 30.0\n",
+             accent = \"#707172\"\n\
+             font_size = 16.0\n",
         );
         let mut header = pane_header_element(&theme, "header".to_string());
         let style = header.style();
@@ -2161,8 +2153,8 @@ mod tests {
         assert_eq!(style.text.font_family.as_deref(), Some("Iosevka"));
         assert_eq!(style.text.font_weight, Some(FontWeight(500.0)));
         assert_eq!(style.text.font_size, Some(px(14.0).into()));
-        assert_eq!(style.padding.left, Some(px(11.0).into()));
-        assert_eq!(style.padding.top, Some(px(12.0).into()));
+        assert_eq!(style.padding.left, Some(px(8.0).into()));
+        assert_eq!(style.padding.top, Some(px(2.0).into()));
         assert_eq!(style.border_widths.left, Some(px(2.0).into()));
         assert_eq!(style.border_color, Some(hex("#303132").into()));
 
@@ -2170,23 +2162,24 @@ mod tests {
         let style = empty.style();
         assert_eq!(style.background, Some(hex("#404142").into()));
         assert_eq!(style.text.color, Some(hex("#505152").into()));
-        assert_eq!(style.padding.left, Some(px(13.0).into()));
-        assert_eq!(style.padding.top, Some(px(14.0).into()));
+        assert_eq!(style.padding.left, Some(px(8.0).into()));
+        assert_eq!(style.padding.top, Some(px(4.0).into()));
         assert_eq!(style.text.font_size, Some(px(15.0).into()));
 
         let mut prompt = prompt_element(&theme, "go".to_string());
         let style = prompt.style();
         assert_eq!(style.background, Some(hex("#606162").into()));
         assert_eq!(style.text.color, Some(hex("#707172").into()));
-        assert_eq!(style.size.height, Some(px(26.0).into()));
-        assert_eq!(style.padding.left, Some(px(15.0).into()));
+        assert_eq!(style.size.height, Some(px(20.0).into()));
+        assert_eq!(style.padding.left, Some(px(8.0).into()));
         assert_eq!(style.text.font_size, Some(px(16.0).into()));
-        assert_eq!(status_bar_height(&theme), 30.0);
+        assert_eq!(status_bar_height(&theme), crate::shell::STATUS_HEIGHT);
     }
 
     #[test]
     fn the_global_shadow_skips_fixed_surfaces_and_explicit_shadow_draws() {
-        let global = theme_with("[shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
+        let global =
+            theme_with("[metrics.shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
         let mut header = pane_header_element(&global, "header".to_string());
         assert!(no_shadow(header.style()));
         let mut empty = pane_empty_element(&global, "/tmp/one".to_string());
@@ -2195,14 +2188,10 @@ mod tests {
         assert!(no_shadow(prompt.style()));
 
         let explicit = theme_with(
-            "[surface.pane_empty]\n\
-             shadow.color = \"#11223380\"\n\
-             shadow.offset_y = 2.0\n\
-             shadow.blur = 4.0\n\
-             \n[surface.pane_header]\n\
-             shadow.color = \"#11223380\"\n\
-             shadow.offset_y = 2.0\n\
-             shadow.blur = 4.0\n",
+            "[main.pane]\n\
+             shadow = { color = \"#11223380\", offset_y = 2.0, blur = 4.0 }\n\
+             \n[main.header]\n\
+             shadow = { color = \"#11223380\", offset_y = 2.0, blur = 4.0 }\n",
         );
         let mut empty = pane_empty_element(&explicit, "/tmp/one".to_string());
         assert_eq!(shadow_count(empty.style()), 1);
