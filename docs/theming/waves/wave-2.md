@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: `theme_mode` on `AppState` and the `view:toggle-theme` command in `bower-core`.
 Shared interfaces: `docs/theming/design.md` (`Approach` step 2, `Data and interfaces`)
 
-- [ ] W2-T1 Add `AppState.theme_mode` and `view:toggle-theme` | files: crates/bower-core/src/{state,commands/view_cmds,commands/mod,catalog}.rs, crates/bower-core/src/{tests/registry,commands/tests/view}.rs | test: cargo test -p bower-core | commit: feat(core): add theme toggle
+- [x] W2-T1 Add `AppState.theme_mode` and `view:toggle-theme` | files: crates/bower-core/src/{state,commands/view_cmds,commands/mod,catalog}.rs, crates/bower-core/src/{tests/registry,commands/tests/view}.rs | test: cargo test -p bower-core | commit: feat(core): add theme toggle
   - Why: R-7, R-8
   - Context: Read `state.rs` (`AppState` and `RuntimeConfig`), `commands/view_cmds.rs`, `commands/mod.rs` (`view_commands`), `catalog.rs` (`ROWS`), `tests/registry.rs` (`ADDED_IDS`), and `commands/tests/view.rs`.
   - Steps:
@@ -16,3 +16,9 @@ Shared interfaces: `docs/theming/design.md` (`Approach` step 2, `Data and interf
     6. Update `commands/tests/view.rs`. Test the command metadata, the empty default keys, and both toggle directions.
   - Done when: `cargo test -p bower-core` passes including `tests/registry.rs` and `commands/tests/view.rs`.
   - Watch: The added row increments the palette row count tested in `crates/bower-ui/src/palette.rs`. W3-T1 updates that count.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W2-T1 | Updated `crates/bower-core/tests/registry.rs` | The task path `src/tests/registry.rs` does not exist. The integration test holds `ADDED_IDS`. |

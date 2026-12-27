@@ -286,6 +286,14 @@ const ROWS: &[CommandRow] = &[
         &[],
         "R-10",
     ),
+    row(
+        "view:toggle-theme",
+        "Toggle light/dark theme",
+        Group::View,
+        "mgr",
+        &[],
+        "R-7, R-8",
+    ),
     row("view:filter", "Filter", Group::View, "mgr", &["f"], "R-33"),
     row(
         "view:toggle-hidden",

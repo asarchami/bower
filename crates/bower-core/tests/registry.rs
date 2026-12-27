@@ -80,6 +80,7 @@ const ADDED_IDS: &[&str] = &[
     "view:toggle-case-insensitive",
     "view:toggle-column",
     "view:toggle-auto-hide-tabs",
+    "view:toggle-theme",
     "file:bulk-rename",
     "file:editor-rename",
     "find:content",

@@ -80,7 +80,7 @@ pub use undo_cmds::{FileRedo, FileUndo, UndoHistory, history_walk_ids};
 pub use view_cmds::{
     CycleLinemode, SortExt, SortMtime, SortName, SortReverse, SortSize, ToggleCaseInsensitive,
     ToggleDirsFirst, ToggleHidden, ToggleNaturalSort, ViewFilter, ViewToggleAutoHideTabs,
-    ViewToggleColumn, apply_filter,
+    ViewToggleColumn, ViewToggleTheme, apply_filter,
 };
 
 /// The app commands that wave 8 ships (design section 9.1).
@@ -210,6 +210,7 @@ pub fn view_commands() -> Vec<Box<dyn Command>> {
         Box::new(ToggleCaseInsensitive),
         Box::new(ViewToggleColumn::default()),
         Box::new(ViewToggleAutoHideTabs),
+        Box::new(ViewToggleTheme),
     ]
 }
 
