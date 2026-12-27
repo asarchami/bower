@@ -4,7 +4,7 @@ Depends on: none
 Delivers: `ViewMode`, `DetailsColumn`, and `auto_hide_single_tab` in `bower-config`, plus XDG `.desktop` / `mimeapps.list` application discovery and launching in `bower-fs`.
 Shared interfaces: `docs/main-panel/design.md` (`Data and interfaces`)
 
-- [ ] W1-T1 Add `ViewMode`, `DetailsColumn`, and `auto_hide_single_tab` to `bower-config` | files: crates/bower-config/src/config.rs, crates/bower-config/src/defaults.rs, crates/bower-config/src/lib.rs | test: cargo test -p bower-config | commit: feat(config): add view_mode, details_columns, and auto_hide_single_tab
+- [x] W1-T1 Add `ViewMode`, `DetailsColumn`, and `auto_hide_single_tab` to `bower-config` | files: crates/bower-config/src/config.rs, crates/bower-config/src/defaults.rs, crates/bower-config/src/lib.rs | test: cargo test -p bower-config | commit: feat(config): add view_mode, details_columns, and auto_hide_single_tab
   - Why: R-2, R-3, R-10, AG-2, A-2, A-3, A-4
   - Context: Read `crates/bower-config/src/config.rs` (`SortName` L42–53, `LineMode` L56–69, `General` L102–152, test `the_default_text_parses_to_the_default_value` L503–506) and `crates/bower-config/src/defaults.rs` (`CONFIG_TEXT` L15–29).
   - Steps:

@@ -1,8 +1,8 @@
 # main-panel: tasks
 
-**Progress:** 0/10 tasks across 7 waves
+**Progress:** 1/10 tasks across 7 waves
 
-- [ ] W1 0/2 [wave-1.md](waves/wave-1.md) Config schema (`ViewMode`, `DetailsColumn`, `auto_hide_single_tab`) and `.desktop`/MIME app discovery
+- [x] W1 1/2 [wave-1.md](waves/wave-1.md) Config schema (`ViewMode`, `DetailsColumn`, `auto_hide_single_tab`) and `.desktop`/MIME app discovery
 - [ ] W2 0/1 [wave-2.md](waves/wave-2.md) Core `FocusId::Breadcrumb`, per-pane view modes/columns, wrapping `C-h`/`C-l`, `C-k`/`C-j`, and view commands
 - [ ] W3 0/3 [wave-3.md](waves/wave-3.md) UI icons & surface tokens, tab bar `+` button, `PaneEmpty` view modes, and structured `PropertiesPanel`
 - [ ] W4 0/1 [wave-4.md](waves/wave-4.md) `PaneView` directory view modes: sortable `Details` columns, responsive virtualized `Icons` grid, and Miller `Columns`
