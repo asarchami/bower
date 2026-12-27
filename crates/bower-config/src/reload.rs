@@ -132,6 +132,16 @@ mod tests {
         Reloader::new(load_dir(dir).expect("the default files load"))
     }
 
+    fn current_shadow(reloader: &Reloader) -> crate::theme::ShadowOverrides {
+        reloader
+            .current()
+            .theme
+            .metrics
+            .shadow
+            .clone()
+            .expect("the shadow table")
+    }
+
     #[test]
     fn an_apply_stores_the_new_value() {
         let dir = defaults_dir();
@@ -172,12 +182,14 @@ mod tests {
         let dir = defaults_dir();
         let reloader = defaults_reloader(dir.path());
         let path = dir.path().join(crate::defaults::THEME_FILE);
-        let good = "[palette]\nbg = \"#14161a\"\n\n[shadow]\ncolor = \"#000000ff\"\nblur = 4.0\n";
+        let good =
+            "[palette]\nbg = \"#14161a\"\n\n[metrics.shadow]\ncolor = \"#000000ff\"\nblur = 4.0\n";
         std::fs::write(&path, good).expect("the theme write");
         reloader.apply(dir.path()).expect("a valid theme applies");
-        assert_eq!(reloader.current().theme.shadow.blur, 4.0);
+        assert_eq!(current_shadow(&reloader).blur, Some(4.0));
 
-        let bad = "[palette]\nbg = \"#14161a\"\n\n[shadow]\ncolor = \"#000000ff\"\nblur = -1.0\n";
+        let bad =
+            "[palette]\nbg = \"#14161a\"\n\n[metrics.shadow]\ncolor = \"#000000ff\"\nblur = -1.0\n";
         std::fs::write(&path, bad).expect("the theme write");
         let error = reloader
             .apply(dir.path())
@@ -185,8 +197,13 @@ mod tests {
 
         assert_eq!(error.file_name(), "theme.toml");
         assert_eq!(error.line, Some(6));
-        assert!(error.message.contains("shadow.blur"), "{}", error.message);
-        assert_eq!(reloader.current().theme.shadow.blur, 4.0);
-        assert_eq!(reloader.current().theme.shadow.color, "#000000ff");
+        assert!(
+            error.message.contains("metrics.shadow.blur"),
+            "{}",
+            error.message
+        );
+        let shadow = current_shadow(&reloader);
+        assert_eq!(shadow.blur, Some(4.0));
+        assert_eq!(shadow.color.as_deref(), Some("#000000ff"));
     }
 }

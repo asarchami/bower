@@ -1,6 +1,6 @@
 //! The schema of `config.toml` (design section 3.6).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,27 @@ pub struct Config {
     pub favorites: Favorites,
     /// The `[opener]` table.
     pub opener: Opener,
+}
+
+/// The active built-in theme preset (R-7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemeMode {
+    /// The built-in Dark preset.
+    #[default]
+    Dark,
+    /// The built-in Light preset.
+    Light,
+}
+
+impl ThemeMode {
+    /// The spelling that `config.toml` holds.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
 }
 
 /// The sort key names that the config file holds.
@@ -122,6 +143,8 @@ pub enum SearchEngine {
 pub struct General {
     /// Show hidden entries.
     pub show_hidden: bool,
+    /// The active theme preset (R-7).
+    pub theme: ThemeMode,
     /// An old hover preview key. It loads and does nothing (C-18, D-129).
     pub preview_delay: u64,
     /// The sort key.
@@ -157,6 +180,7 @@ impl Default for General {
     fn default() -> Self {
         Self {
             show_hidden: false,
+            theme: ThemeMode::Dark,
             preview_delay: 120,
             sort: SortName::Name,
             reverse: false,
@@ -515,6 +539,46 @@ impl Config {
     }
 }
 
+/// Set `general.theme` in one `config.toml` text.
+///
+/// The edit uses `toml_edit` and keeps every other key, comment, and line
+/// break. It creates `[general]` when the table is absent (A-6).
+pub fn update_general_theme_text(text: &str, mode: ThemeMode) -> Result<String, ConfigError> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|error| {
+        ConfigError::new(
+            PathBuf::from(defaults::CONFIG_FILE),
+            None,
+            format!("cannot parse config.toml: {error}"),
+        )
+    })?;
+    let value_text = mode.as_str();
+    if let Some(item) = doc.get_mut("general") {
+        let Some(table) = item.as_table_like_mut() else {
+            return Err(ConfigError::new(
+                PathBuf::from(defaults::CONFIG_FILE),
+                None,
+                "general must be a table".to_string(),
+            ));
+        };
+        if let Some(existing) = table.get_mut("theme") {
+            let decor = existing.as_value().map(|value| value.decor().clone());
+            let mut value = toml_edit::Value::from(value_text);
+            if let Some(decor) = decor {
+                *value.decor_mut() = decor;
+            }
+            *existing = toml_edit::Item::Value(value);
+        } else {
+            table.insert("theme", toml_edit::value(value_text));
+        }
+    } else {
+        let mut table = toml_edit::Table::new();
+        table.insert("theme", toml_edit::value(value_text));
+        doc.as_table_mut()
+            .insert("general", toml_edit::Item::Table(table));
+    }
+    Ok(doc.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -710,5 +774,85 @@ mod tests {
     fn an_unknown_key_fails() {
         let text = "[general]\nshwo_hidden = true\n";
         assert!(Config::from_text(&tmp("config.toml"), text).is_err());
+    }
+
+    #[test]
+    fn the_default_theme_mode_is_dark() {
+        assert_eq!(Config::default().general.theme, ThemeMode::Dark);
+        assert_eq!(ThemeMode::Dark.as_str(), "dark");
+        assert_eq!(ThemeMode::Light.as_str(), "light");
+    }
+
+    #[test]
+    fn general_theme_parses_both_modes() {
+        for (text, mode) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+            let config = format!("[general]\ntheme = \"{text}\"\n");
+            let parsed = Config::from_text(&tmp("config.toml"), &config).unwrap();
+            assert_eq!(parsed.general.theme, mode);
+        }
+        let bad = "[general]\ntheme = \"auto\"\n";
+        assert!(Config::from_text(&tmp("config.toml"), bad).is_err());
+    }
+
+    #[test]
+    fn updating_general_theme_keeps_comments_and_keys() {
+        let text = "# top comment\n[general]\nshow_hidden = true\n# the theme comment\ntheme = \"dark\" # inline comment\n\n# preview comment\n[preview]\nprogram = \"my-preview\"\n";
+        let updated = update_general_theme_text(text, ThemeMode::Light).unwrap();
+        assert!(updated.contains("# top comment"));
+        assert!(updated.contains("show_hidden = true"));
+        assert!(updated.contains("# the theme comment"));
+        assert!(updated.contains("theme = \"light\" # inline comment"));
+        assert!(updated.contains("# preview comment"));
+        assert!(updated.contains("program = \"my-preview\""));
+        let parsed = Config::from_text(&tmp("config.toml"), &updated).unwrap();
+        assert_eq!(parsed.general.theme, ThemeMode::Light);
+        assert!(parsed.general.show_hidden);
+        assert_eq!(parsed.preview.program, "my-preview");
+    }
+
+    #[test]
+    fn updating_general_theme_adds_a_missing_key_and_table() {
+        let text = "[general]\nshow_hidden = true\n";
+        let updated = update_general_theme_text(text, ThemeMode::Light).unwrap();
+        assert!(updated.contains("show_hidden = true"));
+        let parsed = Config::from_text(&tmp("config.toml"), &updated).unwrap();
+        assert_eq!(parsed.general.theme, ThemeMode::Light);
+
+        let text = "# keep me\n[preview]\nprogram = \"oxeye\"\n";
+        let updated = update_general_theme_text(text, ThemeMode::Dark).unwrap();
+        assert!(updated.contains("# keep me"));
+        assert!(updated.contains("[general]"));
+        let parsed = Config::from_text(&tmp("config.toml"), &updated).unwrap();
+        assert_eq!(parsed.general.theme, ThemeMode::Dark);
+        assert_eq!(parsed.preview.program, "oxeye");
+
+        let updated = update_general_theme_text("", ThemeMode::Light).unwrap();
+        let parsed = Config::from_text(&tmp("config.toml"), &updated).unwrap();
+        assert_eq!(parsed.general.theme, ThemeMode::Light);
+    }
+
+    #[test]
+    fn updating_general_theme_rejects_bad_text() {
+        assert!(update_general_theme_text("[general\n", ThemeMode::Light).is_err());
+        assert!(update_general_theme_text("general = 1\n", ThemeMode::Light).is_err());
+    }
+
+    #[test]
+    fn updating_the_default_config_keeps_every_other_line() {
+        let updated = update_general_theme_text(defaults::CONFIG_TEXT, ThemeMode::Light).unwrap();
+        let original_lines: Vec<&str> = defaults::CONFIG_TEXT.lines().collect();
+        let updated_lines: Vec<&str> = updated.lines().collect();
+        assert_eq!(original_lines.len(), updated_lines.len());
+        for (before, after) in original_lines.iter().zip(&updated_lines) {
+            if before.trim_start().starts_with("theme") {
+                assert!(after.contains("\"light\""), "{after}");
+                assert!(after.contains("# dark | light"), "{after}");
+            } else {
+                assert_eq!(before, after);
+            }
+        }
+        let parsed = Config::from_text(&tmp("config.toml"), &updated).unwrap();
+        assert_eq!(parsed.general.theme, ThemeMode::Light);
+        assert_eq!(parsed.preview, Config::default().preview);
     }
 }

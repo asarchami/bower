@@ -1,18 +1,20 @@
 # theming: wave 6
 
 Depends on: W5
-Delivers: Temporary legacy bridge deleted from `surface.rs`, `tests/theme.rs` updated for the 15 `SectionId`s and `LayoutMetrics`, and full workspace verification gate passing.
+Delivers: The temporary bridge leaves `surface.rs`. `tests/theme.rs` checks drawable `SectionId`s, tokens, and `LayoutMetrics`. The full workspace gate passes.
 Shared interfaces: `docs/theming/design.md` (`Testing`)
 
-- [ ] W6-T1 Remove legacy theme bridge, update `tests/theme.rs` for `SectionId`, and run full verification gate | files: crates/bower-ui/src/surface.rs, crates/bower-ui/src/sidebar.rs, crates/bower-ui/src/pane.rs, crates/bower-ui/src/tabbar.rs, crates/bower-ui/src/status.rs, crates/bower-ui/src/tasks.rs, crates/bower-ui/src/notification.rs, crates/bower-ui/src/shell.rs, crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/root/overlay.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/drag.rs, crates/bower-ui/src/root/keys.rs, crates/bower-ui/src/root/list.rs, crates/bower-ui/src/root/frecency.rs, crates/bower-ui/src/root/bulk_rename.rs, crates/bower-ui/src/root/search.rs, crates/bower-ui/tests/theme.rs | test: cargo test --workspace -- --skip metadata_chown_undo_then_redo_applies_the_new_owner && cargo test -p bower-ui --test theme && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check | commit: refactor(ui): remove legacy theme bridge and enforce SectionId draw-site scan
+- [ ] W6-T1 Remove bridge and update scan | files: crates/bower-ui/{src/{surface,sidebar,pane,tabbar,status,tasks,notification,shell,picker/view,root/overlay,root/render,root/drag,root/keys,root/list,root/frecency,root/bulk_rename,root/search},tests/theme}.rs | test: cargo test --workspace -- --skip metadata_chown_undo_then_redo_applies_the_new_owner | commit: refactor(ui): remove bridge
   - Why: R-3, N-2, AG-1
-  - Context: Read `crates/bower-ui/src/surface.rs` (temporary bridge from W3-T1) and `crates/bower-ui/tests/theme.rs` (`SURFACE_DRAW_SITES`, `every_surface_name_resolves_at_a_draw_site`, `views_hold_no_local_style_literal`).
+  - Context: Read `surface.rs` (bridge from W3-T1) and `tests/theme.rs`. Check `SURFACE_DRAW_SITES`, `every_surface_name_resolves_at_a_draw_site`, `views_hold_no_local_style_literal`, `picker_uses_token_helper`, and `overlay_panel_resolves_radius_and_shadow`.
   - Steps:
-    1. Delete the temporary `ResolvedSurface`, `ResolvedShape`, and `resolve(&Theme, &str)` bridge from `crates/bower-ui/src/surface.rs`, and rename `resolve_section` -> `resolve` across all call sites.
-    2. Update `crates/bower-ui/tests/theme.rs`:
-       - Exclude `layout_metrics.rs` alongside `colour.rs` and `surface.rs` in `view_sources()`.
-       - Update `SURFACE_DRAW_SITES` / `every_surface_name_resolves_at_a_draw_site` to verify every `SectionId` variant resolves at its draw site(s) and zero legacy string surface names remain.
-       - Keep `views_hold_no_local_style_literal` strict across all view files.
-    3. Run the full verification gate: workspace tests, `tests/theme.rs`, `clippy -- -D warnings`, and `rustfmt --check`.
-  - Done when: Zero legacy surface strings remain, `tests/theme.rs` passes 100%, and all workspace tests, clippy, and rustfmt pass with zero warnings.
-  - Watch: Confirm no `#[allow(deprecated)]` or unused helper remains in `surface.rs`.
+    1. Delete `ResolvedSurface`, `ResolvedShape`, and `resolve(&Theme, &str)` from `surface.rs`. Rename `resolve_section` to `resolve` at every call site.
+    2. Exclude `layout_metrics.rs` with `colour.rs` and `surface.rs` in `view_sources()`.
+    3. Rewrite the draw-site scan for `SectionId` variants. Cover the 13 drawable variants. Test parent inheritance for `Sidebar`, `Main`, and `Overlay`.
+    4. Add a no-token scan. Reject `colour::token`, `Root::colour`, and local `token(...)` in view code. Update synthetic scan fixtures.
+    5. Replace `picker_uses_token_helper` with a no-token assertion for picker sources.
+    6. Replace the `named_panel` assertion with direct `panel_element` assertions for radius and shadow.
+    7. Update scan fixtures from `ResolvedSurface` and `style.shape` examples to `ResolvedSection` and `LayoutMetrics` examples.
+    8. Run the workspace test command in the task line. Then run `cargo test -p bower-ui --test theme`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo fmt --all -- --check`. Fix every failure.
+  - Done when: no legacy surface string remains. `tests/theme.rs` passes. Workspace tests, clippy, and rustfmt pass with zero warnings.
+  - Watch: Remove every `#[allow(deprecated)]` and unused helper. Keep `LayoutMetrics` excluded from literal scans.

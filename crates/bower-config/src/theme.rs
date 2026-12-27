@@ -1,249 +1,175 @@
-//! The schema of `theme.toml` (design section 3.8).
+//! The hierarchical schema of `theme.toml` (R-1, R-2, R-3).
+//!
+//! `theme.toml` is a pure override layer over one built-in Dark or Light
+//! preset (D-4). Every field is optional. The preset fills every value that
+//! the file leaves out.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use toml_edit::{ImDocument, TableLike};
 
+use crate::config::ThemeMode;
 use crate::defaults;
 use crate::error::ConfigError;
 
-/// `theme.toml`: one token map for each view group (design section 3.8).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// The optional overrides of `theme.toml` over the active preset.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
-    /// The named colors of the theme.
-    pub palette: BTreeMap<String, String>,
-    /// The live keys are `sidebar_bg`, `pane_bg`, `status_bg`, and `border`.
-    /// The old key `preview_bg` loads and does nothing (D-131).
-    pub region: BTreeMap<String, String>,
-    /// The row colors by row name.
-    pub row: BTreeMap<String, String>,
-    /// The icon colors by icon class.
-    pub icon: BTreeMap<String, String>,
-    /// The text style.
-    pub text: ThemeText,
-    /// The border widths.
-    pub border: BorderTokens,
-    /// The corner radii.
-    pub radius: RadiusTokens,
-    /// The panel shadow.
-    pub shadow: ShadowTokens,
-    /// The per-surface overrides by surface name.
-    pub surface: BTreeMap<String, SurfaceStyle>,
+    /// The active preset mode. It comes from `general.theme` in `config.toml`.
+    #[serde(skip)]
+    pub mode: ThemeMode,
+    /// The palette colour overrides.
+    pub palette: PaletteOverrides,
+    /// The app-wide typography overrides.
+    pub typography: TypographyOverrides,
+    /// The shared metrics overrides.
+    pub metrics: MetricsOverrides,
+    /// The icon overrides.
+    pub icons: IconOverrides,
+    /// The `[window]` section overrides.
+    pub window: SectionStyle,
+    /// The `[sidebar]` section and `[sidebar.heading]` overrides.
+    pub sidebar: SidebarTheme,
+    /// The `[main]` section and its child section overrides.
+    pub main: MainTheme,
+    /// The `[overlay]` section and its child section overrides.
+    pub overlay: OverlayTheme,
+    /// The `[picker]` section overrides.
+    pub picker: SectionStyle,
 }
 
-/// The surface names accepted under `[surface]` (D-251, D-253).
-pub const KNOWN_SURFACES: &[&str] = &[
-    "window",
-    "sidebar",
-    "pane",
-    "pane_empty",
-    "pane_header",
-    "prompt",
-    "tabbar",
-    "status",
-    "notices",
-    "hint",
-    "palette",
-    "favorite_files",
-    "tasks",
-    "history",
-    "properties",
-    "checksum",
-    "menu",
-    "input",
-    "input_field",
-    "search_bar",
-    "search_field",
-    "search_modal",
-    "drag",
-    "picker_window",
-    "picker_path",
-    "picker_places",
-    "picker_entries",
-    "picker_filter",
-    "picker_choices",
-    "picker_save",
-    "picker_new_folder",
-    "picker_dialog",
-    "picker_messages",
-];
-
-/// The style overrides of one named surface.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// The ten palette colour overrides.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct SurfaceStyle {
+pub struct PaletteOverrides {
+    /// The window background colour.
+    pub bg: Option<String>,
+    /// The surface background colour.
+    pub surface: Option<String>,
+    /// The foreground colour.
+    pub fg: Option<String>,
+    /// The muted foreground colour.
+    pub muted: Option<String>,
+    /// The accent colour.
+    pub accent: Option<String>,
+    /// The danger colour.
+    pub danger: Option<String>,
+    /// The hover background colour.
+    pub hover: Option<String>,
+    /// The active background colour.
+    pub active: Option<String>,
+    /// The marked background colour.
+    pub marked: Option<String>,
+    /// The border colour.
+    pub border: Option<String>,
+}
+
+/// The app-wide typography overrides.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TypographyOverrides {
+    /// The font family name.
+    pub family: Option<String>,
+    /// The body font size.
+    pub size: Option<f32>,
+    /// The small caption and badge font size.
+    pub small_size: Option<f32>,
+    /// The section heading font size.
+    pub heading_size: Option<f32>,
+}
+
+/// The shared metric overrides.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetricsOverrides {
+    /// The normal border width.
+    pub border_width: Option<f32>,
+    /// The focus and active marker width.
+    pub focus_width: Option<f32>,
+    /// The radius of a floating panel.
+    pub radius_panel: Option<f32>,
+    /// The radius of a control.
+    pub radius_control: Option<f32>,
+    /// The radius of a row.
+    pub radius_row: Option<f32>,
+    /// The shadow of a floating panel.
+    pub shadow: Option<ShadowOverrides>,
+}
+
+/// The icon overrides.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IconOverrides {
+    /// The default icon size.
+    pub size: Option<f32>,
+    /// The directory icon colour.
+    pub dir: Option<String>,
+    /// The file icon colour.
+    pub file: Option<String>,
+    /// The symbolic link icon colour.
+    pub symlink: Option<String>,
+    /// The broken link icon colour.
+    pub broken: Option<String>,
+    /// The sidebar icon colour.
+    pub sidebar: Option<String>,
+}
+
+/// The style overrides of one section.
+///
+/// This is a leaf struct. It uses serde's `deny_unknown_fields` when it is a
+/// direct field and the `toml_edit` allowlist when it is flattened (N-3).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SectionStyle {
     /// The background colour.
     pub bg: Option<String>,
     /// The foreground colour.
     pub fg: Option<String>,
     /// The muted foreground colour.
-    pub muted_fg: Option<String>,
+    pub muted: Option<String>,
+    /// The hidden-file foreground colour.
+    pub hidden: Option<String>,
     /// The accent colour.
     pub accent: Option<String>,
-    /// The rejected colour.
-    pub rejected: Option<String>,
-    /// The hidden foreground colour.
-    pub hidden_fg: Option<String>,
+    /// The danger colour.
+    pub danger: Option<String>,
     /// The hover background colour.
     pub hover_bg: Option<String>,
     /// The active background colour.
     pub active_bg: Option<String>,
     /// The marked background colour.
     pub marked_bg: Option<String>,
-    /// The opacity between 0 and 1.
-    pub opacity: Option<f32>,
-    /// The icon colours by icon class.
-    pub icon: BTreeMap<String, String>,
-    /// The body font.
-    pub font: SurfaceFont,
-    /// The heading style.
-    pub heading: SurfaceHeading,
-    /// The border style.
-    pub border: SurfaceBorder,
-    /// The corner radius.
-    pub radius: Option<f32>,
-    /// The shape and spacing values.
-    pub shape: SurfaceShape,
-    /// The caret style.
-    pub caret: SurfaceCaret,
-    /// The separator style.
-    pub separator: SurfaceSeparator,
-    /// The shadow style.
-    pub shadow: SurfaceShadow,
-}
-
-/// The body font overrides of one surface.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SurfaceFont {
-    /// The font family name.
-    pub family: Option<String>,
-    /// The font size.
-    pub size: Option<f32>,
-    /// The font weight.
-    pub weight: Option<f32>,
-}
-
-/// The heading overrides of one surface.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SurfaceHeading {
-    /// The heading font size.
-    pub size: Option<f32>,
-    /// The heading colour.
-    pub color: Option<String>,
-    /// The top margin.
-    pub margin_top: Option<f32>,
-    /// The top padding.
-    pub padding_top: Option<f32>,
-    /// The heading border colour.
-    pub border_color: Option<String>,
-    /// The heading border width.
-    pub border_width: Option<f32>,
-}
-
-/// The border overrides of one surface.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SurfaceBorder {
     /// The border colour.
-    pub color: Option<String>,
+    pub border_color: Option<String>,
     /// The border width.
-    pub width: Option<f32>,
+    pub border_width: Option<f32>,
     /// The focus and active marker colour.
     pub focus_color: Option<String>,
     /// The focus and active marker width.
     pub focus_width: Option<f32>,
+    /// The corner radius.
+    pub radius: Option<f32>,
+    /// The opacity between 0 and 1.
+    pub opacity: Option<f32>,
+    /// The font family name.
+    pub font_family: Option<String>,
+    /// The font size.
+    pub font_size: Option<f32>,
+    /// The font weight.
+    pub font_weight: Option<f32>,
+    /// The icon size.
+    pub icon_size: Option<f32>,
+    /// The shadow overrides.
+    pub shadow: Option<ShadowOverrides>,
 }
 
-/// The shape and spacing overrides of one surface.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// The shadow overrides of one section or of `[metrics.shadow]`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct SurfaceShape {
-    /// The horizontal container padding.
-    pub padding_x: Option<f32>,
-    /// The vertical container padding.
-    pub padding_y: Option<f32>,
-    /// The horizontal row padding.
-    pub item_padding_x: Option<f32>,
-    /// The vertical row padding.
-    pub item_padding_y: Option<f32>,
-    /// The horizontal control padding.
-    pub control_padding_x: Option<f32>,
-    /// The vertical control padding.
-    pub control_padding_y: Option<f32>,
-    /// The horizontal option padding.
-    pub option_padding_x: Option<f32>,
-    /// The vertical option padding.
-    pub option_padding_y: Option<f32>,
-    /// The horizontal button padding.
-    pub button_padding_x: Option<f32>,
-    /// The vertical button padding.
-    pub button_padding_y: Option<f32>,
-    /// The gap between containers.
-    pub gap: Option<f32>,
-    /// The gap between rows.
-    pub item_gap: Option<f32>,
-    /// The gap between controls.
-    pub control_gap: Option<f32>,
-    /// The gap between options.
-    pub option_gap: Option<f32>,
-    /// The horizontal margin.
-    pub margin_x: Option<f32>,
-    /// The vertical margin.
-    pub margin_y: Option<f32>,
-    /// The top margin.
-    pub margin_top: Option<f32>,
-    /// The container height.
-    pub height: Option<f32>,
-    /// The minimum width.
-    pub min_width: Option<f32>,
-    /// The minimum height.
-    pub min_height: Option<f32>,
-    /// The row height.
-    pub row_height: Option<f32>,
-    /// The icon width.
-    pub icon_width: Option<f32>,
-    /// The key width.
-    pub key_width: Option<f32>,
-    /// The width share between 0 and 1.
-    pub width_share: Option<f32>,
-}
-
-/// The caret overrides of one surface.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SurfaceCaret {
-    /// The caret colour.
-    pub color: Option<String>,
-    /// The caret width.
-    pub width: Option<f32>,
-    /// The caret height.
-    pub height: Option<f32>,
-}
-
-/// The separator overrides of one surface.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SurfaceSeparator {
-    /// The separator colour.
-    pub color: Option<String>,
-    /// The separator height.
-    pub height: Option<f32>,
-    /// The horizontal separator margin.
-    pub margin_x: Option<f32>,
-    /// The vertical separator margin.
-    pub margin_y: Option<f32>,
-}
-
-/// The shadow overrides of one surface.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SurfaceShadow {
-    /// The shadow colour.
+pub struct ShadowOverrides {
+    /// The shadow colour, as a hex colour or a palette reference.
     pub color: Option<String>,
     /// The horizontal offset.
     pub offset_x: Option<f32>,
@@ -255,594 +181,578 @@ pub struct SurfaceShadow {
     pub spread: Option<f32>,
 }
 
-/// The border widths of the theme.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct BorderTokens {
-    /// The normal outline width.
-    pub width: f32,
-    /// The active row marker width.
-    pub focus_width: f32,
+/// The `[sidebar]` section and its `[sidebar.heading]` child.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SidebarTheme {
+    /// The shared sidebar section values. The flattened keys use the allowlist.
+    #[serde(flatten)]
+    pub base: SectionStyle,
+    /// The `[sidebar.heading]` overrides.
+    pub heading: SectionStyle,
 }
 
-impl Default for BorderTokens {
-    fn default() -> Self {
-        Self {
-            width: 1.0,
-            focus_width: 2.0,
-        }
+/// The `[main]` section and its child sections.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MainTheme {
+    /// The shared main section values. The flattened keys use the allowlist.
+    #[serde(flatten)]
+    pub base: SectionStyle,
+    /// The `[main.tabbar]` overrides.
+    pub tabbar: SectionStyle,
+    /// The `[main.header]` overrides.
+    pub header: SectionStyle,
+    /// The `[main.pane]` overrides.
+    pub pane: SectionStyle,
+    /// The `[main.status]` overrides.
+    pub status: SectionStyle,
+}
+
+/// The `[overlay]` section and its child sections.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct OverlayTheme {
+    /// The shared overlay section values. The flattened keys use the allowlist.
+    #[serde(flatten)]
+    pub base: SectionStyle,
+    /// The `[overlay.menu]` overrides.
+    pub menu: SectionStyle,
+    /// The `[overlay.input]` overrides.
+    pub input: SectionStyle,
+    /// The `[overlay.panel]` overrides.
+    pub panel: SectionStyle,
+    /// The `[overlay.tooltip]` overrides.
+    pub tooltip: SectionStyle,
+    /// The `[overlay.notice]` overrides.
+    pub notice: SectionStyle,
+}
+
+/// The section keys that the flattened group tables accept (N-3).
+const SECTION_STYLE_KEYS: [&str; 20] = [
+    "bg",
+    "fg",
+    "muted",
+    "hidden",
+    "accent",
+    "danger",
+    "hover_bg",
+    "active_bg",
+    "marked_bg",
+    "border_color",
+    "border_width",
+    "focus_color",
+    "focus_width",
+    "radius",
+    "opacity",
+    "font_family",
+    "font_size",
+    "font_weight",
+    "icon_size",
+    "shadow",
+];
+
+/// The ten palette colour names (A-3).
+const PALETTE_NAMES: [&str; 10] = [
+    "bg", "surface", "fg", "muted", "accent", "danger", "hover", "active", "marked", "border",
+];
+
+/// The removed top-level tables and their replacements (A-5).
+const LEGACY_TABLES: [(&str, &str); 8] = [
+    (
+        "region",
+        "the [region] table was removed. Use the named sections [window], [sidebar], [main.*], [overlay.*], and [picker], and palette.border for the border colour",
+    ),
+    (
+        "row",
+        "the [row] table was removed. Use palette tokens and section fields: row.name -> fg, row.meta -> muted, row.hidden -> hidden, row.hover_bg -> hover_bg, row.cursor_bg -> active_bg, and row.marked_bg -> marked_bg",
+    ),
+    ("icon", "the [icon] table was renamed to [icons]"),
+    ("text", "the [text] table was renamed to [typography]"),
+    (
+        "border",
+        "the [border] table moved to [metrics]: border.width -> metrics.border_width and border.focus_width -> metrics.focus_width",
+    ),
+    (
+        "radius",
+        "the [radius] table moved to [metrics]: radius.panel -> metrics.radius_panel, radius.control -> metrics.radius_control, and radius.row -> metrics.radius_row",
+    ),
+    ("shadow", "the [shadow] table moved to [metrics.shadow]"),
+    (
+        "surface",
+        "the [surface.*] tables were removed. Use the named sections [window], [sidebar], [sidebar.heading], [main.*], [overlay.*], and [picker]",
+    ),
+];
+
+/// The removed palette keys and their replacements (A-5).
+const LEGACY_PALETTE_KEYS: [(&str, &str); 4] = [
+    ("sidebar", "renamed to palette.surface"),
+    ("cursor", "renamed to palette.active"),
+    ("rejected", "renamed to palette.danger"),
+    (
+        "transparent",
+        "was removed. Use the built-in clear colour and delete this key",
+    ),
+];
+
+/// The flattened group tables and their child section keys (N-3).
+const GROUP_CHILDREN: [(&str, &[&str]); 3] = [
+    ("sidebar", &["heading"]),
+    ("main", &["tabbar", "header", "pane", "status"]),
+    ("overlay", &["menu", "input", "panel", "tooltip", "notice"]),
+];
+
+impl PaletteOverrides {
+    /// One palette colour override by its token name.
+    fn get(&self, name: &str) -> Option<&str> {
+        let entries = [
+            ("bg", self.bg.as_deref()),
+            ("surface", self.surface.as_deref()),
+            ("fg", self.fg.as_deref()),
+            ("muted", self.muted.as_deref()),
+            ("accent", self.accent.as_deref()),
+            ("danger", self.danger.as_deref()),
+            ("hover", self.hover.as_deref()),
+            ("active", self.active.as_deref()),
+            ("marked", self.marked.as_deref()),
+            ("border", self.border.as_deref()),
+        ];
+        entries
+            .into_iter()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value)
     }
 }
 
-/// The corner radii of the theme.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RadiusTokens {
-    /// The radius of a floating panel.
-    pub panel: f32,
-    /// The radius of a control.
-    pub control: f32,
-    /// The radius of a row.
-    pub row: f32,
-}
-
-impl Default for RadiusTokens {
-    fn default() -> Self {
-        Self {
-            panel: 0.0,
-            control: 0.0,
-            row: 0.0,
-        }
+/// The built-in palette of one mode (D-5).
+fn preset_palette(mode: ThemeMode) -> PaletteOverrides {
+    let values = match mode {
+        ThemeMode::Dark => [
+            "#14161a", "#0f1115", "#e8e6e3", "#9aa0a6", "#d7a86e", "#f07178", "#1b1e24", "#382f24",
+            "#2a2f37", "#343a42",
+        ],
+        ThemeMode::Light => [
+            "#f6f7f9", "#eceef2", "#1b1f24", "#57606a", "#7a5200", "#a40e26", "#e6e9ef", "#d8dee6",
+            "#f0e2bf", "#c4c9d1",
+        ],
+    };
+    let colour = |index: usize| Some(values[index].to_string());
+    PaletteOverrides {
+        bg: colour(0),
+        surface: colour(1),
+        fg: colour(2),
+        muted: colour(3),
+        accent: colour(4),
+        danger: colour(5),
+        hover: colour(6),
+        active: colour(7),
+        marked: colour(8),
+        border: colour(9),
     }
 }
 
-/// The shadow of a floating panel.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ShadowTokens {
-    /// The shadow colour, as a hex colour or a palette reference.
-    pub color: String,
-    /// The horizontal offset.
-    pub offset_x: f32,
-    /// The vertical offset.
-    pub offset_y: f32,
-    /// The blur radius.
-    pub blur: f32,
-    /// The spread radius.
-    pub spread: f32,
+/// The section paths and styles of one theme, in hierarchy order.
+fn theme_sections(theme: &Theme) -> [(&'static [&'static str], &SectionStyle); 15] {
+    [
+        (&["window"], &theme.window),
+        (&["sidebar"], &theme.sidebar.base),
+        (&["sidebar", "heading"], &theme.sidebar.heading),
+        (&["main"], &theme.main.base),
+        (&["main", "tabbar"], &theme.main.tabbar),
+        (&["main", "header"], &theme.main.header),
+        (&["main", "pane"], &theme.main.pane),
+        (&["main", "status"], &theme.main.status),
+        (&["overlay"], &theme.overlay.base),
+        (&["overlay", "menu"], &theme.overlay.menu),
+        (&["overlay", "input"], &theme.overlay.input),
+        (&["overlay", "panel"], &theme.overlay.panel),
+        (&["overlay", "tooltip"], &theme.overlay.tooltip),
+        (&["overlay", "notice"], &theme.overlay.notice),
+        (&["picker"], &theme.picker),
+    ]
 }
 
-impl Default for ShadowTokens {
-    fn default() -> Self {
-        Self {
-            color: "#00000000".to_string(),
-            offset_x: 0.0,
-            offset_y: 0.0,
-            blur: 0.0,
-            spread: 0.0,
-        }
+/// The colour fields of one section.
+fn section_colours(style: &SectionStyle) -> [(&'static str, Option<&str>); 11] {
+    [
+        ("bg", style.bg.as_deref()),
+        ("fg", style.fg.as_deref()),
+        ("muted", style.muted.as_deref()),
+        ("hidden", style.hidden.as_deref()),
+        ("accent", style.accent.as_deref()),
+        ("danger", style.danger.as_deref()),
+        ("hover_bg", style.hover_bg.as_deref()),
+        ("active_bg", style.active_bg.as_deref()),
+        ("marked_bg", style.marked_bg.as_deref()),
+        ("border_color", style.border_color.as_deref()),
+        ("focus_color", style.focus_color.as_deref()),
+    ]
+}
+
+/// The non-negative number fields of one section.
+fn section_non_negative(style: &SectionStyle) -> [(&'static str, Option<f32>); 3] {
+    [
+        ("border_width", style.border_width),
+        ("focus_width", style.focus_width),
+        ("radius", style.radius),
+    ]
+}
+
+/// The positive number fields of one section.
+fn section_positive(style: &SectionStyle) -> [(&'static str, Option<f32>); 3] {
+    [
+        ("font_size", style.font_size),
+        ("font_weight", style.font_weight),
+        ("icon_size", style.icon_size),
+    ]
+}
+
+/// The default shadow: no visible shadow.
+fn default_shadow() -> ShadowOverrides {
+    ShadowOverrides {
+        color: Some("#00000000".to_string()),
+        offset_x: Some(0.0),
+        offset_y: Some(0.0),
+        blur: Some(0.0),
+        spread: Some(0.0),
     }
 }
 
-/// The text font of the theme.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ThemeText {
-    /// The font family name.
-    pub family: String,
-    /// The font size.
-    pub size: f32,
+/// The base section style of a preset.
+fn preset_base_section() -> SectionStyle {
+    SectionStyle {
+        bg: Some("palette.bg".to_string()),
+        fg: Some("palette.fg".to_string()),
+        muted: Some("palette.muted".to_string()),
+        hidden: Some("palette.muted".to_string()),
+        accent: Some("palette.accent".to_string()),
+        danger: Some("palette.danger".to_string()),
+        hover_bg: Some("palette.hover".to_string()),
+        active_bg: Some("palette.active".to_string()),
+        marked_bg: Some("palette.marked".to_string()),
+        border_color: Some("palette.border".to_string()),
+        border_width: Some(1.0),
+        focus_color: Some("palette.accent".to_string()),
+        focus_width: Some(2.0),
+        radius: Some(0.0),
+        opacity: Some(1.0),
+        font_family: Some("monospace".to_string()),
+        font_size: Some(13.0),
+        font_weight: Some(400.0),
+        icon_size: Some(13.0),
+        shadow: Some(default_shadow()),
+    }
 }
 
-impl Default for ThemeText {
-    fn default() -> Self {
-        Self {
-            family: "monospace".to_string(),
-            size: 13.0,
-        }
+/// Build the `[sidebar]` section and its heading child of a preset.
+fn preset_sidebar() -> SidebarTheme {
+    let mut base = preset_base_section();
+    base.bg = Some("palette.surface".to_string());
+    base.icon_size = Some(15.0);
+    let mut heading = base.clone();
+    heading.fg = Some("palette.muted".to_string());
+    SidebarTheme { base, heading }
+}
+
+/// Build the `[main]` section family of a preset.
+fn preset_main() -> MainTheme {
+    let base = preset_base_section();
+    let mut header = base.clone();
+    header.fg = Some("palette.muted".to_string());
+    let mut status = base.clone();
+    status.fg = Some("palette.muted".to_string());
+    MainTheme {
+        base: base.clone(),
+        tabbar: base.clone(),
+        header,
+        pane: base,
+        status,
+    }
+}
+
+/// Build the `[overlay]` section family of a preset.
+fn preset_overlay() -> OverlayTheme {
+    let base = preset_base_section();
+    OverlayTheme {
+        base: base.clone(),
+        menu: base.clone(),
+        input: base.clone(),
+        panel: base.clone(),
+        tooltip: base.clone(),
+        notice: base,
+    }
+}
+
+/// The default typography of a preset (A-9).
+fn preset_typography() -> TypographyOverrides {
+    TypographyOverrides {
+        family: Some("monospace".to_string()),
+        size: Some(13.0),
+        small_size: Some(11.0),
+        heading_size: Some(11.0),
+    }
+}
+
+/// The default metrics of a preset.
+fn preset_metrics() -> MetricsOverrides {
+    MetricsOverrides {
+        border_width: Some(1.0),
+        focus_width: Some(2.0),
+        radius_panel: Some(0.0),
+        radius_control: Some(0.0),
+        radius_row: Some(0.0),
+        shadow: Some(default_shadow()),
+    }
+}
+
+/// The default icons of a preset.
+fn preset_icons() -> IconOverrides {
+    IconOverrides {
+        size: Some(13.0),
+        dir: Some("palette.accent".to_string()),
+        file: Some("palette.fg".to_string()),
+        symlink: Some("palette.muted".to_string()),
+        broken: Some("palette.danger".to_string()),
+        sidebar: Some("palette.muted".to_string()),
     }
 }
 
 impl Theme {
-    /// Read the theme file. A missing file gives the built-in default.
+    /// Read the theme file. A missing file gives the default overrides.
     pub fn from_path(path: &Path) -> Result<Self, ConfigError> {
         let text = crate::read_or_default(path, defaults::THEME_TEXT)?;
         Self::from_text(path, &text)
     }
 
-    /// Read one theme text and reject an invalid color or reference.
+    /// Read one theme text and reject legacy keys, unknown keys, and bad
+    /// values.
     pub fn from_text(path: &Path, text: &str) -> Result<Self, ConfigError> {
         let doc = ImDocument::parse(text).ok();
+        let source = Source::new(path, text, doc.as_ref());
+        source.precheck()?;
         let value: Self = match toml::from_str(text) {
             Ok(value) => value,
             Err(error) => return Err(theme_serde_error(path, text, &error, doc.as_ref())),
         };
-        value.validate_with(path, text, doc.as_ref())?;
+        value.validate_with(&source)?;
         Ok(value)
     }
 
     /// Reject a bad colour, a bad number, and a dangling palette reference.
     pub fn validate(&self, path: &Path, text: &str) -> Result<(), ConfigError> {
         let doc = ImDocument::parse(text).ok();
-        self.validate_with(path, text, doc.as_ref())
+        let source = Source::new(path, text, doc.as_ref());
+        source.precheck()?;
+        self.validate_with(&source)
     }
 
-    fn validate_with(
-        &self,
-        path: &Path,
-        text: &str,
-        doc: Option<&ImDocument<&str>>,
-    ) -> Result<(), ConfigError> {
-        self.validate_palette(path, text)?;
-        self.validate_groups(path, text)?;
-        self.validate_text(path, text)?;
-        self.validate_border(path, text)?;
-        self.validate_radius(path, text)?;
-        self.validate_shadow(path, text)?;
-        self.validate_surfaces(path, text, doc)
+    /// Return this theme with the given active preset mode.
+    pub fn with_mode(mut self, mode: ThemeMode) -> Self {
+        self.mode = mode;
+        self
     }
 
-    fn validate_palette(&self, path: &Path, text: &str) -> Result<(), ConfigError> {
-        for (name, value) in &self.palette {
-            if !is_hex(value) {
-                return Err(key_error(
-                    path,
-                    text,
-                    "palette",
-                    name,
-                    format!("palette.{name} is not a hex colour: {value}"),
-                ));
-            }
+    /// Build a complete built-in preset for one mode.
+    pub fn preset(mode: ThemeMode) -> Self {
+        Self {
+            mode,
+            palette: preset_palette(mode),
+            typography: preset_typography(),
+            metrics: preset_metrics(),
+            icons: preset_icons(),
+            window: preset_base_section(),
+            sidebar: preset_sidebar(),
+            main: preset_main(),
+            overlay: preset_overlay(),
+            picker: preset_base_section(),
         }
-        Ok(())
     }
 
-    fn validate_groups(&self, path: &Path, text: &str) -> Result<(), ConfigError> {
-        for group in ["region", "row", "icon"] {
-            let Some(values) = self.group(group) else {
+    /// Resolve a hex colour or a `"palette.<name>"` reference.
+    ///
+    /// A user palette override wins over the active preset palette.
+    pub fn resolve_colour(&self, value: &str) -> Option<String> {
+        if is_hex(value) {
+            return Some(value.to_string());
+        }
+        let name = value.strip_prefix("palette.")?;
+        if let Some(colour) = self.palette.get(name) {
+            return Some(colour.to_string());
+        }
+        preset_palette(self.mode).get(name).map(str::to_string)
+    }
+
+    fn validate_with(&self, source: &Source<'_>) -> Result<(), ConfigError> {
+        self.validate_palette(source)?;
+        self.validate_typography(source)?;
+        self.validate_metrics(source)?;
+        self.validate_icons(source)?;
+        self.validate_sections(source)
+    }
+
+    fn validate_palette(&self, source: &Source<'_>) -> Result<(), ConfigError> {
+        for name in PALETTE_NAMES {
+            let Some(value) = self.palette.get(name) else {
                 continue;
             };
-            for (name, value) in values {
-                if self.resolve(value).is_none() {
-                    return Err(key_error(
-                        path,
-                        text,
-                        group,
-                        name,
-                        format!("{group}.{name} points at a missing token: {value}"),
-                    ));
-                }
+            let segments = ["palette", name];
+            if is_hex(value) {
+                continue;
             }
-        }
-        Ok(())
-    }
-
-    fn validate_text(&self, path: &Path, text: &str) -> Result<(), ConfigError> {
-        let size = self.text.size;
-        require_finite(path, text, "text", "size", size)?;
-        if size <= 0.0 {
-            return Err(key_error(
-                path,
-                text,
-                "text",
-                "size",
-                "text.size must be larger than 0".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn validate_border(&self, path: &Path, text: &str) -> Result<(), ConfigError> {
-        require_non_negative(path, text, "border", "width", self.border.width)?;
-        require_non_negative(path, text, "border", "focus_width", self.border.focus_width)
-    }
-
-    fn validate_radius(&self, path: &Path, text: &str) -> Result<(), ConfigError> {
-        for (key, value) in [
-            ("panel", self.radius.panel),
-            ("control", self.radius.control),
-            ("row", self.radius.row),
-        ] {
-            require_non_negative(path, text, "radius", key, value)?;
-        }
-        Ok(())
-    }
-
-    fn validate_shadow(&self, path: &Path, text: &str) -> Result<(), ConfigError> {
-        for (key, value) in [
-            ("offset_x", self.shadow.offset_x),
-            ("offset_y", self.shadow.offset_y),
-            ("spread", self.shadow.spread),
-        ] {
-            require_finite(path, text, "shadow", key, value)?;
-        }
-        require_non_negative(path, text, "shadow", "blur", self.shadow.blur)?;
-        if self.resolve(&self.shadow.color).is_none() {
-            return Err(key_error(
-                path,
-                text,
-                "shadow",
-                "color",
+            let detail = if value.starts_with("palette.") {
                 format!(
-                    "shadow.color is not a hex colour or palette reference: {}",
-                    self.shadow.color
-                ),
-            ));
+                    "must be a hex colour; palette entries cannot reference another palette entry: {value}"
+                )
+            } else {
+                format!("is not a hex colour: {value}")
+            };
+            return Err(source.field_error(&segments, detail));
         }
         Ok(())
     }
 
-    fn validate_surfaces(
-        &self,
-        path: &Path,
-        text: &str,
-        doc: Option<&ImDocument<&str>>,
-    ) -> Result<(), ConfigError> {
-        for (name, style) in &self.surface {
-            if !KNOWN_SURFACES.contains(&name.as_str()) {
-                return Err(surface_error(
-                    path,
-                    text,
-                    doc,
-                    name,
-                    &[],
-                    "is an unknown surface".to_string(),
-                ));
-            }
-            self.validate_surface(path, text, doc, name, style)?;
-        }
-        Ok(())
-    }
-
-    fn validate_surface(
-        &self,
-        path: &Path,
-        text: &str,
-        doc: Option<&ImDocument<&str>>,
-        surface: &str,
-        style: &SurfaceStyle,
-    ) -> Result<(), ConfigError> {
-        validate_surface_colour(self, path, text, doc, surface, &["bg"], style.bg.as_deref())?;
-        validate_surface_colour(self, path, text, doc, surface, &["fg"], style.fg.as_deref())?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["muted_fg"],
-            style.muted_fg.as_deref(),
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["accent"],
-            style.accent.as_deref(),
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["rejected"],
-            style.rejected.as_deref(),
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["hidden_fg"],
-            style.hidden_fg.as_deref(),
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["hover_bg"],
-            style.hover_bg.as_deref(),
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["active_bg"],
-            style.active_bg.as_deref(),
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["marked_bg"],
-            style.marked_bg.as_deref(),
-        )?;
-        for (class, value) in &style.icon {
-            validate_surface_colour(
-                self,
-                path,
-                text,
-                doc,
-                surface,
-                &["icon", class],
-                Some(value),
-            )?;
-        }
-        if let Some(family) = &style.font.family
+    fn validate_typography(&self, source: &Source<'_>) -> Result<(), ConfigError> {
+        if let Some(family) = &self.typography.family
             && family.trim().is_empty()
         {
-            return Err(surface_error(
-                path,
-                text,
-                doc,
-                surface,
-                &["font", "family"],
+            return Err(
+                source.field_error(&["typography", "family"], "must not be empty".to_string())
+            );
+        }
+        for (field, value) in [
+            ("size", self.typography.size),
+            ("small_size", self.typography.small_size),
+            ("heading_size", self.typography.heading_size),
+        ] {
+            source.require_positive(&["typography", field], value)?;
+        }
+        Ok(())
+    }
+
+    fn validate_metrics(&self, source: &Source<'_>) -> Result<(), ConfigError> {
+        for (field, value) in [
+            ("border_width", self.metrics.border_width),
+            ("focus_width", self.metrics.focus_width),
+            ("radius_panel", self.metrics.radius_panel),
+            ("radius_control", self.metrics.radius_control),
+            ("radius_row", self.metrics.radius_row),
+        ] {
+            source.require_non_negative(&["metrics", field], value)?;
+        }
+        if let Some(shadow) = &self.metrics.shadow {
+            self.validate_shadow(source, &["metrics", "shadow"], shadow)?;
+        }
+        Ok(())
+    }
+
+    fn validate_icons(&self, source: &Source<'_>) -> Result<(), ConfigError> {
+        source.require_positive(&["icons", "size"], self.icons.size)?;
+        for (field, value) in [
+            ("dir", self.icons.dir.as_deref()),
+            ("file", self.icons.file.as_deref()),
+            ("symlink", self.icons.symlink.as_deref()),
+            ("broken", self.icons.broken.as_deref()),
+            ("sidebar", self.icons.sidebar.as_deref()),
+        ] {
+            self.validate_colour(source, &["icons", field], value)?;
+        }
+        Ok(())
+    }
+
+    fn validate_sections(&self, source: &Source<'_>) -> Result<(), ConfigError> {
+        for (prefix, style) in theme_sections(self) {
+            self.validate_section(source, prefix, style)?;
+        }
+        Ok(())
+    }
+
+    fn validate_section(
+        &self,
+        source: &Source<'_>,
+        prefix: &[&str],
+        style: &SectionStyle,
+    ) -> Result<(), ConfigError> {
+        self.validate_section_colours(source, prefix, style)?;
+        source.require_unit(&with_segment(prefix, "opacity"), style.opacity)?;
+        for (field, value) in section_non_negative(style) {
+            source.require_non_negative(&with_segment(prefix, field), value)?;
+        }
+        for (field, value) in section_positive(style) {
+            source.require_positive(&with_segment(prefix, field), value)?;
+        }
+        self.validate_section_family(source, prefix, style)?;
+        if let Some(shadow) = &style.shadow {
+            self.validate_shadow(source, &with_segment(prefix, "shadow"), shadow)?;
+        }
+        Ok(())
+    }
+
+    fn validate_section_colours(
+        &self,
+        source: &Source<'_>,
+        prefix: &[&str],
+        style: &SectionStyle,
+    ) -> Result<(), ConfigError> {
+        for (field, value) in section_colours(style) {
+            self.validate_colour(source, &with_segment(prefix, field), value)?;
+        }
+        Ok(())
+    }
+
+    fn validate_section_family(
+        &self,
+        source: &Source<'_>,
+        prefix: &[&str],
+        style: &SectionStyle,
+    ) -> Result<(), ConfigError> {
+        if let Some(family) = &style.font_family
+            && family.trim().is_empty()
+        {
+            return Err(source.field_error(
+                &with_segment(prefix, "font_family"),
                 "must not be empty".to_string(),
             ));
         }
-        validate_surface_positive(path, text, doc, surface, &["font", "size"], style.font.size)?;
-        validate_surface_positive(
-            path,
-            text,
-            doc,
-            surface,
-            &["font", "weight"],
-            style.font.weight,
+        Ok(())
+    }
+
+    fn validate_colour(
+        &self,
+        source: &Source<'_>,
+        segments: &[&str],
+        value: Option<&str>,
+    ) -> Result<(), ConfigError> {
+        let Some(value) = value else {
+            return Ok(());
+        };
+        if self.resolve_colour(value).is_some() {
+            return Ok(());
+        }
+        Err(source.field_error(
+            segments,
+            format!("is not a hex colour or palette reference: {value}"),
+        ))
+    }
+
+    fn validate_shadow(
+        &self,
+        source: &Source<'_>,
+        prefix: &[&str],
+        shadow: &ShadowOverrides,
+    ) -> Result<(), ConfigError> {
+        self.validate_colour(
+            source,
+            &with_segment(prefix, "color"),
+            shadow.color.as_deref(),
         )?;
-        validate_surface_positive(
-            path,
-            text,
-            doc,
-            surface,
-            &["heading", "size"],
-            style.heading.size,
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["heading", "color"],
-            style.heading.color.as_deref(),
-        )?;
-        validate_surface_non_negative(
-            path,
-            text,
-            doc,
-            surface,
-            &["heading", "margin_top"],
-            style.heading.margin_top,
-        )?;
-        validate_surface_non_negative(
-            path,
-            text,
-            doc,
-            surface,
-            &["heading", "padding_top"],
-            style.heading.padding_top,
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["heading", "border_color"],
-            style.heading.border_color.as_deref(),
-        )?;
-        validate_surface_non_negative(
-            path,
-            text,
-            doc,
-            surface,
-            &["heading", "border_width"],
-            style.heading.border_width,
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["border", "color"],
-            style.border.color.as_deref(),
-        )?;
-        validate_surface_non_negative(
-            path,
-            text,
-            doc,
-            surface,
-            &["border", "width"],
-            style.border.width,
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["border", "focus_color"],
-            style.border.focus_color.as_deref(),
-        )?;
-        validate_surface_non_negative(
-            path,
-            text,
-            doc,
-            surface,
-            &["border", "focus_width"],
-            style.border.focus_width,
-        )?;
-        validate_surface_non_negative(path, text, doc, surface, &["radius"], style.radius)?;
-        validate_surface_unit(path, text, doc, surface, &["opacity"], style.opacity)?;
-        let shape = &style.shape;
-        for (key, value) in [
-            ("padding_x", shape.padding_x),
-            ("padding_y", shape.padding_y),
-            ("item_padding_x", shape.item_padding_x),
-            ("item_padding_y", shape.item_padding_y),
-            ("control_padding_x", shape.control_padding_x),
-            ("control_padding_y", shape.control_padding_y),
-            ("option_padding_x", shape.option_padding_x),
-            ("option_padding_y", shape.option_padding_y),
-            ("button_padding_x", shape.button_padding_x),
-            ("button_padding_y", shape.button_padding_y),
-            ("gap", shape.gap),
-            ("item_gap", shape.item_gap),
-            ("control_gap", shape.control_gap),
-            ("option_gap", shape.option_gap),
-            ("margin_x", shape.margin_x),
-            ("margin_y", shape.margin_y),
-            ("margin_top", shape.margin_top),
-            ("height", shape.height),
-            ("min_width", shape.min_width),
-            ("min_height", shape.min_height),
-            ("row_height", shape.row_height),
-            ("icon_width", shape.icon_width),
-            ("key_width", shape.key_width),
+        for (field, value) in [
+            ("offset_x", shadow.offset_x),
+            ("offset_y", shadow.offset_y),
+            ("spread", shadow.spread),
         ] {
-            validate_surface_non_negative(path, text, doc, surface, &["shape", key], value)?;
+            source.require_finite(&with_segment(prefix, field), value)?;
         }
-        validate_surface_unit(
-            path,
-            text,
-            doc,
-            surface,
-            &["shape", "width_share"],
-            shape.width_share,
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["caret", "color"],
-            style.caret.color.as_deref(),
-        )?;
-        validate_surface_non_negative(
-            path,
-            text,
-            doc,
-            surface,
-            &["caret", "width"],
-            style.caret.width,
-        )?;
-        validate_surface_non_negative(
-            path,
-            text,
-            doc,
-            surface,
-            &["caret", "height"],
-            style.caret.height,
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["separator", "color"],
-            style.separator.color.as_deref(),
-        )?;
-        validate_surface_non_negative(
-            path,
-            text,
-            doc,
-            surface,
-            &["separator", "height"],
-            style.separator.height,
-        )?;
-        validate_surface_non_negative(
-            path,
-            text,
-            doc,
-            surface,
-            &["separator", "margin_x"],
-            style.separator.margin_x,
-        )?;
-        validate_surface_non_negative(
-            path,
-            text,
-            doc,
-            surface,
-            &["separator", "margin_y"],
-            style.separator.margin_y,
-        )?;
-        validate_surface_colour(
-            self,
-            path,
-            text,
-            doc,
-            surface,
-            &["shadow", "color"],
-            style.shadow.color.as_deref(),
-        )?;
-        validate_surface_finite(
-            path,
-            text,
-            doc,
-            surface,
-            &["shadow", "offset_x"],
-            style.shadow.offset_x,
-        )?;
-        validate_surface_finite(
-            path,
-            text,
-            doc,
-            surface,
-            &["shadow", "offset_y"],
-            style.shadow.offset_y,
-        )?;
-        validate_surface_non_negative(
-            path,
-            text,
-            doc,
-            surface,
-            &["shadow", "blur"],
-            style.shadow.blur,
-        )?;
-        validate_surface_finite(
-            path,
-            text,
-            doc,
-            surface,
-            &["shadow", "spread"],
-            style.shadow.spread,
-        )
-    }
-
-    fn group(&self, name: &str) -> Option<&BTreeMap<String, String>> {
-        match name {
-            "region" => Some(&self.region),
-            "row" => Some(&self.row),
-            "icon" => Some(&self.icon),
-            _ => None,
-        }
-    }
-
-    /// Resolve a token value to a hex colour.
-    pub fn resolve<'a>(&'a self, value: &'a str) -> Option<&'a str> {
-        if is_hex(value) {
-            return Some(value);
-        }
-        let name = value.strip_prefix("palette.")?;
-        self.palette.get(name).map(String::as_str)
-    }
-
-    /// Resolve a token by its group and name, for example `row`, `cursor_bg`.
-    pub fn color(&self, group: &str, name: &str) -> Option<&str> {
-        self.resolve(self.group(group)?.get(name)?)
+        source.require_non_negative(&with_segment(prefix, "blur"), shadow.blur)
     }
 }
 
@@ -854,262 +764,233 @@ fn is_hex(value: &str) -> bool {
     matches!(digits.len(), 3 | 6 | 8) && digits.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Build an error for one key and point it at the key line when found.
-fn key_error(path: &Path, text: &str, section: &str, key: &str, message: String) -> ConfigError {
-    ConfigError::new(path.to_path_buf(), line_of_key(text, section, key), message)
+/// Append one key segment to a section path.
+fn with_segment<'a>(prefix: &[&'a str], segment: &'a str) -> Vec<&'a str> {
+    let mut segments = prefix.to_vec();
+    segments.push(segment);
+    segments
 }
 
-/// Reject a number that is `nan` or `inf`.
-fn require_finite(
-    path: &Path,
-    text: &str,
-    section: &str,
-    key: &str,
-    value: f32,
-) -> Result<(), ConfigError> {
-    if value.is_finite() {
-        return Ok(());
+/// One theme text with its file path and optional parsed TOML document.
+struct Source<'a> {
+    path: &'a Path,
+    text: &'a str,
+    doc: Option<&'a ImDocument<&'a str>>,
+}
+
+/// The range check of one numeric field.
+enum NumberRule {
+    Finite,
+    Positive,
+    NonNegative,
+    Unit,
+}
+
+impl<'a> Source<'a> {
+    fn new(path: &'a Path, text: &'a str, doc: Option<&'a ImDocument<&'a str>>) -> Self {
+        Self { path, text, doc }
     }
-    Err(key_error(
-        path,
-        text,
-        section,
-        key,
-        format!("{section}.{key} must be a finite number: {value}"),
-    ))
-}
 
-/// Reject a number that is negative.
-fn require_non_negative(
-    path: &Path,
-    text: &str,
-    section: &str,
-    key: &str,
-    value: f32,
-) -> Result<(), ConfigError> {
-    require_finite(path, text, section, key, value)?;
-    if value < 0.0 {
-        return Err(key_error(
-            path,
-            text,
-            section,
-            key,
-            format!("{section}.{key} must be zero or larger: {value}"),
-        ));
-    }
-    Ok(())
-}
-
-/// The one-based line of `key` in `section` (D-248, N-50).
-///
-/// The scan runs once over the text. A table header sets the current section,
-/// and a key line starts with the key name followed by `=`.
-fn line_of_key(text: &str, section: &str, key: &str) -> Option<usize> {
-    let mut current = "";
-    for (index, line) in text.lines().enumerate() {
-        let trimmed = line.trim();
-        if let Some(header) = trimmed.strip_prefix('[') {
-            current = header
-                .split_once(']')
-                .map_or(header, |(name, _)| name)
-                .trim();
-            continue;
+    fn precheck(&self) -> Result<(), ConfigError> {
+        if self.doc.is_some() {
+            self.check_legacy_keys()?;
+            self.check_group_keys()?;
         }
-        if current == section && starts_key(trimmed, key) {
-            return Some(index + 1);
+        Ok(())
+    }
+
+    fn line_of(&self, segments: &[&str]) -> Option<usize> {
+        self.doc
+            .and_then(|doc| line_of_path(doc, self.text, segments))
+    }
+
+    /// Build an error for one dotted key path and point it at the key line.
+    fn field_error(&self, segments: &[&str], detail: String) -> ConfigError {
+        let name = segments.join(".");
+        ConfigError::new(
+            self.path.to_path_buf(),
+            self.line_of(segments),
+            format!("{name} {detail}"),
+        )
+    }
+
+    fn require_number(
+        &self,
+        segments: &[&str],
+        value: Option<f32>,
+        rule: NumberRule,
+    ) -> Result<(), ConfigError> {
+        let Some(value) = value else {
+            return Ok(());
+        };
+        if !value.is_finite() {
+            return Err(self.field_error(segments, format!("must be a finite number: {value}")));
         }
-        if current.is_empty() && starts_root_section_key(trimmed, section, key) {
-            return Some(index + 1);
+        let (accepted, detail) = match rule {
+            NumberRule::Finite => (true, format!("must be a finite number: {value}")),
+            NumberRule::Positive => (value > 0.0, format!("must be larger than 0: {value}")),
+            NumberRule::NonNegative => (value >= 0.0, format!("must be zero or larger: {value}")),
+            NumberRule::Unit => (
+                (0.0..=1.0).contains(&value),
+                format!("must be between 0 and 1: {value}"),
+            ),
+        };
+        if accepted {
+            Ok(())
+        } else {
+            Err(self.field_error(segments, detail))
         }
     }
-    None
-}
 
-/// True when the line starts with `key` and then `=`.
-fn starts_key(line: &str, key: &str) -> bool {
-    line.strip_prefix(key)
-        .map(|rest| rest.trim_start().starts_with('='))
-        .unwrap_or(false)
-}
-
-/// True for a root dotted key or an inline table that holds `section.key`.
-fn starts_root_section_key(line: &str, section: &str, key: &str) -> bool {
-    let Some(rest) = line.strip_prefix(section) else {
-        return false;
-    };
-    if let Some(rest) = rest.strip_prefix('.') {
-        return starts_key(rest.trim_start(), key);
+    fn require_finite(&self, segments: &[&str], value: Option<f32>) -> Result<(), ConfigError> {
+        self.require_number(segments, value, NumberRule::Finite)
     }
-    let Some(value) = rest.trim_start().strip_prefix('=') else {
-        return false;
-    };
-    let Some(body) = value.trim_start().strip_prefix('{') else {
-        return false;
-    };
-    body.split(',').any(|field| starts_key(field.trim(), key))
+
+    fn require_positive(&self, segments: &[&str], value: Option<f32>) -> Result<(), ConfigError> {
+        self.require_number(segments, value, NumberRule::Positive)
+    }
+
+    fn require_non_negative(
+        &self,
+        segments: &[&str],
+        value: Option<f32>,
+    ) -> Result<(), ConfigError> {
+        self.require_number(segments, value, NumberRule::NonNegative)
+    }
+
+    fn require_unit(&self, segments: &[&str], value: Option<f32>) -> Result<(), ConfigError> {
+        self.require_number(segments, value, NumberRule::Unit)
+    }
 }
 
-/// Build a surface error with its full key path and nested line.
-fn surface_error(
-    path: &Path,
-    text: &str,
-    doc: Option<&ImDocument<&str>>,
-    surface: &str,
-    key: &[&str],
-    detail: String,
-) -> ConfigError {
-    let mut name = format!("surface.{surface}");
-    for part in key {
-        name.push('.');
-        name.push_str(part);
+impl Source<'_> {
+    /// Reject old top-level tables and old palette keys with their replacements
+    /// (R-3, A-5).
+    fn check_legacy_keys(&self) -> Result<(), ConfigError> {
+        let Some(doc) = self.doc else {
+            return Ok(());
+        };
+        let root = doc.as_table();
+        for (key, replacement) in LEGACY_TABLES {
+            if root.contains_key(key) {
+                let line = self.line_of(&[key]);
+                return Err(ConfigError::new(
+                    self.path.to_path_buf(),
+                    line,
+                    format!("{key}: {replacement}"),
+                ));
+            }
+        }
+        let Some(palette) = root.get("palette").and_then(toml_edit::Item::as_table_like) else {
+            return Ok(());
+        };
+        for (key, replacement) in LEGACY_PALETTE_KEYS {
+            if palette.contains_key(key) {
+                let line = self.line_of(&["palette", key]);
+                return Err(ConfigError::new(
+                    self.path.to_path_buf(),
+                    line,
+                    format!("palette.{key}: {replacement}"),
+                ));
+            }
+        }
+        Ok(())
     }
-    let mut segments = Vec::with_capacity(key.len() + 2);
-    segments.push("surface");
-    segments.push(surface);
-    segments.extend_from_slice(key);
-    let line = doc.and_then(|doc| line_of_path(doc, text, &segments));
-    ConfigError::new(path.to_path_buf(), line, format!("{name} {detail}"))
+
+    /// Reject unknown keys in the three flattened group tables with exact line
+    /// errors (N-3).
+    fn check_group_keys(&self) -> Result<(), ConfigError> {
+        let Some(doc) = self.doc else {
+            return Ok(());
+        };
+        for (group, children) in GROUP_CHILDREN {
+            let Some(table) = doc
+                .as_table()
+                .get(group)
+                .and_then(toml_edit::Item::as_table_like)
+            else {
+                continue;
+            };
+            for (key, item) in table.iter() {
+                self.check_group_key(group, children, key, item)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_group_key(
+        &self,
+        group: &str,
+        children: &[&str],
+        key: &str,
+        item: &toml_edit::Item,
+    ) -> Result<(), ConfigError> {
+        if children.contains(&key) {
+            return Ok(());
+        }
+        if !SECTION_STYLE_KEYS.contains(&key) {
+            return Err(self.unknown_group_key_error(group, key));
+        }
+        self.check_group_value(group, key, item)
+    }
+
+    fn unknown_group_key_error(&self, group: &str, key: &str) -> ConfigError {
+        ConfigError::new(
+            self.path.to_path_buf(),
+            self.line_of(&[group, key]),
+            format!("{group}.{key} is an unknown key under [{group}]"),
+        )
+    }
+
+    fn check_group_value(
+        &self,
+        group: &str,
+        key: &str,
+        item: &toml_edit::Item,
+    ) -> Result<(), ConfigError> {
+        let segments = [group, key];
+        if key == "shadow" {
+            if item.as_table_like().is_some() {
+                return Ok(());
+            }
+            return Err(self.field_error(&segments, "must be a table".to_string()));
+        }
+        let (expects_number, expected) = expected_group_type(key);
+        let accepted = group_value_accepted(item, expects_number);
+        if accepted {
+            Ok(())
+        } else {
+            Err(self.field_error(&segments, format!("must be {expected}")))
+        }
+    }
 }
 
-/// Validate a surface colour or icon value through `Theme::resolve`.
-fn validate_surface_colour(
-    theme: &Theme,
-    path: &Path,
-    text: &str,
-    doc: Option<&ImDocument<&str>>,
-    surface: &str,
-    key: &[&str],
-    value: Option<&str>,
-) -> Result<(), ConfigError> {
-    let Some(value) = value else {
-        return Ok(());
-    };
-    if theme.resolve(value).is_none() {
-        return Err(surface_error(
-            path,
-            text,
-            doc,
-            surface,
-            key,
-            format!("is not a hex colour or palette reference: {value}"),
-        ));
-    }
-    Ok(())
-}
-
-/// Reject a surface number that is not finite.
-fn surface_number_finite(
-    path: &Path,
-    text: &str,
-    doc: Option<&ImDocument<&str>>,
-    surface: &str,
-    key: &[&str],
-    value: f32,
-) -> Result<(), ConfigError> {
-    if value.is_finite() {
-        return Ok(());
-    }
-    Err(surface_error(
-        path,
-        text,
-        doc,
-        surface,
+/// The expected scalar kind of one flattened section key.
+fn expected_group_type(key: &str) -> (bool, &'static str) {
+    let number = matches!(
         key,
-        format!("must be a finite number: {value}"),
-    ))
-}
-
-/// Reject a surface number that is finite and positive.
-fn validate_surface_positive(
-    path: &Path,
-    text: &str,
-    doc: Option<&ImDocument<&str>>,
-    surface: &str,
-    key: &[&str],
-    value: Option<f32>,
-) -> Result<(), ConfigError> {
-    let Some(value) = value else {
-        return Ok(());
-    };
-    surface_number_finite(path, text, doc, surface, key, value)?;
-    if value > 0.0 {
-        return Ok(());
+        "border_width"
+            | "focus_width"
+            | "radius"
+            | "opacity"
+            | "font_size"
+            | "font_weight"
+            | "icon_size"
+    );
+    if number {
+        (true, "a number")
+    } else {
+        (false, "a string")
     }
-    Err(surface_error(
-        path,
-        text,
-        doc,
-        surface,
-        key,
-        format!("must be larger than 0: {value}"),
-    ))
 }
 
-/// Reject a surface number that is finite and zero or positive.
-fn validate_surface_non_negative(
-    path: &Path,
-    text: &str,
-    doc: Option<&ImDocument<&str>>,
-    surface: &str,
-    key: &[&str],
-    value: Option<f32>,
-) -> Result<(), ConfigError> {
-    let Some(value) = value else {
-        return Ok(());
-    };
-    surface_number_finite(path, text, doc, surface, key, value)?;
-    if value >= 0.0 {
-        return Ok(());
+/// True when a flattened group value matches its scalar kind.
+fn group_value_accepted(item: &toml_edit::Item, expects_number: bool) -> bool {
+    match item.as_value() {
+        Some(value) if expects_number => value.is_float() || value.is_integer(),
+        Some(value) => value.is_str(),
+        None => false,
     }
-    Err(surface_error(
-        path,
-        text,
-        doc,
-        surface,
-        key,
-        format!("must be zero or larger: {value}"),
-    ))
-}
-
-/// Reject a surface number that is finite and between 0 and 1.
-fn validate_surface_unit(
-    path: &Path,
-    text: &str,
-    doc: Option<&ImDocument<&str>>,
-    surface: &str,
-    key: &[&str],
-    value: Option<f32>,
-) -> Result<(), ConfigError> {
-    let Some(value) = value else {
-        return Ok(());
-    };
-    surface_number_finite(path, text, doc, surface, key, value)?;
-    if (0.0..=1.0).contains(&value) {
-        return Ok(());
-    }
-    Err(surface_error(
-        path,
-        text,
-        doc,
-        surface,
-        key,
-        format!("must be between 0 and 1: {value}"),
-    ))
-}
-
-/// Reject a surface number that is not finite.
-fn validate_surface_finite(
-    path: &Path,
-    text: &str,
-    doc: Option<&ImDocument<&str>>,
-    surface: &str,
-    key: &[&str],
-    value: Option<f32>,
-) -> Result<(), ConfigError> {
-    let Some(value) = value else {
-        return Ok(());
-    };
-    surface_number_finite(path, text, doc, surface, key, value)
 }
 
 /// The one-based line of a key path in an `ImDocument` (D-266).
@@ -1131,25 +1012,29 @@ fn line_of_path(doc: &ImDocument<&str>, text: &str, segments: &[&str]) -> Option
     line
 }
 
-/// Wrap a serde error that sits under `surface` with its TOML path.
+/// Wrap a serde error with its dotted TOML path and exact line.
 fn theme_serde_error(
     path: &Path,
     text: &str,
     error: &toml::de::Error,
     doc: Option<&ImDocument<&str>>,
 ) -> ConfigError {
-    if let (Some(doc), Some(span)) = (doc, error.span())
-        && let Some(segments) = path_at_offset(doc, span.start)
-        && segments.first().map(String::as_str) == Some("surface")
-    {
-        let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
-        let name = segments.join(".");
-        let line = line_of_path(doc, text, &refs)
-            .or_else(|| Some(crate::error::line_at(text, span.start)));
+    if let (Some(doc), Some(span)) = (doc, error.span()) {
+        if let Some(segments) = path_at_offset(doc, span.start) {
+            let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
+            let name = segments.join(".");
+            let line = line_of_path(doc, text, &refs)
+                .or_else(|| Some(crate::error::line_at(text, span.start)));
+            return ConfigError::new(
+                path.to_path_buf(),
+                line,
+                format!("{name}: {}", error.message()),
+            );
+        }
         return ConfigError::new(
             path.to_path_buf(),
-            line,
-            format!("{name}: {}", error.message()),
+            Some(crate::error::line_at(text, span.start)),
+            error.message().to_string(),
         );
     }
     ConfigError::from_toml(path, text, error)
@@ -1195,815 +1080,730 @@ fn find_path_at_offset(
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_default_theme_resolves_every_token() {
-        let path = Path::new("/tmp/theme.toml");
-        let theme = Theme::from_text(path, defaults::THEME_TEXT).unwrap();
-        assert_eq!(theme.color("row", "cursor_bg"), Some("#382f24"));
-        assert_eq!(theme.color("icon", "broken"), Some("#e06c75"));
-        assert_eq!(theme.color("region", "status_bg"), Some("#0f1115"));
-        // The preview looks like the sidebar, and the left border marks it
-        // (R-1).
-        assert_eq!(
-            theme.color("region", "preview_bg"),
-            theme.color("region", "sidebar_bg")
-        );
+    fn path() -> &'static Path {
+        Path::new("/tmp/theme.toml")
     }
 
-    #[test]
-    fn an_old_theme_file_with_the_preview_key_loads() {
-        let text = "[palette]\nbg = \"#14161a\"\nsidebar = \"#0f1115\"\n\n[region]\nsidebar_bg = \"palette.sidebar\"\npane_bg = \"palette.bg\"\npreview_bg = \"palette.sidebar\"\nborder = \"palette.sidebar\"\n";
-        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap();
-        assert_eq!(theme.color("region", "preview_bg"), Some("#0f1115"));
-        assert_eq!(theme.color("region", "status_bg"), None);
+    fn parse(text: &str) -> Theme {
+        Theme::from_text(path(), text).unwrap_or_else(|error| panic!("theme parse failed: {error}"))
     }
 
-    #[test]
-    fn a_dangling_reference_fails() {
-        let text = "[palette]\nbg = \"#000000\"\n\n[row]\nname = \"palette.missing\"\n";
-        let error = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap_err();
-        assert!(
-            error.message.contains("palette.missing"),
-            "{}",
-            error.message
-        );
+    fn error_of(text: &str) -> ConfigError {
+        Theme::from_text(path(), text).expect_err("the theme text must fail")
     }
 
-    #[test]
-    fn a_bad_colour_fails() {
-        let text = "[palette]\nbg = \"black\"\n";
-        assert!(Theme::from_text(Path::new("/tmp/theme.toml"), text).is_err());
-        assert!(is_hex("#abc") && is_hex("#aabbcc"));
-        assert!(!is_hex("#abcd"));
+    fn assert_hex_colour(value: Option<&str>, key: &str) {
+        let value = value.unwrap_or_else(|| panic!("{key} is missing"));
+        assert!(is_hex(value), "{key} is not hex: {value}");
     }
 
-    #[test]
-    fn an_old_theme_text_keeps_the_new_defaults() {
-        let text = "[palette]\nbg = \"#14161a\"\n\n[region]\nsidebar_bg = \"palette.bg\"\npreview_bg = \"palette.bg\"\n";
-        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap();
-        assert_eq!(
-            theme.border,
-            BorderTokens {
-                width: 1.0,
-                focus_width: 2.0,
-            }
-        );
-        assert_eq!(
-            theme.radius,
-            RadiusTokens {
-                panel: 0.0,
-                control: 0.0,
-                row: 0.0,
-            }
-        );
-        assert_eq!(
-            theme.shadow,
-            ShadowTokens {
-                color: "#00000000".to_string(),
-                offset_x: 0.0,
-                offset_y: 0.0,
-                blur: 0.0,
-                spread: 0.0,
-            }
-        );
-    }
-
-    #[test]
-    fn the_new_sections_parse_their_values() {
-        let text = "[palette]\nbg = \"#14161a\"\ntransparent = \"#00000000\"\n\n[border]\nwidth = 0.0\nfocus_width = 3.0\n\n[radius]\npanel = 8.0\ncontrol = 4.0\nrow = 2.0\n\n[shadow]\ncolor = \"palette.transparent\"\noffset_x = 1.0\noffset_y = -2.0\nblur = 6.0\nspread = 1.0\n";
-        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap();
-        assert_eq!(theme.border.width, 0.0);
-        assert_eq!(theme.border.focus_width, 3.0);
-        assert_eq!(theme.radius.panel, 8.0);
-        assert_eq!(theme.radius.control, 4.0);
-        assert_eq!(theme.radius.row, 2.0);
-        assert_eq!(theme.shadow.color, "palette.transparent");
-        assert_eq!(theme.shadow.offset_x, 1.0);
-        assert_eq!(theme.shadow.offset_y, -2.0);
-        assert_eq!(theme.shadow.blur, 6.0);
-        assert_eq!(theme.shadow.spread, 1.0);
-    }
-
-    #[test]
-    fn alpha_hex_colours_are_valid() {
-        assert!(is_hex("#aabbccdd"));
-        assert!(is_hex("#00000000"));
-        assert!(!is_hex("#abcd"));
-        let text = "[palette]\nbg = \"#14161aff\"\nclear = \"#00000000\"\n\n[shadow]\ncolor = \"#00000080\"\n";
-        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap();
-        assert_eq!(
-            theme.palette.get("clear").map(String::as_str),
-            Some("#00000000")
-        );
-        assert_eq!(theme.shadow.color, "#00000080");
-        assert_eq!(theme.resolve(&theme.shadow.color), Some("#00000080"));
-    }
-
-    #[test]
-    fn a_bad_alpha_colour_reports_its_line() {
-        let text = "[palette]\nbg = \"#14161aff\"\nbad = \"#abcd\"\n";
-        let error = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap_err();
-        assert_eq!(error.line, Some(3));
-        assert!(error.message.contains("palette.bad"), "{}", error.message);
-        assert!(error.message.contains("#abcd"), "{}", error.message);
-    }
-
-    #[test]
-    fn a_negative_size_reports_its_line() {
-        let cases = [
-            ("[text]\nsize = -1.0\n", 2, "text.size"),
-            ("[border]\nwidth = -1.0\n", 2, "border.width"),
-            ("[border]\nfocus_width = -1.0\n", 2, "border.focus_width"),
-            ("[radius]\npanel = -1.0\n", 2, "radius.panel"),
-            ("[radius]\ncontrol = -1.0\n", 2, "radius.control"),
-            ("[radius]\nrow = -1.0\n", 2, "radius.row"),
-            ("[shadow]\nblur = -1.0\n", 2, "shadow.blur"),
-        ];
-        for (text, line, key) in cases {
-            let error = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap_err();
-            assert_eq!(error.line, Some(line), "{key}: {}", error.message);
-            assert!(error.message.contains(key), "{key}: {}", error.message);
+    fn assert_section_complete(style: &SectionStyle, name: &str) {
+        for (field, value) in section_colours(style) {
+            assert!(value.is_some(), "{name}.{field} is missing");
+        }
+        for (field, value) in section_non_negative(style) {
+            assert!(value.is_some(), "{name}.{field} is missing");
+        }
+        for (field, value) in section_positive(style) {
+            assert!(value.is_some(), "{name}.{field} is missing");
+        }
+        assert!(style.opacity.is_some(), "{name}.opacity is missing");
+        assert!(style.font_family.is_some(), "{name}.font_family is missing");
+        let shadow = style
+            .shadow
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name}.shadow is missing"));
+        for (field, value) in [
+            ("color", shadow.color.is_some()),
+            ("offset_x", shadow.offset_x.is_some()),
+            ("offset_y", shadow.offset_y.is_some()),
+            ("blur", shadow.blur.is_some()),
+            ("spread", shadow.spread.is_some()),
+        ] {
+            assert!(value, "{name}.shadow.{field} is missing");
         }
     }
 
     #[test]
-    fn a_non_finite_number_reports_its_line() {
-        let cases = [
-            ("[text]\nsize = nan\n", 2, "text.size"),
-            ("[text]\nsize = inf\n", 2, "text.size"),
-            ("[border]\nwidth = nan\n", 2, "border.width"),
-            ("[border]\nfocus_width = inf\n", 2, "border.focus_width"),
-            ("[radius]\npanel = nan\n", 2, "radius.panel"),
-            ("[radius]\ncontrol = inf\n", 2, "radius.control"),
-            ("[radius]\nrow = nan\n", 2, "radius.row"),
-            ("[shadow]\noffset_x = inf\n", 2, "shadow.offset_x"),
-            ("[shadow]\noffset_y = nan\n", 2, "shadow.offset_y"),
-            ("[shadow]\nblur = inf\n", 2, "shadow.blur"),
-            ("[shadow]\nspread = nan\n", 2, "shadow.spread"),
-        ];
-        for (text, line, key) in cases {
-            let error = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap_err();
-            assert_eq!(error.line, Some(line), "{key}: {}", error.message);
-            assert!(error.message.contains(key), "{key}: {}", error.message);
-        }
+    fn empty_text_loads_clean_override_defaults() {
+        assert_eq!(parse(""), Theme::default());
+        assert_eq!(parse("# a comment only\n"), Theme::default());
+        assert_eq!(parse(defaults::THEME_TEXT), Theme::default());
     }
 
-    #[test]
-    fn a_shadow_palette_reference_resolves() {
-        let text = "[palette]\nclear = \"#00000000\"\n\n[shadow]\ncolor = \"palette.clear\"\n";
-        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap();
-        assert_eq!(theme.shadow.color, "palette.clear");
-        assert_eq!(theme.resolve(&theme.shadow.color), Some("#00000000"));
-    }
+    const HIERARCHY_TEXT: &str = r##"
+[palette]
+bg = "#101112"
+surface = "#202122"
+fg = "#303132"
+muted = "#404142"
+accent = "#505152"
+danger = "#606162"
+hover = "#707172"
+active = "#808182"
+marked = "#909192"
+border = "#a0a1a2"
 
-    #[test]
-    fn a_dangling_shadow_reference_reports_its_line() {
-        let text = "[palette]\nbg = \"#000000\"\n\n[shadow]\ncolor = \"palette.missing\"\n";
-        let error = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap_err();
-        assert_eq!(error.line, Some(5));
-        assert!(error.message.contains("shadow.color"), "{}", error.message);
-        assert!(
-            error.message.contains("palette.missing"),
-            "{}",
-            error.message
-        );
-    }
+[typography]
+family = "JetBrains Mono"
+size = 14.0
+small_size = 10.0
+heading_size = 12.0
 
-    #[test]
-    fn every_semantic_error_reports_its_line() {
-        let cases = [
-            ("[palette]\nbg = \"black\"\n", 2, "palette.bg"),
-            ("[row]\nname = \"palette.missing\"\n", 2, "row.name"),
-            ("[text]\nsize = 0.0\n", 2, "text.size"),
-            ("[border]\nwidth = -1.0\n", 2, "border.width"),
-            ("[radius]\npanel = -1.0\n", 2, "radius.panel"),
-            ("[shadow]\ncolor = \"black\"\n", 2, "shadow.color"),
-            ("[shadow]\nblur = -1.0\n", 2, "shadow.blur"),
-        ];
-        for (text, line, key) in cases {
-            let error = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap_err();
-            assert_eq!(error.line, Some(line), "{key}: {}", error.message);
-            assert!(error.message.contains(key), "{key}: {}", error.message);
-        }
-    }
+[metrics]
+border_width = 2.0
+focus_width = 3.0
+radius_panel = 6.0
+radius_control = 4.0
+radius_row = 2.0
 
-    #[test]
-    fn a_line_lookup_follows_the_section() {
-        let text = "[palette]\ncolor = \"#000000\"\n\n[border]\nwidth = 1.0\n\n[shadow]\ncolor = \"black\"\n";
-        let error = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap_err();
-        assert_eq!(error.line, Some(8));
-        assert!(error.message.contains("shadow.color"), "{}", error.message);
-    }
+[metrics.shadow]
+color = "#00000080"
+offset_x = -1.0
+offset_y = 2.0
+blur = 5.0
+spread = 0.5
 
-    #[test]
-    fn a_palette_with_five_thousand_entries_loads() {
-        let mut text = String::from("[palette]\n");
-        for index in 0..5_000 {
-            text.push_str(&format!("c{index} = \"#{index:06x}\"\n"));
-        }
-        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), &text).unwrap();
-        assert_eq!(theme.palette.len(), 5_000);
-        assert_eq!(
-            theme.palette.get("c4999").map(String::as_str),
-            Some("#001387")
-        );
-    }
+[icons]
+size = 14.0
+dir = "palette.accent"
+file = "palette.fg"
+symlink = "palette.muted"
+broken = "palette.danger"
+sidebar = "palette.muted"
 
-    #[test]
-    fn the_known_surface_names_match_the_design() {
-        assert_eq!(KNOWN_SURFACES.len(), 33);
-        let expected = [
-            "window",
-            "sidebar",
-            "pane",
-            "pane_empty",
-            "pane_header",
-            "prompt",
-            "tabbar",
-            "status",
-            "notices",
-            "hint",
-            "palette",
-            "favorite_files",
-            "tasks",
-            "history",
-            "properties",
-            "checksum",
-            "menu",
-            "input",
-            "input_field",
-            "search_bar",
-            "search_field",
-            "search_modal",
-            "drag",
-            "picker_window",
-            "picker_path",
-            "picker_places",
-            "picker_entries",
-            "picker_filter",
-            "picker_choices",
-            "picker_save",
-            "picker_new_folder",
-            "picker_dialog",
-            "picker_messages",
-        ];
-        assert_eq!(KNOWN_SURFACES, &expected[..]);
-        for &name in KNOWN_SURFACES {
-            let text = format!("[surface.{name}]\nbg = \"#010203\"\n");
-            let theme = Theme::from_text(Path::new("/tmp/theme.toml"), &text).unwrap();
-            assert_eq!(
-                theme
-                    .surface
-                    .get(name)
-                    .and_then(|style| style.bg.as_deref()),
-                Some("#010203"),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_full_surface_table_parses_every_field_group() {
-        let text = r##"[palette]
-bg = "#101010"
-fg = "#e0e0e0"
-muted = "#808080"
-accent = "#00aaff"
-rejected = "#ff0000"
-hidden = "#707070"
-hover = "#202020"
-active = "#303030"
-marked = "#404040"
-
-[surface.palette]
+[window]
 bg = "palette.bg"
-fg = "palette.fg"
-muted_fg = "palette.muted"
-accent = "#00aaff"
-rejected = "palette.rejected"
-hidden_fg = "palette.hidden"
-hover_bg = "palette.hover"
+
+[sidebar]
+bg = "palette.surface"
+icon_size = 16.0
+
+[sidebar.heading]
+fg = "palette.muted"
+font_size = 12.0
+
+[main]
+bg = "palette.bg"
+border_width = 1.0
+
+[main.tabbar]
 active_bg = "palette.active"
+
+[main.header]
+fg = "palette.muted"
+
+[main.pane]
+hover_bg = "palette.hover"
+
+[main.status]
+muted = "palette.muted"
+
+[overlay]
+radius = 6.0
+opacity = 0.96
+
+[overlay.menu]
+radius = 2.0
+
+[overlay.input]
+border_color = "palette.accent"
+
+[overlay.panel]
 marked_bg = "palette.marked"
-opacity = 0.5
-icon.dir = "palette.accent"
-icon.file = "#ffffff"
-font.family = "Inter"
-font.size = 14.0
-font.weight = 500.0
-heading.size = 12.0
-heading.color = "palette.muted"
-heading.margin_top = 4.0
-heading.padding_top = 6.0
-heading.border_color = "palette.muted"
-heading.border_width = 1.5
-border.color = "palette.muted"
-border.width = 1.0
-border.focus_color = "palette.accent"
-border.focus_width = 2.5
-radius = 3.0
-shape.padding_x = 8.0
-shape.padding_y = 6.0
-shape.item_padding_x = 6.0
-shape.item_padding_y = 2.0
-shape.control_padding_x = 7.0
-shape.control_padding_y = 3.0
-shape.option_padding_x = 12.0
-shape.option_padding_y = 2.0
-shape.button_padding_x = 12.0
-shape.button_padding_y = 4.0
-shape.gap = 2.0
-shape.item_gap = 8.0
-shape.control_gap = 9.0
-shape.option_gap = 1.0
-shape.margin_x = 0.5
-shape.margin_y = 1.5
-shape.margin_top = 4.5
-shape.height = 20.0
-shape.min_width = 220.0
-shape.min_height = 40.0
-shape.row_height = 21.0
-shape.icon_width = 16.0
-shape.key_width = 60.0
-shape.width_share = 0.55
-caret.color = "palette.accent"
-caret.width = 2.0
-caret.height = 16.0
-separator.color = "palette.muted"
-separator.height = 1.0
-separator.margin_x = 4.0
-separator.margin_y = 2.0
-shadow.color = "#00000080"
-shadow.offset_x = -1.0
-shadow.offset_y = 2.0
-shadow.blur = 6.0
-shadow.spread = -0.5
+
+[overlay.tooltip]
+opacity = 0.8
+
+[overlay.notice]
+danger = "palette.danger"
+
+[picker]
+bg = "palette.bg"
 "##;
-        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap();
-        let style = theme.surface.get("palette").unwrap();
-        assert_eq!(style.bg.as_deref(), Some("palette.bg"));
-        assert_eq!(style.fg.as_deref(), Some("palette.fg"));
-        assert_eq!(style.muted_fg.as_deref(), Some("palette.muted"));
-        assert_eq!(style.accent.as_deref(), Some("#00aaff"));
-        assert_eq!(style.rejected.as_deref(), Some("palette.rejected"));
-        assert_eq!(style.hidden_fg.as_deref(), Some("palette.hidden"));
-        assert_eq!(style.hover_bg.as_deref(), Some("palette.hover"));
-        assert_eq!(style.active_bg.as_deref(), Some("palette.active"));
-        assert_eq!(style.marked_bg.as_deref(), Some("palette.marked"));
-        assert_eq!(style.opacity, Some(0.5));
+
+    fn hierarchy() -> Theme {
+        parse(HIERARCHY_TEXT)
+    }
+
+    #[test]
+    fn the_hierarchy_parses_base_tokens() {
+        let theme = hierarchy();
+        assert_eq!(theme.palette.bg.as_deref(), Some("#101112"));
+        assert_eq!(theme.palette.surface.as_deref(), Some("#202122"));
+        assert_eq!(theme.palette.border.as_deref(), Some("#a0a1a2"));
+        assert_eq!(theme.typography.family.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(theme.typography.size, Some(14.0));
+        assert_eq!(theme.typography.small_size, Some(10.0));
+        assert_eq!(theme.typography.heading_size, Some(12.0));
+        assert_eq!(theme.metrics.border_width, Some(2.0));
+        assert_eq!(theme.metrics.focus_width, Some(3.0));
+        assert_eq!(theme.metrics.radius_panel, Some(6.0));
+        assert_eq!(theme.metrics.radius_control, Some(4.0));
+        assert_eq!(theme.metrics.radius_row, Some(2.0));
+        let shadow = theme.metrics.shadow.as_ref().unwrap();
+        assert_eq!(shadow.color.as_deref(), Some("#00000080"));
+        assert_eq!(shadow.offset_x, Some(-1.0));
+        assert_eq!(shadow.offset_y, Some(2.0));
+        assert_eq!(shadow.blur, Some(5.0));
+        assert_eq!(shadow.spread, Some(0.5));
+        assert_eq!(theme.icons.size, Some(14.0));
+        assert_eq!(theme.icons.dir.as_deref(), Some("palette.accent"));
+        assert_eq!(theme.icons.sidebar.as_deref(), Some("palette.muted"));
+    }
+
+    #[test]
+    fn the_hierarchy_parses_app_sections() {
+        let theme = hierarchy();
+        assert_eq!(theme.window.bg.as_deref(), Some("palette.bg"));
+        assert_eq!(theme.sidebar.base.bg.as_deref(), Some("palette.surface"));
+        assert_eq!(theme.sidebar.base.icon_size, Some(16.0));
+        assert_eq!(theme.sidebar.heading.fg.as_deref(), Some("palette.muted"));
+        assert_eq!(theme.sidebar.heading.font_size, Some(12.0));
+        assert_eq!(theme.main.base.bg.as_deref(), Some("palette.bg"));
+        assert_eq!(theme.main.base.border_width, Some(1.0));
         assert_eq!(
-            style.icon.get("dir").map(String::as_str),
+            theme.main.tabbar.active_bg.as_deref(),
+            Some("palette.active")
+        );
+        assert_eq!(theme.main.header.fg.as_deref(), Some("palette.muted"));
+        assert_eq!(theme.main.pane.hover_bg.as_deref(), Some("palette.hover"));
+        assert_eq!(theme.main.status.muted.as_deref(), Some("palette.muted"));
+        assert_eq!(theme.picker.bg.as_deref(), Some("palette.bg"));
+    }
+
+    #[test]
+    fn the_hierarchy_parses_overlay_sections() {
+        let theme = hierarchy();
+        assert_eq!(theme.overlay.base.radius, Some(6.0));
+        assert_eq!(theme.overlay.base.opacity, Some(0.96));
+        assert_eq!(theme.overlay.menu.radius, Some(2.0));
+        assert_eq!(theme.overlay.menu.opacity, None);
+        assert_eq!(
+            theme.overlay.input.border_color.as_deref(),
             Some("palette.accent")
         );
-        assert_eq!(style.icon.get("file").map(String::as_str), Some("#ffffff"));
         assert_eq!(
-            style.font,
-            SurfaceFont {
-                family: Some("Inter".to_string()),
-                size: Some(14.0),
-                weight: Some(500.0),
-            }
+            theme.overlay.panel.marked_bg.as_deref(),
+            Some("palette.marked")
         );
+        assert_eq!(theme.overlay.tooltip.opacity, Some(0.8));
         assert_eq!(
-            style.heading,
-            SurfaceHeading {
-                size: Some(12.0),
-                color: Some("palette.muted".to_string()),
-                margin_top: Some(4.0),
-                padding_top: Some(6.0),
-                border_color: Some("palette.muted".to_string()),
-                border_width: Some(1.5),
-            }
-        );
-        assert_eq!(
-            style.border,
-            SurfaceBorder {
-                color: Some("palette.muted".to_string()),
-                width: Some(1.0),
-                focus_color: Some("palette.accent".to_string()),
-                focus_width: Some(2.5),
-            }
-        );
-        assert_eq!(style.radius, Some(3.0));
-        assert_eq!(
-            style.shape,
-            SurfaceShape {
-                padding_x: Some(8.0),
-                padding_y: Some(6.0),
-                item_padding_x: Some(6.0),
-                item_padding_y: Some(2.0),
-                control_padding_x: Some(7.0),
-                control_padding_y: Some(3.0),
-                option_padding_x: Some(12.0),
-                option_padding_y: Some(2.0),
-                button_padding_x: Some(12.0),
-                button_padding_y: Some(4.0),
-                gap: Some(2.0),
-                item_gap: Some(8.0),
-                control_gap: Some(9.0),
-                option_gap: Some(1.0),
-                margin_x: Some(0.5),
-                margin_y: Some(1.5),
-                margin_top: Some(4.5),
-                height: Some(20.0),
-                min_width: Some(220.0),
-                min_height: Some(40.0),
-                row_height: Some(21.0),
-                icon_width: Some(16.0),
-                key_width: Some(60.0),
-                width_share: Some(0.55),
-            }
-        );
-        assert_eq!(
-            style.caret,
-            SurfaceCaret {
-                color: Some("palette.accent".to_string()),
-                width: Some(2.0),
-                height: Some(16.0),
-            }
-        );
-        assert_eq!(
-            style.separator,
-            SurfaceSeparator {
-                color: Some("palette.muted".to_string()),
-                height: Some(1.0),
-                margin_x: Some(4.0),
-                margin_y: Some(2.0),
-            }
-        );
-        assert_eq!(
-            style.shadow,
-            SurfaceShadow {
-                color: Some("#00000080".to_string()),
-                offset_x: Some(-1.0),
-                offset_y: Some(2.0),
-                blur: Some(6.0),
-                spread: Some(-0.5),
-            }
+            theme.overlay.notice.danger.as_deref(),
+            Some("palette.danger")
         );
     }
 
-    #[test]
-    fn surface_values_parse_from_nested_headers_dotted_keys_and_inline_tables() {
-        let nested = "[surface.palette]\nbg = \"#111111\"\n\n[surface.palette.font]\nsize = 12.0\n\n[surface.palette.shape]\nrow_height = 21.0\n";
-        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), nested).unwrap();
-        let style = theme.surface.get("palette").unwrap();
-        assert_eq!(style.bg.as_deref(), Some("#111111"));
-        assert_eq!(style.font.size, Some(12.0));
-        assert_eq!(style.shape.row_height, Some(21.0));
-
-        let dotted = "surface.palette.font.size = 13.0\nsurface.palette.heading.size = 11.0\n";
-        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), dotted).unwrap();
-        let style = theme.surface.get("palette").unwrap();
-        assert_eq!(style.font.size, Some(13.0));
-        assert_eq!(style.heading.size, Some(11.0));
-
-        let inline = "[surface]\npalette = { bg = \"#222222\", font = { family = \"Mono\", size = 14.0 }, heading = { size = 10.0 } }\n";
-        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), inline).unwrap();
-        let style = theme.surface.get("palette").unwrap();
-        assert_eq!(style.bg.as_deref(), Some("#222222"));
-        assert_eq!(style.font.family.as_deref(), Some("Mono"));
-        assert_eq!(style.font.size, Some(14.0));
-        assert_eq!(style.heading.size, Some(10.0));
-    }
-
-    #[test]
-    fn a_theme_without_surface_tables_keeps_the_surface_map_empty() {
-        let text = "[palette]\nbg = \"#14161a\"\n\n[region]\nsidebar_bg = \"palette.bg\"\n";
-        let theme = Theme::from_text(Path::new("/tmp/theme.toml"), text).unwrap();
-        assert!(theme.surface.is_empty());
-        assert_eq!(theme.text, ThemeText::default());
-    }
-
-    #[test]
-    fn empty_surface_tables_are_valid() {
-        let path = Path::new("/tmp/theme.toml");
-        let theme = Theme::from_text(path, "[surface]\n").unwrap();
-        assert!(theme.surface.is_empty());
-
-        let text = "[surface]\n\n[surface.palette]\nfont = {}\nheading = {}\nborder = {}\nshape = {}\ncaret = {}\nseparator = {}\nshadow = {}\n";
-        let theme = Theme::from_text(path, text).unwrap();
-        assert_eq!(theme.surface.get("palette"), Some(&SurfaceStyle::default()));
-    }
-
-    #[test]
-    fn an_unknown_surface_names_the_file_line_and_surface() {
-        let path = Path::new("/tmp/theme.toml");
-        let cases = [
-            ("[surface.typo]\nbg = \"#ffffff\"\n", 1),
-            ("[surface.typo.font]\nsize = 12.0\n", 1),
-            ("[surface]\ntypo = { bg = \"#ffffff\" }\n", 2),
-            ("[surface]\ntypo.bg = \"#ffffff\"\n", 2),
-            ("surface.typo.bg = \"#ffffff\"\n", 1),
-            ("surface = { typo = { bg = \"#ffffff\" } }\n", 1),
-        ];
-        for (text, line) in cases {
-            let error = Theme::from_text(path, text).unwrap_err();
-            assert_eq!(error.path, path);
-            assert_eq!(error.file_name(), "theme.toml");
-            assert_eq!(error.line, Some(line), "{text}: {}", error.message);
-            assert!(
-                error.message.contains("surface.typo"),
-                "{text}: {}",
-                error.message
-            );
-            assert!(
-                error.message.contains("unknown surface"),
-                "{text}: {}",
-                error.message
-            );
+    fn assert_preset_tokens_complete(preset: &Theme) {
+        for name in PALETTE_NAMES {
+            assert_hex_colour(preset.palette.get(name), name);
         }
+        assert!(preset.typography.family.is_some());
+        assert!(preset.typography.size.is_some());
+        assert!(preset.typography.small_size.is_some());
+        assert!(preset.typography.heading_size.is_some());
+        assert!(preset.metrics.border_width.is_some());
+        assert!(preset.metrics.focus_width.is_some());
+        assert!(preset.metrics.radius_panel.is_some());
+        assert!(preset.metrics.radius_control.is_some());
+        assert!(preset.metrics.radius_row.is_some());
+        assert!(preset.metrics.shadow.is_some());
+        assert!(preset.icons.size.is_some());
+        assert!(preset.icons.dir.is_some());
+        assert!(preset.icons.file.is_some());
+        assert!(preset.icons.symlink.is_some());
+        assert!(preset.icons.broken.is_some());
+        assert!(preset.icons.sidebar.is_some());
     }
 
     #[test]
-    fn an_unknown_surface_key_reports_the_surface_path_and_line() {
-        let path = Path::new("/tmp/theme.toml");
-        let cases = [
-            (
-                "[surface.palette]\nbogus = 1.0\n",
-                2,
-                "surface.palette.bogus",
-            ),
-            (
-                "[surface.palette.font]\nbogus = 1.0\n",
-                2,
-                "surface.palette.font.bogus",
-            ),
-            (
-                "[surface.palette]\nfont.bogus = 1.0\n",
-                2,
-                "surface.palette.font.bogus",
-            ),
-            (
-                "surface.palette.font.bogus = 1.0\n",
-                1,
-                "surface.palette.font.bogus",
-            ),
-            (
-                "[surface]\npalette = { font = { bogus = 1.0 } }\n",
-                2,
-                "surface.palette.font.bogus",
-            ),
-            (
-                "[surface]\npalette = { font.bogus = 1.0 }\n",
-                2,
-                "surface.palette.font.bogus",
-            ),
-        ];
-        for (text, line, key) in cases {
-            let error = Theme::from_text(path, text).unwrap_err();
-            assert_eq!(error.path, path);
-            assert_eq!(error.line, Some(line), "{key}: {text}: {}", error.message);
-            assert!(
-                error.message.contains(key),
-                "{key}: {text}: {}",
-                error.message
-            );
-            assert!(
-                error.message.contains("unknown field"),
-                "{key}: {text}: {}",
-                error.message
-            );
-        }
-    }
-
-    #[test]
-    fn a_bad_surface_value_type_wraps_the_surface_path() {
-        let path = Path::new("/tmp/theme.toml");
-        let cases = [
-            ("[surface.palette]\nfont = 1.0\n", 2, "surface.palette.font"),
-            ("[surface.palette]\nbg = 5\n", 2, "surface.palette.bg"),
-            (
-                "[surface]\npalette = { font = { size = \"big\" } }\n",
-                2,
-                "surface.palette.font.size",
-            ),
-        ];
-        for (text, line, key) in cases {
-            let error = Theme::from_text(path, text).unwrap_err();
-            assert_eq!(error.path, path);
-            assert_eq!(error.line, Some(line), "{key}: {text}: {}", error.message);
-            assert!(
-                error.message.contains(key),
-                "{key}: {text}: {}",
-                error.message
-            );
-        }
-    }
-
-    #[test]
-    fn nested_surface_errors_report_the_line_for_every_toml_form() {
-        let path = Path::new("/tmp/theme.toml");
-        let cases = [
-            ("[surface.palette]\nfont.size = -1.0\n", 2),
-            ("[surface.palette.font]\nsize = -1.0\n", 2),
-            ("[surface]\npalette.font.size = -1.0\n", 2),
-            ("surface.palette.font.size = -1.0\n", 1),
-            ("[surface]\npalette = { font = { size = -1.0 } }\n", 2),
-            ("[surface]\npalette = { font.size = -1.0 }\n", 2),
-            ("surface = { palette = { font = { size = -1.0 } } }\n", 1),
-        ];
-        for (text, line) in cases {
-            let error = Theme::from_text(path, text).unwrap_err();
-            assert_eq!(error.path, path);
-            assert_eq!(error.line, Some(line), "{text}: {}", error.message);
-            assert!(
-                error.message.contains("surface.palette.font.size"),
-                "{text}: {}",
-                error.message
-            );
-        }
-    }
-
-    #[test]
-    fn a_bad_surface_colour_reports_the_surface_key_and_line() {
-        let keys = [
-            "bg",
-            "fg",
-            "muted_fg",
-            "accent",
-            "rejected",
-            "hidden_fg",
-            "hover_bg",
-            "active_bg",
-            "marked_bg",
-            "heading.color",
-            "heading.border_color",
-            "border.color",
-            "border.focus_color",
-            "icon.dir",
-            "caret.color",
-            "separator.color",
-            "shadow.color",
-        ];
-        let path = Path::new("/tmp/theme.toml");
-        for key in keys {
-            for bad in ["black", "#abcd"] {
-                let text = format!("[surface.palette]\n{key} = \"{bad}\"\n");
-                let error = Theme::from_text(path, &text).unwrap_err();
-                let expected = format!("surface.palette.{key}");
-                assert_eq!(error.path, path);
-                assert_eq!(error.line, Some(2), "{key}: {}", error.message);
+    fn both_presets_are_complete() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let preset = Theme::preset(mode);
+            assert_eq!(preset.mode, mode);
+            assert_preset_tokens_complete(&preset);
+            for (prefix, style) in theme_sections(&preset) {
+                assert_section_complete(style, &prefix.join("."));
+            }
+            for colour in [
+                preset.window.bg.as_deref(),
+                preset.sidebar.base.bg.as_deref(),
+                preset.main.header.fg.as_deref(),
+                preset.overlay.menu.bg.as_deref(),
+                preset.icons.broken.as_deref(),
+                preset
+                    .metrics
+                    .shadow
+                    .as_ref()
+                    .and_then(|shadow| shadow.color.as_deref()),
+            ]
+            .into_iter()
+            .flatten()
+            {
                 assert!(
-                    error.message.contains(&expected),
-                    "{expected}: {}",
-                    error.message
+                    preset.resolve_colour(colour).is_some(),
+                    "{colour} does not resolve"
                 );
-                assert!(error.message.contains(bad), "{bad}: {}", error.message);
             }
         }
-        let text = "[surface.palette]\naccent = \"palette.missing\"\n";
-        let error = Theme::from_text(path, text).unwrap_err();
+    }
+
+    #[test]
+    fn the_presets_match_d5_and_a9() {
+        let dark = Theme::preset(ThemeMode::Dark);
+        assert_eq!(dark.palette.bg.as_deref(), Some("#14161a"));
+        assert_eq!(dark.palette.surface.as_deref(), Some("#0f1115"));
+        assert_eq!(dark.palette.fg.as_deref(), Some("#e8e6e3"));
+        assert_eq!(dark.palette.muted.as_deref(), Some("#9aa0a6"));
+        assert_eq!(dark.palette.accent.as_deref(), Some("#d7a86e"));
+        assert_eq!(dark.palette.danger.as_deref(), Some("#f07178"));
+        assert_eq!(dark.palette.hover.as_deref(), Some("#1b1e24"));
+        assert_eq!(dark.palette.active.as_deref(), Some("#382f24"));
+        assert_eq!(dark.palette.marked.as_deref(), Some("#2a2f37"));
+        assert_eq!(dark.palette.border.as_deref(), Some("#343a42"));
+
+        let light = Theme::preset(ThemeMode::Light);
+        assert_eq!(light.palette.bg.as_deref(), Some("#f6f7f9"));
+        assert_eq!(light.palette.surface.as_deref(), Some("#eceef2"));
+        assert_eq!(light.palette.fg.as_deref(), Some("#1b1f24"));
+        assert_eq!(light.palette.muted.as_deref(), Some("#57606a"));
+        assert_eq!(light.palette.accent.as_deref(), Some("#7a5200"));
+        assert_eq!(light.palette.danger.as_deref(), Some("#a40e26"));
+        assert_eq!(light.palette.hover.as_deref(), Some("#e6e9ef"));
+        assert_eq!(light.palette.active.as_deref(), Some("#d8dee6"));
+        assert_eq!(light.palette.marked.as_deref(), Some("#f0e2bf"));
+        assert_eq!(light.palette.border.as_deref(), Some("#c4c9d1"));
+
+        for preset in [&dark, &light] {
+            assert_eq!(preset.typography.family.as_deref(), Some("monospace"));
+            assert_eq!(preset.typography.size, Some(13.0));
+            assert_eq!(preset.typography.small_size, Some(11.0));
+            assert_eq!(preset.typography.heading_size, Some(11.0));
+            assert_eq!(preset.metrics.border_width, Some(1.0));
+            assert_eq!(preset.metrics.focus_width, Some(2.0));
+            assert_eq!(preset.metrics.radius_panel, Some(0.0));
+            assert_eq!(preset.metrics.radius_control, Some(0.0));
+            assert_eq!(preset.metrics.radius_row, Some(0.0));
+            assert_eq!(preset.icons.size, Some(13.0));
+            assert_eq!(preset.icons.dir.as_deref(), Some("palette.accent"));
+            assert_eq!(preset.icons.file.as_deref(), Some("palette.fg"));
+            assert_eq!(preset.icons.symlink.as_deref(), Some("palette.muted"));
+            assert_eq!(preset.icons.broken.as_deref(), Some("palette.danger"));
+            assert_eq!(preset.icons.sidebar.as_deref(), Some("palette.muted"));
+            assert_eq!(preset.sidebar.base.bg.as_deref(), Some("palette.surface"));
+            assert_eq!(preset.sidebar.base.icon_size, Some(15.0));
+            assert_eq!(preset.sidebar.heading.fg.as_deref(), Some("palette.muted"));
+            assert_eq!(preset.main.header.fg.as_deref(), Some("palette.muted"));
+            assert_eq!(preset.main.status.fg.as_deref(), Some("palette.muted"));
+        }
+    }
+
+    #[test]
+    fn resolve_colour_uses_user_palette_then_preset() {
+        let dark = Theme::default();
+        assert_eq!(dark.resolve_colour("#aabbcc").as_deref(), Some("#aabbcc"));
+        assert_eq!(
+            dark.resolve_colour("palette.accent").as_deref(),
+            Some("#d7a86e")
+        );
+        assert_eq!(
+            dark.resolve_colour("palette.danger").as_deref(),
+            Some("#f07178")
+        );
+        assert_eq!(dark.resolve_colour("palette.missing"), None);
+        assert_eq!(dark.resolve_colour("black"), None);
+
+        let light = Theme::default().with_mode(ThemeMode::Light);
+        assert_eq!(
+            light.resolve_colour("palette.accent").as_deref(),
+            Some("#7a5200")
+        );
+        assert_eq!(
+            light.resolve_colour("palette.bg").as_deref(),
+            Some("#f6f7f9")
+        );
+
+        let custom = parse("[palette]\naccent = \"#123456\"\n").with_mode(ThemeMode::Light);
+        assert_eq!(
+            custom.resolve_colour("palette.accent").as_deref(),
+            Some("#123456")
+        );
+        assert_eq!(
+            custom.resolve_colour("palette.fg").as_deref(),
+            Some("#1b1f24")
+        );
+    }
+
+    #[test]
+    fn with_mode_sets_the_mode_and_keeps_the_overrides() {
+        let theme = parse("[palette]\naccent = \"#123456\"\n");
+        assert_eq!(theme.mode, ThemeMode::Dark);
+        let light = theme.with_mode(ThemeMode::Light);
+        assert_eq!(light.mode, ThemeMode::Light);
+        assert_eq!(light.palette.accent.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn legacy_top_level_tables_report_a_replacement_with_their_line() {
+        let cases = [
+            ("region", "sidebar"),
+            ("row", "fg"),
+            ("icon", "icons"),
+            ("text", "typography"),
+            ("border", "metrics"),
+            ("radius", "metrics"),
+            ("shadow", "metrics.shadow"),
+            ("surface", "sidebar"),
+        ];
+        for (table, replacement) in cases {
+            let text = format!("# old table\n[{table}]\n");
+            let error = error_of(&text);
+            assert_eq!(error.line, Some(2), "{table}: {}", error.message);
+            assert!(error.message.contains(table), "{table}: {}", error.message);
+            assert!(
+                error.message.contains(replacement),
+                "{table}: {}",
+                error.message
+            );
+        }
+        let text = "[surface.palette]\nbg = \"#010203\"\n";
+        let error = error_of(text);
+        assert_eq!(error.line, Some(1));
+        assert!(error.message.contains("surface"), "{}", error.message);
+        assert!(error.message.contains("sidebar"), "{}", error.message);
+    }
+
+    #[test]
+    fn legacy_palette_keys_report_a_replacement_with_their_line() {
+        let cases = [
+            ("sidebar", "#111111", "palette.surface"),
+            ("cursor", "#222222", "palette.active"),
+            ("rejected", "#333333", "palette.danger"),
+            ("transparent", "#00000000", "clear"),
+        ];
+        for (key, value, replacement) in cases {
+            let text = format!("[palette]\nbg = \"#000000\"\n{key} = \"{value}\"\n");
+            let error = error_of(&text);
+            assert_eq!(error.line, Some(3), "{key}: {}", error.message);
+            assert!(
+                error.message.contains(&format!("palette.{key}")),
+                "{key}: {}",
+                error.message
+            );
+            assert!(
+                error.message.contains(replacement),
+                "{key}: {}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_group_keys_report_exact_lines() {
+        let cases = [
+            (
+                "[sidebar]\nbg = \"#000000\"\nbogus = 1.0\n",
+                3,
+                "sidebar.bogus",
+            ),
+            (
+                "[overlay]\nopacity = 0.5\nbogus = 1.0\n",
+                3,
+                "overlay.bogus",
+            ),
+            ("[main]\nbg = \"#000000\"\nbogus = 1.0\n", 3, "main.bogus"),
+            (
+                "[overlay.menu]\nbg = \"#000000\"\nbogus = 1.0\n",
+                3,
+                "overlay.menu.bogus",
+            ),
+            (
+                "[sidebar.heading]\nfg = \"#000000\"\nbogus = 1.0\n",
+                3,
+                "sidebar.heading.bogus",
+            ),
+            ("sidebar.bogus = 1.0\n", 1, "sidebar.bogus"),
+        ];
+        for (text, line, key) in cases {
+            let error = error_of(text);
+            assert_eq!(error.line, Some(line), "{key}: {}", error.message);
+            assert!(error.message.contains(key), "{key}: {}", error.message);
+        }
+    }
+
+    #[test]
+    fn unknown_leaf_keys_report_exact_lines() {
+        let cases = [
+            ("bogus = 1.0\n", 1, "bogus"),
+            ("[palette]\nbogus = \"#000000\"\n", 2, "palette.bogus"),
+            ("[typography]\nbogus = 1.0\n", 2, "typography.bogus"),
+            ("[metrics]\nbogus = 1.0\n", 2, "metrics.bogus"),
+            ("[metrics.shadow]\nbogus = 1.0\n", 2, "metrics.shadow.bogus"),
+            ("[icons]\nbogus = 1.0\n", 2, "icons.bogus"),
+            ("[window]\nbogus = 1.0\n", 2, "window.bogus"),
+            ("[picker]\nbogus = 1.0\n", 2, "picker.bogus"),
+            ("[overlay.menu]\nbogus = 1.0\n", 2, "overlay.menu.bogus"),
+        ];
+        for (text, line, key) in cases {
+            let error = error_of(text);
+            assert_eq!(error.line, Some(line), "{key}: {}", error.message);
+            assert!(error.message.contains(key), "{key}: {}", error.message);
+        }
+    }
+
+    #[test]
+    fn palette_entries_must_be_hex_and_cannot_reference_palette() {
+        let error = error_of("[palette]\nbg = \"black\"\n");
         assert_eq!(error.line, Some(2));
+        assert!(error.message.contains("palette.bg"), "{}", error.message);
+        assert!(error.message.contains("black"), "{}", error.message);
+
+        let error = error_of("[palette]\nbg = \"#000000\"\naccent = \"palette.bg\"\n");
+        assert_eq!(error.line, Some(3));
         assert!(
-            error.message.contains("surface.palette.accent"),
+            error.message.contains("palette.accent"),
             "{}",
             error.message
         );
+        assert!(error.message.contains("palette.bg"), "{}", error.message);
         assert!(
-            error.message.contains("palette.missing"),
+            error.message.contains("cannot reference"),
             "{}",
             error.message
         );
+
+        let error = error_of("[palette]\nbg = \"#abcd\"\n");
+        assert_eq!(error.line, Some(2));
+        assert!(is_hex("#abc") && is_hex("#aabbcc") && is_hex("#aabbccdd"));
+        assert!(!is_hex("#abcd"));
     }
 
     #[test]
-    fn surface_sizes_and_weights_must_be_positive() {
-        let path = Path::new("/tmp/theme.toml");
-        for key in ["font.size", "font.weight", "heading.size"] {
-            for bad in ["0.0", "-1.0", "nan", "inf"] {
-                let text = format!("[surface.palette]\n{key} = {bad}\n");
-                let error = Theme::from_text(path, &text).unwrap_err();
-                let expected = format!("surface.palette.{key}");
-                assert_eq!(error.line, Some(2), "{key}: {}", error.message);
-                assert!(
-                    error.message.contains(&expected),
-                    "{expected}: {}",
-                    error.message
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn surface_unit_ranges_must_stay_between_zero_and_one() {
-        let path = Path::new("/tmp/theme.toml");
-        for key in ["opacity", "shape.width_share"] {
-            for bad in ["-0.1", "1.1", "nan", "inf"] {
-                let text = format!("[surface.palette]\n{key} = {bad}\n");
-                let error = Theme::from_text(path, &text).unwrap_err();
-                let expected = format!("surface.palette.{key}");
-                assert_eq!(error.line, Some(2), "{key}: {}", error.message);
-                assert!(
-                    error.message.contains(&expected),
-                    "{expected}: {}",
-                    error.message
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn surface_sizes_and_spacing_must_be_non_negative() {
-        let keys = [
-            "heading.margin_top",
-            "heading.padding_top",
-            "heading.border_width",
-            "border.width",
-            "border.focus_width",
-            "radius",
-            "shape.padding_x",
-            "shape.padding_y",
-            "shape.item_padding_x",
-            "shape.item_padding_y",
-            "shape.control_padding_x",
-            "shape.control_padding_y",
-            "shape.option_padding_x",
-            "shape.option_padding_y",
-            "shape.button_padding_x",
-            "shape.button_padding_y",
-            "shape.gap",
-            "shape.item_gap",
-            "shape.control_gap",
-            "shape.option_gap",
-            "shape.margin_x",
-            "shape.margin_y",
-            "shape.margin_top",
-            "shape.height",
-            "shape.min_width",
-            "shape.min_height",
-            "shape.row_height",
-            "shape.icon_width",
-            "shape.key_width",
-            "caret.width",
-            "caret.height",
-            "separator.height",
-            "separator.margin_x",
-            "separator.margin_y",
-            "shadow.blur",
+    fn invalid_colours_report_their_line_and_path() {
+        let cases = [
+            ("[window]\nbg = \"black\"\n", 2, "window.bg"),
+            ("[sidebar]\nfg = \"#abcd\"\n", 2, "sidebar.fg"),
+            (
+                "[sidebar.heading]\nfg = \"palette.missing\"\n",
+                2,
+                "sidebar.heading.fg",
+            ),
+            (
+                "[main.header]\nfg = \"palette.missing\"\n",
+                2,
+                "main.header.fg",
+            ),
+            ("[overlay.menu]\nbg = \"black\"\n", 2, "overlay.menu.bg"),
+            ("[picker]\nbg = \"black\"\n", 2, "picker.bg"),
+            ("[icons]\ndir = \"black\"\n", 2, "icons.dir"),
+            (
+                "[metrics.shadow]\ncolor = \"black\"\n",
+                2,
+                "metrics.shadow.color",
+            ),
+            (
+                "[overlay.tooltip]\nshadow.color = \"palette.missing\"\n",
+                2,
+                "overlay.tooltip.shadow.color",
+            ),
         ];
-        let path = Path::new("/tmp/theme.toml");
-        for key in keys {
-            for bad in ["-1.0", "nan"] {
-                let text = format!("[surface.palette]\n{key} = {bad}\n");
-                let error = Theme::from_text(path, &text).unwrap_err();
-                let expected = format!("surface.palette.{key}");
-                assert_eq!(error.line, Some(2), "{key}: {}", error.message);
-                assert!(
-                    error.message.contains(&expected),
-                    "{expected}: {}",
-                    error.message
-                );
-            }
+        for (text, line, key) in cases {
+            let error = error_of(text);
+            assert_eq!(error.line, Some(line), "{key}: {}", error.message);
+            assert!(error.message.contains(key), "{key}: {}", error.message);
+        }
+    }
+
+    const INVALID_NUMBER_CASES: &[(&str, usize, &str)] = &[
+        ("[typography]\nfamily = \"  \"\n", 2, "typography.family"),
+        ("[typography]\nsize = 0.0\n", 2, "typography.size"),
+        (
+            "[typography]\nsmall_size = -1.0\n",
+            2,
+            "typography.small_size",
+        ),
+        (
+            "[typography]\nheading_size = nan\n",
+            2,
+            "typography.heading_size",
+        ),
+        (
+            "[metrics]\nborder_width = -1.0\n",
+            2,
+            "metrics.border_width",
+        ),
+        ("[metrics]\nfocus_width = nan\n", 2, "metrics.focus_width"),
+        (
+            "[metrics]\nradius_panel = -1.0\n",
+            2,
+            "metrics.radius_panel",
+        ),
+        (
+            "[metrics]\nradius_control = nan\n",
+            2,
+            "metrics.radius_control",
+        ),
+        ("[metrics]\nradius_row = -0.5\n", 2, "metrics.radius_row"),
+        ("[metrics.shadow]\nblur = -1.0\n", 2, "metrics.shadow.blur"),
+        (
+            "[metrics.shadow]\noffset_x = nan\n",
+            2,
+            "metrics.shadow.offset_x",
+        ),
+        (
+            "[metrics.shadow]\noffset_y = inf\n",
+            2,
+            "metrics.shadow.offset_y",
+        ),
+        (
+            "[metrics.shadow]\nspread = nan\n",
+            2,
+            "metrics.shadow.spread",
+        ),
+        ("[icons]\nsize = 0.0\n", 2, "icons.size"),
+        ("[overlay.menu]\nopacity = 1.1\n", 2, "overlay.menu.opacity"),
+        (
+            "[overlay.menu]\nopacity = -0.1\n",
+            2,
+            "overlay.menu.opacity",
+        ),
+        (
+            "[overlay.menu]\nfont_size = 0.0\n",
+            2,
+            "overlay.menu.font_size",
+        ),
+        (
+            "[overlay.menu]\nfont_weight = -1.0\n",
+            2,
+            "overlay.menu.font_weight",
+        ),
+        (
+            "[overlay.menu]\nicon_size = nan\n",
+            2,
+            "overlay.menu.icon_size",
+        ),
+        (
+            "[overlay.menu]\nborder_width = -1.0\n",
+            2,
+            "overlay.menu.border_width",
+        ),
+        (
+            "[overlay.menu]\nfocus_width = -1.0\n",
+            2,
+            "overlay.menu.focus_width",
+        ),
+        ("[overlay.menu]\nradius = -1.0\n", 2, "overlay.menu.radius"),
+        (
+            "[overlay.menu]\nfont_family = \"\"\n",
+            2,
+            "overlay.menu.font_family",
+        ),
+        (
+            "[overlay.menu]\nshadow.blur = -1.0\n",
+            2,
+            "overlay.menu.shadow.blur",
+        ),
+        (
+            "[overlay.menu]\nshadow.offset_x = inf\n",
+            2,
+            "overlay.menu.shadow.offset_x",
+        ),
+        (
+            "[overlay.menu]\nshadow.spread = nan\n",
+            2,
+            "overlay.menu.shadow.spread",
+        ),
+    ];
+
+    #[test]
+    fn invalid_numbers_report_their_line_and_path() {
+        for &(text, line, key) in INVALID_NUMBER_CASES {
+            let error = error_of(text);
+            assert_eq!(error.line, Some(line), "{key}: {}", error.message);
+            assert!(error.message.contains(key), "{key}: {}", error.message);
         }
     }
 
     #[test]
-    fn surface_shadow_offsets_and_spread_must_be_finite() {
-        let path = Path::new("/tmp/theme.toml");
-        for key in ["shadow.offset_x", "shadow.offset_y", "shadow.spread"] {
-            for bad in ["nan", "inf"] {
-                let text = format!("[surface.palette]\n{key} = {bad}\n");
-                let error = Theme::from_text(path, &text).unwrap_err();
-                let expected = format!("surface.palette.{key}");
-                assert_eq!(error.line, Some(2), "{key}: {}", error.message);
-                assert!(
-                    error.message.contains(&expected),
-                    "{expected}: {}",
-                    error.message
-                );
-            }
+    fn valid_edge_values_load() {
+        let text = r##"
+[palette]
+bg = "#14161aff"
+
+[metrics]
+border_width = 0.0
+focus_width = 0.0
+radius_panel = 0.0
+radius_control = 0.0
+radius_row = 0.0
+
+[metrics.shadow]
+color = "#00000080"
+offset_x = -1.0
+offset_y = -2.0
+blur = 0.0
+spread = -0.5
+
+[typography]
+size = 1.0
+small_size = 1.0
+heading_size = 1.0
+
+[icons]
+size = 1.0
+
+[overlay.menu]
+opacity = 0.0
+font_size = 1.0
+font_weight = 1.0
+icon_size = 1.0
+radius = 0.0
+border_width = 0.0
+focus_width = 0.0
+"##;
+        let theme = parse(text);
+        assert_eq!(theme.palette.bg.as_deref(), Some("#14161aff"));
+        assert_eq!(theme.overlay.menu.opacity, Some(0.0));
+
+        let text = "[overlay.menu]\nopacity = 1.0\n";
+        assert_eq!(parse(text).overlay.menu.opacity, Some(1.0));
+    }
+
+    #[test]
+    fn serde_type_errors_report_exact_lines_and_paths() {
+        let cases = [
+            (
+                "[overlay.menu]\nopacity = \"high\"\n",
+                2,
+                "overlay.menu.opacity",
+            ),
+            ("[sidebar]\nicon_size = \"big\"\n", 2, "sidebar.icon_size"),
+            ("[palette]\naccent = 5\n", 2, "palette.accent"),
+            ("[icons]\nsize = \"big\"\n", 2, "icons.size"),
+        ];
+        for (text, line, key) in cases {
+            let error = error_of(text);
+            assert_eq!(error.line, Some(line), "{key}: {}", error.message);
+            assert!(error.message.contains(key), "{key}: {}", error.message);
         }
     }
 
     #[test]
-    fn an_empty_surface_font_family_fails() {
-        let path = Path::new("/tmp/theme.toml");
-        for family in ["", "   "] {
-            let text = format!("[surface.palette]\nfont.family = \"{family}\"\n");
-            let error = Theme::from_text(path, &text).unwrap_err();
-            assert_eq!(error.line, Some(2));
+    fn semantic_errors_report_exact_lines_in_dotted_and_inline_forms() {
+        let cases = [
+            ("[overlay.menu]\nbg = \"black\"\n", 2),
+            ("overlay.menu.bg = \"black\"\n", 1),
+            ("[overlay]\nmenu = { bg = \"black\" }\n", 2),
+            ("[overlay]\nmenu.bg = \"black\"\n", 2),
+        ];
+        for (text, line) in cases {
+            let error = error_of(text);
+            assert_eq!(error.line, Some(line), "{text}: {}", error.message);
             assert!(
-                error.message.contains("surface.palette.font.family"),
-                "{}",
+                error.message.contains("overlay.menu.bg"),
+                "{text}: {}",
                 error.message
             );
         }
-    }
-
-    #[test]
-    fn surface_edge_values_are_valid() {
-        let path = Path::new("/tmp/theme.toml");
-        let text = "[surface.palette]\nopacity = 0.0\nshape.width_share = 1.0\nfont.size = 1.0\nfont.weight = 1.0\nheading.size = 1.0\nshadow.offset_x = -1.0\nshadow.offset_y = -2.0\nshadow.spread = -0.5\n";
-        let theme = Theme::from_text(path, text).unwrap();
-        let style = theme.surface.get("palette").unwrap();
-        assert_eq!(style.opacity, Some(0.0));
-        assert_eq!(style.shape.width_share, Some(1.0));
-        assert_eq!(style.font.size, Some(1.0));
-        assert_eq!(style.font.weight, Some(1.0));
-        assert_eq!(style.heading.size, Some(1.0));
-
-        let text = "[surface.palette]\nopacity = 1.0\nshape.width_share = 0.0\n";
-        Theme::from_text(path, text).unwrap();
     }
 }

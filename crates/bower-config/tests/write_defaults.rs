@@ -26,7 +26,8 @@ fn the_written_files_load() {
     let loaded = bower_config::load_dir(dir.path()).unwrap();
     assert_eq!(loaded.config, bower_config::Config::default());
     assert!(!loaded.keymap.sections.is_empty());
-    assert!(loaded.theme.palette.contains_key("accent"));
+    assert_eq!(loaded.theme.mode, bower_config::ThemeMode::Dark);
+    assert_eq!(loaded.theme, bower_config::Theme::default());
 }
 
 #[test]

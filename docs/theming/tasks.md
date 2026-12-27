@@ -1,19 +1,21 @@
 # theming: tasks
 
-**Progress:** 0/9 tasks across 6 waves
+**Progress:** 1/9 tasks across 6 waves
 
-- [ ] W1 0/1 [wave-1.md](waves/wave-1.md) Hierarchical typed `Theme` schema, Dark/Light presets, `general.theme`, and legacy-key migration errors
-- [ ] W2 0/1 [wave-2.md](waves/wave-2.md) `RuntimeConfig.theme_mode`, `AppState.theme_mode`, and `view:toggle-theme` command
-- [ ] W3 0/1 [wave-3.md](waves/wave-3.md) `LayoutMetrics`, hierarchical `SectionId`/`ResolvedSection` engine, Dark+Light WCAG `>= 4.5` gates, and temporary compile bridge
-- [ ] W4 0/3 [wave-4.md](waves/wave-4.md) Migrate standalone views, file picker, and overlays (incl. `ViewSettings` Dark/Light toggle) to `SectionId` + `LayoutMetrics`
-- [ ] W5 0/2 [wave-5.md](waves/wave-5.md) Migrate remaining `root/` draw sites and wire `ThemeMode` boot/reload in `bower`
-- [ ] W6 0/1 [wave-6.md](waves/wave-6.md) Delete temporary legacy bridge, update `tests/theme.rs` for `SectionId`, and run full verification gate
+- [x] W1 1/1 [wave-1.md](waves/wave-1.md) Hierarchical typed `Theme` schema, Dark/Light presets, `general.theme`, and legacy-key migration errors
+- [ ] W2 0/1 [wave-2.md](waves/wave-2.md) `AppState.theme_mode` and `view:toggle-theme` command
+- [ ] W3 0/1 [wave-3.md](waves/wave-3.md) Complete `LayoutMetrics`, `SectionId`/`ResolvedSection` engine, contrast gates, and temporary bridge
+- [ ] W4 0/3 [wave-4.md](waves/wave-4.md) Migrate standalone views, file picker, and overlays plus toggle persistence and row
+- [ ] W5 0/2 [wave-5.md](waves/wave-5.md) Migrate remaining `root/` views, sync hot reload, and wire boot and persistence
+- [ ] W6 0/1 [wave-6.md](waves/wave-6.md) Remove the bridge, update `tests/theme.rs`, and run the full gate
 
 ## Manual checks
 
-Run in a live Bower window and file picker after W6 passes automated tests (`C-2`).
+Run these checks in a live Bower window and file picker after W6 passes automated tests (`C-2`).
 
-- [ ] M-1 (`R-7`, `R-8`): Switch between Dark and Light themes via `View settings` -> `Theme` row and via command palette `Toggle light/dark theme`; verify crisp contrast and zero unreadable labels across sidebar, panes, header, tab bar, status bar, and overlays.
-- [ ] M-2 (`R-9`, `AG-2`): Launch the portal file picker in both Dark and Light modes and confirm it matches the main app's sidebar, path header, entries, tooltips, and dialogs.
-- [ ] M-3 (`R-1`, `R-2`, `R-4`, `R-5`, `R-6`): Edit `~/.config/bower/theme.toml` live (set `[palette] accent`, `[typography] family`, `[icons] size`, `[overlay] radius = 6.0` / `opacity = 0.96`) and confirm hot-reload updates all child overlays, tooltips, fonts, and icons without restart.
-- [ ] M-4 (`R-3`, `A-5`): Place an old `[surface.sidebar]` or `[region]` key in `theme.toml` and confirm Bower keeps the last good theme and shows a clear migration error naming the new hierarchical section.
+- [ ] M-1 (`R-7`, `R-8`): Toggle Dark and Light through the `Light theme` row and the command palette. Check contrast and readability across every surface.
+- [ ] M-2 (`R-9`, `AG-2`): Launch the portal picker in Dark and Light modes. Confirm it matches the main app sidebar, path header, entries, tooltips, and dialogs.
+- [ ] M-3 (`R-1`, `R-2`, `R-4`, `R-5`, `R-6`): Edit `theme.toml` live. Set `[palette] accent`, `[typography] family`, `[icons] size`, and `[overlay] radius` and `opacity`. Confirm overlays, tooltips, fonts, and icons update without restart.
+- [ ] M-4 (`R-3`, `A-5`): Put an old `[surface.sidebar]`, `[region]`, or `[palette] sidebar` key in `theme.toml`. Confirm Bower keeps the last good theme and shows one migration error with the replacement.
+- [ ] M-5 (`R-8`, `R-9`, `A-6`): Toggle to Light, restart Bower, and launch the picker. Confirm all three use Light mode. Confirm `config.toml` keeps its comments.
+- [ ] M-6 (`R-8`, `A-6`): Make `config.toml` read-only and toggle the theme. Confirm the mode changes in memory and Bower shows one error notice.
