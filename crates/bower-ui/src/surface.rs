@@ -144,10 +144,36 @@ pub struct ResolvedShape {
     pub min_height: Pixels,
     /// The row height.
     pub row_height: Pixels,
+    /// The width of one icon tile.
+    pub tile_width: Pixels,
+    /// The glyph size of one icon tile.
+    pub tile_icon_size: f32,
+    /// The height of one icon tile.
+    pub tile_height: Pixels,
+    /// The width of the Details size column.
+    pub details_size_width: Pixels,
+    /// The width of the Details change-time column.
+    pub details_modified_width: Pixels,
+    /// The width of the Details permissions column.
+    pub details_permissions_width: Pixels,
+    /// The width of the Details owner column.
+    pub details_owner_width: Pixels,
+    /// The width of the Details group column.
+    pub details_group_width: Pixels,
+    /// The width of the Details type column.
+    pub details_type_width: Pixels,
+    /// The width of one Miller column.
+    pub miller_column_width: Pixels,
     /// The icon width.
     pub icon_width: Pixels,
     /// The icon glyph size.
     pub icon_size: f32,
+    /// The edge size of a pane header toolbar button.
+    pub toolbar_button_size: Pixels,
+    /// The edge size of the tab bar add button.
+    pub add_button_size: Pixels,
+    /// The width of the properties label column.
+    pub label_column_width: Pixels,
     /// The diameter of a status indicator.
     pub indicator_size: Pixels,
     /// The gap before a status indicator.
@@ -272,6 +298,16 @@ fn builtin(theme: &Theme, name: &str) -> ResolvedSurface {
         "pane" => {
             style.font.size = theme.text.size;
             style.shape.row_height = px(theme.text.size + 9.0);
+            style.shape.tile_width = px(96.0);
+            style.shape.tile_icon_size = 32.0;
+            style.shape.tile_height = px(88.0);
+            style.shape.details_size_width = px(80.0);
+            style.shape.details_modified_width = px(140.0);
+            style.shape.details_permissions_width = px(100.0);
+            style.shape.details_owner_width = px(90.0);
+            style.shape.details_group_width = px(90.0);
+            style.shape.details_type_width = px(80.0);
+            style.shape.miller_column_width = px(240.0);
             style.shape.item_gap = px(6.0);
             style.shape.icon_width = px(14.0);
             style.radius = colour::radius(theme, "row");
@@ -288,6 +324,7 @@ fn builtin(theme: &Theme, name: &str) -> ResolvedSurface {
             style.shape.item_padding_y = px(2.0);
             style.shape.item_gap = px(6.0);
             style.shape.gap = px(2.0);
+            style.shape.toolbar_button_size = px(22.0);
         }
         "prompt" => {
             style.fg = token(theme, "palette", "accent");
@@ -300,6 +337,7 @@ fn builtin(theme: &Theme, name: &str) -> ResolvedSurface {
             style.shape.gap = px(4.0);
             style.shape.item_padding_x = px(8.0);
             style.shape.item_padding_y = px(2.0);
+            style.shape.add_button_size = px(22.0);
         }
         "status" => {
             style.bg = token(theme, "region", "status_bg");
@@ -346,10 +384,17 @@ fn builtin(theme: &Theme, name: &str) -> ResolvedSurface {
             style.shape.control_gap = px(8.0);
             style.radius = colour::radius(theme, "panel");
         }
-        "history" | "properties" | "checksum" => {
+        "history" | "checksum" => {
             style.shape = panel_shape();
             style.shape.width_share = 0.55;
             style.shape.item_padding_x = px(6.0);
+            style.radius = colour::radius(theme, "panel");
+        }
+        "properties" => {
+            style.shape = panel_shape();
+            style.shape.width_share = 0.55;
+            style.shape.item_padding_x = px(6.0);
+            style.shape.label_column_width = px(110.0);
             style.radius = colour::radius(theme, "panel");
         }
         "menu" => {
@@ -593,8 +638,21 @@ fn zero_shape() -> ResolvedShape {
         min_width: px(0.0),
         min_height: px(0.0),
         row_height: px(0.0),
+        tile_width: px(0.0),
+        tile_icon_size: 0.0,
+        tile_height: px(0.0),
+        details_size_width: px(0.0),
+        details_modified_width: px(0.0),
+        details_permissions_width: px(0.0),
+        details_owner_width: px(0.0),
+        details_group_width: px(0.0),
+        details_type_width: px(0.0),
+        miller_column_width: px(0.0),
         icon_width: px(0.0),
         icon_size: 0.0,
+        toolbar_button_size: px(0.0),
+        add_button_size: px(0.0),
+        label_column_width: px(0.0),
         indicator_size: px(0.0),
         indicator_gap: px(0.0),
         tooltip_gap: px(0.0),
@@ -1134,6 +1192,61 @@ mod tests {
         assert_eq!(picker_messages.shape.item_padding_y, px(4.0));
         assert_eq!(picker_messages.shape.gap, px(8.0));
         assert_eq!(picker_messages.hover_bg, token(&theme, "row", "hover_bg"));
+    }
+
+    #[test]
+    fn main_panel_tokens_keep_their_builtin_values() {
+        let theme = shipped();
+
+        let pane = resolve(&theme, "pane");
+        assert_eq!(pane.shape.tile_width, px(96.0));
+        assert_eq!(pane.shape.tile_icon_size, 32.0);
+        assert_eq!(pane.shape.tile_height, px(88.0));
+        assert_eq!(pane.shape.details_size_width, px(80.0));
+        assert_eq!(pane.shape.details_modified_width, px(140.0));
+        assert_eq!(pane.shape.details_permissions_width, px(100.0));
+        assert_eq!(pane.shape.details_owner_width, px(90.0));
+        assert_eq!(pane.shape.details_group_width, px(90.0));
+        assert_eq!(pane.shape.details_type_width, px(80.0));
+        assert_eq!(pane.shape.miller_column_width, px(240.0));
+        assert_eq!(pane.shape.toolbar_button_size, px(0.0));
+        assert_eq!(pane.shape.add_button_size, px(0.0));
+        assert_eq!(pane.shape.label_column_width, px(0.0));
+
+        let header = resolve(&theme, "pane_header");
+        assert_eq!(header.shape.toolbar_button_size, px(22.0));
+        assert_eq!(header.shape.tile_width, px(0.0));
+        assert_eq!(header.shape.add_button_size, px(0.0));
+        assert_eq!(header.shape.label_column_width, px(0.0));
+
+        let tabbar = resolve(&theme, "tabbar");
+        assert_eq!(tabbar.shape.add_button_size, px(22.0));
+        assert_eq!(tabbar.shape.tile_width, px(0.0));
+        assert_eq!(tabbar.shape.toolbar_button_size, px(0.0));
+        assert_eq!(tabbar.shape.label_column_width, px(0.0));
+
+        let properties = resolve(&theme, "properties");
+        assert_eq!(properties.shape.label_column_width, px(110.0));
+        assert_eq!(properties.shape.tile_width, px(0.0));
+        assert_eq!(properties.shape.toolbar_button_size, px(0.0));
+        assert_eq!(properties.shape.add_button_size, px(0.0));
+
+        for name in ["history", "checksum", "window", "sidebar"] {
+            let shape = resolve(&theme, name).shape;
+            assert_eq!(shape.tile_width, px(0.0), "{name}");
+            assert_eq!(shape.tile_icon_size, 0.0, "{name}");
+            assert_eq!(shape.tile_height, px(0.0), "{name}");
+            assert_eq!(shape.details_size_width, px(0.0), "{name}");
+            assert_eq!(shape.details_modified_width, px(0.0), "{name}");
+            assert_eq!(shape.details_permissions_width, px(0.0), "{name}");
+            assert_eq!(shape.details_owner_width, px(0.0), "{name}");
+            assert_eq!(shape.details_group_width, px(0.0), "{name}");
+            assert_eq!(shape.details_type_width, px(0.0), "{name}");
+            assert_eq!(shape.miller_column_width, px(0.0), "{name}");
+            assert_eq!(shape.toolbar_button_size, px(0.0), "{name}");
+            assert_eq!(shape.add_button_size, px(0.0), "{name}");
+            assert_eq!(shape.label_column_width, px(0.0), "{name}");
+        }
     }
 
     #[test]

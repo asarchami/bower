@@ -3,6 +3,7 @@
 //! The theme holds a token name for a place and for a kind. This module turns
 //! that token into a kit icon, so a row reads at a glance (R-58, design 7).
 
+use bower_config::ViewMode;
 use bower_shared::{Entry, IconId, Kind};
 
 use crate::gpui_prelude::assets::IconName;
@@ -30,6 +31,57 @@ pub fn place_icon(icon: &IconId) -> IconName {
 /// The icon of the eject control of a device row (R-13).
 pub fn eject_icon() -> IconName {
     IconName::Eject
+}
+
+/// The icon of the vertical split toolbar button (R-1).
+pub fn split_vertical_icon() -> IconName {
+    IconName::Columns2
+}
+
+/// The icon of the horizontal split toolbar button (R-1).
+pub fn split_horizontal_icon() -> IconName {
+    IconName::Rows2
+}
+
+/// The icon of the search toolbar button (R-1).
+pub fn search_icon() -> IconName {
+    IconName::Search
+}
+
+/// The icon of the view settings toolbar button (R-1).
+pub fn view_settings_icon() -> IconName {
+    IconName::SlidersHorizontal
+}
+
+/// The icon of one directory view mode (R-2).
+pub fn view_mode_icon(mode: ViewMode) -> IconName {
+    match mode {
+        ViewMode::Icons => IconName::LayoutGrid,
+        ViewMode::Details => IconName::LayoutList,
+        ViewMode::Columns => IconName::Columns3,
+    }
+}
+
+/// The icon of the new tab button (R-9).
+pub fn new_tab_icon() -> IconName {
+    IconName::Plus
+}
+
+/// The chevron of an active sort column (R-3).
+///
+/// A reversed sort takes the down chevron, and the normal sort takes the up
+/// chevron.
+pub fn sort_chevron_icon(reverse: bool) -> IconName {
+    if reverse {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronUp
+    }
+}
+
+/// The chevron of a folder that opens a child column (R-4).
+pub fn folder_chevron_icon() -> IconName {
+    IconName::ChevronRight
 }
 
 /// The icon of one kind, with the suffix of a file (R-58).
@@ -127,6 +179,29 @@ mod tests {
     #[test]
     fn eject_icon_takes_the_eject_glyph() {
         assert_eq!(eject_icon(), IconName::Eject);
+    }
+
+    #[test]
+    fn toolbar_icons_take_their_glyphs() {
+        assert_eq!(split_vertical_icon(), IconName::Columns2);
+        assert_eq!(split_horizontal_icon(), IconName::Rows2);
+        assert_eq!(search_icon(), IconName::Search);
+        assert_eq!(view_settings_icon(), IconName::SlidersHorizontal);
+        assert_eq!(new_tab_icon(), IconName::Plus);
+    }
+
+    #[test]
+    fn a_view_mode_takes_its_icon() {
+        assert_eq!(view_mode_icon(ViewMode::Icons), IconName::LayoutGrid);
+        assert_eq!(view_mode_icon(ViewMode::Details), IconName::LayoutList);
+        assert_eq!(view_mode_icon(ViewMode::Columns), IconName::Columns3);
+    }
+
+    #[test]
+    fn sort_and_folder_chevrons_point_the_expected_way() {
+        assert_eq!(sort_chevron_icon(false), IconName::ChevronUp);
+        assert_eq!(sort_chevron_icon(true), IconName::ChevronDown);
+        assert_eq!(folder_chevron_icon(), IconName::ChevronRight);
     }
 
     #[test]

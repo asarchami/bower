@@ -4,7 +4,7 @@ Depends on: W2
 Delivers: Toolbar/view-mode/chevron icon helpers & surface sizing tokens, tab bar `+` button with hover & tooltip, `PaneEmpty` view-mode context menu rows, and Dolphin-style structured `PropertiesPanel` data/model.
 Shared interfaces: `docs/main-panel/design.md` (`Approach` steps 3–5, `Mouse support`)
 
-- [ ] W3-T1 Add toolbar/view-mode icons and `pane`/`pane_header`/`tabbar`/`properties` surface tokens | files: crates/bower-ui/src/icons.rs, crates/bower-ui/src/surface.rs | test: cargo test -p bower-ui icons && cargo test -p bower-ui surface && cargo test -p bower-ui --test theme | commit: feat(ui): add toolbar/view-mode icons and main-panel surface tokens
+- [x] W3-T1 Add toolbar/view-mode icons and `pane`/`pane_header`/`tabbar`/`properties` surface tokens | files: crates/bower-ui/src/icons.rs, crates/bower-ui/src/surface.rs | test: cargo test -p bower-ui icons && cargo test -p bower-ui surface && cargo test -p bower-ui --test theme | commit: feat(ui): add toolbar/view-mode icons and main-panel surface tokens
   - Why: R-1, R-2, R-3, R-4, R-7, R-9, N-2, A-7
   - Context: Read `crates/bower-ui/src/icons.rs`, `crates/bower-ui/src/surface.rs` (`ResolvedShape` and `builtin` for `"pane"`, `"pane_header"`, `"tabbar"`, `"properties"`), and `crates/bower-ui/tests/theme.rs`. Verified `IconName` variants: `Columns2`, `Rows2`, `Search`, `SlidersHorizontal`, `LayoutGrid`, `LayoutList`, `Columns3`, `Plus`, `ChevronUp`, `ChevronDown`, `ChevronRight`.
   - Steps:
@@ -30,3 +30,12 @@ Shared interfaces: `docs/main-panel/design.md` (`Approach` steps 3–5, `Mouse s
     2. In `properties.rs`, add structured `PropertyField { pub label: &'static str, pub value: String, pub copyable: bool }` rows on `PropertiesPanel` for single selection (`Name`, `Type` (MIME), `Location`, `Size` / computed folder size, `Permissions`, `Owner`, `Group`, `Target` when symlink, `Modified`, `Accessed`, `Changed`) and multi-selection summary (item count + combined size), while preserving existing `rows`/`line()` tests or updating them cleanly.
     3. Add unit tests for `PaneEmpty` view-mode rows and single/multi-selection `PropertiesPanel` fields.
   - Done when: `cargo test -p bower-ui menu && cargo test -p bower-ui properties` pass.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W2-T1 follow-up | Updated the palette row count from 92 to 97 in `palette.rs` | The five new view commands from W2 enter the local palette; the old exact count failed |
+| W3-T1 | Recorded pre-existing findings in touched files: `menu.rs` `ids_for_target` complexity/length and `every_target_builds_the_expected_entries` length, `surface.rs` `builtin` complexity/length | These functions already exceeded thresholds on the base commit; the task changed their tables only |
+| W3-T2 | Recorded test window boilerplate duplication between `tabbar.rs` and `root/tests/drag.rs` | GPUI test setup is repeated across test modules and stays outside product code |
+| W3-T3 | `Type` uses the pure suffix table and `Size` reads cached `dir_sizes` | The view makes no file-system call; W5/W6 add MIME enrichment and async folder size |
