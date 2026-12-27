@@ -24,11 +24,12 @@ pub use model::{
     BreadcrumbSegment, CHECKED_STATE, ChoiceState, DEFAULT_ACCEPT_LABEL, DISABLED_STATE,
     ERROR_FOLDER_EXISTS, ERROR_FOLDER_INVALID, ERROR_FOLDER_UNREADABLE, ERROR_INVALID_NAME,
     ERROR_NO_FOLDER, ERROR_NO_PARENT, ERROR_PATH_ABSOLUTE, ERROR_PATH_EMPTY, ERROR_PATH_INVALID,
-    PickerAction, PickerEffect, PickerEntry, PickerFocus, PickerModel, PickerReply, REGION_CHOICES,
-    REGION_DIALOG, REGION_ERROR, REGION_FILTER, REGION_LIST, REGION_NEW_FOLDER, REGION_OVERWRITE,
-    REGION_PATH, REGION_PLACES, REGION_SAVE_NAME, StatPurpose, UNCHECKED_STATE, breadcrumb_label,
-    cancel_button_label, choice_control_label, close_action_label, entry_row_label,
-    new_folder_button_label, place_row_label, places_region_label, retry_label, row_state_words,
+    PickerAction, PickerEffect, PickerEntry, PickerFocus, PickerModel, PickerPlaces, PickerReply,
+    REGION_CHOICES, REGION_DIALOG, REGION_ERROR, REGION_FILTER, REGION_LIST, REGION_NEW_FOLDER,
+    REGION_OVERWRITE, REGION_PATH, REGION_PLACES, REGION_SAVE_NAME, StatPurpose, UNCHECKED_STATE,
+    breadcrumb_label, cancel_button_label, choice_control_label, close_action_label,
+    entry_row_label, new_folder_button_label, place_row_label, places_region_label, retry_label,
+    row_state_words,
 };
 pub use run::{PickerOutcomeMessage, PickerRequestMessage, PickerRunConfig, PickerRunner};
 pub use view::{PickerHover, PickerView};

@@ -7,14 +7,14 @@
 //! only `Storage::read_dir`, `Storage::stat`, and `Storage::create_dir`.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, PathBuf};
 use std::time::SystemTime;
 
 use bower_core::{
     Choice, ChoiceKind, DirHistory, Filter, PickerMode, PickerOutcome, PickerRequest, Place,
-    initial_choice_value, valid_file_name,
+    SidebarSection, SidebarState, initial_choice_value, valid_file_name,
 };
 use bower_fs::{SortKey, SortOptions, sort_entries_with};
 use bower_shared::{Entry, Kind, Listing, Location, Result, Scheme};
@@ -272,6 +272,33 @@ impl ChoiceState {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+/// The sidebar place data that a picker window draws.
+pub struct PickerPlaces {
+    /// The place rows in sidebar order.
+    pub places: Vec<Place>,
+    /// The free bytes of each device row.
+    pub device_free: HashMap<Location, u64>,
+    /// The favorite locations that are absent on disk.
+    pub missing_places: HashSet<Location>,
+    /// True when the Trash folder holds at least one item.
+    pub trash_has_items: bool,
+    /// The sidebar sections that are collapsed.
+    pub collapsed_sections: BTreeSet<SidebarSection>,
+}
+
+impl From<SidebarState> for PickerPlaces {
+    fn from(state: SidebarState) -> Self {
+        Self {
+            places: state.places,
+            device_free: state.device_free,
+            missing_places: state.missing_places,
+            trash_has_items: state.trash_has_items,
+            collapsed_sections: state.collapsed_sections,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// One segment of the breadcrumb path bar (R-234).
 pub struct BreadcrumbSegment {
@@ -422,6 +449,14 @@ pub struct PickerModel {
     /// The cursor row of the context menu.
     pub menu_cursor: usize,
     pub places: Vec<Place>,
+    /// The free bytes of each device row.
+    pub device_free: HashMap<Location, u64>,
+    /// The favorite locations that are absent on disk.
+    pub missing_places: HashSet<Location>,
+    /// True when the Trash folder holds at least one item.
+    pub trash_has_items: bool,
+    /// The sidebar sections that are collapsed.
+    pub collapsed_sections: BTreeSet<SidebarSection>,
     pub error: Option<String>,
     pub overwrite: Option<Location>,
     pub new_folder: Option<String>,
@@ -512,6 +547,10 @@ impl PickerModel {
             menu_open: false,
             menu_cursor: 0,
             places,
+            device_free: HashMap::new(),
+            missing_places: HashSet::new(),
+            trash_has_items: false,
+            collapsed_sections: BTreeSet::new(),
             error: start.error,
             overwrite: None,
             new_folder: None,
@@ -684,8 +723,24 @@ impl PickerModel {
     /// The call matches the selected place by its location. When the selected
     /// place is absent, the cursor clamps into the new place count.
     pub fn update_places(&mut self, places: Vec<Place>) {
+        let next = PickerPlaces {
+            places,
+            device_free: self.device_free.clone(),
+            missing_places: self.missing_places.clone(),
+            trash_has_items: self.trash_has_items,
+            collapsed_sections: self.collapsed_sections.clone(),
+        };
+        self.set_places(next);
+    }
+
+    /// Replace the sidebar place rows and the row cues together.
+    pub fn set_places(&mut self, places: PickerPlaces) {
         let selected = self.current_place().map(|place| place.at.clone());
-        self.places = places;
+        self.places = places.places;
+        self.device_free = places.device_free;
+        self.missing_places = places.missing_places;
+        self.trash_has_items = places.trash_has_items;
+        self.collapsed_sections = places.collapsed_sections;
         if let Some(at) = selected
             && let Some(index) = self.places.iter().position(|place| place.at == at)
         {

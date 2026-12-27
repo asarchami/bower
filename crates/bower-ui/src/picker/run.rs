@@ -15,7 +15,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use bower_config::Theme;
-use bower_core::{PickerOutcome, PickerRequest, Place};
+use bower_core::{PickerOutcome, PickerRequest};
 use bower_fs::Storage;
 use bower_shared::Location;
 
@@ -24,6 +24,7 @@ use crate::gpui_prelude::{
     WindowBounds, WindowId, WindowOptions, application, init, open_window, point, px, size,
 };
 
+use crate::picker::model::PickerPlaces;
 use crate::picker::view::PickerView;
 
 /// One message from the portal service to the picker window loop.
@@ -42,8 +43,8 @@ pub enum PickerRequestMessage {
         /// The request id that the frontend closed.
         id: String,
     },
-    /// Replace the place rows in every open picker window.
-    RefreshPlaces(Vec<Place>),
+    /// Replace the sidebar places and row cues in every open picker window.
+    RefreshPlaces(PickerPlaces),
 }
 
 /// One terminal picker outcome with its portal handle id.
@@ -60,8 +61,8 @@ pub struct PickerOutcomeMessage {
 pub struct PickerRunConfig {
     /// The storage backend of the picker.
     pub storage: Arc<dyn Storage>,
-    /// The places column rows from the binary adapter (D-235).
-    pub places: Vec<Place>,
+    /// The sidebar place rows and cues from the binary adapter (D-235).
+    pub places: PickerPlaces,
     /// The home folder of the user.
     pub home: Location,
     /// The theme of the picker windows.
@@ -186,7 +187,7 @@ impl PickerRunner {
     }
 
     /// Replace the places of the runner and every open window.
-    pub fn refresh_places(&mut self, places: Vec<Place>, cx: &mut App) {
+    pub fn refresh_places(&mut self, places: PickerPlaces, cx: &mut App) {
         self.config.places = places.clone();
         let shared = self.shared.borrow();
         for entry in shared.windows.values() {
@@ -314,7 +315,7 @@ mod tests {
     use std::sync::mpsc;
 
     use bower_config::Theme;
-    use bower_core::{PickerMode, PlaceKind};
+    use bower_core::{PickerMode, Place, PlaceKind};
     use bower_fs::Local;
     use bower_shared::IconId;
 
@@ -355,7 +356,10 @@ mod tests {
         let (outcomes, _receiver) = mpsc::channel();
         let config = PickerRunConfig {
             storage,
-            places: vec![place("Home", "/home/ada"), place("Work", "/work")],
+            places: PickerPlaces {
+                places: vec![place("Home", "/home/ada"), place("Work", "/work")],
+                ..Default::default()
+            },
             home: Location::new_local("/home/ada"),
             theme: Theme::default(),
         };
@@ -388,11 +392,14 @@ mod tests {
                     view.hover = Some(PickerHover::Place(1));
                 });
             }
-            let added = vec![
-                place("Home", "/home/ada"),
-                place("USB", "/media/usb"),
-                place("Work", "/work"),
-            ];
+            let added = PickerPlaces {
+                places: vec![
+                    place("Home", "/home/ada"),
+                    place("USB", "/media/usb"),
+                    place("Work", "/work"),
+                ],
+                ..Default::default()
+            };
             apply_messages(
                 vec![PickerRequestMessage::RefreshPlaces(added.clone())],
                 &runner,
@@ -402,7 +409,7 @@ mod tests {
             for view in &views {
                 view.update(cx, |view, _| view.hover = Some(PickerHover::Place(2)));
                 view.read_with(cx, |view, _| {
-                    assert_eq!(view.model.places, added);
+                    assert_eq!(view.model.places, added.places);
                     assert_eq!(view.model.place_cursor, 2);
                     assert_eq!(
                         view.model.current_place().map(|place| place.name.as_str()),
@@ -410,7 +417,10 @@ mod tests {
                     );
                 });
             }
-            let removed = vec![place("Home", "/home/ada"), place("USB", "/media/usb")];
+            let removed = PickerPlaces {
+                places: vec![place("Home", "/home/ada"), place("USB", "/media/usb")],
+                ..Default::default()
+            };
             apply_messages(
                 vec![PickerRequestMessage::RefreshPlaces(removed.clone())],
                 &runner,
@@ -419,7 +429,7 @@ mod tests {
             assert_eq!(runner.borrow().config.places, removed);
             for view in &views {
                 view.read_with(cx, |view, _| {
-                    assert_eq!(view.model.places, removed);
+                    assert_eq!(view.model.places, removed.places);
                     assert_eq!(view.model.place_cursor, 1);
                     assert_eq!(
                         view.model.current_place().map(|place| place.name.as_str()),

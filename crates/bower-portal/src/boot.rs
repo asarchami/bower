@@ -10,10 +10,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use bower_core::{Place, PlaceKind};
+use bower_fs::WatcherHandle;
 use bower_fs::device;
-use bower_fs::{Mount, WatcherHandle};
-use bower_ui::picker::{PickerOutcomeMessage, PickerRequestMessage, PickerRunConfig};
+use bower_ui::picker::{PickerOutcomeMessage, PickerPlaces, PickerRequestMessage, PickerRunConfig};
 use zbus::Connection;
 
 use crate::channel::{
@@ -50,14 +49,14 @@ impl std::error::Error for BootError {}
 /// The inputs of one portal picker boot (D-235).
 pub struct PickerBoot {
     config: PickerRunConfig,
-    refresh_places: Arc<dyn Fn() -> Vec<Place> + Send + Sync>,
+    refresh_places: Arc<dyn Fn() -> PickerPlaces + Send + Sync>,
 }
 
 impl PickerBoot {
     /// Build the boot inputs from the picker config and the place refresh.
     pub fn new(
         config: PickerRunConfig,
-        refresh_places: impl Fn() -> Vec<Place> + Send + Sync + 'static,
+        refresh_places: impl Fn() -> PickerPlaces + Send + Sync + 'static,
     ) -> Self {
         Self {
             config,
@@ -69,38 +68,11 @@ impl PickerBoot {
 impl From<PickerRunConfig> for PickerBoot {
     fn from(config: PickerRunConfig) -> Self {
         let base = config.places.clone();
-        let storage = Arc::clone(&config.storage);
         Self {
             config,
-            refresh_places: Arc::new(move || {
-                let mounts = storage.mounts().unwrap_or_default();
-                refresh_places_with_mounts(&base, &mounts)
-            }),
+            refresh_places: Arc::new(move || base.clone()),
         }
     }
-}
-
-/// Replace the fixed mount rows while the other place rows stay.
-fn refresh_places_with_mounts(base: &[Place], mounts: &[Mount]) -> Vec<Place> {
-    let mut places: Vec<Place> = base
-        .iter()
-        .filter(|place| {
-            !(place.kind == PlaceKind::Fixed
-                && place.icon.as_str() == "mount"
-                && place.name != "Root")
-        })
-        .cloned()
-        .collect();
-    let additions: Vec<Place> = bower_core::sidebar::mount_places(mounts)
-        .into_iter()
-        .filter(|mount| !places.iter().any(|place| place.at == mount.at))
-        .collect();
-    let insert = places
-        .iter()
-        .position(|place| place.kind != PlaceKind::Fixed)
-        .unwrap_or(places.len());
-    places.splice(insert..insert, additions);
-    places
 }
 
 /// Translate one portal request message into one picker window message
@@ -185,7 +157,7 @@ pub fn run(config: impl Into<PickerBoot>) -> Result<(), BootError> {
 /// An absent UDisks2 service gives `None`. The picker still runs with the
 /// mount list of the boot.
 fn start_mount_watch(
-    refresh_places: Arc<dyn Fn() -> Vec<Place> + Send + Sync>,
+    refresh_places: Arc<dyn Fn() -> PickerPlaces + Send + Sync>,
     sender: Arc<Mutex<Option<mpsc::Sender<PickerRequestMessage>>>>,
 ) -> Option<WatcherHandle> {
     match device::watch_mounts(move || {
@@ -225,55 +197,6 @@ fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use bower_shared::{IconId, Location};
-
-    fn place(name: &str, path: &str, kind: PlaceKind) -> Place {
-        let icon = if kind == PlaceKind::Fixed && name == "Root" {
-            "mount"
-        } else if kind == PlaceKind::Fixed {
-            "home"
-        } else {
-            "folder"
-        };
-        Place {
-            name: name.to_string(),
-            icon: IconId::new(icon),
-            at: Location::new_local(path),
-            kind,
-        }
-    }
-
-    #[test]
-    fn refreshing_mounts_does_not_duplicate_the_root_row() {
-        let base = vec![
-            place("Home", "/home/ada", PlaceKind::Fixed),
-            place("Root", "/", PlaceKind::Fixed),
-            place("Work", "/work", PlaceKind::Favorite),
-        ];
-        let mounts = vec![
-            Mount {
-                at: Location::new_local("/"),
-                name: "/".to_string(),
-                free: None,
-            },
-            Mount {
-                at: Location::new_local("/media/usb"),
-                name: "USB".to_string(),
-                free: None,
-            },
-        ];
-        let places = refresh_places_with_mounts(&base, &mounts);
-        assert_eq!(
-            places
-                .iter()
-                .filter(|place| place.at == Location::new_local("/"))
-                .count(),
-            1
-        );
-        let names: Vec<&str> = places.iter().map(|place| place.name.as_str()).collect();
-        assert_eq!(names, ["Home", "Root", "USB", "Work"]);
-    }
 
     #[test]
     fn clearing_the_mount_sender_closes_the_request_channel() {

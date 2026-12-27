@@ -220,6 +220,18 @@ pub fn resolve(theme: &Theme, name: &str) -> ResolvedSurface {
     if let Some(over) = over {
         apply_overrides(theme, &mut style, over);
     }
+    if let Some(source) = shared_picker_font_source(name)
+        && let Some(main) = theme.surface.get(source)
+    {
+        let main_sets_font =
+            main.font.family.is_some() || main.font.size.is_some() || main.font.weight.is_some();
+        if main_sets_font {
+            style.font = resolve(theme, source).font;
+        }
+        if let Some(size) = main.heading.size {
+            style.heading.size = size;
+        }
+    }
     if name == "sidebar" {
         if let Some(colour) = style.icon.get_mut("sidebar")
             && !over.is_some_and(|over| over.icon.contains_key("sidebar"))
@@ -236,6 +248,18 @@ pub fn resolve(theme: &Theme, name: &str) -> ResolvedSurface {
         ResolvedShadow { boxes: Vec::new() }
     };
     style
+}
+
+/// The main surface whose font a picker surface shares.
+fn shared_picker_font_source(name: &str) -> Option<&'static str> {
+    match name {
+        "picker_path" => Some("pane_header"),
+        "picker_places" => Some("sidebar"),
+        "picker_entries" => Some("pane"),
+        "picker_window" | "picker_filter" | "picker_choices" | "picker_save"
+        | "picker_new_folder" | "picker_dialog" | "picker_messages" => Some("window"),
+        _ => None,
+    }
 }
 
 /// True when a surface is a floating panel that draws the global shadow.
@@ -441,14 +465,14 @@ fn builtin(theme: &Theme, name: &str) -> ResolvedSurface {
             style.shape.gap = px(4.0);
         }
         "picker_path" => {
-            style.bg = token(theme, "region", "sidebar_bg");
-            style.border.color = token(theme, "row", "hover_bg");
-            style.radius = colour::radius(theme, "control");
-            style.shape.padding_x = px(10.0);
-            style.shape.padding_y = px(4.0);
-            style.shape.gap = px(4.0);
-            style.shape.control_padding_x = px(6.0);
-            style.shape.min_height = px(22.0);
+            style.fg = token(theme, "row", "meta");
+            style.shape.padding_x = px(8.0);
+            style.shape.padding_y = px(2.0);
+            style.shape.item_padding_x = px(6.0);
+            style.shape.item_padding_y = px(2.0);
+            style.shape.item_gap = px(6.0);
+            style.shape.gap = px(2.0);
+            style.shape.toolbar_button_size = px(22.0);
         }
         "picker_places" => {
             style.bg = token(theme, "region", "sidebar_bg");
@@ -472,6 +496,8 @@ fn builtin(theme: &Theme, name: &str) -> ResolvedSurface {
             style.shape.padding_y = px(4.0);
             style.shape.min_height = px(40.0);
             style.shape.icon_width = px(14.0);
+            style.shape.details_size_width = px(80.0);
+            style.shape.details_modified_width = px(140.0);
         }
         "picker_filter" => {
             style.border.color = token(theme, "row", "hover_bg");
@@ -1091,12 +1117,12 @@ mod tests {
         assert_eq!(picker_window.font.size, 12.0);
 
         let picker_path = resolve(&theme, "picker_path");
-        assert_eq!(picker_path.border.color, token(&theme, "row", "hover_bg"));
-        assert_eq!(picker_path.shape.padding_x, px(10.0));
-        assert_eq!(picker_path.shape.padding_y, px(4.0));
-        assert_eq!(picker_path.shape.gap, px(4.0));
-        assert_eq!(picker_path.shape.control_padding_x, px(6.0));
-        assert_eq!(picker_path.shape.min_height, px(22.0));
+        assert_eq!(picker_path.fg, token(&theme, "row", "meta"));
+        assert_eq!(picker_path.shape.padding_x, px(8.0));
+        assert_eq!(picker_path.shape.padding_y, px(2.0));
+        assert_eq!(picker_path.shape.item_padding_x, px(6.0));
+        assert_eq!(picker_path.shape.item_padding_y, px(2.0));
+        assert_eq!(picker_path.shape.gap, px(2.0));
         assert_eq!(picker_path.radius, px(0.0));
 
         let picker_places = resolve(&theme, "picker_places");
@@ -1438,7 +1464,7 @@ mod tests {
         assert_eq!(resolve(&theme, "menu").radius, px(3.0));
         assert_eq!(resolve(&theme, "search_modal").radius, px(3.0));
 
-        assert_eq!(resolve(&theme, "picker_path").radius, px(7.0));
+        assert_eq!(resolve(&theme, "picker_path").radius, px(0.0));
         assert_eq!(resolve(&theme, "picker_filter").radius, px(7.0));
         assert_eq!(resolve(&theme, "picker_choices").radius, px(7.0));
         assert_eq!(resolve(&theme, "picker_save").radius, px(7.0));

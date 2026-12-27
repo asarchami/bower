@@ -162,6 +162,7 @@ fn plain_action(model: &PickerModel, key: &str) -> Option<PickerAction> {
         "Space" | " " => Some(PickerAction::ToggleMark),
         "." => Some(PickerAction::ToggleHidden),
         "/" => Some(PickerAction::OpenQuickFilter),
+        "q" | "Q" => Some(PickerAction::Cancel),
         _ => None,
     }
 }
@@ -551,6 +552,8 @@ mod tests {
             ("l", true, false, false, PickerAction::OpenPathEdit),
             (".", false, false, false, PickerAction::ToggleHidden),
             ("/", false, false, false, PickerAction::OpenQuickFilter),
+            ("q", false, false, false, PickerAction::Cancel),
+            ("Q", false, false, false, PickerAction::Cancel),
             ("N", true, false, false, PickerAction::OpenNewFolder),
             ("Left", false, false, true, PickerAction::Back),
             ("Right", false, false, true, PickerAction::Forward),

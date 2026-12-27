@@ -23,7 +23,7 @@ use crate::gpui_prelude::{
     ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point, px, size,
 };
 use crate::picker::keys::{PickerTarget, PointerGesture, pointer_action};
-use crate::picker::model::{PickerEntry, PickerFocus, PickerSortKey};
+use crate::picker::model::{PickerEntry, PickerFocus, PickerPlaces, PickerSortKey};
 use crate::picker::run::{PickerOutcomeMessage, PickerRunConfig, PickerRunner};
 use crate::picker::view::{
     PickerHover, PickerView, entry_icon, visible_list_rows, visible_place_rows,
@@ -163,7 +163,10 @@ fn new_view_with_theme(
     let delivered = Arc::new(AtomicBool::new(false));
     let config = PickerRunConfig {
         storage,
-        places,
+        places: PickerPlaces {
+            places,
+            ..Default::default()
+        },
         home: home(),
         theme,
     };
@@ -307,9 +310,10 @@ fn picker_view_draws_every_region_with_roles_and_labels(cx: &mut TestAppContext)
             window.find(("picker-row", 2usize)).label(),
             Some("b.txt, file")
         );
-        let path = window.find("picker-path");
-        assert_eq!(path.role(), Some(Role::TextInput));
-        assert_eq!(path.label(), Some(format!("Path, {at}").as_str()));
+        let breadcrumb = window.find(("picker-breadcrumb", 0usize));
+        assert_eq!(breadcrumb.role(), Some(Role::Button));
+        assert_eq!(breadcrumb.label(), Some("Open /"));
+        let _ = window.find("picker-path-empty");
         let filter = window.find("picker-filter");
         assert_eq!(filter.role(), Some(Role::ComboBox));
         assert_eq!(filter.label(), Some("Filter, Text"));
@@ -391,7 +395,6 @@ fn picker_view_hover_sets_each_surface_and_hover_tint(cx: &mut TestAppContext) {
             assert_eq!(view.place_fill(0), Some(cursor_bg));
         });
         for (id, expected) in [
-            ("picker-path", PickerHover::Path),
             ("picker-filter", PickerHover::Filter),
             ("picker-save-name", PickerHover::SaveName),
             ("picker-new-folder-button", PickerHover::NewFolderButton),
@@ -400,7 +403,6 @@ fn picker_view_hover_sets_each_surface_and_hover_tint(cx: &mut TestAppContext) {
             ("picker-accept", PickerHover::Accept),
             ("picker-overwrite", PickerHover::Overwrite),
             ("picker-error", PickerHover::ErrorLine),
-            ("picker-list-empty", PickerHover::ListEmpty),
         ] {
             window.hover(id, cx);
             entity.read_with(cx, |view, _| {
@@ -418,6 +420,17 @@ fn picker_view_hover_sets_each_surface_and_hover_tint(cx: &mut TestAppContext) {
                 assert_eq!(view.hover_fill(&expected), Some(hover_bg));
             });
         }
+        window.hover("picker-list-empty", cx);
+        entity.read_with(cx, |view, _| {
+            assert_ne!(view.hover, Some(PickerHover::ListEmpty));
+        });
+        window.click("picker-path-empty", cx);
+        window.render_frame(cx);
+        window.hover("picker-path", cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.hover, Some(PickerHover::Path));
+            assert_eq!(view.hover_fill(&PickerHover::Path), Some(hover_bg));
+        });
     })
     .unwrap();
 }
@@ -502,13 +515,13 @@ fn picker_surfaces_keep_the_built_in_default_look() {
     assert_eq!(surfaces.window.radius, px(0.0));
     assert!(surfaces.window.shadow.boxes.is_empty());
 
-    assert_eq!(surfaces.path.bg, token(&theme, "region", "sidebar_bg"));
-    assert_eq!(surfaces.path.border.color, token(&theme, "row", "hover_bg"));
-    assert_eq!(surfaces.path.shape.padding_x, px(10.0));
-    assert_eq!(surfaces.path.shape.padding_y, px(4.0));
-    assert_eq!(surfaces.path.shape.gap, px(4.0));
-    assert_eq!(surfaces.path.shape.control_padding_x, px(6.0));
-    assert_eq!(surfaces.path.shape.min_height, px(22.0));
+    assert_eq!(surfaces.path.bg, token(&theme, "region", "pane_bg"));
+    assert_eq!(surfaces.path.fg, token(&theme, "row", "meta"));
+    assert_eq!(surfaces.path.shape.padding_x, px(8.0));
+    assert_eq!(surfaces.path.shape.padding_y, px(2.0));
+    assert_eq!(surfaces.path.shape.item_padding_x, px(6.0));
+    assert_eq!(surfaces.path.shape.item_padding_y, px(2.0));
+    assert_eq!(surfaces.path.shape.gap, px(2.0));
     assert_eq!(
         surfaces.path.caret.color,
         token(&theme, "palette", "accent")
@@ -1132,11 +1145,14 @@ fn picker_places_use_the_bower_sidebar_headings(cx: &mut TestAppContext) {
     let mut notes = place("notes.txt", "/home/ada/notes.txt");
     notes.kind = PlaceKind::FavoriteFile;
     notes.icon = IconId::new("file");
+    let mut server = place("ssh://box", "ssh://box");
+    server.kind = PlaceKind::Server;
+    server.icon = IconId::new("server");
     let (view, _outcomes, _delivered) = new_view(
         "favorites",
         save_request(&at),
         storage,
-        vec![place("Home", &at.to_string()), work, usb, notes],
+        vec![place("Home", &at.to_string()), work, usb, server, notes],
     );
     let (window, entity) = open_live(view, cx);
     settle(&entity, cx);
@@ -1152,12 +1168,17 @@ fn picker_places_use_the_bower_sidebar_headings(cx: &mut TestAppContext) {
         );
         assert_eq!(
             window.find(("picker-place-heading", 3usize)).label(),
+            Some("Remote")
+        );
+        assert_eq!(
+            window.find(("picker-place-heading", 4usize)).label(),
             Some("Favorite files")
         );
         assert_eq!(
-            window.find(("picker-place", 3usize)).label(),
+            window.find(("picker-place", 4usize)).label(),
             Some("notes.txt")
         );
+        let _ = window.find(("sidebar-eject", 2usize));
     })
     .unwrap();
 }
@@ -1430,6 +1451,14 @@ fn picker_place_breadcrumb_and_path_pointer_paths(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         entity.read_with(cx, |view, _| assert_eq!(view.model.folder, at));
+        window.click("picker-path-empty", cx);
+        window.render_frame(cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(
+                view.model.path_edit.as_deref(),
+                Some(at.to_string().as_str())
+            );
+        });
         window.click("picker-path", cx);
         entity.read_with(cx, |view, _| {
             assert_eq!(view.model.focus, PickerFocus::Path);
@@ -1590,7 +1619,10 @@ fn picker_runner_opens_one_window_per_request_and_cancels_on_close(cx: &mut Test
     let (outcomes, receiver) = mpsc::channel();
     let config = PickerRunConfig {
         storage: Arc::clone(&storage) as Arc<dyn Storage>,
-        places: vec![place("Home", &at.to_string())],
+        places: PickerPlaces {
+            places: vec![place("Home", &at.to_string())],
+            ..Default::default()
+        },
         home: home(),
         theme: Theme::default(),
     };
@@ -1785,8 +1817,7 @@ fn picker_sort_headers_click_reverse_and_metadata_columns(cx: &mut TestAppContex
             .label()
             .unwrap_or_default()
             .to_string();
-        assert!(label.contains("Size"));
-        assert!(label.contains('▼'));
+        assert_eq!(label, "Size");
     })
     .unwrap();
 }

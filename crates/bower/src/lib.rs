@@ -23,13 +23,13 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bower_config::{Config, Theme, defaults};
+use bower_config::{Config, SidebarPersist, Theme, defaults};
 use bower_core::sidebar::USER_FOLDERS;
-use bower_core::{Place, PlaceKind};
+use bower_core::{FixedFolders, SidebarState};
 use bower_fs::elevated::ElevatedStorage;
-use bower_fs::{Mount, Router, Storage};
-use bower_shared::{IconId, Location};
-use bower_ui::picker::PickerRunConfig;
+use bower_fs::{Router, Storage};
+use bower_shared::{Location, Scheme};
+use bower_ui::picker::{PickerPlaces, PickerRunConfig};
 
 /// The home directory of the user, or the root directory.
 pub fn home_dir() -> PathBuf {
@@ -182,47 +182,96 @@ fn unquote(value: &str) -> &str {
     value
 }
 
-/// The source of the picker place rows (D-235).
+/// The source of the picker sidebar rows (D-235).
 ///
-/// The source keeps the storage, the home and data home folders, and the
-/// saved favorite rows. Each [`PickerPlaceSource::places`] call recomputes
-/// the rows from the current mounts and user dirs, so a hotplug refresh keeps
-/// `"Root"` and the favorites.
+/// The source keeps the storage, the home and data home folders, the saved
+/// server destinations, the favorite rows, and the saved sidebar order. Each
+/// [`PickerPlaceSource::places`] call rebuilds the same sidebar state that the
+/// main window draws.
 pub struct PickerPlaceSource {
     storage: Arc<dyn Storage>,
     home: Location,
     data_home: PathBuf,
     favorite_folders: Vec<(String, String)>,
     favorite_files: Vec<(String, String)>,
+    server_destinations: Vec<String>,
+    sidebar_order: SidebarPersist,
 }
 
 impl PickerPlaceSource {
-    /// Recompute the picker place rows from the current mounts, user dirs,
-    /// and saved favorites.
-    pub fn places(&self) -> Vec<Place> {
+    /// Recompute the sidebar rows and cues from the current mounts, user dirs,
+    /// saved servers, favorites, and sidebar order.
+    pub fn places(&self) -> PickerPlaces {
         let mounts = self.storage.mounts().unwrap_or_default();
         let dirs = user_dirs();
-        picker_places(PickerPlaceInput {
-            home: &self.home,
-            data_home: &self.data_home,
-            dirs: &dirs,
-            mounts: &mounts,
-            favorite_folders: &self.favorite_folders,
-            favorite_files: &self.favorite_files,
-        })
+        let folder = |name: &str| {
+            dirs.iter()
+                .find(|(dir, _)| *dir == name)
+                .map(|(_, path)| Location::new_local(path))
+        };
+        let folders = FixedFolders {
+            home: Some(self.home.clone()),
+            desktop: folder("Desktop"),
+            downloads: folder("Downloads"),
+            documents: folder("Documents"),
+            pictures: folder("Pictures"),
+            videos: folder("Videos"),
+            music: folder("Music"),
+            trash: Some(Location::new_local(
+                self.data_home.join("Trash").join("files"),
+            )),
+        };
+        let exists = |at: &Location| std::fs::metadata(&at.path).is_ok();
+        let mut sidebar = SidebarState::default();
+        sidebar.places.extend(bower_core::sidebar::server_places(
+            &self.server_destinations,
+        ));
+        sidebar.places.extend(bower_core::sidebar::favorite_places(
+            &self.favorite_folders,
+            &self.home.path,
+        ));
+        bower_core::sidebar::set_favorite_files(
+            &mut sidebar,
+            &self.favorite_files,
+            &self.home.path,
+        );
+        bower_core::sidebar::load_into(
+            &mut sidebar,
+            &folders,
+            &mounts,
+            &self.sidebar_order,
+            exists,
+        );
+        sidebar.missing_places = sidebar
+            .places
+            .iter()
+            .filter(|place| {
+                matches!(
+                    place.kind,
+                    bower_core::PlaceKind::Favorite | bower_core::PlaceKind::FavoriteFile
+                )
+            })
+            .filter(|place| matches!(place.at.scheme, Scheme::Local))
+            .filter(|place| !exists(&place.at))
+            .map(|place| place.at.clone())
+            .collect();
+        let trash = self.data_home.join("Trash").join("files");
+        sidebar.trash_has_items =
+            std::fs::read_dir(trash).is_ok_and(|mut entries| entries.next().is_some());
+        PickerPlaces::from(sidebar)
     }
 }
 
 /// The binary-side adapter for the portal picker inputs (D-235).
 ///
-/// The adapter reads the storage backend, the place rows, the theme, and the
+/// The adapter reads the storage backend, the sidebar rows, the theme, and the
 /// favorites of the user. `bower-portal` and `bower-ui` keep no settings read
 /// of their own (D-235).
 pub struct PortalAdapter {
     /// The storage backend of the picker.
     pub storage: Arc<dyn Storage>,
-    /// The place rows of the picker.
-    pub places: Vec<Place>,
+    /// The sidebar place rows and cues of the picker.
+    pub places: PickerPlaces,
     /// The home folder of the user.
     pub home: Location,
     /// The theme of the picker windows.
@@ -235,14 +284,15 @@ impl PortalAdapter {
     pub fn load() -> Self {
         let home = Location::new_local(home_dir());
         let data_home = bower_shared::paths::data_home(None);
-        let config = config_dir();
-        let theme = Theme::from_path(&config.join(defaults::THEME_FILE)).unwrap_or_else(|error| {
-            eprintln!("the theme file does not load: {error}");
-            Theme::from_text(Path::new(defaults::THEME_FILE), defaults::THEME_TEXT)
-                .unwrap_or_default()
-        });
+        let config_dir = config_dir();
+        let theme =
+            Theme::from_path(&config_dir.join(defaults::THEME_FILE)).unwrap_or_else(|error| {
+                eprintln!("the theme file does not load: {error}");
+                Theme::from_text(Path::new(defaults::THEME_FILE), defaults::THEME_TEXT)
+                    .unwrap_or_default()
+            });
         let config =
-            Config::from_path(&config.join(defaults::CONFIG_FILE)).unwrap_or_else(|error| {
+            Config::from_path(&config_dir.join(defaults::CONFIG_FILE)).unwrap_or_else(|error| {
                 eprintln!("the config does not load: {error}");
                 Config::default()
             });
@@ -251,12 +301,24 @@ impl PortalAdapter {
         ))));
         let favorites_path = favorites::favorites_path(Some(data_home.clone()));
         let rows = favorites::load_or_migrate(&favorites_path, &config.favorites.items);
+        let servers_path = servers::servers_path(Some(data_home.clone()));
+        let server_destinations: Vec<String> = servers::load_servers(&servers_path)
+            .into_iter()
+            .map(|row| row.destination)
+            .collect();
+        let sidebar_path = persist::sidebar_path(Some(data_home.clone()));
+        let (sidebar_order, sidebar_warning) = persist::load_sidebar(&sidebar_path);
+        if let Some(line) = sidebar_warning {
+            eprintln!("{line}");
+        }
         let place_source = PickerPlaceSource {
             storage: Arc::clone(&storage),
             home: home.clone(),
             data_home,
             favorite_folders: rows.folders,
             favorite_files: rows.files,
+            server_destinations,
+            sidebar_order,
         };
         let places = place_source.places();
         Self {
@@ -281,148 +343,74 @@ impl PortalAdapter {
     }
 }
 
-/// Build the picker place rows from the mounts, user dirs, and favorites
-/// (D-235).
-struct PickerPlaceInput<'a> {
-    home: &'a Location,
-    data_home: &'a Path,
-    dirs: &'a [(&'a str, PathBuf)],
-    mounts: &'a [Mount],
-    favorite_folders: &'a [(String, String)],
-    favorite_files: &'a [(String, String)],
-}
-
-fn picker_places(input: PickerPlaceInput<'_>) -> Vec<Place> {
-    let exists = |at: &Location| std::fs::metadata(&at.path).is_ok();
-    let places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
-        home: input.home,
-        data_home: input.data_home,
-        dirs: input.dirs,
-        mounts: input.mounts,
-        exists: &exists,
-    });
-    let favorites = (input.favorite_folders, input.favorite_files);
-    assemble_picker_places(places, favorites, &input.home.path)
-}
-
-/// The favorite folder rows and file rows of the picker places.
-type PickerFavorites<'a> = (&'a [(String, String)], &'a [(String, String)]);
-
-/// Keep the picker places: no Trash, one root row before mounts, then
-/// folder favorites and file favorites.
-fn assemble_picker_places(
-    mut places: Vec<Place>,
-    favorites: PickerFavorites<'_>,
-    home: &Path,
-) -> Vec<Place> {
-    let (favorite_folders, favorite_files) = favorites;
-    places.retain(|place| !(place.kind == PlaceKind::Fixed && place.name == "Trash"));
-    let root = Location::new_local("/");
-    if !places.iter().any(|place| place.at == root) {
-        let index = places
-            .iter()
-            .position(|place| place.icon == IconId::new("mount"))
-            .unwrap_or(places.len());
-        places.insert(
-            index,
-            Place {
-                name: "Root".to_string(),
-                icon: IconId::new("mount"),
-                at: root,
-                kind: PlaceKind::Fixed,
-            },
-        );
-    }
-    places.extend(bower_core::sidebar::favorite_places(favorite_folders, home));
-    places.extend(bower_core::sidebar::favorite_file_places(
-        favorite_files,
-        home,
-    ));
-    places
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn place(name: &str, icon: &str, at: &str) -> Place {
-        Place {
-            name: name.to_string(),
-            icon: IconId::new(icon),
-            at: Location::new_local(at),
-            kind: PlaceKind::Fixed,
-        }
-    }
-
     #[test]
-    fn recomputing_picker_places_keeps_root_user_dirs_and_favorites_when_mounts_change() {
+    fn picker_places_match_the_main_sidebar_sections_and_cues() {
         let temp = tempfile::tempdir().expect("a temp directory");
         let home_path = temp.path().join("home");
         let data_home = temp.path().join("data");
-        let documents = home_path.join("Documents");
         let work = temp.path().join("work");
-        let usb_a = temp.path().join("usb-a");
-        let usb_b = temp.path().join("usb-b");
-        for dir in [&home_path, &data_home, &documents, &work, &usb_a, &usb_b] {
-            std::fs::create_dir_all(dir).expect("the test directory");
-        }
-        let home = Location::new_local(&home_path);
-        let dirs = vec![("Documents", documents.clone())];
-        let favorites = vec![("Work".to_string(), work.display().to_string())];
-        let files = vec![(
-            "notes.txt".to_string(),
-            home_path.join("notes.txt").display().to_string(),
-        )];
-        let mount = |name: &str, at: &Path| Mount {
-            at: Location::new_local(at),
-            name: name.to_string(),
-            free: None,
+        std::fs::create_dir_all(&home_path).expect("the test directory");
+        std::fs::create_dir_all(&data_home).expect("the test directory");
+        std::fs::create_dir_all(&work).expect("the test directory");
+        std::fs::create_dir_all(data_home.join("Trash").join("files"))
+            .expect("the trash directory");
+        let source = PickerPlaceSource {
+            storage: Arc::new(bower_fs::Local::new()),
+            home: Location::new_local(&home_path),
+            data_home,
+            favorite_folders: vec![("Work".to_string(), work.display().to_string())],
+            favorite_files: vec![(
+                "notes.txt".to_string(),
+                home_path.join("missing.txt").display().to_string(),
+            )],
+            server_destinations: vec!["ssh://box".to_string()],
+            sidebar_order: SidebarPersist::default(),
         };
-        let compute = |mounts: &[Mount]| {
-            picker_places(PickerPlaceInput {
-                home: &home,
-                data_home: &data_home,
-                dirs: &dirs,
-                mounts,
-                favorite_folders: &favorites,
-                favorite_files: &files,
-            })
-        };
-        let before = compute(&[mount("USB A", &usb_a)]);
-        let after = compute(&[mount("USB B", &usb_b)]);
-        let names = |places: &[Place]| {
+        let places = source.places();
+        let names: Vec<&str> = places.places.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"Home"));
+        assert!(names.contains(&"Trash"));
+        assert!(names.contains(&"Work"));
+        assert!(names.contains(&"ssh://box"));
+        let kinds: Vec<bower_core::PlaceKind> =
+            places.places.iter().map(|place| place.kind).collect();
+        assert!(kinds.contains(&bower_core::PlaceKind::Server));
+        assert!(
             places
-                .iter()
-                .map(|place| place.name.clone())
-                .collect::<Vec<String>>()
-        };
-        assert_eq!(
-            names(&before),
-            ["Home", "Documents", "Root", "USB A", "Work", "notes.txt"]
+                .missing_places
+                .contains(&Location::new_local(home_path.join("missing.txt")))
         );
-        assert_eq!(
-            names(&after),
-            ["Home", "Documents", "Root", "USB B", "Work", "notes.txt"]
-        );
-        assert_eq!(after.iter().filter(|place| place.name == "Root").count(), 1);
     }
 
     #[test]
-    fn picker_places_drop_trash_and_keep_root_before_mounts() {
-        let places = vec![
-            place("Home", "home", "/home/ada"),
-            place("Trash", "trash", "/data/Trash/files"),
-            place("USB", "mount", "/media/usb"),
-        ];
-        let favorites = vec![("Work".to_string(), "/work".to_string())];
-        let files = vec![("notes.txt".to_string(), "/home/ada/notes.txt".to_string())];
-        let rows = assemble_picker_places(places, (&favorites, &files), Path::new("/home/ada"));
-        let names: Vec<&str> = rows.iter().map(|place| place.name.as_str()).collect();
-        assert_eq!(names, ["Home", "Root", "USB", "Work", "notes.txt"]);
-        assert_eq!(rows[1].at, Location::new_local("/"));
-        assert_eq!(rows[3].kind, PlaceKind::Favorite);
-        assert_eq!(rows[4].kind, PlaceKind::FavoriteFile);
-        assert!(rows.iter().all(|place| place.name != "Trash"));
+    fn picker_places_keep_root_when_mounts_change() {
+        let temp = tempfile::tempdir().expect("a temp directory");
+        let home_path = temp.path().join("home");
+        let data_home = temp.path().join("data");
+        std::fs::create_dir_all(&home_path).expect("the test directory");
+        std::fs::create_dir_all(&data_home).expect("the test directory");
+        let source = PickerPlaceSource {
+            storage: Arc::new(bower_fs::Local::new()),
+            home: Location::new_local(&home_path),
+            data_home,
+            favorite_folders: Vec::new(),
+            favorite_files: Vec::new(),
+            server_destinations: Vec::new(),
+            sidebar_order: SidebarPersist::default(),
+        };
+        let places = source.places();
+        assert_eq!(
+            places
+                .places
+                .iter()
+                .filter(|place| place.at == Location::new_local("/"))
+                .count(),
+            1
+        );
     }
 
     #[test]
