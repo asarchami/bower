@@ -1,6 +1,6 @@
 # sidebar: tasks
 
-**Progress:** 16/16 tasks across 9 waves
+**Progress:** 17/17 tasks across 10 waves
 
 - [x] W1 2/2 [wave-1.md](waves/wave-1.md) Config schema for `sidebar.toml` and default keymap bindings (`,,`, `t`, `z`)
 - [x] W2 1/1 [wave-2.md](waves/wave-2.md) Core sidebar model (`PlaceKind::Device`, `SidebarSection`, Videos/Music, mount filter, merged `Places`, reorder/collapse)
@@ -11,6 +11,7 @@
 - [x] W7 1/1 [wave-7.md](waves/wave-7.md) `Root` drag-to-reorder, pointer handlers, tooltip overlay, and full workspace verification gate
 - [x] W8 2/2 [wave-8.md](waves/wave-8.md) Verification fixes: guard `FavoriteFilesMore` reorder, preserve unplugged device order, and clear new `codescan` complexity/panic findings
 - [x] W9 3/3 [wave-9.md](waves/wave-9.md) Live-use fixes: root/external `Devices` filter, persistent tooltip with favorite full paths, and context-menu cancel recovery
+- [x] W10 1/1 [wave-10.md](waves/wave-10.md) Keyboard `,,` context-menu card attached to the selected sidebar row
 
 ## Manual checks
 

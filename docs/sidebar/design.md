@@ -98,6 +98,10 @@ pub fn move_in_section(state: &mut SidebarState, from: usize, to: usize) -> bool
 pub fn toggle_section(state: &mut SidebarState, section: SidebarSection) -> bool;
 ```
 
+## Keyboard context menu card
+
+A `,,` open in the sidebar draws a context-menu card that starts at the selected row top and covers that row. The card matches the row width, shows the selected item as its first highlighted line, then a divider, then the action rows. The card uses the menu surface border and shadow. Right-click menus keep their pointer anchor and no item header.
+
 ## Mouse support
 
 | Surface | Left | Right | Double | Wheel | Drag |

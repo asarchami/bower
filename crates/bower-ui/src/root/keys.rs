@@ -479,8 +479,21 @@ impl Root {
     /// The sidebar anchor follows the cursor's visible row, clamped inside the
     /// sidebar viewport when a frame has measured it.
     pub fn keyboard_menu_anchor(&self) -> (f32, f32) {
+        self.keyboard_menu_geometry().0
+    }
+
+    /// The keyboard menu anchor and sidebar card width (R-10, R-181).
+    ///
+    /// A measured sidebar row gives its left edge, top edge, and width. Before
+    /// the first frame the fixed fallback keeps the menu inside the window.
+    pub(super) fn keyboard_menu_geometry(&self) -> ((f32, f32), Option<f32>) {
         match self.state.focus {
             FocusId::Sidebar => {
+                if let Some((left, top, width, _)) =
+                    self.sidebar.row_bounds(self.state.sidebar.cursor)
+                {
+                    return ((left, top), Some(width));
+                }
                 let visible = bower_core::sidebar::visible_indices(&self.state.sidebar);
                 let row = visible
                     .iter()
@@ -490,18 +503,30 @@ impl Root {
                 let heading_height = self.sidebar_heading_height();
                 let headings = self.sidebar_headings_through(self.state.sidebar.cursor);
                 let scroll = self.sidebar.scroll_handle.offset().y.as_f32();
-                let mut y = SIDEBAR_MENU_TOP
-                    + row as f32 * row_height
-                    + headings as f32 * heading_height
-                    + scroll;
-                let bottom = self.sidebar.scroll_handle.bounds().bottom().as_f32();
+                let bounds = self.sidebar.scroll_handle.bounds();
+                let measured =
+                    bounds.size.width.as_f32() > 0.0 && bounds.size.height.as_f32() > 0.0;
+                let left = if measured {
+                    bounds.left().as_f32()
+                } else {
+                    SIDEBAR_MENU_X
+                };
+                let top = if measured {
+                    bounds.top().as_f32()
+                } else {
+                    SIDEBAR_MENU_TOP
+                };
+                let mut y =
+                    top + row as f32 * row_height + headings as f32 * heading_height + scroll;
+                let bottom = bounds.bottom().as_f32();
                 let margin = crate::menu::MENU_WINDOW_MARGIN;
                 if bottom > 0.0 {
                     y = y.min(bottom - margin);
                 }
-                (SIDEBAR_MENU_X, y.max(margin))
+                let width = measured.then(|| bounds.size.width.as_f32());
+                ((left, y.max(margin)), width)
             }
-            FocusId::Pane(_) => (260.0, 112.0),
+            FocusId::Pane(_) => ((260.0, 112.0), None),
         }
     }
 

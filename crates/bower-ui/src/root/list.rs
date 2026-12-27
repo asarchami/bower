@@ -142,8 +142,10 @@ impl Root {
     /// Open the context menu from the focused region (R-181, D-174).
     pub fn open_keyboard_menu(&mut self) {
         let target = self.keyboard_menu_target();
-        let at = self.keyboard_menu_anchor();
+        let (at, width) = self.keyboard_menu_geometry();
         self.open_menu(target, at);
+        self.menu_keyboard = true;
+        self.menu_width = width;
     }
 
     /// The left press on one tab chip (R-178).
