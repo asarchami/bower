@@ -8,7 +8,7 @@
 - [x] W4 1/2 [wave-4.md](waves/wave-4.md) Sidebar view overhaul (headings, collapse, scroll, cues, tooltip) and context menu targets
 - [x] W5 1/1 [wave-5.md](waves/wave-5.md) `Persist::sidebar` trait hook, `DiskPersist` storage, and desktop boot mount/XDG wiring
 - [x] W6 1/1 [wave-6.md](waves/wave-6.md) `Root` state, mount refresh, persistence triggers, row-relative `,,` menu anchor, and action helpers
-- [ ] W7 0/1 [wave-7.md](waves/wave-7.md) `Root` drag-to-reorder, pointer handlers, tooltip overlay, and full workspace verification gate
+- [x] W7 1/1 [wave-7.md](waves/wave-7.md) `Root` drag-to-reorder, pointer handlers, tooltip overlay, and full workspace verification gate
 
 ## Manual checks
 

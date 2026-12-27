@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use bower_config::Theme;
-use bower_core::Axis;
+use bower_core::{Axis, SidebarSection, section_of};
 use bower_shared::{Location, PaneId};
 
 use crate::drag_ui::DragMods;
@@ -662,13 +662,21 @@ impl Root {
         )
     }
 
-    /// Build the sidebar with the row press and hover handlers (R-8, R-72,
-    /// R-173, R-174, D-47, D-57).
+    /// Build the sidebar with the row press, hover, heading, eject, and
+    /// reorder handlers (R-7, R-8, R-9, R-11, R-13, R-15, C-2, D-47, D-57).
     fn sidebar_element(&self, cx: &mut Context<Self>) -> Div {
         let context: &Context<Self> = cx;
         let drop_mark = self.sidebar_drop_mark();
         let heading_drop = self.sidebar_heading_drop_mark();
-        self.sidebar.element_with(
+        let hover_bg = surface::resolve(&self.theme, "sidebar").hover_bg;
+        let place_sections: Vec<SidebarSection> = self
+            .state
+            .sidebar
+            .places
+            .iter()
+            .map(|place| section_of(place.kind))
+            .collect();
+        self.sidebar.element_with_eject(
             |index, row| {
                 let row = if let Some((mark, colour)) = drop_mark
                     && mark == index
@@ -679,12 +687,34 @@ impl Root {
                 };
                 row.id(("sidebar-row", index))
                     .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                        if root.take_drag_suppress_click() {
+                            cx.stop_propagation();
+                            return;
+                        }
                         root.click_sidebar(index);
                         if root.needs_rebuild() {
                             root.rebuild_views(window, cx);
                         }
                         cx.notify();
                     }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        context.listener(move |root, event: &MouseDownEvent, _window, cx| {
+                            if root.begin_sidebar_reorder(index, anchor_of(event.position)) {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        context.listener(move |root, _: &MouseDownEvent, window, cx| {
+                            root.middle_click_sidebar(index);
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         context.listener(move |root, event: &MouseDownEvent, window, cx| {
@@ -696,28 +726,56 @@ impl Root {
                         }),
                     )
                     .on_mouse_move(context.listener(
-                        move |root, event: &MouseMoveEvent, _window, cx| {
-                            if root.drag.is_none() {
+                        move |root, event: &MouseMoveEvent, window, cx| {
+                            let at = anchor_of(event.position);
+                            if root.drag.is_some() {
+                                let mods = DragMods {
+                                    shift: event.modifiers.shift,
+                                    ctrl: event.modifiers.control,
+                                };
+                                root.drag_sidebar_row(index, at, mods, Instant::now());
+                                root.sync_drag_lists(cx);
+                                cx.notify();
                                 return;
                             }
-                            let at = anchor_of(event.position);
-                            let mods = DragMods {
-                                shift: event.modifiers.shift,
-                                ctrl: event.modifiers.control,
-                            };
-                            root.drag_sidebar_row(index, at, mods, Instant::now());
-                            root.sync_drag_lists(cx);
+                            if root.sidebar_reorder.is_some() {
+                                root.sidebar_reorder_row(index, at);
+                                cx.notify();
+                                return;
+                            }
+                            let size = window.viewport_size();
+                            root.update_sidebar_hover_tooltip(
+                                index,
+                                at,
+                                (size.width.as_f32(), size.height.as_f32()),
+                            );
                             cx.notify();
                         },
                     ))
                     // A row under the pointer takes the light hover tint (D-57).
-                    .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                    .on_hover(context.listener(move |root, hovered: &bool, window, cx| {
                         if std::env::var_os("BOWER_KEY_LOG").is_some() {
                             eprintln!("bower hover: row {index} hovered={hovered}");
                         }
                         let next = hovered.then_some(index);
+                        let mut changed = false;
                         if root.sidebar.hover != next {
                             root.sidebar.hover = next;
+                            changed = true;
+                        }
+                        if *hovered {
+                            if root.drag.is_none() && root.sidebar_reorder.is_none() {
+                                let size = window.viewport_size();
+                                changed |= root.update_sidebar_hover_tooltip(
+                                    index,
+                                    anchor_of(window.mouse_position()),
+                                    (size.width.as_f32(), size.height.as_f32()),
+                                );
+                            }
+                        } else {
+                            changed |= root.clear_sidebar_hover_tooltip(index);
+                        }
+                        if changed {
                             cx.notify();
                         }
                     }))
@@ -730,10 +788,21 @@ impl Root {
                 {
                     heading.bg(colour)
                 } else {
-                    heading
+                    heading.hover(move |style| style.bg(hover_bg))
                 };
+                let section = place_sections
+                    .get(anchor)
+                    .copied()
+                    .unwrap_or(SidebarSection::Places);
                 heading
                     .id(("sidebar-heading", anchor))
+                    .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                        root.toggle_sidebar_section(section);
+                        if root.needs_rebuild() {
+                            root.rebuild_views(window, cx);
+                        }
+                        cx.notify();
+                    }))
                     .on_mouse_move(context.listener(
                         move |root, event: &MouseMoveEvent, _window, cx| {
                             if root.drag.is_none() {
@@ -748,6 +817,29 @@ impl Root {
                             cx.notify();
                         },
                     ))
+                    .test_support()
+                    .into_any_element()
+            },
+            |index, control| {
+                control
+                    .role(Role::Button)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        context.listener(|_, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_click(
+                        context.listener(move |root, event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            root.eject_sidebar_device(index, event.modifiers().shift);
+                            if root.needs_rebuild() {
+                                root.rebuild_views(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .hover(move |style| style.bg(hover_bg))
                     .test_support()
                     .into_any_element()
             },
@@ -1226,16 +1318,25 @@ impl Render for Root {
         } else {
             root
         };
-        root.on_key_down(keys)
+        let window_size = {
+            let size = window.viewport_size();
+            (size.width.as_f32(), size.height.as_f32())
+        };
+        let root = root
+            .on_key_down(keys)
             .on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _window, cx| {
+                let at = anchor_of(event.position);
                 if root.resize.is_some() {
-                    root.resize_move(anchor_of(event.position));
+                    root.resize_move(at);
+                    cx.notify();
+                }
+                if root.sidebar_reorder.is_some() {
+                    root.sidebar_reorder_move(at);
                     cx.notify();
                 }
                 if root.drag.is_none() {
                     return;
                 }
-                let at = anchor_of(event.position);
                 let mods = DragMods {
                     shift: event.modifiers.shift,
                     ctrl: event.modifiers.control,
@@ -1248,6 +1349,13 @@ impl Render for Root {
                 MouseButton::Left,
                 cx.listener(|root, event: &MouseUpEvent, window, cx| {
                     if root.resize_release() {
+                        cx.notify();
+                    }
+                    if root.sidebar_reorder.is_some() {
+                        root.sidebar_reorder_release();
+                        if root.needs_rebuild() {
+                            root.rebuild_views(window, cx);
+                        }
                         cx.notify();
                     }
                     if root.drag.is_none() {
@@ -1265,7 +1373,12 @@ impl Render for Root {
                     }
                     cx.notify();
                 }),
-            )
+            );
+        if let Some(tooltip) = self.sidebar.tooltip_element(window_size) {
+            root.child(tooltip)
+        } else {
+            root
+        }
     }
 }
 

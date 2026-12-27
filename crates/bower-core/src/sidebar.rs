@@ -428,7 +428,7 @@ pub fn place_order_key(place: &Place) -> String {
 /// A key that the list lacks drops. A row whose key the saved order lacks
 /// stays after the listed rows, in its current relative order. The other
 /// sections keep their order.
-pub fn apply_order(places: &mut Vec<Place>, order: &SidebarPersist) {
+pub fn apply_order(places: &mut [Place], order: &SidebarPersist) {
     reorder_section(places, SidebarSection::Places, &order.places);
     reorder_section(places, SidebarSection::Devices, &order.devices);
 }

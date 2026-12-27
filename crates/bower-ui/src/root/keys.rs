@@ -102,8 +102,13 @@ impl Root {
         if self.path_bar.active && !press.ctrl && !press.alt && self.path_bar_key(press.key) {
             return true;
         }
-        if press.key == "Esc" && !press.ctrl && !press.alt && self.drag.is_some() {
+        if press.key == "Esc"
+            && !press.ctrl
+            && !press.alt
+            && (self.drag.is_some() || self.sidebar_reorder.is_some())
+        {
             self.cancel_drag();
+            self.cancel_sidebar_reorder();
             return true;
         }
         if close_preview_key(self, &press) {

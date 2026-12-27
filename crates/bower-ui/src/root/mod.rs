@@ -372,6 +372,8 @@ pub struct Root {
     drag_restore: Vec<(PaneId, Location)>,
     /// True after a drag started, so the release click is suppressed (R-186).
     drag_suppress_click: bool,
+    /// The armed or active sidebar row reorder drag (R-7, C-2).
+    sidebar_reorder: Option<drag::SidebarReorderDrag>,
     /// True while the spring-load frame walk is scheduled (D-178).
     drag_frame_scheduled: bool,
     /// The drop that waits for a conflict answer (R-27).
@@ -540,6 +542,7 @@ impl Root {
             drag_target_at: None,
             drag_restore: Vec::new(),
             drag_suppress_click: false,
+            sidebar_reorder: None,
             drag_frame_scheduled: false,
             pending_drop: None,
             frecency,
