@@ -1,6 +1,6 @@
 # main-panel: requirements
 
-**Status:** planned
+**Status:** done
 
 The main panel currently offers only a single flat list view (`LineMode`), no pane-header action buttons, an always-visible tab bar with no `+` button, a generic text prompt for `Open with` (with a stray `Paste` button), a plain-text `Properties` overlay, an unanchored pane `,,` menu, and a `Ctrl+l` override that hijacks region focus to edit the path. This feature upgrades the main panel to Dolphin/Finder-grade usability while preserving Bower's keyboard-first and mouse-parity design.
 

@@ -22,7 +22,7 @@ Feature docs for this repository. `docs/<feature>/` holds one feature.
 | live-system | done | [requirements.md](live-system/requirements.md) | [design.md](live-system/design.md) | [tasks.md](live-system/tasks.md) |
 | ux-ergonomics | done | [requirements.md](ux-ergonomics/requirements.md) | [design.md](ux-ergonomics/design.md) | [tasks.md](ux-ergonomics/tasks.md) |
 | sidebar | done | [requirements.md](sidebar/requirements.md) | [design.md](sidebar/design.md) | [tasks.md](sidebar/tasks.md) |
-| main-panel | planned | [requirements.md](main-panel/requirements.md) | [design.md](main-panel/design.md) | [tasks.md](main-panel/tasks.md) |
+| main-panel | done | [requirements.md](main-panel/requirements.md) | [design.md](main-panel/design.md) | [tasks.md](main-panel/tasks.md) |
 
 Status copies the status line in `requirements.md`. All 86 tasks of `initial`
 carry `[x]`, and `docs/initial/tasks.md` section 12 keeps the open manual rows.
