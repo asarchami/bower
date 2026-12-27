@@ -69,6 +69,9 @@ impl Root {
         if self.run_nav_ux_command(id, None) {
             return true;
         }
+        if id.as_str() == "file:open-with" && answer.is_none() {
+            return self.open_with_from_focused_pane();
+        }
         if self.run_search_command(id) {
             return true;
         }
@@ -86,6 +89,22 @@ impl Root {
         self.palette_context = palette_context_of(&self.state);
         self.save_changed_servers(servers_before);
         took
+    }
+
+    /// Open the `Open with` chooser for the focused pane entry (R-6).
+    fn open_with_from_focused_pane(&mut self) -> bool {
+        let target = self.state.active_tab().and_then(|tab| {
+            let pane = tab.focused()?;
+            let entry = pane.current()?;
+            Some(pane.at.join(&entry.name))
+        });
+        match target {
+            Some(target) => self.open_open_with(target),
+            None => {
+                self.notify_error("the pane holds no entry to act on");
+                true
+            }
+        }
     }
 
     /// Save the server rows when a command changes them (R-4, A-5).

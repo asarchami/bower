@@ -2,8 +2,9 @@
 
 use std::time::{Instant, SystemTime};
 
-use bower_config::Theme;
+use bower_config::{DetailsColumn, Theme, ViewMode};
 use bower_core::{ConflictPrompt, PlanKind, TaskState, TaskView, compile_query};
+use bower_fs::SortKey;
 use bower_shared::Location;
 use bower_shared::format::{size_label, stamp_label};
 
@@ -11,8 +12,9 @@ use crate::accessibility;
 use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
 use crate::gpui_prelude::{
     AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Rgba, Role, ScrollEvent, StatefulInteractiveElement,
-    Styled, TestSupportExt, Window, anchored, deferred, div, point, px, relative,
+    MouseDownEvent, ParentElement, Pixels, Rgba, Role, ScrollEvent, Stateful,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window, anchored, deferred, div, point, px,
+    relative,
 };
 use crate::surface::{self, ResolvedSurface};
 
@@ -21,11 +23,11 @@ use crate::properties::ChecksumPanel;
 use crate::tasks::TaskPanel;
 use crate::undo::HistoryPanel;
 
-use super::Root;
 use super::SearchHover;
 use super::SearchMode;
 use super::bulk_rename::{BulkRenameControl, BulkRenameField};
 use super::search::{SearchMenu, SearchOpenTarget};
+use super::{CUSTOM_COMMAND_LABEL, Root};
 
 /// The label of the yes button of a confirm row (R-70).
 const YES_LABEL: &str = "Yes";
@@ -39,6 +41,9 @@ const OK_LABEL: &str = "OK";
 /// The label of the paste button of a text input row (R-70).
 const PASTE_LABEL: &str = "Paste";
 
+/// The input prompts without a Paste button (R-6, D-5).
+const NO_PASTE_PROMPTS: [&str; 3] = ["Archive name", "Open with", "Custom command"];
+
 /// The fixed top offset of the search bar layer.
 const SEARCH_BAR_TOP: Pixels = px(8.0);
 
@@ -49,6 +54,184 @@ struct InputButton {
     id: &'static str,
     key: &'static str,
     accent: bool,
+}
+
+/// One toggle action of the view-settings popover (R-2, R-3, R-13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ViewSettingsAction {
+    /// Select one view mode.
+    Mode(ViewMode),
+    /// Toggle one details column.
+    Column(DetailsColumn),
+    /// Select one sort key.
+    Sort(SortKey),
+    /// Flip the sort direction.
+    Reverse,
+    /// Flip the directories-first sort.
+    DirsFirst,
+    /// Flip the hidden-file filter.
+    ShowHidden,
+}
+
+/// One drawn row of the view-settings popover (R-2, R-3, R-13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ViewSettingsRow {
+    /// The row label text.
+    pub(super) label: &'static str,
+    /// True when the pane holds this option.
+    pub(super) checked: bool,
+    /// The action that Enter or a left click runs.
+    pub(super) action: ViewSettingsAction,
+}
+
+/// Append the three view-mode rows (R-2).
+fn push_view_mode_rows(rows: &mut Vec<ViewSettingsRow>, pane: Option<&bower_core::Pane>) {
+    for (label, mode) in [
+        ("Icons", ViewMode::Icons),
+        ("Details", ViewMode::Details),
+        ("Columns", ViewMode::Columns),
+    ] {
+        rows.push(ViewSettingsRow {
+            label,
+            checked: pane.is_some_and(|pane| pane.view_mode == mode),
+            action: ViewSettingsAction::Mode(mode),
+        });
+    }
+}
+
+/// Append the six details-column rows (R-3).
+fn push_details_column_rows(rows: &mut Vec<ViewSettingsRow>, pane: Option<&bower_core::Pane>) {
+    for (label, column) in [
+        ("Size", DetailsColumn::Size),
+        ("Modified", DetailsColumn::Modified),
+        ("Permissions", DetailsColumn::Permissions),
+        ("Owner", DetailsColumn::Owner),
+        ("Group", DetailsColumn::Group),
+        ("Type", DetailsColumn::Type),
+    ] {
+        rows.push(ViewSettingsRow {
+            label,
+            checked: pane.is_some_and(|pane| pane.details_columns.contains(&column)),
+            action: ViewSettingsAction::Column(column),
+        });
+    }
+}
+
+/// Append the four sort-key rows (R-13).
+fn push_sort_rows(rows: &mut Vec<ViewSettingsRow>, pane: Option<&bower_core::Pane>) {
+    for (label, key) in [
+        ("Name", SortKey::Name),
+        ("Size", SortKey::Size),
+        ("Modified", SortKey::Mtime),
+        ("Extension", SortKey::Ext),
+    ] {
+        rows.push(ViewSettingsRow {
+            label,
+            checked: pane.is_some_and(|pane| pane.sort == key),
+            action: ViewSettingsAction::Sort(key),
+        });
+    }
+}
+
+/// Append the reverse, directories-first, and hidden rows (R-13).
+fn push_toggle_rows(rows: &mut Vec<ViewSettingsRow>, pane: Option<&bower_core::Pane>) {
+    rows.push(ViewSettingsRow {
+        label: "Reverse",
+        checked: pane.is_some_and(|pane| pane.reverse),
+        action: ViewSettingsAction::Reverse,
+    });
+    rows.push(ViewSettingsRow {
+        label: "Directories first",
+        checked: pane.is_some_and(|pane| pane.sort_options.dirs_first),
+        action: ViewSettingsAction::DirsFirst,
+    });
+    rows.push(ViewSettingsRow {
+        label: "Show hidden",
+        checked: pane.is_some_and(|pane| pane.show_hidden),
+        action: ViewSettingsAction::ShowHidden,
+    });
+}
+
+/// One padded flex row of a popover or menu (R-2, R-6, R-7).
+fn padded_row(style: &ResolvedSurface, row: Div) -> Div {
+    row.flex()
+        .flex_row()
+        .items_center()
+        .gap(style.shape.item_gap)
+        .px(style.shape.item_padding_x)
+        .py(style.shape.item_padding_y)
+}
+
+/// One full-window absolute layer (R-82).
+fn full_window_layer(child: impl IntoElement) -> Div {
+    let layer = div().absolute().top(px(0.0)).left(px(0.0));
+    layer.w_full().h_full().child(child)
+}
+
+/// One pointer action of a modal chooser row (R-2, R-6).
+#[derive(Clone, Copy)]
+enum OverlayRowAction {
+    /// Activate one view-settings row.
+    ViewSettings(usize),
+    /// Choose one `Open with` row.
+    OpenWith(usize),
+}
+
+/// Attach the click and hover handlers of one chooser row.
+fn attach_overlay_row_events(
+    line: Stateful<Div>,
+    action: OverlayRowAction,
+    cx: Option<&mut Context<Root>>,
+) -> Stateful<Div> {
+    let Some(context) = cx else {
+        return line;
+    };
+    let context: &mut Context<Root> = context;
+    line.on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+        match action {
+            OverlayRowAction::ViewSettings(index) => root.activate_view_settings_row(index),
+            OverlayRowAction::OpenWith(index) => root.click_open_with_row(index),
+        }
+        if root.needs_rebuild() {
+            root.rebuild_views(window, cx);
+        }
+        cx.notify();
+    }))
+    .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+        match action {
+            OverlayRowAction::ViewSettings(index) => root.hover_view_settings_row(index, *hovered),
+            OverlayRowAction::OpenWith(index) => root.hover_open_with_row(index, *hovered),
+        }
+        cx.notify();
+    }))
+}
+
+/// One muted note row inside a popover (R-6).
+fn open_with_note(style: &ResolvedSurface, text: &str) -> Div {
+    div()
+        .px(style.shape.item_padding_x)
+        .py(style.shape.item_padding_y)
+        .text_color(style.muted_fg)
+        .child(text.to_string())
+}
+
+/// One app or custom row of the `Open with` chooser (R-6).
+fn open_with_line(
+    style: &ResolvedSurface,
+    label: String,
+    index: usize,
+    cursor: usize,
+) -> Stateful<Div> {
+    let mut line = div()
+        .px(style.shape.item_padding_x)
+        .py(style.shape.item_padding_y)
+        .child(label.clone());
+    if index == cursor {
+        line = line.bg(style.active_bg);
+    }
+    line.id(("open-with-row", index))
+        .role(Role::ListItem)
+        .aria_label(label)
 }
 
 /// The state of the open conflict-resolution modal (R-6, D-3).
@@ -99,6 +282,10 @@ pub enum Overlay {
     Conflict,
     /// The staged bulk rename modal (R-7).
     BulkRename,
+    /// The view-settings popover of one pane (R-2, R-3, R-13).
+    ViewSettings,
+    /// The `Open with` desktop-app chooser (R-6).
+    OpenWith,
 }
 
 impl Overlay {
@@ -149,54 +336,86 @@ impl Root {
         self.conflict = None;
         self.bulk_rename = None;
         self.pending_drop = None;
+        self.view_settings = None;
+        self.open_with = None;
+        self.open_with_pending = false;
+        self.open_with_generation = self.open_with_generation.wrapping_add(1);
+        *super::preview::lock_value(&self.open_with_slot) = None;
         self.overlay = self.derive_overlay();
     }
 
     /// The open overlay, read from the state flags (D-59).
     pub(super) fn derive_overlay(&self) -> Overlay {
+        if let Some(overlay) = self.derive_modal_overlay() {
+            return overlay;
+        }
+        if let Some(overlay) = self.derive_panel_overlay() {
+            return overlay;
+        }
+        self.derive_aux_overlay().unwrap_or(Overlay::None)
+    }
+
+    /// The modal overlays, in priority order (D-59).
+    fn derive_modal_overlay(&self) -> Option<Overlay> {
         if self.bulk_rename.is_some() {
-            return Overlay::BulkRename;
+            return Some(Overlay::BulkRename);
         }
         if self.conflict.is_some() {
-            return Overlay::Conflict;
+            return Some(Overlay::Conflict);
         }
         if self.search_modal_open() {
-            return Overlay::RecursiveSearch;
+            return Some(Overlay::RecursiveSearch);
         }
         if self.search_dialog_open() {
-            return Overlay::CurrentSearch;
+            return Some(Overlay::CurrentSearch);
         }
         if self.input.is_some() {
-            return Overlay::Input;
+            return Some(Overlay::Input);
         }
+        if self.view_settings.as_ref().is_some_and(|state| state.open) {
+            return Some(Overlay::ViewSettings);
+        }
+        if self.open_with.as_ref().is_some_and(|state| state.open) {
+            return Some(Overlay::OpenWith);
+        }
+        None
+    }
+
+    /// The panel overlays, in priority order (D-59).
+    fn derive_panel_overlay(&self) -> Option<Overlay> {
         if self.frecency.open {
-            return Overlay::Frecency;
+            return Some(Overlay::Frecency);
         }
         if self.state.menu_open {
-            return Overlay::Menu;
+            return Some(Overlay::Menu);
         }
         if self.state.palette_open {
-            return Overlay::Palette;
+            return Some(Overlay::Palette);
         }
         if self.state.tasks_open {
-            return Overlay::Tasks;
+            return Some(Overlay::Tasks);
         }
         if self.state.undo_history_open {
-            return Overlay::History;
+            return Some(Overlay::History);
         }
         if self.state.properties_open {
-            return Overlay::Properties;
+            return Some(Overlay::Properties);
         }
         if self.state.favorite_files_open {
-            return Overlay::FavoriteFiles;
+            return Some(Overlay::FavoriteFiles);
         }
         if !self.state.checksums.is_empty() {
-            return Overlay::Checksum;
+            return Some(Overlay::Checksum);
         }
+        None
+    }
+
+    /// The hint overlay after the panels (D-59).
+    fn derive_aux_overlay(&self) -> Option<Overlay> {
         if !self.dispatcher.pending.is_empty() && self.hint.is_open() {
-            return Overlay::Hints;
+            return Some(Overlay::Hints);
         }
-        Overlay::None
+        None
     }
 }
 
@@ -285,6 +504,13 @@ impl Root {
             Overlay::Tasks => Some(self.task_element(cx)),
             Overlay::History => Some(self.history_element(cx)),
             Overlay::Properties => Some(self.properties_element(cx)),
+            _ => self.overlay_element_of_more(cx),
+        }
+    }
+
+    /// The remaining panel overlays (R-82, D-62).
+    fn overlay_element_of_more(&self, cx: Option<&mut Context<Self>>) -> Option<Div> {
+        match self.overlay {
             Overlay::Checksum => Some(self.checksum_element(cx)),
             Overlay::Menu => Some(self.menu_element(cx)),
             Overlay::Input => Some(self.input_overlay_element(cx)),
@@ -292,7 +518,17 @@ impl Root {
             Overlay::RecursiveSearch => Some(self.recursive_search_element(cx)),
             Overlay::Frecency => Some(self.frecency_overlay_element(cx)),
             Overlay::Conflict => Some(self.conflict_overlay_element(cx)),
+            _ => self.overlay_element_of_modal(cx),
+        }
+    }
+
+    /// The modal overlays (R-82, D-62).
+    fn overlay_element_of_modal(&self, cx: Option<&mut Context<Self>>) -> Option<Div> {
+        match self.overlay {
             Overlay::BulkRename => Some(self.bulk_rename_overlay_element(cx)),
+            Overlay::ViewSettings => Some(self.view_settings_element(cx)),
+            Overlay::OpenWith => Some(self.open_with_element(cx)),
+            _ => None,
         }
     }
 
@@ -1678,22 +1914,10 @@ impl Root {
         let column = self.menu_card(&style);
         let column = column.child(self.menu_body(&style, &panel_state, cx.as_deref_mut()));
         let anchor = self.menu_anchor.unwrap_or((0.0, 0.0));
-        let anchored_menu = anchored()
-            .position(point(px(anchor.0), px(anchor.1)))
-            .snap_to_window_with_margin(px(crate::menu::MENU_WINDOW_MARGIN))
-            .child(
-                stop_pointer(column)
-                    .id(("menu-panel", 0usize))
-                    .test_support(),
-            );
-        let layer = div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .w_full()
-            .h_full()
-            .child(deferred(anchored_menu));
-        overlay_backdrop(layer, cx)
+        let panel = stop_pointer(column)
+            .id(("menu-panel", 0usize))
+            .test_support();
+        anchored_popover_layer(panel, anchor, cx)
     }
 
     /// The centered yes/no confirm row with two buttons and the `y`/`n` keys
@@ -1753,6 +1977,17 @@ impl Root {
         };
         let style = surface::resolve(&self.theme, "input");
         let accent = style.accent;
+        let buttons = self.text_buttons(&style, &spec.prompt, cx);
+        let panel = self
+            .panel_with(&style)
+            .child(div().text_color(accent).child(spec.prompt.clone()))
+            .child(self.input_field())
+            .child(buttons);
+        overlay_layer(panel, style.shape.width_share, Some(cx))
+    }
+
+    /// The OK, Cancel, and optional Paste buttons of the text input row (R-70).
+    fn text_buttons(&self, style: &ResolvedSurface, prompt: &str, cx: &mut Context<Self>) -> Div {
         let ok = self.input_button(
             InputButton {
                 label: OK_LABEL,
@@ -1760,7 +1995,7 @@ impl Root {
                 key: "Enter",
                 accent: true,
             },
-            &style,
+            style,
             cx,
         );
         let cancel = self.input_button(
@@ -1770,37 +2005,28 @@ impl Root {
                 key: "Esc",
                 accent: false,
             },
-            &style,
+            style,
             cx,
         );
-        let show_paste = spec.prompt != "Archive name";
-        let paste = show_paste.then(|| {
-            self.input_button(
-                InputButton {
-                    label: PASTE_LABEL,
-                    id: "input-paste",
-                    key: "Paste",
-                    accent: false,
-                },
-                &style,
-                cx,
-            )
-        });
         let mut buttons = div()
             .flex()
             .flex_row()
             .gap(style.shape.control_gap)
             .child(ok)
             .child(cancel);
-        if let Some(paste) = paste {
-            buttons = buttons.child(paste);
+        if !NO_PASTE_PROMPTS.contains(&prompt) {
+            buttons = buttons.child(self.input_button(
+                InputButton {
+                    label: PASTE_LABEL,
+                    id: "input-paste",
+                    key: "Paste",
+                    accent: false,
+                },
+                style,
+                cx,
+            ));
         }
-        let panel = self
-            .panel_with(&style)
-            .child(div().text_color(accent).child(spec.prompt.clone()))
-            .child(self.input_field())
-            .child(buttons);
-        overlay_layer(panel, style.shape.width_share, Some(cx))
+        buttons
     }
 
     /// Build one clickable input button (R-70).
@@ -2031,30 +2257,326 @@ impl Root {
         overlay_layer(column, style.shape.width_share, cx)
     }
 
-    /// The properties panel in the middle of the window (R-114).
+    /// The view-settings rows for the open pane (R-2, R-3, R-13).
+    pub(super) fn view_settings_rows(&self) -> Vec<ViewSettingsRow> {
+        let Some(state) = self.view_settings.as_ref() else {
+            return Vec::new();
+        };
+        let pane = self
+            .state
+            .active_tab()
+            .and_then(|tab| tab.panes.get(&state.pane));
+        let mut rows = Vec::new();
+        push_view_mode_rows(&mut rows, pane);
+        push_details_column_rows(&mut rows, pane);
+        push_sort_rows(&mut rows, pane);
+        push_toggle_rows(&mut rows, pane);
+        rows
+    }
+
+    /// Run one view-settings row action (R-2, R-3, R-13).
+    pub(super) fn activate_view_settings_row(&mut self, index: usize) {
+        let Some(pane_id) = self.view_settings.as_ref().map(|state| state.pane) else {
+            return;
+        };
+        let rows = self.view_settings_rows();
+        let Some(row) = rows.get(index).copied() else {
+            return;
+        };
+        if let Some(state) = self.view_settings.as_mut() {
+            state.cursor = index;
+        }
+        match row.action {
+            ViewSettingsAction::Mode(mode) => {
+                let _ = self.toggle_view_mode(pane_id, mode);
+            }
+            ViewSettingsAction::Column(column) => {
+                let _ = self.toggle_details_column(pane_id, column);
+            }
+            ViewSettingsAction::Sort(key) => {
+                let _ = self.toggle_sort_key(pane_id, key);
+            }
+            ViewSettingsAction::Reverse => {
+                let _ = self.toggle_sort_reverse(pane_id);
+            }
+            ViewSettingsAction::DirsFirst => {
+                let _ = self.toggle_dirs_first(pane_id);
+            }
+            ViewSettingsAction::ShowHidden => {
+                let _ = self.toggle_show_hidden(pane_id);
+            }
+        }
+        self.overlay = self.derive_overlay();
+        self.stale = true;
+    }
+
+    /// Point the view-settings cursor at a hovered row.
+    pub(super) fn hover_view_settings_row(&mut self, index: usize, hovered: bool) {
+        if !hovered {
+            return;
+        }
+        let count = self.view_settings_rows().len();
+        let Some(state) = self.view_settings.as_mut() else {
+            return;
+        };
+        if count > 0 {
+            state.cursor = index.min(count - 1);
+        }
+    }
+
+    /// Draw the anchored view-settings popover (R-2, R-3, R-13).
+    fn view_settings_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let Some((cursor, anchor)) = self
+            .view_settings
+            .as_ref()
+            .map(|state| (state.cursor, state.anchor))
+        else {
+            return div();
+        };
+        let style = surface::resolve(&self.theme, "menu");
+        let rows = self.view_settings_rows();
+        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
+        column = column.child(div().text_color(style.accent).child("View settings"));
+        for (index, row) in rows.iter().enumerate() {
+            let line = self.view_settings_line(&style, row, index, cursor);
+            let action = OverlayRowAction::ViewSettings(index);
+            let line = attach_overlay_row_events(line, action, cx.as_deref_mut());
+            column = column.child(line.test_support());
+        }
+        let panel = stop_pointer(column)
+            .id("view-settings-panel")
+            .test_support();
+        anchored_popover_layer(panel, anchor, cx)
+    }
+
+    /// One view-settings row before its pointer handlers (R-2, R-3, R-13).
+    fn view_settings_line(
+        &self,
+        style: &ResolvedSurface,
+        row: &ViewSettingsRow,
+        index: usize,
+        cursor: usize,
+    ) -> Stateful<Div> {
+        let mark = if row.checked { "[x]" } else { "[ ]" };
+        let mark_colour = if row.checked {
+            style.accent
+        } else {
+            style.muted_fg
+        };
+        let mut line = padded_row(style, div())
+            .child(div().text_color(mark_colour).child(mark))
+            .child(div().child(row.label));
+        if index == cursor {
+            line = line.bg(style.active_bg);
+        }
+        line.id(("view-settings-row", index))
+            .role(Role::ListItem)
+            .aria_label(row.label)
+    }
+
+    /// Draw the `Open with` desktop-app chooser (R-6).
+    fn open_with_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let Some((target_label, mime, loading, cursor, labels)) =
+            self.open_with.as_ref().map(|state| {
+                let target_label = state.target.file_name().map_or_else(
+                    || state.target.to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let mut labels: Vec<String> =
+                    state.apps.iter().map(|app| app.name.clone()).collect();
+                labels.push(CUSTOM_COMMAND_LABEL.to_string());
+                (
+                    target_label,
+                    state.mime.clone(),
+                    state.loading,
+                    state.cursor,
+                    labels,
+                )
+            })
+        else {
+            return div();
+        };
+        let style = surface::resolve(&self.theme, "menu");
+        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
+        column = column.child(self.open_with_header(&style, &target_label, &mime, loading));
+        for (index, label) in labels.into_iter().enumerate() {
+            let line = open_with_line(&style, label, index, cursor);
+            let action = OverlayRowAction::OpenWith(index);
+            let line = attach_overlay_row_events(line, action, cx.as_deref_mut());
+            column = column.child(line.test_support());
+        }
+        let panel = stop_pointer(column).id("open-with-panel").test_support();
+        let centered = div().flex().items_center().justify_center().child(panel);
+        overlay_backdrop(full_window_layer(centered), cx)
+    }
+
+    /// The title, MIME, and loading rows of the `Open with` chooser (R-6).
+    fn open_with_header(
+        &self,
+        style: &ResolvedSurface,
+        target_label: &str,
+        mime: &str,
+        loading: bool,
+    ) -> Div {
+        let header = padded_row(style, div())
+            .text_color(style.accent)
+            .child("Open with")
+            .child(
+                div()
+                    .text_color(style.muted_fg)
+                    .child(target_label.to_string()),
+            );
+        let mut column = div().flex().flex_col().gap(style.shape.gap).child(header);
+        if !mime.is_empty() {
+            column = column.child(open_with_note(style, mime));
+        }
+        if loading {
+            column = column.child(open_with_note(style, "Looking for applications…"));
+        }
+        column
+    }
+
+    /// Point the `Open with` cursor at a hovered row (R-6).
+    pub(super) fn hover_open_with_row(&mut self, index: usize, hovered: bool) {
+        if !hovered {
+            return;
+        }
+        let Some(state) = self.open_with.as_mut() else {
+            return;
+        };
+        let last = state.item_count().saturating_sub(1);
+        state.cursor = index.min(last);
+    }
+
+    /// Choose one `Open with` row from a pointer click (R-6).
+    pub(super) fn click_open_with_row(&mut self, index: usize) {
+        let Some(state) = self.open_with.as_ref() else {
+            return;
+        };
+        let index = index.min(state.item_count().saturating_sub(1));
+        let custom = state.custom_row();
+        if let Some(state) = self.open_with.as_mut() {
+            state.cursor = index;
+        }
+        if index == custom {
+            let _ = self.choose_open_with_custom();
+        } else {
+            let _ = self.choose_open_with_app(index);
+        }
+    }
+
+    /// The structured properties dialog in the middle of the window (R-7).
     ///
-    /// The container stays absolute, so the panel holds no layout space
-    /// (R-82). The row text comes from the model.
-    fn properties_element(&self, cx: Option<&mut Context<Self>>) -> Div {
+    /// Copyable fields take a hover tint and copy on click. The Close button
+    /// and Esc close the dialog.
+    fn properties_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
         let style = surface::resolve(&self.theme, "properties");
         let mut column = self.panel_with(&style);
-        for row in &self.properties.rows {
-            column = column.child(
-                div()
-                    .px(style.shape.item_padding_x)
-                    .py(style.shape.item_padding_y)
-                    .child(row.line()),
-            );
+        for (index, field) in self.properties.fields.iter().enumerate() {
+            let row = self.property_field_element(&style, field, index, cx.as_deref_mut());
+            column = column.child(row.test_support());
         }
         if let Some(rest) = self.properties.rest_line() {
-            column = column.child(
-                div()
-                    .px(style.shape.item_padding_x)
-                    .py(style.shape.item_padding_y)
-                    .child(rest),
-            );
+            column = column.child(open_with_note(&style, &rest));
         }
+        let close = self.properties_close_element(&style, cx.as_deref_mut());
+        column = column.child(close.test_support());
         overlay_layer(column, style.shape.width_share, cx)
+    }
+
+    /// One two-column properties field row before its test handle (R-7).
+    fn property_field_element(
+        &self,
+        style: &ResolvedSurface,
+        field: &crate::properties::PropertyField,
+        index: usize,
+        cx: Option<&mut Context<Self>>,
+    ) -> Stateful<Div> {
+        let hovered = field.copyable && self.input_hover == Some(field.label);
+        let mut row = padded_row(style, div())
+            .child(
+                div()
+                    .w(style.shape.label_column_width)
+                    .text_color(style.muted_fg)
+                    .child(field.label),
+            )
+            .child(div().flex_1().child(field.value.clone()));
+        if hovered {
+            row = row.bg(style.hover_bg);
+        }
+        if !field.copyable {
+            return row.id(("properties-field", index));
+        }
+        let label = field.label;
+        let value = field.value.clone();
+        let row = row
+            .id(("properties-field", index))
+            .role(Role::Button)
+            .aria_label(label);
+        let Some(context) = cx else {
+            return row;
+        };
+        let context: &mut Context<Self> = context;
+        row.on_click(context.listener(move |root, _: &ClickEvent, _window, cx| {
+            let _ = root.copy_property_value(label, &value);
+            cx.notify();
+        }))
+        .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+            root.hover_property_field(label, *hovered);
+            cx.notify();
+        }))
+    }
+
+    /// The Close button of the properties dialog before its test handle (R-7).
+    fn properties_close_element(
+        &self,
+        style: &ResolvedSurface,
+        cx: Option<&mut Context<Self>>,
+    ) -> Stateful<Div> {
+        let close_hovered = self.input_hover == Some("properties-close");
+        let close = div()
+            .px(style.shape.item_padding_x)
+            .py(style.shape.item_padding_y)
+            .bg(if close_hovered {
+                style.hover_bg
+            } else {
+                style.active_bg
+            })
+            .text_color(style.accent)
+            .child("Close")
+            .id("properties-close")
+            .role(Role::Button)
+            .aria_label("Close");
+        let Some(context) = cx else {
+            return close;
+        };
+        let context: &mut Context<Self> = context;
+        close
+            .on_click(context.listener(move |root, _: &ClickEvent, _window, cx| {
+                root.close_properties_panel();
+                cx.notify();
+            }))
+            .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+                root.hover_property_field("properties-close", *hovered);
+                cx.notify();
+            }))
+    }
+
+    /// Set one properties control under the pointer (R-7).
+    pub(super) fn hover_property_field(&mut self, id: &'static str, hovered: bool) {
+        if hovered {
+            self.input_hover = Some(id);
+        } else if self.input_hover == Some(id) {
+            self.input_hover = None;
+        }
+    }
+
+    /// Close the properties dialog and clear the core flag (R-7).
+    pub(super) fn close_properties_panel(&mut self) {
+        self.state.properties_open = false;
+        self.refresh_properties_panel();
+        self.overlay = self.derive_overlay();
+        self.stale = true;
     }
 
     /// The checksum panel in the middle of the window (R-117).
@@ -2635,6 +3157,19 @@ fn overlay_backdrop(layer: Div, cx: Option<&mut Context<Root>>) -> Div {
     }
 }
 
+/// Place one popover card at a window anchor with the menu margin.
+fn anchored_popover_layer(
+    panel: impl IntoElement,
+    anchor: (f32, f32),
+    cx: Option<&mut Context<Root>>,
+) -> Div {
+    let anchored_menu = anchored()
+        .position(point(px(anchor.0), px(anchor.1)))
+        .snap_to_window_with_margin(px(crate::menu::MENU_WINDOW_MARGIN))
+        .child(panel);
+    overlay_backdrop(full_window_layer(deferred(anchored_menu)), cx)
+}
+
 /// The failure message of the last checksum task (R-117).
 ///
 /// A checksum task that fails keeps its message. A row with no digest shows
@@ -2832,5 +3367,343 @@ mod tests {
         let colour = theme_with("[surface.pane_header]\nborder.color = \"#303132\"\n");
         assert!(border_override_set(&colour, "pane_header"));
         assert!(!border_override_set(&colour, "pane_empty"));
+    }
+}
+
+#[cfg(test)]
+mod w6_tests {
+    use std::sync::{Arc, Mutex};
+
+    use bower_core::Tab;
+    use bower_fs::Local;
+    use bower_fs::Storage;
+    use bower_fs::desktop_apps::DesktopApp;
+    use bower_shared::{Location, PaneId};
+
+    use crate::gpui_prelude::test::TestWindowExt;
+    use crate::gpui_prelude::{
+        AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
+    };
+    use crate::root::{test_root_over, wait_until};
+
+    use super::*;
+
+    struct RecordingClipboard {
+        copied: Mutex<Option<String>>,
+    }
+
+    impl bower_core::Clipboard for RecordingClipboard {
+        fn copy(&self, text: &str) -> bower_shared::Result<Option<()>> {
+            *self.copied.lock().expect("the clipboard lock") = Some(text.to_string());
+            Ok(Some(()))
+        }
+
+        fn paste(&self) -> bower_shared::Result<Option<String>> {
+            Ok(self.copied.lock().expect("the clipboard lock").clone())
+        }
+    }
+
+    fn live_window(root: Root, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Root>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let bounds = Bounds::maximized(None, cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| root))
+                .expect("the test window opens")
+        })
+    }
+
+    fn temp_root(dir: &tempfile::TempDir) -> Root {
+        let storage = Local::new();
+        let base = Location::new_local(dir.path());
+        storage.write(&base.join("note.txt"), b"hello").unwrap();
+        test_root_over(&storage, &base)
+    }
+
+    fn focused_pane_mut(root: &mut Root) -> &mut bower_core::Pane {
+        root.state
+            .active_tab_mut()
+            .and_then(Tab::focused_mut)
+            .expect("the focused pane")
+    }
+
+    fn focused_pane(root: &Root) -> &bower_core::Pane {
+        root.state
+            .active_tab()
+            .and_then(Tab::focused)
+            .expect("the focused pane")
+    }
+
+    fn open_with_root(dir: &tempfile::TempDir, apps: Vec<DesktopApp>) -> Root {
+        let mut root = temp_root(dir);
+        let file = Location::new_local(dir.path().join("note.txt"));
+        root.open_with = Some(super::super::OpenWithState {
+            open: true,
+            target: file,
+            mime: "text/plain".to_string(),
+            apps,
+            cursor: 0,
+            loading: false,
+        });
+        root.overlay = Overlay::OpenWith;
+        root
+    }
+
+    fn set_pane_mode(root: &mut Root, mode: ViewMode) {
+        let pane = focused_pane_mut(root);
+        pane.view_mode = mode;
+        if mode == ViewMode::Columns {
+            pane.columns_trail.push(bower_core::ColumnSlice {
+                at: pane.at.clone(),
+                listing: pane.listing.clone(),
+                cursor: 0,
+            });
+        }
+    }
+
+    #[test]
+    fn view_settings_popover_toggles_pane_options_with_keys() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut root = temp_root(&dir);
+        assert!(root.open_view_settings(PaneId(1), (12.0, 34.0)));
+        assert_eq!(root.overlay, Overlay::ViewSettings);
+        assert!(root.overlay_element().is_some());
+        let rows = root.view_settings_rows();
+        assert_eq!(rows.len(), 16);
+        assert_eq!(rows[0].label, "Icons");
+        assert_eq!(rows[1].label, "Details");
+        assert_eq!(rows[2].label, "Columns");
+        assert_eq!(rows[15].label, "Show hidden");
+
+        assert!(root.on_key("j", false, false, false));
+        assert_eq!(
+            root.view_settings.as_ref().map(|state| state.cursor),
+            Some(1)
+        );
+        assert!(root.on_key("k", false, false, false));
+        assert!(root.on_key("j", false, false, false));
+        assert!(root.on_key("j", false, false, false));
+        assert!(root.on_key("Enter", false, false, false));
+        let pane = focused_pane(&root);
+        assert_eq!(pane.view_mode, ViewMode::Columns);
+        assert_eq!(root.overlay, Overlay::ViewSettings);
+
+        for _ in 0..40 {
+            assert!(root.on_key("j", false, false, false));
+        }
+        assert_eq!(
+            root.view_settings.as_ref().map(|state| state.cursor),
+            Some(rows.len() - 1)
+        );
+        assert!(root.on_key("Enter", false, false, false));
+        let pane = focused_pane(&root);
+        assert!(pane.show_hidden);
+        assert!(root.on_key("Esc", false, false, false));
+        assert_eq!(root.overlay, Overlay::None);
+        assert!(root.view_settings.is_none());
+    }
+
+    #[gpui_kit::test]
+    fn view_settings_popover_takes_pointer_click_and_hover(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut root = temp_root(&dir);
+        assert!(root.open_view_settings(PaneId(1), (20.0, 30.0)));
+        let (window, view) = live_window(root, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("view-settings-panel").is_some());
+            window.hover(("view-settings-row", 2usize), cx);
+            view.read_with(cx, |root, _| {
+                assert_eq!(
+                    root.view_settings.as_ref().map(|state| state.cursor),
+                    Some(2)
+                );
+            });
+            window.click(("view-settings-row", 2usize), cx);
+            view.read_with(cx, |root, _| {
+                let pane = focused_pane(root);
+                assert_eq!(pane.view_mode, ViewMode::Columns);
+                assert_eq!(root.overlay, Overlay::ViewSettings);
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn open_with_chooser_lists_apps_and_custom_row_has_no_paste(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let root = temp_root(&dir);
+        let file = Location::new_local(dir.path().join("note.txt"));
+        let expected = DesktopApp {
+            id: "test-editor.desktop".to_string(),
+            name: "Test Editor".to_string(),
+            exec: "true %f".to_string(),
+        };
+        let mut root = root;
+        root.open_with_lookup = Arc::new(move |_| vec![expected.clone()]);
+        assert!(root.open_open_with(file.clone()));
+        assert!(wait_until(|| {
+            root.poll_open_with();
+            root.open_with.as_ref().is_some_and(|state| !state.loading)
+        }));
+        assert_eq!(root.overlay, Overlay::OpenWith);
+        assert!(root.overlay_element().is_some());
+        assert_eq!(
+            root.open_with.as_ref().map(|state| state.apps.len()),
+            Some(1)
+        );
+        assert!(root.on_key("j", false, false, false));
+        assert_eq!(root.open_with.as_ref().map(|state| state.cursor), Some(1));
+        assert!(root.on_key("k", false, false, false));
+        assert!(root.on_key("j", false, false, false));
+        assert!(root.on_key("Enter", false, false, false));
+        assert!(root.open_with.is_none());
+        assert_eq!(root.overlay, Overlay::Input);
+        let spec = root.input.as_ref().expect("the custom command row");
+        assert_eq!(spec.prompt, "Custom command");
+        assert_eq!(
+            root.input_origin.map(|id| id.as_str()),
+            Some("file:open-with-custom")
+        );
+
+        let (window, _view) = live_window(root, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("input-ok").is_some());
+            assert!(window.try_find("input-paste").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn open_with_chooser_pointer_selects_custom_row(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let apps = vec![DesktopApp {
+            id: "test-editor.desktop".to_string(),
+            name: "Test Editor".to_string(),
+            exec: "true %f".to_string(),
+        }];
+        let root = open_with_root(&dir, apps);
+        let (window, view) = live_window(root, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("open-with-panel").is_some());
+            window.hover(("open-with-row", 1usize), cx);
+            view.read_with(cx, |root, _| {
+                assert_eq!(root.open_with.as_ref().map(|state| state.cursor), Some(1));
+            });
+            window.click(("open-with-row", 1usize), cx);
+            view.read_with(cx, |root, _| {
+                assert!(root.open_with.is_none());
+                assert_eq!(root.overlay, Overlay::Input);
+                assert_eq!(
+                    root.input.as_ref().map(|spec| spec.prompt.as_str()),
+                    Some("Custom command")
+                );
+            });
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn open_with_chooser_esc_closes_without_an_input_row() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut root = open_with_root(&dir, Vec::new());
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(root.open_with.is_none());
+        assert_eq!(root.overlay, Overlay::None);
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_menu_geometry_follows_the_selected_item(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Local::new();
+        let base = Location::new_local(dir.path());
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            storage.write(&base.join(name), b"").unwrap();
+        }
+        let mut root = test_root_over(&storage, &base);
+        assert_eq!(root.keyboard_menu_anchor(), (260.0, 112.0));
+        focused_pane_mut(&mut root).cursor = 1;
+        let (window, view) = live_window(root, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let row = window.find(("row", 1usize)).bounds();
+            let viewport = window.viewport_size();
+            view.read_with(cx, |root, _| {
+                let anchor = root.keyboard_menu_anchor();
+                assert!((anchor.0 - row.left().as_f32()).abs() < 1.0);
+                assert!(anchor.1 >= row.bottom().as_f32());
+                assert!(anchor.0 <= viewport.width.as_f32());
+                assert!(anchor.1 <= viewport.height.as_f32());
+            });
+            for mode in [ViewMode::Columns, ViewMode::Icons] {
+                view.update(cx, |root, _| set_pane_mode(root, mode));
+                window.render_frame(cx);
+                window.render_frame(cx);
+                view.read_with(cx, |root, _| {
+                    let anchor = root.keyboard_menu_anchor();
+                    assert!(anchor.0 > row.left().as_f32());
+                    assert!(anchor.1 >= row.bottom().as_f32());
+                });
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn properties_dialog_copies_fields_and_closes_with_button(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut root = temp_root(&dir);
+        root.state.properties = vec![Location::new_local(dir.path().join("note.txt"))];
+        root.state.properties_open = true;
+        root.refresh_overlays();
+        let clipboard = Arc::new(RecordingClipboard {
+            copied: Mutex::new(None),
+        });
+        root.clipboard = clipboard.clone();
+        let expected = root
+            .properties
+            .fields
+            .iter()
+            .find(|field| field.label == "Location")
+            .map(|field| field.value.clone())
+            .expect("the Location field");
+        let (window, view) = live_window(root, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            view.read_with(cx, |root, _| {
+                assert_eq!(root.overlay, Overlay::Properties);
+                assert_eq!(
+                    root.properties.fields.first().map(|field| field.label),
+                    Some("Name")
+                );
+                assert!(root.properties.fields.len() >= 3);
+            });
+            assert!(window.try_find(("properties-field", 2usize)).is_some());
+            window.hover(("properties-field", 2usize), cx);
+            view.read_with(cx, |root, _| {
+                assert_eq!(root.input_hover, Some("Location"));
+            });
+            window.click(("properties-field", 2usize), cx);
+            assert_eq!(
+                clipboard.copied.lock().expect("the clipboard lock").clone(),
+                Some(expected)
+            );
+            window.click("properties-close", cx);
+            view.read_with(cx, |root, _| {
+                assert!(!root.state.properties_open);
+                assert_eq!(root.overlay, Overlay::None);
+            });
+        })
+        .unwrap();
     }
 }

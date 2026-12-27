@@ -833,15 +833,26 @@ fn assert_no_child_started(root: &Root) {
     );
 }
 
-/// Assert that the open-with input prompt is open and waits for a program.
+/// Assert that the open-with chooser is open and offers the custom row.
+fn assert_open_with_chooser(root: &Root) {
+    assert!(!root.state.menu_open);
+    assert_eq!(root.overlay, Overlay::OpenWith);
+    assert!(root.open_with.as_ref().is_some_and(|state| state.open));
+    assert!(root.state.open_request.is_none());
+}
+
+/// Assert that the custom-command input prompt is open and waits for a program.
 fn assert_open_with_prompt(root: &Root) {
     assert!(!root.state.menu_open);
     assert_eq!(root.overlay, Overlay::Input);
-    let spec = root.input.as_ref().expect("the open-with prompt");
-    assert_eq!(spec.prompt, "Open with");
+    assert!(
+        root.input
+            .as_ref()
+            .is_some_and(|spec| spec.prompt == "Custom command")
+    );
     assert_eq!(
         root.input_origin.map(|id| id.as_str()),
-        Some("file:open-with")
+        Some("file:open-with-custom")
     );
     assert!(root.state.open_request.is_none());
 }
@@ -928,6 +939,16 @@ fn pane_menu_open_with_pointer_sets_the_request_and_closes_the_prompt(cx: &mut T
         window.render_frame(cx);
         let index = view.read_with(cx, |root, _| entry_index(root, "file:open-with"));
         window.click(("menu-row", index), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| assert_open_with_chooser(root));
+        let custom = view.read_with(cx, |root, _| {
+            root.open_with
+                .as_ref()
+                .expect("the open-with chooser")
+                .custom_row()
+        });
+        window.click(("open-with-row", custom), cx);
+        window.render_frame(cx);
         view.read_with(cx, |root, _| assert_open_with_prompt(root));
         view.update(cx, |root, _| submit_open_with(root, "mpv --loop"));
     })

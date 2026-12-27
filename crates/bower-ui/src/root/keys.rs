@@ -3,10 +3,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use bower_config::ViewMode;
 use bower_core::{
-    Answer, Chord, ConflictPolicy, FocusId, Group, IoJob, IoReply, IoSubmit, Mods, section_of,
+    Answer, Axis, Chord, ConflictPolicy, FocusId, Group, IoJob, IoReply, IoSubmit, Mods, section_of,
 };
-use bower_shared::{Kind, PlatformKey, Scheme, SshSession};
+use bower_shared::{Kind, PaneId, PlatformKey, Scheme, SshSession};
 
 use crate::dispatch::Step;
 use crate::gpui_prelude::{App, Entity, KeyDownEvent, Window};
@@ -95,42 +96,17 @@ impl Root {
 
     /// Run one parsed key press after the idle activity hook (R-217).
     fn on_key_press_inner(&mut self, press: KeyPress<'_>) -> bool {
-        if search_key(self, &press) {
+        if self.pre_key_press(&press) {
             return true;
         }
-        if path_bar_combo(self, &press) {
+        if self.modal_combo_press(&press) {
             return true;
-        }
-        if self.path_bar.active && !press.ctrl && !press.alt && self.path_bar_key(press.key) {
-            return true;
-        }
-        if press.key == "Esc"
-            && !press.ctrl
-            && !press.alt
-            && (self.drag.is_some() || self.sidebar_reorder.is_some())
-        {
-            self.cancel_drag();
-            self.cancel_sidebar_reorder();
-            return true;
-        }
-        if close_preview_key(self, &press) {
-            return true;
-        }
-        if self.overlay == Overlay::BulkRename
-            && self.bulk_rename_control_combo(press.key, press.ctrl, press.alt)
-        {
-            return true;
-        }
-        if self.overlay == Overlay::Input
-            && press.ctrl
-            && !press.alt
-            && matches!(press.key, "v" | "V")
-            && self.input.as_ref().is_some_and(|spec| !spec.confirm)
-        {
-            return self.input_key("Paste").unwrap_or(true);
         }
         if let Some(taken) = self.overlay_key(press.key, press.ctrl, press.alt) {
             return taken;
+        }
+        if self.focus_line_key(&press) {
+            return true;
         }
         if clear_marks_key(self, &press) {
             return true;
@@ -139,6 +115,54 @@ impl Root {
             return false;
         };
         apply_step(self, step, key_digit)
+    }
+
+    /// Route one key to the active mode before the overlays (R-217).
+    fn pre_key_press(&mut self, press: &KeyPress<'_>) -> bool {
+        if search_key(self, press) {
+            return true;
+        }
+        if self.path_bar_press(press) {
+            return true;
+        }
+        if self.cancel_drag_press(press) {
+            return true;
+        }
+        close_preview_key(self, press)
+    }
+
+    /// Cancel the active drag on Esc (R-186).
+    fn cancel_drag_press(&mut self, press: &KeyPress<'_>) -> bool {
+        if press.key != "Esc" || press.ctrl || press.alt {
+            return false;
+        }
+        if self.drag.is_none() && self.sidebar_reorder.is_none() {
+            return false;
+        }
+        self.cancel_drag();
+        self.cancel_sidebar_reorder();
+        true
+    }
+
+    /// Route one modal combo key before the overlay fallback (R-7, R-70).
+    fn modal_combo_press(&mut self, press: &KeyPress<'_>) -> bool {
+        if self.overlay == Overlay::BulkRename
+            && self.bulk_rename_control_combo(press.key, press.ctrl, press.alt)
+        {
+            return true;
+        }
+        self.input_paste_press(press)
+    }
+
+    /// Paste into an open text input row on Ctrl+V (R-70).
+    fn input_paste_press(&mut self, press: &KeyPress<'_>) -> bool {
+        if self.overlay != Overlay::Input || !press.ctrl || press.alt {
+            return false;
+        }
+        if !matches!(press.key, "v" | "V") || self.input.as_ref().is_none_or(|spec| spec.confirm) {
+            return false;
+        }
+        self.input_key("Paste").unwrap_or(true)
     }
 
     /// Start the hint timer for the pending prefix (R-67, D-60).
@@ -223,16 +247,22 @@ impl Root {
             Overlay::History => self.history_key(key),
             Overlay::Properties => self.properties_key(key),
             Overlay::Checksum => self.checksum_key(key),
+            _ => self.overlay_panel_key_more(key),
+        }
+    }
+
+    /// Give one unmodified key to the remaining open overlays (R-83).
+    fn overlay_panel_key_more(&mut self, key: &str) -> Option<bool> {
+        match self.overlay {
             Overlay::Menu => self.menu_key(key),
             Overlay::Hints => self.hint_key(key),
             Overlay::Input => self.input_key(key),
             Overlay::Frecency => self.frecency_key(key),
             Overlay::Conflict => self.conflict_key(key),
             Overlay::BulkRename => self.bulk_rename_key(key),
-            // W5 routes the current search keys before this fallback.
-            Overlay::CurrentSearch => None,
-            // W7 routes the recursive modal keys before this fallback.
-            Overlay::RecursiveSearch => None,
+            Overlay::ViewSettings => self.view_settings_key(key),
+            Overlay::OpenWith => self.open_with_key(key),
+            _ => None,
         }
     }
 }
@@ -252,6 +282,297 @@ impl Root {
             _ => {}
         }
         Some(true)
+    }
+}
+
+impl Root {
+    /// The key path of the view-settings popover (R-2, R-3, R-13).
+    fn view_settings_key(&mut self, key: &str) -> Option<bool> {
+        let count = self.view_settings_rows().len();
+        match key {
+            "Esc" => {
+                let _ = self.close_view_settings();
+                Some(true)
+            }
+            "j" | "Down" => {
+                self.move_view_settings_cursor(1, count);
+                Some(true)
+            }
+            "k" | "Up" => {
+                self.move_view_settings_cursor(-1, count);
+                Some(true)
+            }
+            "Enter" => {
+                let index = self.view_settings.as_ref().map_or(0, |state| state.cursor);
+                self.activate_view_settings_row(index);
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Move the view-settings cursor inside the row range.
+    fn move_view_settings_cursor(&mut self, delta: isize, count: usize) {
+        let Some(state) = self.view_settings.as_mut() else {
+            return;
+        };
+        if count == 0 {
+            state.cursor = 0;
+            return;
+        }
+        state.cursor = (state.cursor as isize + delta).clamp(0, (count - 1) as isize) as usize;
+    }
+
+    /// The key path of the open `Open with` chooser (R-6).
+    fn open_with_key(&mut self, key: &str) -> Option<bool> {
+        match key {
+            "Esc" => {
+                let _ = self.close_open_with();
+                Some(true)
+            }
+            "j" | "Down" => {
+                self.move_open_with_cursor(1);
+                Some(true)
+            }
+            "k" | "Up" => {
+                self.move_open_with_cursor(-1);
+                Some(true)
+            }
+            "Enter" => {
+                let Some(state) = self.open_with.as_ref() else {
+                    return Some(true);
+                };
+                let index = state.cursor.min(state.item_count().saturating_sub(1));
+                if index == state.custom_row() {
+                    let _ = self.choose_open_with_custom();
+                } else {
+                    let _ = self.choose_open_with_app(index);
+                }
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Move the `Open with` chooser cursor inside the row range.
+    fn move_open_with_cursor(&mut self, delta: isize) {
+        let Some(state) = self.open_with.as_mut() else {
+            return;
+        };
+        let count = state.item_count();
+        if count == 0 {
+            state.cursor = 0;
+            return;
+        }
+        state.cursor = (state.cursor as isize + delta).clamp(0, (count - 1) as isize) as usize;
+    }
+
+    /// Route one key to the focused breadcrumb or pane view mode.
+    fn focus_line_key(&mut self, press: &KeyPress<'_>) -> bool {
+        if self.breadcrumb_key(press) {
+            return true;
+        }
+        self.pane_view_key(press)
+    }
+
+    /// Route one key to the active editable path bar (R-1).
+    fn path_bar_press(&mut self, press: &KeyPress<'_>) -> bool {
+        if !self.path_bar.active || press.ctrl || press.alt {
+            return false;
+        }
+        let breadcrumb_escape =
+            press.key == "Esc" && matches!(self.state.focus, FocusId::Breadcrumb(_));
+        if breadcrumb_escape {
+            return false;
+        }
+        self.path_bar_key(press.key)
+    }
+
+    /// The key path of the focused breadcrumb line (R-12).
+    fn breadcrumb_key(&mut self, press: &KeyPress<'_>) -> bool {
+        let FocusId::Breadcrumb(pane_id) = self.state.focus else {
+            return false;
+        };
+        if press.ctrl || press.alt {
+            return self.breadcrumb_chord(pane_id, press);
+        }
+        if self.path_bar.active {
+            return self.breadcrumb_path_bar_key(pane_id, press.key);
+        }
+        match press.key {
+            "h" | "Left" => self.step_breadcrumb_cursor(pane_id, -1),
+            "l" | "Right" => self.step_breadcrumb_cursor(pane_id, 1),
+            "Enter" => self.activate_breadcrumb_cursor(pane_id),
+            "Esc" => {
+                self.state.focus = FocusId::Pane(pane_id);
+                self.stale = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Handle one modified breadcrumb key (R-12).
+    fn breadcrumb_chord(&mut self, pane_id: PaneId, press: &KeyPress<'_>) -> bool {
+        if !press.ctrl || press.alt || press.key != "j" {
+            return false;
+        }
+        self.state.focus = FocusId::Pane(pane_id);
+        self.stale = true;
+        true
+    }
+
+    /// Exit the path bar back to the breadcrumb line (R-12).
+    fn breadcrumb_path_bar_key(&mut self, pane_id: PaneId, key: &str) -> bool {
+        if key != "Esc" {
+            return false;
+        }
+        self.cancel_path_bar();
+        self.state.focus = FocusId::Breadcrumb(pane_id);
+        self.stale = true;
+        true
+    }
+
+    /// Select the current breadcrumb segment when focus enters the line.
+    fn sync_breadcrumb_cursor_after_focus(&mut self, before: FocusId) {
+        if matches!(before, FocusId::Breadcrumb(_)) {
+            return;
+        }
+        let FocusId::Breadcrumb(pane_id) = self.state.focus else {
+            return;
+        };
+        let last = self.breadcrumb_segments(pane_id).len().saturating_sub(1);
+        if let Some(pane) = self
+            .state
+            .active_tab_mut()
+            .and_then(|tab| tab.panes.get_mut(&pane_id))
+        {
+            pane.breadcrumb_cursor = last;
+        }
+    }
+
+    /// Move the breadcrumb cursor by one item and clamp it.
+    fn step_breadcrumb_cursor(&mut self, pane_id: PaneId, delta: isize) -> bool {
+        let count = self.breadcrumb_item_count(pane_id);
+        if count == 0 {
+            return true;
+        }
+        if let Some(pane) = self
+            .state
+            .active_tab_mut()
+            .and_then(|tab| tab.panes.get_mut(&pane_id))
+        {
+            let next =
+                (pane.breadcrumb_cursor as isize + delta).clamp(0, (count - 1) as isize) as usize;
+            if pane.breadcrumb_cursor != next {
+                pane.breadcrumb_cursor = next;
+                self.stale = true;
+            }
+        }
+        true
+    }
+
+    /// Activate the breadcrumb item under the cursor.
+    fn activate_breadcrumb_cursor(&mut self, pane_id: PaneId) -> bool {
+        let count = self.breadcrumb_item_count(pane_id);
+        if count == 0 {
+            return true;
+        }
+        let index = self
+            .state
+            .active_tab()
+            .and_then(|tab| tab.panes.get(&pane_id))
+            .map_or(0, |pane| pane.breadcrumb_cursor.min(count - 1));
+        let _ = self.activate_breadcrumb_item(pane_id, index);
+        if self.path_bar.active {
+            self.state.focus = FocusId::Breadcrumb(pane_id);
+        }
+        self.stale = true;
+        true
+    }
+
+    /// Route `h`/`l`/`j`/`k` inside the active pane view mode (R-2, R-4).
+    fn pane_view_key(&mut self, press: &KeyPress<'_>) -> bool {
+        if press.ctrl || press.alt {
+            return false;
+        }
+        let FocusId::Pane(pane_id) = self.state.focus else {
+            return false;
+        };
+        let Some(pane) = self
+            .state
+            .active_tab()
+            .and_then(|tab| tab.panes.get(&pane_id))
+        else {
+            return false;
+        };
+        let mode = pane.view_mode;
+        let cursor = pane.cursor;
+        let len = pane.listing.entries.len();
+        let trail_len = pane.columns_trail.len();
+        match mode {
+            ViewMode::Icons => self.icons_view_key(pane_id, press.key, cursor, len),
+            ViewMode::Columns => self.columns_view_key(pane_id, press.key, cursor, trail_len),
+            ViewMode::Details => false,
+        }
+    }
+
+    /// Move one icon-grid cursor step (R-2, C-2).
+    fn icons_view_key(&mut self, pane_id: PaneId, key: &str, cursor: usize, len: usize) -> bool {
+        let next = match key {
+            "h" | "Left" => crate::pane::grid_step_horizontal(cursor, len, -1),
+            "l" | "Right" => crate::pane::grid_step_horizontal(cursor, len, 1),
+            "j" | "Down" => {
+                let cols = self.icons_grid_columns(pane_id);
+                crate::pane::grid_step_vertical(cursor, len, cols, 1)
+            }
+            "k" | "Up" => {
+                let cols = self.icons_grid_columns(pane_id);
+                crate::pane::grid_step_vertical(cursor, len, cols, -1)
+            }
+            _ => return false,
+        };
+        if let Some(pane) = self
+            .state
+            .active_tab_mut()
+            .and_then(|tab| tab.panes.get_mut(&pane_id))
+        {
+            pane.cursor = next;
+        }
+        self.stale = true;
+        true
+    }
+
+    /// The icon-grid column count of one pane (R-2).
+    fn icons_grid_columns(&self, pane_id: PaneId) -> usize {
+        let surface = surface::resolve(&self.theme, "pane");
+        let width = self
+            .pane_content_bounds(pane_id)
+            .map_or(0.0, |bounds| bounds.2);
+        crate::pane::grid_columns_for_surface(width, &surface)
+    }
+
+    /// Route one Miller column navigation key (R-4).
+    fn columns_view_key(
+        &mut self,
+        pane_id: PaneId,
+        key: &str,
+        cursor: usize,
+        trail_len: usize,
+    ) -> bool {
+        match key {
+            "h" | "Left" => {
+                let _ = self.navigate_column_parent(pane_id);
+                self.stale = true;
+                true
+            }
+            "l" | "Right" | "Enter" => {
+                let _ = self.open_column_entry(pane_id, trail_len, cursor);
+                self.stale = true;
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -477,7 +798,7 @@ impl Root {
     /// A fallback menu position near the focused region (R-10, R-181, D-174).
     ///
     /// The sidebar anchor follows the cursor's visible row, clamped inside the
-    /// sidebar viewport when a frame has measured it.
+    /// sidebar viewport when a frame measured it.
     pub fn keyboard_menu_anchor(&self) -> (f32, f32) {
         self.keyboard_menu_geometry().0
     }
@@ -526,7 +847,134 @@ impl Root {
                 let width = measured.then(|| bounds.size.width.as_f32());
                 ((left, y.max(margin)), width)
             }
-            FocusId::Pane(_) | FocusId::Breadcrumb(_) => ((260.0, 112.0), None),
+            FocusId::Pane(id) | FocusId::Breadcrumb(id) => self.pane_menu_geometry(id),
+        }
+    }
+
+    /// The item-anchored context-menu geometry of one pane (R-5).
+    fn pane_menu_geometry(&self, id: PaneId) -> ((f32, f32), Option<f32>) {
+        let Some(pane) = self.state.active_tab().and_then(|tab| tab.panes.get(&id)) else {
+            return ((260.0, 112.0), None);
+        };
+        let Some(bounds) = self.pane_content_bounds(id) else {
+            return ((260.0, 112.0), None);
+        };
+        let surface = surface::resolve(&self.theme, "pane");
+        let grid = match pane.view_mode {
+            ViewMode::Icons => crate::pane::grid_columns_for_surface(bounds.2, &surface),
+            ViewMode::Columns => pane.columns_trail.len(),
+            ViewMode::Details => 0,
+        };
+        let anchor = crate::pane::selected_item_anchor_with(
+            &surface,
+            pane.view_mode,
+            pane.cursor,
+            pane.scroll,
+            bounds,
+            grid,
+        );
+        let anchor = match self.window_size_from_sidebar() {
+            Some(size) => crate::menu::clamp_menu_origin(anchor, (0.0, 0.0), size),
+            None => anchor,
+        };
+        (anchor, None)
+    }
+
+    /// The window size from the measured sidebar scroll bounds.
+    fn window_size_from_sidebar(&self) -> Option<(f32, f32)> {
+        let bounds = self.sidebar.scroll_handle.bounds();
+        let inner_width = bounds.size.width.as_f32();
+        let inner_height = bounds.size.height.as_f32();
+        if inner_width <= 0.0 || inner_height <= 0.0 {
+            return None;
+        }
+        let sidebar = surface::resolve(&self.theme, "sidebar");
+        let pad_x = sidebar.shape.padding_x.as_f32();
+        let pad_y = sidebar.shape.padding_y.as_f32();
+        let share = self.sidebar_share;
+        if !share.is_finite() || share <= 0.0 {
+            return None;
+        }
+        let width = (inner_width + 2.0 * pad_x) / share;
+        let status = surface::resolve(&self.theme, "status");
+        let height = inner_height + 2.0 * pad_y + status.shape.height.as_f32();
+        Some((width, height))
+    }
+
+    /// The content bounds of one pane: left, top, width, and height.
+    fn pane_content_bounds(&self, pane_id: PaneId) -> Option<(f32, f32, f32, f32)> {
+        let (window_width, window_height) = self.window_size_from_sidebar()?;
+        let tab = self.state.active_tab()?;
+        if !tab.panes.contains_key(&pane_id) {
+            return None;
+        }
+        let sidebar_width = window_width * self.sidebar_share;
+        let gutter = super::drag::RESIZE_GUTTER_WIDTH;
+        let main_left = sidebar_width + gutter;
+        let main_width = (window_width - main_left).max(0.0);
+        let status = surface::resolve(&self.theme, "status");
+        let regions_height = (window_height - status.shape.height.as_f32()).max(0.0);
+        let line_height = self.theme.text.size * 1.5;
+        let tabbar = surface::resolve(&self.theme, "tabbar");
+        let chip_height = line_height + 2.0 * tabbar.shape.item_padding_y.as_f32();
+        let tabbar_height = tabbar.shape.add_button_size.as_f32().max(chip_height)
+            + 2.0 * tabbar.shape.padding_y.as_f32();
+        let body_top = tabbar_height;
+        let body_height = (regions_height - body_top).max(0.0);
+        let rect = (main_left, body_top, main_width, body_height);
+        let (left, mut top, width, mut height) = self.split_pane_rect(pane_id, rect);
+        let header = surface::resolve(&self.theme, "pane_header");
+        let header_height = line_height
+            + 2.0 * header.shape.item_padding_y.as_f32()
+            + 2.0 * header.shape.padding_y.as_f32()
+            + header.border.width.as_f32();
+        top += header_height;
+        height = (height - header_height).max(0.0);
+        Some((left, top, width, height))
+    }
+
+    /// Split one main-column body rect for one pane (R-11).
+    fn split_pane_rect(
+        &self,
+        pane_id: PaneId,
+        (left, top, width, height): (f32, f32, f32, f32),
+    ) -> (f32, f32, f32, f32) {
+        let Some((axis, ratio)) = super::model::split_plan(&self.state) else {
+            return (left, top, width, height);
+        };
+        let Some(tab) = self.state.active_tab() else {
+            return (left, top, width, height);
+        };
+        let leaves = tab.root.leaves();
+        let index = leaves.iter().position(|id| *id == pane_id).unwrap_or(0);
+        let gutter = super::drag::RESIZE_GUTTER_WIDTH;
+        match axis {
+            Axis::Horizontal => {
+                let near = width * ratio;
+                if index == 0 {
+                    (left, top, near, height)
+                } else {
+                    (
+                        left + near + gutter,
+                        top,
+                        (width - near - gutter).max(0.0),
+                        height,
+                    )
+                }
+            }
+            Axis::Vertical => {
+                let near = height * ratio;
+                if index == 0 {
+                    (left, top, width, near)
+                } else {
+                    (
+                        left,
+                        top + near + gutter,
+                        width,
+                        (height - near - gutter).max(0.0),
+                    )
+                }
+            }
         }
     }
 
@@ -718,14 +1166,12 @@ impl Root {
 
     /// The key path of the open properties panel (R-114).
     ///
-    /// `Esc` closes the panel and clears the core flag.
+    /// `Esc` and `Enter` close the panel and clear the core flag.
     fn properties_key(&mut self, key: &str) -> Option<bool> {
-        if key != "Esc" {
+        if !matches!(key, "Esc" | "Enter") {
             return None;
         }
-        self.state.properties_open = false;
-        self.refresh_properties_panel();
-        self.overlay = self.derive_overlay();
+        self.close_properties_panel();
         Some(true)
     }
 
@@ -1234,27 +1680,6 @@ fn clear_marks_key(root: &mut Root, press: &KeyPress<'_>) -> bool {
     false
 }
 
-/// Open the editable path bar on `Ctrl+L` in a one-pane tab (R-1).
-///
-/// A split tab keeps the `focus:right` chord so the two panes stay reachable
-/// by keyboard.
-fn path_bar_combo(root: &mut Root, press: &KeyPress<'_>) -> bool {
-    if !press.ctrl || press.alt || press.shift || press.key != "l" {
-        return false;
-    }
-    let split = root
-        .state
-        .active_tab()
-        .is_some_and(|tab| tab.panes.len() >= 2);
-    if split {
-        return false;
-    }
-    if !root.path_bar.active {
-        root.enter_path_bar(None);
-    }
-    true
-}
-
 /// Press one chord on the dispatcher of the focus section (design section 9,
 /// D-32).
 fn press_chord(root: &mut Root, press: &KeyPress<'_>) -> Option<(Step, Option<u32>)> {
@@ -1307,7 +1732,12 @@ fn apply_step(root: &mut Root, step: Step, key_digit: Option<u32>) -> bool {
             if root.run_nav_ux_command(id, None) {
                 return true;
             }
-            root.run_command(id, None)
+            let before = root.state.focus;
+            let handled = root.run_command(id, None);
+            if id.as_str() == "focus:up" {
+                root.sync_breadcrumb_cursor_after_focus(before);
+            }
+            handled
         }
         Step::Miss => {
             root.clear_hint();
@@ -1375,5 +1805,152 @@ pub fn key_name(key: &str, shift: bool) -> (String, bool) {
         (named.to_ascii_uppercase(), false)
     } else {
         (named.to_string(), shift)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bower_core::{AppState, Pane, Tab};
+    use bower_fs::{Local, Storage};
+    use bower_shared::{Listing, Location, PaneId, TabId};
+
+    use crate::root::test_root;
+    use crate::root::test_root_over;
+
+    fn simple_root() -> Root {
+        let at = Location::new_local("/tmp/one");
+        let listing = Listing::empty(at, 0);
+        test_root(AppState::new(Tab::new(
+            TabId(1),
+            Pane::new(PaneId(1), listing),
+        )))
+    }
+
+    fn pane(root: &Root) -> &Pane {
+        root.state
+            .active_tab()
+            .and_then(Tab::focused)
+            .expect("the focused pane")
+    }
+
+    fn pane_mut(root: &mut Root) -> &mut Pane {
+        root.state
+            .active_tab_mut()
+            .and_then(Tab::focused_mut)
+            .expect("the focused pane")
+    }
+
+    #[test]
+    fn ctrl_l_and_ctrl_h_cycle_focus_in_one_pane_mode() {
+        let mut root = simple_root();
+        root.state.sidebar.collapsed = false;
+        root.state.focus = FocusId::Pane(PaneId(1));
+        assert!(root.on_key("l", true, false, false));
+        assert_eq!(root.state.focus, FocusId::Sidebar);
+        assert!(!root.path_bar.active);
+        assert!(root.on_key("h", true, false, false));
+        assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+        assert!(!root.path_bar.active);
+    }
+
+    #[test]
+    fn ctrl_k_and_ctrl_j_move_between_pane_and_breadcrumb() {
+        let mut root = simple_root();
+        root.state.focus = FocusId::Pane(PaneId(1));
+        assert!(root.on_key("k", true, false, false));
+        assert_eq!(root.state.focus, FocusId::Breadcrumb(PaneId(1)));
+        let last = root.breadcrumb_segments(PaneId(1)).len() - 1;
+        assert_eq!(pane(&root).breadcrumb_cursor, last);
+        let count = root.breadcrumb_item_count(PaneId(1));
+        assert!(root.on_key("l", false, false, false));
+        assert_eq!(pane(&root).breadcrumb_cursor, last + 1);
+        assert!(root.on_key("h", false, false, false));
+        assert_eq!(pane(&root).breadcrumb_cursor, last);
+        for _ in 0..count + 2 {
+            assert!(root.on_key("l", false, false, false));
+        }
+        assert_eq!(pane(&root).breadcrumb_cursor, count - 1);
+        for _ in 0..count + 2 {
+            assert!(root.on_key("h", false, false, false));
+        }
+        assert_eq!(pane(&root).breadcrumb_cursor, 0);
+        assert!(root.on_key("j", true, false, false));
+        assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+    }
+
+    #[test]
+    fn breadcrumb_enter_navigates_and_esc_exits_path_bar() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Local::new();
+        let base = Location::new_local(dir.path());
+        let child = base.join("alpha");
+        storage.create_dir(&child).unwrap();
+        let mut root = test_root_over(&storage, &child);
+        root.state.focus = FocusId::Breadcrumb(PaneId(1));
+        let segments = root.breadcrumb_segments(PaneId(1));
+        let parent = segments.len() - 2;
+        pane_mut(&mut root).breadcrumb_cursor = parent;
+        assert!(root.on_key("Enter", false, false, false));
+        assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+        assert_eq!(pane(&root).at, base);
+
+        root.state.focus = FocusId::Breadcrumb(PaneId(1));
+        let segments = root.breadcrumb_segments(PaneId(1));
+        pane_mut(&mut root).breadcrumb_cursor = segments.len() - 1;
+        assert!(root.on_key("Enter", false, false, false));
+        assert!(root.path_bar.active);
+        assert_eq!(root.state.focus, FocusId::Breadcrumb(PaneId(1)));
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(!root.path_bar.active);
+        assert_eq!(root.state.focus, FocusId::Breadcrumb(PaneId(1)));
+        assert!(root.on_key("Esc", false, false, false));
+        assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+
+        root.state.focus = FocusId::Breadcrumb(PaneId(1));
+        let count = root.breadcrumb_segments(PaneId(1)).len();
+        pane_mut(&mut root).breadcrumb_cursor = count + 3;
+        assert!(root.on_key("Enter", false, false, false));
+        assert_eq!(root.overlay, Overlay::ViewSettings);
+        assert!(root.view_settings.as_ref().is_some_and(|state| state.open));
+    }
+
+    #[test]
+    fn icons_and_columns_view_keys_move_the_cursor() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Local::new();
+        let base = Location::new_local(dir.path());
+        storage.write(&base.join("a.txt"), b"").unwrap();
+        storage.write(&base.join("b.txt"), b"").unwrap();
+        storage.write(&base.join("c.txt"), b"").unwrap();
+        let child = base.join("sub");
+        storage.create_dir(&child).unwrap();
+        storage.write(&child.join("in.txt"), b"").unwrap();
+        let mut root = test_root_over(&storage, &base);
+        pane_mut(&mut root).view_mode = ViewMode::Icons;
+        pane_mut(&mut root).cursor = 0;
+        assert!(root.on_key("l", false, false, false));
+        assert_eq!(pane(&root).cursor, 1);
+        assert!(root.on_key("h", false, false, false));
+        assert_eq!(pane(&root).cursor, 0);
+        assert!(root.on_key("j", false, false, false));
+        assert_eq!(pane(&root).cursor, 1);
+        assert!(root.on_key("k", false, false, false));
+        assert_eq!(pane(&root).cursor, 0);
+
+        pane_mut(&mut root).view_mode = ViewMode::Columns;
+        let index = pane(&root)
+            .listing
+            .entries
+            .iter()
+            .position(|entry| entry.name_lossy() == "sub")
+            .expect("the sub directory");
+        pane_mut(&mut root).cursor = index;
+        root.state.focus = FocusId::Pane(PaneId(1));
+        assert!(root.on_key("Enter", false, false, false));
+        assert_eq!(pane(&root).at, child);
+        assert!(!pane(&root).columns_trail.is_empty());
+        assert!(root.on_key("h", false, false, false));
+        assert_eq!(pane(&root).at, base);
     }
 }

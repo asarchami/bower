@@ -249,7 +249,7 @@ fn breadcrumb_empty_click_and_double_click_open_the_path_bar(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn ctrl_l_expands_tilde_and_tab_completes_the_path(cx: &mut TestAppContext) {
+fn breadcrumb_enter_expands_tilde_and_tab_completes_the_path(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let storage = Local::new();
     let base = Location::new_local(dir.path());
@@ -264,9 +264,11 @@ fn ctrl_l_expands_tilde_and_tab_completes_the_path(cx: &mut TestAppContext) {
     cx.update(crate::root::install_key_bindings);
     let (window, view) = live_window(root, cx);
     cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        window.render_frame(cx);
-        window.press("ctrl-l", cx);
+        for _ in 0..2 {
+            window.render_frame(cx);
+        }
+        window.press("ctrl-k", cx);
+        window.press("enter", cx);
         view.read_with(cx, |root, _| {
             assert!(root.path_bar.active);
             assert_eq!(root.path_bar.pane, Some(PaneId(1)));
@@ -302,7 +304,8 @@ fn ctrl_l_expands_tilde_and_tab_completes_the_path(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-fn enter_path_bar_relative(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn breadcrumb_relative_path_navigates(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let storage = Local::new();
     let base = Location::new_local(dir.path());
@@ -314,7 +317,8 @@ fn enter_path_bar_relative(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        window.press("ctrl-l", cx);
+        window.press("ctrl-k", cx);
+        window.press("enter", cx);
         window.input("alpha", cx);
         window.press("enter", cx);
         view.read_with(cx, |root, _| {
@@ -325,19 +329,16 @@ fn enter_path_bar_relative(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-#[gpui_kit::test]
-fn ctrl_l_relative_path_navigates(cx: &mut TestAppContext) {
-    enter_path_bar_relative(cx);
-}
-
 #[test]
-fn ctrl_l_reports_a_missing_path_and_keeps_the_bar() {
+fn breadcrumb_reports_a_missing_path_and_keeps_the_bar() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Local::new();
     let base = Location::new_local(dir.path());
     let mut root = root_at(&storage, &base, handles());
     root.state.focus = FocusId::Pane(PaneId(1));
-    assert!(root.on_key("l", true, false, false));
+    assert!(root.on_key("k", true, false, false));
+    assert_eq!(root.state.focus, FocusId::Breadcrumb(PaneId(1)));
+    assert!(root.on_key("Enter", false, false, false));
     assert!(root.path_bar.active);
     for ch in "missing".chars() {
         assert!(root.on_key(&ch.to_string(), false, false, false));
