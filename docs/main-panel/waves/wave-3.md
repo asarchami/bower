@@ -14,7 +14,7 @@ Shared interfaces: `docs/main-panel/design.md` (`Approach` steps 3–5, `Mouse s
   - Done when: `cargo test -p bower-ui icons && cargo test -p bower-ui surface && cargo test -p bower-ui --test theme` pass with zero literal-style violations.
   - Watch: Do not add unregistered surface names outside `KNOWN_SURFACES`. Keep all numeric `px(...)` values inside `surface.rs`.
 
-- [ ] W3-T2 Add right-side `+` new-tab button with hover state and tooltip to `TabBar` | files: crates/bower-ui/src/tabbar.rs | test: cargo test -p bower-ui tabbar && cargo test -p bower-ui --test theme | commit: feat(ui): add + new-tab button to right side of tab bar
+- [x] W3-T2 Add right-side `+` new-tab button with hover state and tooltip to `TabBar` | files: crates/bower-ui/src/tabbar.rs | test: cargo test -p bower-ui tabbar && cargo test -p bower-ui --test theme | commit: feat(ui): add + new-tab button to right side of tab bar
   - Why: R-9, N-2, C-2
   - Context: Read `crates/bower-ui/src/tabbar.rs` (`TabBar`, `element_with` L157–220).
   - Steps:

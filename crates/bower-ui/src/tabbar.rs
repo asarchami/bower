@@ -9,13 +9,19 @@ use bower_shared::Scheme;
 
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    AnyElement, Context, Div, FontWeight, IntoElement, ParentElement, Pixels, Render, Rgba, Styled,
-    Window, div, px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, Rgba, Role, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use crate::surface::{self, ResolvedSurface};
 
 /// The marker text of a tab that holds a remote pane or SSH session (R-6, R-15).
 pub const REMOTE_MARKER: &str = "SSH";
+
+/// The element id of the new-tab button (R-9).
+pub const ADD_BUTTON_ID: &str = "tab-add";
+
+/// The tooltip text of the new-tab button (R-9).
+pub const ADD_TOOLTIP: &str = "New tab";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// One drawn chip of the tab bar.
@@ -112,6 +118,8 @@ pub struct TabBar {
     pub theme: Theme,
     /// The chip under the pointer, when a chip draws a hover tint (R-183).
     pub hover: Option<usize>,
+    /// True when the pointer is over the new-tab button (R-9).
+    pub add_hover: bool,
 }
 
 impl TabBar {
@@ -121,6 +129,7 @@ impl TabBar {
             chips,
             theme,
             hover: None,
+            add_hover: false,
         }
     }
 
@@ -142,7 +151,46 @@ impl TabBar {
         }
     }
 
-    /// The row of chips.
+    /// The background colour of the new-tab button on hover (R-9).
+    pub fn add_background(&self) -> Option<Rgba> {
+        let style = surface::resolve(&self.theme, "tabbar");
+        self.add_background_with(&style)
+    }
+
+    /// The background colour of the new-tab button from a resolved style.
+    fn add_background_with(&self, style: &ResolvedSurface) -> Option<Rgba> {
+        self.add_hover.then_some(style.hover_bg)
+    }
+
+    /// The tooltip text of the new-tab button while the pointer is over it
+    /// (R-9).
+    pub fn add_tooltip(&self) -> Option<&'static str> {
+        self.add_hover.then_some(ADD_TOOLTIP)
+    }
+
+    /// The new-tab button at the right end of the bar (R-9).
+    fn add_button(&self, style: &ResolvedSurface) -> Stateful<Div> {
+        let mut button = div()
+            .id(ADD_BUTTON_ID)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .w(style.shape.add_button_size)
+            .h(style.shape.add_button_size)
+            .rounded(style.radius)
+            .text_size(px(style.shape.icon_size))
+            .text_color(style.fg)
+            .role(Role::Button)
+            .aria_label(ADD_TOOLTIP)
+            .child(crate::icons::new_tab_icon());
+        if let Some(background) = self.add_background_with(style) {
+            button = button.bg(background);
+        }
+        button
+    }
+
+    /// The row of chips and the new-tab button.
     pub fn element(&self) -> AnyElement {
         self.element_with(
             |_, chip| chip.into_any_element(),
@@ -151,18 +199,49 @@ impl TabBar {
     }
 
     /// The row of chips, with one hook on each chip and one hook on the row
-    /// (R-178, R-183).
+    /// (R-9, R-178, R-183).
     ///
     /// `on_chip` takes the chip index and the drawn chip. `on_bar` takes the
-    /// drawn row, which covers the empty area of the bar. The root attaches
+    /// drawn row, which covers the empty area of the bar. The new-tab button
+    /// takes its default hook. The root attaches the pointer listeners there,
+    /// so this module names no view of the window.
+    pub fn element_with(
+        &self,
+        on_chip: impl FnMut(usize, Div) -> AnyElement,
+        on_bar: impl FnOnce(Div) -> AnyElement,
+    ) -> AnyElement {
+        self.element_with_add(on_chip, on_bar, |add| add.into_any_element())
+    }
+
+    /// The row of chips, with one hook on each chip, one hook on the row, and
+    /// one hook on the new-tab button (R-9, R-178, R-183).
+    ///
+    /// `on_chip` takes the chip index and the drawn chip. `on_bar` takes the
+    /// drawn row, which covers the empty area of the bar. `on_add` takes the
+    /// drawn new-tab button at the right end of the bar. The root attaches
     /// the pointer listeners there, so this module names no view of the
     /// window.
-    pub fn element_with(
+    pub fn element_with_add(
         &self,
         mut on_chip: impl FnMut(usize, Div) -> AnyElement,
         on_bar: impl FnOnce(Div) -> AnyElement,
+        on_add: impl FnOnce(Stateful<Div>) -> AnyElement,
     ) -> AnyElement {
         let style = surface::resolve(&self.theme, "tabbar");
+        let mut chips_row = div().flex().flex_row().flex_1().gap(style.shape.gap);
+        for (index, chip) in self.chips.iter().enumerate() {
+            let chip_row = self.chip_row(&style, index, chip);
+            chips_row = chips_row.child(on_chip(index, chip_row));
+        }
+        let row = self
+            .styled_row(&style)
+            .child(chips_row)
+            .child(on_add(self.add_button(&style)));
+        on_bar(row)
+    }
+
+    /// The outer row of the tab bar with its surface style (R-9).
+    fn styled_row(&self, style: &ResolvedSurface) -> Div {
         let mut row = div()
             .flex()
             .flex_row()
@@ -190,28 +269,30 @@ impl TabBar {
                 .border(style.border.width)
                 .border_color(style.border.color);
         }
-        for (index, chip) in self.chips.iter().enumerate() {
-            let mut chip_row = div()
-                .flex()
-                .flex_row()
-                .px(style.shape.item_padding_x)
-                .py(style.shape.item_padding_y)
-                .text_size(px(style.font.size))
-                .text_color(if chip.active {
-                    style.fg
-                } else {
-                    style.muted_fg
-                })
-                .child(chip_text(chip));
-            if style.shape.height != Pixels::default() {
-                chip_row = chip_row.h(style.shape.height);
-            }
-            if let Some(background) = self.chip_background_with(&style, index) {
-                chip_row = chip_row.bg(background);
-            }
-            row = row.child(on_chip(index, chip_row));
+        row
+    }
+
+    /// One chip row with its active, hover, or plain background (R-178, R-183).
+    fn chip_row(&self, style: &ResolvedSurface, index: usize, chip: &TabChip) -> Div {
+        let mut chip_row = div()
+            .flex()
+            .flex_row()
+            .px(style.shape.item_padding_x)
+            .py(style.shape.item_padding_y)
+            .text_size(px(style.font.size))
+            .text_color(if chip.active {
+                style.fg
+            } else {
+                style.muted_fg
+            })
+            .child(chip_text(chip));
+        if style.shape.height != Pixels::default() {
+            chip_row = chip_row.h(style.shape.height);
         }
-        on_bar(row)
+        if let Some(background) = self.chip_background_with(style, index) {
+            chip_row = chip_row.bg(background);
+        }
+        chip_row
     }
 }
 
@@ -231,7 +312,10 @@ mod tests {
 
     use super::*;
     use crate::colour::{self, token};
-    use crate::gpui_prelude::StyleRefinement;
+    use crate::gpui_prelude::test::{TestSupportExt, TestWindowExt};
+    use crate::gpui_prelude::{
+        AppContext, Bounds, StyleRefinement, TestAppContext, WindowBounds, WindowOptions,
+    };
 
     fn theme_with(text: &str) -> Theme {
         Theme::from_text(Path::new("/tmp/theme-tabbar.toml"), text).expect("the theme text parses")
@@ -555,5 +639,130 @@ mod tests {
         assert_eq!(chips[0].text.color, Some(colour::hex("#303132").into()));
         assert_eq!(chips[1].background, Some(colour::hex("#404142").into()));
         assert_eq!(chips[2].background, Some(colour::hex("#505152").into()));
+    }
+
+    fn add_style(bar: &TabBar) -> StyleRefinement {
+        let mut add = None;
+        let _ = bar.element_with_add(
+            |_, chip| chip.into_any_element(),
+            |row| row.into_any_element(),
+            |mut control| {
+                add = Some(control.style().clone());
+                control.into_any_element()
+            },
+        );
+        add.expect("the add button draws")
+    }
+
+    #[test]
+    fn the_new_tab_button_takes_the_hover_tint_and_tooltip() {
+        let theme = Theme::default();
+        let style = surface::resolve(&theme, "tabbar");
+        let mut bar = TabBar::new(chips(&three_tabs(), 0, &[]), theme.clone());
+        assert!(!bar.add_hover);
+        assert_eq!(bar.add_background(), None);
+        assert_eq!(bar.add_tooltip(), None);
+
+        let idle = add_style(&bar);
+        assert_eq!(idle.background, None);
+        assert_eq!(idle.size.width, Some(style.shape.add_button_size.into()));
+        assert_eq!(idle.size.height, Some(style.shape.add_button_size.into()));
+        assert_eq!(idle.text.font_size, Some(px(style.shape.icon_size).into()));
+
+        bar.add_hover = true;
+        assert_eq!(bar.add_background(), Some(token(&theme, "row", "hover_bg")));
+        assert_eq!(bar.add_tooltip(), Some("New tab"));
+        let hovered = add_style(&bar);
+        assert_eq!(
+            hovered.background,
+            Some(token(&theme, "row", "hover_bg").into())
+        );
+    }
+
+    #[test]
+    fn element_with_add_keeps_the_chips_and_hooks_the_add_button() {
+        let bar = TabBar::new(chips(&three_tabs(), 1, &[]), Theme::default());
+        let mut seen_chips = Vec::new();
+        let mut seen_bar = false;
+        let mut seen_add = 0;
+        let _ = bar.element_with_add(
+            |index, chip| {
+                seen_chips.push(index);
+                chip.into_any_element()
+            },
+            |row| {
+                seen_bar = true;
+                row.into_any_element()
+            },
+            |add| {
+                seen_add += 1;
+                add.into_any_element()
+            },
+        );
+        assert_eq!(seen_chips, vec![0, 1, 2]);
+        assert!(seen_bar);
+        assert_eq!(seen_add, 1);
+    }
+
+    struct TabBarProbe {
+        bar: TabBar,
+    }
+
+    impl Render for TabBarProbe {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().w_full().child(self.bar.element_with_add(
+                |index, chip| {
+                    chip.id(("probe-chip", index))
+                        .test_support()
+                        .into_any_element()
+                },
+                |row| row.id("tab-bar").w_full().test_support().into_any_element(),
+                |add| add.test_support().into_any_element(),
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_new_tab_button_draws_on_the_right_and_keeps_the_chips_on_the_left(
+        cx: &mut TestAppContext,
+    ) {
+        let theme = Theme::default();
+        let bar = TabBar::new(chips(&three_tabs(), 0, &[]), theme.clone());
+        let (window, _view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let bounds = Bounds::maximized(None, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| TabBarProbe { bar }),
+            )
+            .expect("the test window opens")
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let bar_bounds = window.find("tab-bar").bounds();
+            let add_bounds = window.find(ADD_BUTTON_ID).bounds();
+            let first = window.find(("probe-chip", 0usize)).bounds();
+            let second = window.find(("probe-chip", 1usize)).bounds();
+            let third = window.find(("probe-chip", 2usize)).bounds();
+            let style = surface::resolve(&theme, "tabbar");
+            let expected_right = bar_bounds.right() - style.shape.padding_x;
+            let gap = (expected_right - add_bounds.right()).as_f32().abs();
+            assert!(
+                gap < 1.0,
+                "the add button must sit at the right edge: {gap}"
+            );
+            assert!(
+                add_bounds.left() > third.right(),
+                "the add button must follow the chips"
+            );
+            assert!(second.left() > first.right());
+            assert!(third.left() > second.right());
+        })
+        .expect("the tab bar frame draws");
     }
 }
