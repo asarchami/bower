@@ -40,7 +40,7 @@ pub use elevated::{
 };
 pub use filter::Glob;
 pub use find::{Engine, FileListJob, RowStream, ScanCancel, choose, from_setting, program_on_path};
-pub use local::{Local, is_writable};
+pub use local::{Local, is_writable, owner_names_for};
 pub use router::{ElevatedRouter, Router};
 pub use size::folder_size;
 pub use sort::{SortKey, SortOptions, sort_entries, sort_entries_with};

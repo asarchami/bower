@@ -670,7 +670,11 @@ impl Root {
             (Some(list), None) => self.single_column(list, width, cx),
             (None, _) => self.empty_column(),
         };
-        let mut column = div().flex().flex_col().flex_1();
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(crate::pane::ZERO_MIN);
         if self.tab_bar_visible() {
             column = column.child(self.tab_bar_element(cx));
         }
@@ -689,7 +693,7 @@ impl Root {
     }
 
     /// True when the tab bar draws (R-10).
-    fn tab_bar_visible(&self) -> bool {
+    pub(super) fn tab_bar_visible(&self) -> bool {
         !(self.state.auto_hide_single_tab && self.state.tabs.len() <= 1)
     }
 
@@ -747,15 +751,26 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Div {
         let pane = focus_pane(&self.state).map(|pane| (pane.id, pane.at.clone(), pane.root));
-        div().flex().flex_col().flex_1().child(self.pane_box(
-            PaneBoxInput {
-                boxed: div().flex().flex_col().flex_1(),
-                pane,
-                list,
-                width,
-            },
-            cx,
-        ))
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(crate::pane::ZERO_MIN)
+            .child(
+                self.pane_box(
+                    PaneBoxInput {
+                        boxed: div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(crate::pane::ZERO_MIN),
+                        pane,
+                        list,
+                        width,
+                    },
+                    cx,
+                ),
+            )
     }
 
     /// Build the body of a tab before the first list builds (design section 5).
@@ -1762,19 +1777,16 @@ fn attach_pane_box_scroll(
             if changed && root.needs_rebuild() {
                 root.rebuild_views(window, cx);
             }
-            let cursor = root
+            let pane = root
                 .state
                 .active_tab()
                 .and_then(|tab| tab.panes.get(&pane_id))
-                .map(|pane| pane.cursor);
-            if let Some(cursor) = cursor {
+                .map(|pane| (pane.view_mode, pane.cursor));
+            if let Some((mode, cursor)) = pane {
+                let cols = scroll_list.read_with(cx, |state, _| state.delegate().grid_columns());
+                let row = crate::pane::selection_row(mode, cursor, cols);
                 scroll_list.update(cx, |state, cx| {
-                    state.scroll_to_item(
-                        IndexPath::new(cursor),
-                        ScrollStrategy::Nearest,
-                        window,
-                        cx,
-                    );
+                    state.scroll_to_item(IndexPath::new(row), ScrollStrategy::Nearest, window, cx);
                 });
             }
             cx.notify();
@@ -1826,7 +1838,10 @@ fn details_sort_key(target: DetailsHeader) -> Option<SortKey> {
         DetailsHeader::Name => Some(SortKey::Name),
         DetailsHeader::Column(DetailsColumn::Size) => Some(SortKey::Size),
         DetailsHeader::Column(DetailsColumn::Modified) => Some(SortKey::Mtime),
-        DetailsHeader::Column(_) => None,
+        DetailsHeader::Column(DetailsColumn::Permissions) => Some(SortKey::Permissions),
+        DetailsHeader::Column(DetailsColumn::Owner) => Some(SortKey::Owner),
+        DetailsHeader::Column(DetailsColumn::Group) => Some(SortKey::Group),
+        DetailsHeader::Column(DetailsColumn::Type) => Some(SortKey::Type),
     }
 }
 

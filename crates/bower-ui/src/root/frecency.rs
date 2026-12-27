@@ -852,9 +852,25 @@ impl Root {
             0 => self.run_command(CommandId("view:split-v"), None),
             1 => self.run_command(CommandId("view:split-h"), None),
             2 => self.run_command(CommandId("find:current"), None),
-            3 => self.open_view_settings(pane_id, (0.0, 0.0)),
+            3 => {
+                let anchor = self.view_settings_anchor(pane_id);
+                self.open_view_settings(pane_id, anchor)
+            }
             _ => false,
         }
+    }
+
+    /// The popover anchor near the right-side View settings toolbar button
+    /// (R-1).
+    fn view_settings_anchor(&self, pane_id: PaneId) -> (f32, f32) {
+        let Some((left, top, width, _)) = self.pane_content_bounds(pane_id) else {
+            return (0.0, 0.0);
+        };
+        let header = crate::surface::resolve(&self.theme, "pane_header");
+        let button = header.shape.toolbar_button_size.as_f32();
+        let padding = header.shape.padding_x.as_f32();
+        let x = (left + width - padding - button).max(left);
+        (x, top.max(0.0))
     }
 
     /// Keep the tab focus on one breadcrumb pane before a toolbar command

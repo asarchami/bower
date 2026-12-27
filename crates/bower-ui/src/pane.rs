@@ -21,14 +21,17 @@ use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListSta
 use crate::gpui_prelude::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Empty, Entity, ExternalDragPayload,
     FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, Point, Rgba, Role, Stateful, StatefulInteractiveElement, Styled,
-    TestSupportExt, WeakEntity, Window, div, px,
+    ParentElement, Pixels, Point, Rgba, Role, ScrollHandle, Stateful, StatefulInteractiveElement,
+    Styled, TestSupportExt, WeakEntity, Window, div, point, px,
 };
 use crate::root::Root;
 use crate::surface::ResolvedSurface;
 
 /// The height of one row at the default text size, in logical pixels.
 pub const ROW_HEIGHT: f32 = 22.0;
+
+/// The zero minimum width that lets a flex child shrink below its content.
+pub const ZERO_MIN: Pixels = px(0.0);
 
 /// The number of name lines of one icon tile (R-2).
 pub const TILE_NAME_LINES: usize = 2;
@@ -266,6 +269,10 @@ pub fn active_details_header(sort: SortKey) -> Option<DetailsHeader> {
         SortKey::Name => Some(DetailsHeader::Name),
         SortKey::Size => Some(DetailsHeader::Column(DetailsColumn::Size)),
         SortKey::Mtime => Some(DetailsHeader::Column(DetailsColumn::Modified)),
+        SortKey::Permissions => Some(DetailsHeader::Column(DetailsColumn::Permissions)),
+        SortKey::Owner => Some(DetailsHeader::Column(DetailsColumn::Owner)),
+        SortKey::Group => Some(DetailsHeader::Column(DetailsColumn::Group)),
+        SortKey::Type => Some(DetailsHeader::Column(DetailsColumn::Type)),
         SortKey::Ext => None,
     }
 }
@@ -318,8 +325,8 @@ pub fn details_cell_text(rows: &RowSource, index: usize, column: DetailsColumn) 
             .perms
             .map(|perms| perms.symbols())
             .unwrap_or_else(|| "-".to_string()),
-        DetailsColumn::Owner => entry.uid.to_string(),
-        DetailsColumn::Group => entry.gid.to_string(),
+        DetailsColumn::Owner => owner_name(&rows.owner_names.users, entry.uid),
+        DetailsColumn::Group => owner_name(&rows.owner_names.groups, entry.gid),
         DetailsColumn::Type => entry.kind.label().to_string(),
     };
     Some(text)
@@ -334,6 +341,11 @@ pub struct DetailsRowCell {
     pub text: String,
     /// The aligned width, or `None` for the flex name cell (R-3).
     pub width: Option<Pixels>,
+}
+
+/// The account name for one id, or the numeric id when the table misses it.
+fn owner_name(names: &std::collections::HashMap<u32, String>, id: u32) -> String {
+    names.get(&id).cloned().unwrap_or_else(|| id.to_string())
 }
 
 /// The aligned cells of one `Details` row (R-3).
@@ -535,6 +547,8 @@ pub struct RowSource {
     pub columns_trail: Vec<ColumnSlice>,
     /// The pane that holds the rows (R-5).
     pub pane_id: PaneId,
+    /// The owner and group names for the Details columns (R-3).
+    pub owner_names: bower_shared::OwnerNames,
 }
 
 /// The inputs of one row source (R-148).
@@ -570,6 +584,7 @@ impl RowSource {
             reverse: input.pane.reverse,
             columns_trail: input.pane.columns_trail.clone(),
             pane_id: input.pane.id,
+            owner_names: bower_shared::OwnerNames::default(),
         }
     }
 
@@ -581,6 +596,12 @@ impl RowSource {
     /// Build one row source from one input group (R-35, R-148).
     pub fn new(input: RowInput<'_>) -> Self {
         Self::from_input(input)
+    }
+
+    /// Add the owner and group names for the Details columns (R-3).
+    pub fn with_owner_names(mut self, names: bower_shared::OwnerNames) -> Self {
+        self.owner_names = names;
+        self
     }
 
     /// Add the cut or copy flag of each row (R-109).
@@ -835,6 +856,7 @@ struct RowPointer {
     index: usize,
     at: Location,
     is_dir: bool,
+    icon_tile: bool,
 }
 
 /// One pointer position in logical pixels (R-175).
@@ -882,6 +904,7 @@ fn row_click_handler(
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let sink = pointer.sink.clone();
     let index = pointer.index;
+    let icon_tile = pointer.icon_tile;
     move |event: &ClickEvent, window, cx| {
         let action = click_action(event);
         let Some(root) = sink.root.upgrade() else {
@@ -891,10 +914,13 @@ fn row_click_handler(
             if root.take_drag_suppress_click() {
                 return true;
             }
+            if icon_tile {
+                root.click_row_in(sink.pane, index);
+            }
             root.handle_pane_row_click(sink.pane, index, action, window, cx);
             false
         });
-        if suppressed || action == PaneRowClick::Enter {
+        if suppressed || action == PaneRowClick::Enter || icon_tile {
             cx.stop_propagation();
         }
     }
@@ -1243,6 +1269,10 @@ pub struct PaneDelegate {
     pub hover_tile: Option<usize>,
     /// The Miller column entry under the pointer (R-4, C-2).
     pub hover_column_entry: Option<(usize, usize)>,
+    /// The horizontal scroll state of the Miller columns strip (R-4).
+    pub columns_scroll: ScrollHandle,
+    /// The column count that the scroll state last followed (R-4).
+    columns_scroll_columns: usize,
 }
 
 impl PaneDelegate {
@@ -1263,6 +1293,8 @@ impl PaneDelegate {
             hover_header: None,
             hover_tile: None,
             hover_column_entry: None,
+            columns_scroll: ScrollHandle::new(),
+            columns_scroll_columns: 0,
         }
     }
 
@@ -1274,6 +1306,23 @@ impl PaneDelegate {
     /// The icon-grid row count of the current listing (R-2, D-4).
     pub fn grid_rows(&self) -> usize {
         grid_row_count(self.source.count(), self.grid_columns())
+    }
+
+    /// Keep the rightmost active Miller column visible (R-4).
+    fn sync_columns_scroll(&mut self, columns: usize) -> bool {
+        if columns == self.columns_scroll_columns {
+            return false;
+        }
+        let viewport = self.columns_scroll.bounds().size.width.as_f32();
+        if viewport <= 0.0 {
+            return false;
+        }
+        self.columns_scroll_columns = columns;
+        let total = columns_strip_width(columns, &self.surface);
+        let offset_x = (total - viewport).max(0.0);
+        let y = self.columns_scroll.offset().y;
+        self.columns_scroll.set_offset(point(px(-offset_x), y));
+        true
     }
 
     /// The state of one row (D-57).
@@ -1433,6 +1482,7 @@ impl PaneDelegate {
                 index,
                 at: self.source.at.join(&entry.name),
                 is_dir: entry.kind == Kind::Dir,
+                icon_tile: true,
             };
             tile = attach_pointer_handlers(tile, &pointer);
         }
@@ -1483,6 +1533,7 @@ impl PaneDelegate {
             index,
             at: self.source.at.join(&entry.name),
             is_dir: entry.kind == Kind::Dir,
+            icon_tile: false,
         };
         Some(attach_list_pointer_handlers(row, &pointer))
     }
@@ -1500,20 +1551,26 @@ impl PaneDelegate {
             return None;
         }
         let end = (start + cols).min(count);
-        let row = ListItem::new(("grid-row", grid_row))
-            .w_full()
-            .h(px(tile_row_height(&self.surface)))
+        let mut tiles = div()
+            .flex()
+            .flex_row()
+            .items_center()
             .gap(self.surface.shape.item_gap)
-            .text_size(px(self.surface.font.size))
-            .text_color(self.surface.fg);
-        let mut row = self.styled_list_row(row);
+            .w_full()
+            .h_full();
         let list = cx.weak_entity();
         for index in start..end {
             if let Some(entry) = self.source.entry(index) {
-                row = row.child(self.tile_element(index, entry, &list));
+                tiles = tiles.child(self.tile_element(index, entry, &list));
             }
         }
-        Some(row)
+        let row = ListItem::new(("grid-row", grid_row))
+            .w_full()
+            .h(px(tile_row_height(&self.surface)))
+            .text_size(px(self.surface.font.size))
+            .text_color(self.surface.fg)
+            .child(tiles);
+        Some(self.styled_list_row(row))
     }
 
     /// The row state of one Miller column cell (R-4).
@@ -1669,6 +1726,7 @@ impl PaneDelegate {
                 index: ctx.row,
                 at: ctx.info.at.join(&ctx.entry.name),
                 is_dir: ctx.entry.kind == Kind::Dir,
+                icon_tile: false,
             };
             return attach_pointer_handlers(cell, &pointer);
         }
@@ -1728,13 +1786,7 @@ impl PaneDelegate {
         let columns = info.len();
         let width = px(columns_strip_width(columns, &self.surface));
         let list = cx.weak_entity();
-        let base_row = ListItem::new(("columns-row", row))
-            .flex_row()
-            .w(width)
-            .h(px(row_height(&self.surface)))
-            .text_size(px(self.surface.font.size))
-            .text_color(self.surface.fg);
-        let mut strip_row = self.styled_list_row(base_row);
+        let mut strip = div().flex().flex_row().w(width).h_full();
         for (column, column_info) in info.iter().enumerate() {
             let entry = if column < self.source.columns_trail.len() {
                 let slice = &self.source.columns_trail[column];
@@ -1745,7 +1797,7 @@ impl PaneDelegate {
             let Some(entry) = entry else {
                 continue;
             };
-            strip_row = strip_row.child(self.column_cell(ColumnCellContext {
+            strip = strip.child(self.column_cell(ColumnCellContext {
                 column,
                 row,
                 entry,
@@ -1753,7 +1805,13 @@ impl PaneDelegate {
                 list: &list,
             }));
         }
-        Some(strip_row)
+        let base_row = ListItem::new(("columns-row", row))
+            .w(width)
+            .h(px(row_height(&self.surface)))
+            .text_size(px(self.surface.font.size))
+            .text_color(self.surface.fg)
+            .child(strip);
+        Some(self.styled_list_row(base_row))
     }
 
     /// The resolved icon colour of one entry (R-2, R-4).
@@ -1998,7 +2056,7 @@ impl PaneView {
     /// R-4).
     pub fn element_in<C: AppContext>(
         state: &Entity<ListState<PaneDelegate>>,
-        cx: &C,
+        cx: &mut C,
     ) -> AnyElement {
         let snapshot = pane_view_snapshot(state, cx);
         let list = List::new(state);
@@ -2015,8 +2073,18 @@ impl PaneView {
             }
             ViewMode::Icons => pane_column_element(None, list),
             ViewMode::Columns => {
-                let columns = state.read_with(cx, |list, _| list.delegate().source.column_count());
-                columns_strip_element(list, columns, &snapshot.surface)
+                let (columns, scroll) = state.read_with(cx, |list, _| {
+                    (
+                        list.delegate().source.column_count(),
+                        list.delegate().columns_scroll.clone(),
+                    )
+                });
+                state.update(cx, |list, cx| {
+                    if list.delegate_mut().sync_columns_scroll(columns) {
+                        cx.notify();
+                    }
+                });
+                columns_strip_element(list, columns, &snapshot.surface, &scroll)
             }
         }
     }
@@ -2117,18 +2185,22 @@ fn columns_strip_element(
     list: impl IntoElement,
     columns: usize,
     surface: &ResolvedSurface,
+    scroll: &ScrollHandle,
 ) -> AnyElement {
     let width = px(columns_strip_width(columns, surface));
     div()
         .flex()
         .flex_col()
         .size_full()
+        .min_w(ZERO_MIN)
         .child(
             div()
                 .id("pane-columns-scroll")
                 .flex_1()
                 .w_full()
+                .min_w(ZERO_MIN)
                 .overflow_x_scroll()
+                .track_scroll(scroll)
                 .child(div().w(width).h_full().child(list)),
         )
         .into_any_element()
@@ -2282,6 +2354,7 @@ mod tests {
             reverse: false,
             columns_trail: Vec::new(),
             pane_id: PaneId(1),
+            owner_names: bower_shared::OwnerNames::default(),
         }
     }
 
@@ -3067,6 +3140,51 @@ mod tests {
             details_cell_text(&rows, 0, DetailsColumn::Permissions).as_deref(),
             Some("rw-r--r--")
         );
+    }
+
+    #[test]
+    fn details_owner_group_names_and_all_sort_headers_work() {
+        let theme = shipped();
+        let style = surface::resolve(&theme, "pane");
+        let mut rows = rows_of(
+            vec![{
+                let mut entry = Entry::file("alpha.txt");
+                entry.uid = 1000;
+                entry.gid = 100;
+                entry
+            }],
+            LineMode::All,
+            Location::new_local("/tmp"),
+        );
+        rows.details_columns = vec![
+            DetailsColumn::Permissions,
+            DetailsColumn::Owner,
+            DetailsColumn::Group,
+            DetailsColumn::Type,
+        ];
+        rows.owner_names.users.insert(1000, "alice".to_string());
+        rows.owner_names.groups.insert(100, "staff".to_string());
+        assert_eq!(
+            details_cell_text(&rows, 0, DetailsColumn::Owner).as_deref(),
+            Some("alice")
+        );
+        assert_eq!(
+            details_cell_text(&rows, 0, DetailsColumn::Group).as_deref(),
+            Some("staff")
+        );
+        for (key, target) in [
+            (SortKey::Permissions, DetailsColumn::Permissions),
+            (SortKey::Owner, DetailsColumn::Owner),
+            (SortKey::Group, DetailsColumn::Group),
+            (SortKey::Type, DetailsColumn::Type),
+        ] {
+            assert_eq!(
+                active_details_header(key),
+                Some(DetailsHeader::Column(target))
+            );
+        }
+        let cells = details_row_cells(&rows, 0, &style).expect("the row cells");
+        assert_eq!(cells.len(), 1 + rows.details_columns.len());
     }
 
     #[test]

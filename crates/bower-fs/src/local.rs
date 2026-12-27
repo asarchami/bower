@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bower_shared::{
-    BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, Perms, Result,
+    BowerError, CancelToken, Entry, ErrorKind, Kind, Listing, Location, OwnerNames, Perms, Result,
 };
 use notify::Watcher;
 
@@ -25,6 +25,31 @@ pub const READ_CAP: usize = 100_000;
 
 /// The optional system time of one call.
 type TimeValue = Option<SystemTime>;
+
+/// The local user and group names for the entries of one listing (R-3).
+///
+/// The lookup reads the system account tables for the unique ids. A missing
+/// account id keeps the numeric id in the Details view.
+pub fn owner_names_for(entries: &[Entry]) -> OwnerNames {
+    let mut names = OwnerNames::default();
+    let mut users = HashSet::new();
+    let mut groups = HashSet::new();
+    for entry in entries {
+        users.insert(entry.uid);
+        groups.insert(entry.gid);
+    }
+    for uid in users {
+        if let Ok(Some(user)) = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid)) {
+            names.users.insert(uid, user.name);
+        }
+    }
+    for gid in groups {
+        if let Ok(Some(group)) = nix::unistd::Group::from_gid(nix::unistd::Gid::from_raw(gid)) {
+            names.groups.insert(gid, group.name);
+        }
+    }
+    names
+}
 
 /// The local file system.
 #[derive(Clone, Debug, Default)]

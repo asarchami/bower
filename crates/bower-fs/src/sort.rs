@@ -21,6 +21,14 @@ pub enum SortKey {
     Mtime,
     /// Sort by the lowercased extension, then by the name.
     Ext,
+    /// Sort by the permission bits.
+    Permissions,
+    /// Sort by the owner id.
+    Owner,
+    /// Sort by the group id.
+    Group,
+    /// Sort by the entry type.
+    Type,
 }
 
 /// The optional sort behaviours of one pane.
@@ -81,6 +89,13 @@ fn compare(a: &Entry, b: &Entry, key: SortKey, options: SortOptions) -> Ordering
         SortKey::Size => a.size.cmp(&b.size),
         SortKey::Mtime => compare_mtime(a.modified, b.modified),
         SortKey::Ext => compare_ext(a, b, options).then_with(|| compare_name(a, b, options)),
+        SortKey::Permissions => a
+            .perms
+            .map(|perms| perms.mode)
+            .cmp(&b.perms.map(|perms| perms.mode)),
+        SortKey::Owner => a.uid.cmp(&b.uid),
+        SortKey::Group => a.gid.cmp(&b.gid),
+        SortKey::Type => a.kind.label().cmp(b.kind.label()),
     }
 }
 

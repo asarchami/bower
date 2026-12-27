@@ -15,7 +15,7 @@ use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{App, Context, Entity, ScrollDelta, ScrollStrategy, Window};
 use crate::menu::{self, MenuTarget};
-use crate::pane::{PaneDelegate, PanePointerSink, PaneRowClick, PaneView};
+use crate::pane::{PaneDelegate, PanePointerSink, PaneRowClick, PaneView, RowSource};
 use crate::surface;
 use crate::tabbar::{TabBar, chips};
 
@@ -702,12 +702,13 @@ impl Root {
         if let Some(list) = &self.list
             && let Some(index) = list.read(cx).selected_index().map(|path| path.row)
         {
-            let cursor = self
+            let pane = self
                 .state
                 .active_tab()
-                .and_then(|tab| tab.panes.get(&focused_id))
-                .map(|pane| pane.cursor);
-            if cursor.is_some_and(|cursor| cursor != index) {
+                .and_then(|tab| tab.panes.get(&focused_id));
+            if pane.is_some_and(|pane| pane.view_mode != ViewMode::Icons)
+                && pane.is_some_and(|pane| pane.cursor != index)
+            {
                 return self.click_row_in(focused_id, index);
             }
         }
@@ -721,7 +722,7 @@ impl Root {
             .state
             .active_tab()
             .and_then(|tab| tab.panes.get(id))
-            .is_some_and(|pane| pane.cursor != index);
+            .is_some_and(|pane| pane.view_mode != ViewMode::Icons && pane.cursor != index);
         if changed {
             return self.click_row_in(*id, index);
         }
@@ -847,54 +848,46 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ListState<PaneDelegate>> {
-        let PaneListSpec {
-            state,
-            pane,
-            linemode,
-            focused,
-            theme,
-            highlight,
-        } = spec;
+        let pane = spec.pane;
         let cursor = pane.cursor;
         let pane_id = pane.id;
-        let source = row_source(state, pane, linemode).with_highlight(highlight);
-        let pane_style = surface::resolve(theme, "pane");
-        let drag_style = surface::resolve(theme, "drag");
+        let source = pane_row_source(spec.state, pane, spec.linemode, spec.highlight);
+        let pane_style = surface::resolve(spec.theme, "pane");
+        let drag_style = surface::resolve(spec.theme, "drag");
         let root = cx.weak_entity();
+        let selection_row = pane_selection_row(
+            (
+                existing.as_ref(),
+                cursor,
+                pane.view_mode,
+                &pane_style,
+                window,
+            ),
+            cx,
+        );
         if let Some(list) = existing {
-            list.update(cx, |state, cx| {
-                state.delegate_mut().source = source;
-                state.delegate_mut().surface = pane_style;
-                state.delegate_mut().drag = drag_style;
-                // The focus tint belongs to the delegate, so a region move
-                // must swap it too (D-55).
-                state.delegate_mut().focused = focused;
-                state.delegate_mut().pointer = Some(PanePointerSink::new(root.clone(), pane_id));
-                // The kit paints `list_active` through its selected index, so an
-                // unfocused pane holds no selection and shows the quiet tint (D-57).
-                let selection = focused.then(|| IndexPath::new(cursor));
-                state.set_selected_index(selection, window, cx);
-                state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Nearest, window, cx);
-                // A delegate swap changes the row count, so the list itself
-                // must repaint. Without this call the old rows stay (D-54).
-                cx.notify();
-            });
+            let update = ListUpdate {
+                source,
+                pane_style,
+                drag_style,
+                focused: spec.focused,
+                pane_id,
+                selection_row,
+                root,
+            };
+            update_existing_list(&list, update, window, cx);
             return list;
         }
         let list = PaneView {
             rows: source,
             surface: pane_style,
             drag: drag_style,
-            focused,
+            focused: spec.focused,
         }
         .state(window, cx);
         list.update(cx, |state, cx| {
             state.delegate_mut().pointer = Some(PanePointerSink::new(root, pane_id));
-            // The kit paints `list_active` through its selected index, so an
-            // unfocused pane holds no selection and shows the quiet tint (D-57).
-            let selection = focused.then(|| IndexPath::new(cursor));
-            state.set_selected_index(selection, window, cx);
-            state.scroll_to_item(IndexPath::new(cursor), ScrollStrategy::Nearest, window, cx);
+            apply_list_selection(state, (spec.focused, selection_row), window, cx);
         });
         list
     }
@@ -921,6 +914,94 @@ impl Root {
         self.rebuild_list(window, cx);
         self.built = true;
     }
+}
+
+/// The list row that holds one pane cursor (R-2, R-4, D-4).
+fn pane_selection_row(
+    input: (
+        Option<&Entity<ListState<PaneDelegate>>>,
+        usize,
+        ViewMode,
+        &crate::surface::ResolvedSurface,
+        &Window,
+    ),
+    cx: &App,
+) -> usize {
+    let (existing, cursor, view_mode, style, window) = input;
+    let cols = existing
+        .map(|list| list.read_with(cx, |state, _| state.delegate().grid_columns()))
+        .unwrap_or_else(|| {
+            crate::pane::grid_columns_for_surface(window.viewport_size().width.as_f32(), style)
+        });
+    crate::pane::selection_row(view_mode, cursor, cols)
+}
+
+/// One existing list update (R-2 to R-4, D-54).
+struct ListUpdate {
+    source: RowSource,
+    pane_style: crate::surface::ResolvedSurface,
+    drag_style: crate::surface::ResolvedSurface,
+    focused: bool,
+    pane_id: PaneId,
+    selection_row: usize,
+    root: crate::gpui_prelude::WeakEntity<Root>,
+}
+
+/// Update one existing pane list in place (R-2 to R-4, D-54).
+fn update_existing_list(
+    list: &Entity<ListState<PaneDelegate>>,
+    update: ListUpdate,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+) {
+    list.update(cx, |state, cx| {
+        let delegate = state.delegate_mut();
+        delegate.source = update.source;
+        delegate.surface = update.pane_style;
+        delegate.drag = update.drag_style;
+        // The focus tint belongs to the delegate, so a region move
+        // must swap it too (D-55).
+        delegate.focused = update.focused;
+        delegate.pointer = Some(PanePointerSink::new(update.root, update.pane_id));
+        apply_list_selection(state, (update.focused, update.selection_row), window, cx);
+        // A delegate swap changes the row count, so the list itself
+        // must repaint. Without this call the old rows stay (D-54).
+        cx.notify();
+    });
+}
+
+/// Build the row source of one pane with its local account names (R-3).
+fn pane_row_source(
+    state: &AppState,
+    pane: &Pane,
+    linemode: LineMode,
+    highlight: Option<NameQuery>,
+) -> RowSource {
+    let source = row_source(state, pane, linemode).with_highlight(highlight);
+    if matches!(pane.at.scheme, Scheme::Local) {
+        source.with_owner_names(bower_fs::owner_names_for(&pane.listing.entries))
+    } else {
+        source
+    }
+}
+
+/// Put the kit selection and scroll on one list row (R-2, R-4, D-57).
+fn apply_list_selection(
+    state: &mut ListState<PaneDelegate>,
+    (focused, selection_row): (bool, usize),
+    window: &mut Window,
+    cx: &mut Context<ListState<PaneDelegate>>,
+) {
+    // The kit paints `list_active` through its selected index, so an
+    // unfocused pane holds no selection and shows the quiet tint (D-57).
+    let selection = focused.then(|| IndexPath::new(selection_row));
+    state.set_selected_index(selection, window, cx);
+    state.scroll_to_item(
+        IndexPath::new(selection_row),
+        ScrollStrategy::Nearest,
+        window,
+        cx,
+    );
 }
 
 /// The facts of one pane list draw (design section 5).
@@ -1004,6 +1085,43 @@ pub(super) fn select_pane_name(pane: &mut Pane, name: Option<&std::ffi::OsStr>) 
         return;
     };
     pane.cursor = index;
+}
+
+/// Build the ancestor columns for a pane that enters Columns view in place (R-4).
+fn columns_trail_from_back_stack(pane: &Pane) -> Vec<ColumnSlice> {
+    let mut listings: Vec<_> = pane
+        .back_stack
+        .iter()
+        .filter(|listing| is_strict_ancestor(&listing.at, &pane.at))
+        .collect();
+    listings.sort_by_key(|listing| listing.at.path.components().count());
+    let mut trail: Vec<ColumnSlice> = Vec::new();
+    for listing in listings {
+        if trail.iter().any(|slice| slice.at == listing.at) {
+            continue;
+        }
+        let child = pane
+            .at
+            .path
+            .strip_prefix(&listing.at.path)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .map(|part| part.as_os_str().to_string_lossy().into_owned());
+        let cursor = child
+            .and_then(|name| {
+                listing
+                    .entries
+                    .iter()
+                    .position(|entry| entry.name_lossy() == name)
+            })
+            .unwrap_or(0);
+        trail.push(ColumnSlice {
+            at: listing.at.clone(),
+            listing: listing.clone(),
+            cursor,
+        });
+    }
+    trail
 }
 
 /// Update one pane trail before a direct directory move (R-4).
@@ -1162,6 +1280,24 @@ impl Root {
 
     /// Open one row of one Miller column (R-4).
     pub fn open_column_entry(&mut self, pane_id: PaneId, column: usize, row: usize) -> bool {
+        self.column_entry_action(pane_id, column, row, false)
+    }
+
+    /// Activate one row of the active Miller column by keyboard (R-4).
+    ///
+    /// A file dispatches `pane:enter`, like `Enter` in the Details view.
+    pub fn activate_column_entry(&mut self, pane_id: PaneId, column: usize, row: usize) -> bool {
+        self.column_entry_action(pane_id, column, row, true)
+    }
+
+    /// Apply one Miller column entry press (R-4).
+    fn column_entry_action(
+        &mut self,
+        pane_id: PaneId,
+        column: usize,
+        row: usize,
+        open_file: bool,
+    ) -> bool {
         let Some(pane) = pane_ref(&self.state, pane_id) else {
             return false;
         };
@@ -1181,6 +1317,9 @@ impl Root {
                 return self.run_command(CommandId("pane:enter"), None);
             }
             self.click_row_in(pane_id, row);
+            if open_file {
+                return self.run_command(CommandId("pane:enter"), None);
+            }
             return true;
         }
         let slice = pane.columns_trail[column].clone();
@@ -1247,7 +1386,13 @@ impl Root {
             return false;
         }
         pane.view_mode = mode;
-        pane.columns_trail.clear();
+        if mode == ViewMode::Columns {
+            if pane.columns_trail.is_empty() {
+                pane.columns_trail = columns_trail_from_back_stack(pane);
+            }
+        } else {
+            pane.columns_trail.clear();
+        }
         self.stale = true;
         true
     }
@@ -1467,6 +1612,13 @@ mod tests {
             .expect("the focused pane")
     }
 
+    fn trail_locations(pane: &Pane) -> Vec<Location> {
+        pane.columns_trail
+            .iter()
+            .map(|slice| slice.at.clone())
+            .collect()
+    }
+
     fn focus_name(root: &mut Root, name: &str) {
         let index = focus_pane(&root.state)
             .expect("the pane")
@@ -1588,6 +1740,29 @@ mod tests {
     }
 
     #[test]
+    fn switching_a_deep_directory_to_columns_builds_the_ancestor_trail() {
+        let fixture = columns_fixture();
+        let mut root = test_root_over(&fixture.storage, &fixture.base);
+        enter_named(&mut root, "a");
+        enter_named(&mut root, "b");
+        assert_eq!(open_pane_mut(&mut root).at, fixture.b);
+        assert!(root.toggle_view_mode(PaneId(1), ViewMode::Columns));
+        let pane = open_pane_mut(&mut root);
+        assert_eq!(
+            trail_locations(pane),
+            vec![fixture.base.clone(), fixture.a.clone()]
+        );
+        assert_eq!(
+            pane.columns_trail[0]
+                .listing
+                .entries
+                .get(pane.columns_trail[0].cursor)
+                .map(|entry| entry.name_lossy().into_owned()),
+            Some("a".to_string())
+        );
+    }
+
+    #[test]
     fn columns_trail_tracks_enter_and_parent() {
         let fixture = columns_fixture();
         let mut root = test_root_over(&fixture.storage, &fixture.base);
@@ -1600,12 +1775,10 @@ mod tests {
         enter_named(&mut root, "b");
         let pane = open_pane_mut(&mut root);
         assert_eq!(pane.at, fixture.b);
-        let trail: Vec<Location> = pane
-            .columns_trail
-            .iter()
-            .map(|slice| slice.at.clone())
-            .collect();
-        assert_eq!(trail, vec![fixture.base.clone(), fixture.a.clone()]);
+        assert_eq!(
+            trail_locations(pane),
+            vec![fixture.base.clone(), fixture.a.clone()]
+        );
         assert!(root.navigate_column_parent(PaneId(1)));
         let pane = open_pane_mut(&mut root);
         assert_eq!(pane.at, fixture.a);

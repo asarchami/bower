@@ -567,7 +567,7 @@ impl Root {
                 true
             }
             "l" | "Right" | "Enter" => {
-                let _ = self.open_column_entry(pane_id, trail_len, cursor);
+                let _ = self.activate_column_entry(pane_id, trail_len, cursor);
                 self.stale = true;
                 true
             }
@@ -902,7 +902,7 @@ impl Root {
     }
 
     /// The content bounds of one pane: left, top, width, and height.
-    fn pane_content_bounds(&self, pane_id: PaneId) -> Option<(f32, f32, f32, f32)> {
+    pub(super) fn pane_content_bounds(&self, pane_id: PaneId) -> Option<(f32, f32, f32, f32)> {
         let (window_width, window_height) = self.window_size_from_sidebar()?;
         let tab = self.state.active_tab()?;
         if !tab.panes.contains_key(&pane_id) {
@@ -915,11 +915,14 @@ impl Root {
         let status = surface::resolve(&self.theme, "status");
         let regions_height = (window_height - status.shape.height.as_f32()).max(0.0);
         let line_height = self.theme.text.size * 1.5;
-        let tabbar = surface::resolve(&self.theme, "tabbar");
-        let chip_height = line_height + 2.0 * tabbar.shape.item_padding_y.as_f32();
-        let tabbar_height = tabbar.shape.add_button_size.as_f32().max(chip_height)
-            + 2.0 * tabbar.shape.padding_y.as_f32();
-        let body_top = tabbar_height;
+        let body_top = if self.tab_bar_visible() {
+            let tabbar = surface::resolve(&self.theme, "tabbar");
+            let chip_height = line_height + 2.0 * tabbar.shape.item_padding_y.as_f32();
+            tabbar.shape.add_button_size.as_f32().max(chip_height)
+                + 2.0 * tabbar.shape.padding_y.as_f32()
+        } else {
+            0.0
+        };
         let body_height = (regions_height - body_top).max(0.0);
         let rect = (main_left, body_top, main_width, body_height);
         let (left, mut top, width, mut height) = self.split_pane_rect(pane_id, rect);

@@ -1178,3 +1178,72 @@ fn pane_menu_properties_pointer_opens_dialog_and_copies_a_field(cx: &mut TestApp
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn columns_enter_and_l_open_a_file_with_pane_enter(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = bower_fs::Local::new();
+    let at = Location::new_local(dir.path());
+    storage.write(&at.join("note.txt"), b"hello").unwrap();
+    let listing = storage.read_dir(&at).expect("the directory listing");
+    let row = listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "note.txt")
+        .expect("the file row");
+    let mut pane = Pane::new(PaneId(1), listing);
+    pane.view_mode = bower_config::ViewMode::Columns;
+    pane.cursor = row;
+    let state = AppState::new(Tab::new(TabId(1), pane));
+    let (window_handles, captured) = spy_handles(&["pane:enter"]);
+    let mut root = Root::new(state, Theme::default(), window_handles);
+    root.state.focus = FocusId::Pane(PaneId(1));
+    root.opener_rules = bower_config::config::Opener::default().rules;
+    assert!(root.on_key("Enter", false, false, false));
+    let spec = captured
+        .lock()
+        .expect("the spy lock")
+        .take()
+        .expect("Enter dispatches pane:enter for a file in Columns view");
+    assert!(spec.args.iter().any(|arg| arg.contains("note.txt")));
+    assert!(root.on_key("l", false, false, false));
+    let spec = captured
+        .lock()
+        .expect("the spy lock")
+        .take()
+        .expect("l dispatches pane:enter for a file in Columns view");
+    assert!(spec.args.iter().any(|arg| arg.contains("note.txt")));
+    assert!(root.on_key("Right", false, false, false));
+    assert!(captured.lock().expect("the spy lock").is_some());
+    let _ = cx;
+}
+
+#[gpui_kit::test]
+fn hidden_tab_bar_keeps_the_pane_menu_anchor_on_the_selected_row(cx: &mut TestAppContext) {
+    let at = Location::new_local("/tmp/hidden-tab-anchor");
+    let listing = Listing {
+        at,
+        entries: Arc::from(vec![Entry::file("a.txt"), Entry::file("b.txt")]),
+        generation: 0,
+        readable: true,
+        truncated: false,
+    };
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let mut root = Root::new(state, Theme::default(), handles());
+    root.state.auto_hide_single_tab = true;
+    root.state.focus = FocusId::Pane(PaneId(1));
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        render_two_frames(window, cx);
+        let row = window.find(("row", 0usize)).bounds();
+        view.read_with(cx, |root, _| {
+            let anchor = root.keyboard_menu_anchor();
+            assert!(
+                (anchor.1 - row.bottom().as_f32()).abs() < 1.0,
+                "hidden tab bar anchor {anchor:?} stays at row bottom {}",
+                row.bottom().as_f32()
+            );
+        });
+    })
+    .unwrap();
+}

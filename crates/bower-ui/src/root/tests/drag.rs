@@ -1795,9 +1795,26 @@ fn breadcrumb_toolbar_buttons_hover_click_and_show_tooltips(cx: &mut TestAppCont
             assert!(root.tabbar.add_tooltip().is_none());
         });
         assert!(window.try_find("breadcrumb-tooltip").is_some());
+        let button = window.find(view_settings.clone()).bounds();
         window.click(view_settings, cx);
         window.render_frame(cx);
-        view.read_with(cx, |root, _| assert_view_settings_open(root));
+        view.read_with(cx, |root, _| {
+            assert_view_settings_open(root);
+            let anchor = root
+                .view_settings
+                .as_ref()
+                .expect("the view settings state")
+                .anchor;
+            assert_ne!(anchor, (0.0, 0.0));
+            assert!(
+                (anchor.0 - button.left().as_f32()).abs() < 2.0,
+                "view settings anchor {anchor:?} sits at the right toolbar button"
+            );
+            assert!(
+                (anchor.1 - button.bottom().as_f32()).abs() < 48.0,
+                "view settings anchor {anchor:?} sits near the breadcrumb button"
+            );
+        });
         window.press("escape", cx);
         window.render_frame(cx);
         view.read_with(cx, |root, _| assert!(root.view_settings.is_none()));
@@ -1982,6 +1999,11 @@ fn icons_tiles_click_double_click_and_right_click(cx: &mut TestAppContext) {
     let sub = at.join("sub");
     storage.create_dir(&sub).unwrap();
     storage.write(&at.join("file.txt"), b"data").unwrap();
+    for index in 0..64 {
+        storage
+            .write(&at.join(format!("extra-{index:02}.txt")), b"x")
+            .unwrap();
+    }
     let listing = storage.read_dir(&at).unwrap();
     let file_index = listing
         .entries
@@ -2001,12 +2023,21 @@ fn icons_tiles_click_double_click_and_right_click(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         render_two_frames(window, cx);
         window.render_frame(cx);
+        let cols = view.read_with(cx, |root, app| {
+            root.list
+                .as_ref()
+                .map(|list| list.read(app).delegate().grid_columns())
+                .unwrap_or(1)
+        });
+        let target = cols + 1;
+        assert!(target > cols, "the target tile sits on a second grid row");
         assert!(window.try_find(("tile", file_index)).is_some());
-        window.click(("tile", file_index), cx);
+        assert!(window.try_find(("tile", target)).is_some());
+        window.click(("tile", target), cx);
         window.render_frame(cx);
         view.read_with(cx, |root, _| {
             let pane = focus_pane(&root.state).expect("the pane");
-            assert_eq!(pane.cursor, file_index);
+            assert_eq!(pane.cursor, target, "a tile click selects its exact entry");
         });
         window.right_click(("tile", sub_index), cx);
         window.render_frame(cx);
@@ -2022,6 +2053,45 @@ fn icons_tiles_click_double_click_and_right_click(cx: &mut TestAppContext) {
             let pane = focus_pane(&root.state).expect("the pane");
             assert_eq!(pane.at, sub);
         });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn columns_strip_scrolls_the_active_column_into_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = Location::new_local(dir.path());
+    let listing = Listing {
+        at: base.clone(),
+        entries: Arc::from(vec![Entry::file("file.txt")]),
+        generation: 0,
+        readable: true,
+        truncated: false,
+    };
+    let mut pane = Pane::new(PaneId(1), listing.clone());
+    pane.view_mode = bower_config::ViewMode::Columns;
+    pane.columns_trail = (0..10)
+        .map(|index| bower_core::ColumnSlice {
+            at: base.join(format!("d{index}")),
+            listing: listing.clone(),
+            cursor: 0,
+        })
+        .collect();
+    let state = AppState::new(Tab::new(TabId(1), pane));
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        render_two_frames(window, cx);
+        let offset = view.read_with(cx, |root, app| {
+            root.list
+                .as_ref()
+                .map(|list| list.read(app).delegate().columns_scroll.offset().x.as_f32())
+                .unwrap_or(0.0)
+        });
+        assert!(
+            offset < 0.0,
+            "the active rightmost column scrolls into view, offset {offset}"
+        );
     })
     .unwrap();
 }
