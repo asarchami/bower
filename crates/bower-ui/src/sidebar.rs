@@ -375,6 +375,13 @@ impl SidebarView {
     /// The scroll handle counts the drawn children, so the call counts the
     /// headings and the visible rows before the cursor row.
     pub fn scroll_to_cursor(&self) {
+        if let Some(child) = self.row_child_index(self.state.cursor) {
+            self.scroll_handle.scroll_to_item(child);
+        }
+    }
+
+    /// The scroll child index of one visible row (R-14).
+    fn row_child_index(&self, index: usize) -> Option<usize> {
         let headings = self.headings();
         let mut child = 0usize;
         for row in self.rows() {
@@ -385,12 +392,25 @@ impl SidebarView {
             if section.is_some_and(|section| self.state.collapsed_sections.contains(&section)) {
                 continue;
             }
-            if row.index == self.state.cursor {
-                self.scroll_handle.scroll_to_item(child);
-                return;
+            if row.index == index {
+                return Some(child);
             }
             child += 1;
         }
+        None
+    }
+
+    /// The drawn bounds of one visible row: left, top, width, and height.
+    pub fn row_bounds(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let child = self.row_child_index(index)?;
+        let bounds = self.scroll_handle.bounds_for_item(child)?;
+        let scroll = self.scroll_handle.offset().y.as_f32();
+        Some((
+            bounds.left().as_f32(),
+            bounds.top().as_f32() + scroll,
+            bounds.size.width.as_f32(),
+            bounds.size.height.as_f32(),
+        ))
     }
 
     /// One plain-text section heading (R-6).

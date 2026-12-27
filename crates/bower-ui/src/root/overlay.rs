@@ -10,13 +10,13 @@ use bower_shared::format::{size_label, stamp_label};
 use crate::accessibility;
 use crate::favorite_files::{EMPTY_ROW, FavoriteFilesPanel};
 use crate::gpui_prelude::{
-    ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Rgba, Role, ScrollEvent, StatefulInteractiveElement,
     Styled, TestSupportExt, Window, anchored, deferred, div, point, px, relative,
 };
 use crate::surface::{self, ResolvedSurface};
 
-use crate::menu::{MENU_WINDOW_ROWS, MenuEntry};
+use crate::menu::{MENU_WINDOW_ROWS, MenuEntry, MenuPanel};
 use crate::properties::ChecksumPanel;
 use crate::tasks::TaskPanel;
 use crate::undo::HistoryPanel;
@@ -122,6 +122,8 @@ impl Root {
         self.state.menu_cursor = 0;
         self.menu_target = crate::menu::MenuTarget::PaneEmpty;
         self.menu_anchor = None;
+        self.menu_keyboard = false;
+        self.menu_width = None;
         self.menu_hover = None;
         self.menu_first = 0;
     }
@@ -243,8 +245,11 @@ impl Root {
         if self.state.menu_open && self.menu_anchor.is_none() {
             // A keyboard open with no pointer anchor falls back to the
             // focused region (R-181, D-174).
+            let (anchor, width) = self.keyboard_menu_geometry();
             self.menu_target = self.keyboard_menu_target();
-            self.menu_anchor = Some(self.keyboard_menu_anchor());
+            self.menu_anchor = Some(anchor);
+            self.menu_keyboard = true;
+            self.menu_width = width;
             self.menu_hover = None;
         }
         if self.state.menu_open {
@@ -1234,6 +1239,21 @@ pub(super) fn border_override_set(theme: &Theme, surface: &str) -> bool {
         .is_some_and(|over| over.border.width.is_some() || over.border.color.is_some())
 }
 
+/// The border and shadow shell of a keyboard-opened context-menu card.
+fn menu_card_element(style: &ResolvedSurface) -> Div {
+    let card = div()
+        .flex()
+        .flex_col()
+        .bg(style.bg)
+        .border(style.border.width)
+        .border_color(style.border.color)
+        .rounded(style.radius)
+        .opacity(style.opacity)
+        .shadow(style.shadow.boxes.clone())
+        .text_color(style.fg);
+    apply_font(card, style)
+}
+
 /// Build one panel from its resolved surface (D-62, D-255).
 fn panel_element(style: &ResolvedSurface) -> Div {
     let panel = div()
@@ -1478,74 +1498,185 @@ impl Root {
         overlay_layer(column, style.shape.width_share, cx)
     }
 
-    /// The anchored context menu in its ten-row window (R-181, R-192).
-    fn menu_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let style = surface::resolve(&self.theme, "menu");
-        let cursor = style.active_bg;
-        let hover = style.hover_bg;
-        let meta = style.muted_fg;
-        let panel_state = self.menu_panel();
-        let mut column = self.panel_with(&style).min_w(style.shape.min_width);
+    /// The item header of one keyboard-opened sidebar context menu (R-181).
+    fn menu_keyboard_header(&self) -> Option<(String, crate::gpui_prelude::assets::IconName)> {
+        if !self.menu_keyboard {
+            return None;
+        }
+        if !matches!(
+            self.menu_target,
+            crate::menu::MenuTarget::SidebarFixed
+                | crate::menu::MenuTarget::SidebarDevice
+                | crate::menu::MenuTarget::SidebarServer
+                | crate::menu::MenuTarget::SidebarFolder
+                | crate::menu::MenuTarget::SidebarFile
+                | crate::menu::MenuTarget::SidebarMore
+        ) {
+            return None;
+        }
+        let place = self.state.sidebar.current()?;
+        let icon = if place.kind == bower_core::PlaceKind::FavoriteFile {
+            let name = place
+                .at
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| place.name.clone());
+            crate::icons::file_name_icon(&name)
+        } else {
+            crate::icons::place_icon(&place.icon)
+        };
+        Some((place.name.clone(), icon))
+    }
+
+    /// The card shell and header of the keyboard sidebar menu (R-10).
+    fn menu_card(&self, style: &ResolvedSurface) -> Div {
+        let Some((title, icon)) = self.menu_keyboard_header() else {
+            return self.panel_with(style).min_w(style.shape.min_width);
+        };
+        let width = self
+            .menu_width
+            .map(|width| width.max(style.shape.min_width.as_f32()));
+        let card = match width {
+            Some(width) => menu_card_element(style).w(px(width)),
+            None => menu_card_element(style).min_w(style.shape.min_width),
+        };
+        let header = self.menu_header_row(style, &title, icon);
+        let divider = div()
+            .w_full()
+            .h(style.separator.height)
+            .bg(style.separator.color);
+        card.child(header).child(divider)
+    }
+
+    /// The highlighted item header of one keyboard sidebar menu (R-10).
+    fn menu_header_row(
+        &self,
+        style: &ResolvedSurface,
+        title: &str,
+        icon: crate::gpui_prelude::assets::IconName,
+    ) -> AnyElement {
+        let sidebar = surface::resolve(&self.theme, "sidebar");
+        let icon_colour = sidebar
+            .icon
+            .get("sidebar")
+            .copied()
+            .unwrap_or(sidebar.muted_fg);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .gap(sidebar.shape.item_gap)
+            .px(style.shape.item_padding_x)
+            .py(style.shape.item_padding_y)
+            .bg(sidebar.active_bg)
+            .border_l(sidebar.border.focus_width)
+            .border_color(sidebar.border.focus_color)
+            .text_color(sidebar.fg)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(sidebar.shape.icon_width)
+                    .text_size(px(sidebar.shape.icon_size))
+                    .text_color(icon_colour)
+                    .child(icon),
+            )
+            .child(div().truncate().child(title.to_string()))
+            .id("menu-header")
+            .test_support()
+            .into_any_element()
+    }
+
+    /// The action rows of one open context menu (R-181, R-192).
+    fn menu_body(
+        &self,
+        style: &ResolvedSurface,
+        panel_state: &MenuPanel,
+        mut cx: Option<&mut Context<Self>>,
+    ) -> Div {
+        let mut body = div().flex().flex_col().gap(style.shape.gap);
+        if self.menu_keyboard_header().is_some() {
+            body = body.px(style.shape.padding_x).py(style.shape.padding_y);
+        }
         debug_assert!(panel_state.window().len() <= MENU_WINDOW_ROWS);
         for (offset, entry) in panel_state.window().iter().enumerate() {
             let absolute = panel_state.first + offset;
             match entry {
                 MenuEntry::Separator => {
-                    column = column.child(
-                        div()
-                            .h(style.separator.height)
-                            .mx(style.separator.margin_x)
-                            .my(style.separator.margin_y)
-                            .bg(style.separator.color)
-                            .id(("menu-separator", absolute))
-                            .test_support(),
-                    );
+                    body = body.child(self.menu_separator(style, absolute));
                 }
                 MenuEntry::Row(row) => {
-                    let mut line = div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(style.shape.item_gap)
-                        .px(style.shape.item_padding_x)
-                        .py(style.shape.item_padding_y)
-                        .child(div().child(row.title.clone()));
-                    if let Some(shortcut) = &row.shortcut {
-                        line = line.child(div().text_color(meta).child(shortcut.clone()));
-                    }
-                    if absolute == panel_state.cursor {
-                        line = line.bg(cursor);
-                    } else if self.menu_hover == Some(absolute) {
-                        line = line.bg(hover);
-                    }
-                    if let Some(context) = cx.as_mut() {
-                        let context: &mut Context<Self> = context;
-                        column = column.child(
-                            line.id(("menu-row", absolute))
-                                .on_click(context.listener(
-                                    move |root, _: &ClickEvent, window, cx| {
-                                        root.click_menu_row(absolute);
-                                        if root.needs_rebuild() {
-                                            root.rebuild_views(window, cx);
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
-                                .on_hover(context.listener(
-                                    move |root, hovered: &bool, _window, cx| {
-                                        root.hover_menu_row(absolute, *hovered);
-                                        cx.notify();
-                                    },
-                                ))
-                                .test_support(),
-                        );
-                    } else {
-                        column = column.child(line);
-                    }
+                    body =
+                        body.child(self.menu_row_element(style, row, absolute, cx.as_deref_mut()));
                 }
             }
         }
+        body
+    }
+
+    /// One separator row of the open context menu (R-181).
+    fn menu_separator(&self, style: &ResolvedSurface, absolute: usize) -> AnyElement {
+        div()
+            .h(style.separator.height)
+            .mx(style.separator.margin_x)
+            .my(style.separator.margin_y)
+            .bg(style.separator.color)
+            .id(("menu-separator", absolute))
+            .test_support()
+            .into_any_element()
+    }
+
+    /// One interactive action row of the open context menu (R-181).
+    fn menu_row_element(
+        &self,
+        style: &ResolvedSurface,
+        row: &crate::menu::MenuRow,
+        absolute: usize,
+        cx: Option<&mut Context<Self>>,
+    ) -> AnyElement {
+        let cursor = self.state.menu_cursor;
+        let mut line = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(style.shape.item_gap)
+            .px(style.shape.item_padding_x)
+            .py(style.shape.item_padding_y)
+            .child(div().child(row.title.clone()));
+        if let Some(shortcut) = &row.shortcut {
+            line = line.child(div().text_color(style.muted_fg).child(shortcut.clone()));
+        }
+        if absolute == cursor {
+            line = line.bg(style.active_bg);
+        } else if self.menu_hover == Some(absolute) {
+            line = line.bg(style.hover_bg);
+        }
+        let line = line.id(("menu-row", absolute));
+        let Some(context) = cx else {
+            return line.test_support().into_any_element();
+        };
+        line.on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+            root.click_menu_row(absolute);
+            if root.needs_rebuild() {
+                root.rebuild_views(window, cx);
+            }
+            cx.notify();
+        }))
+        .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+            root.hover_menu_row(absolute, *hovered);
+            cx.notify();
+        }))
+        .test_support()
+        .into_any_element()
+    }
+
+    /// The anchored context menu in its ten-row window (R-181, R-192).
+    fn menu_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
+        let style = surface::resolve(&self.theme, "menu");
+        let panel_state = self.menu_panel();
+        let column = self.menu_card(&style);
+        let column = column.child(self.menu_body(&style, &panel_state, cx.as_deref_mut()));
         let anchor = self.menu_anchor.unwrap_or((0.0, 0.0));
         let anchored_menu = anchored()
             .position(point(px(anchor.0), px(anchor.1)))
@@ -1564,9 +1695,7 @@ impl Root {
             .child(deferred(anchored_menu));
         overlay_backdrop(layer, cx)
     }
-}
 
-impl Root {
     /// The centered yes/no confirm row with two buttons and the `y`/`n` keys
     /// (R-70, R-115).
     fn confirm_element(&self, cx: &mut Context<Self>) -> Div {

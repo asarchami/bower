@@ -356,6 +356,10 @@ pub struct Root {
     pub menu_target: MenuTarget,
     /// The window pointer position of the open context menu (R-181, D-174).
     pub menu_anchor: Option<(f32, f32)>,
+    /// True when the open context menu came from the keyboard (R-181).
+    pub menu_keyboard: bool,
+    /// The card width of a keyboard context menu (R-181).
+    pub menu_width: Option<f32>,
     /// The menu row under the pointer (R-183, D-175).
     pub menu_hover: Option<usize>,
     /// The first drawn entry of the ten-row menu window (R-192, D-182).
@@ -536,6 +540,8 @@ impl Root {
             mark_anchor: None,
             menu_target: MenuTarget::PaneEmpty,
             menu_anchor: None,
+            menu_keyboard: false,
+            menu_width: None,
             menu_hover: None,
             menu_first: 0,
             drag: None,

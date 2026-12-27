@@ -17,7 +17,7 @@ The sidebar currently mixes unheaded built-in folders, a separate `Favorites` se
 | R-7 | Dragging a sidebar item within its section—or pressing `J`/`K`—reorders it; the new order persists across sessions for `Places`, `Devices`, `Remote`, and `Favorite files`. |
 | R-8 | All sidebar row icons render in one uniform colour and at a slightly larger glyph size than before. |
 | R-9 | Hovering a truncated sidebar row displays its full name in a floating tooltip without shifting or resizing the sidebar layout. The tooltip stays visible while the pointer remains over the row. Hovering a user-added `Places` folder or `Favorite files` row shows its full path after a short delay. |
-| R-10 | Pressing `,,` opens the context menu for the currently selected item (in the sidebar, panes, and future focus surfaces), invoking the same `input:context-menu` command as right-click. |
+| R-10 | Pressing `,,` opens the context menu for the currently selected item (in the sidebar, panes, and future focus surfaces), invoking the same `input:context-menu` command as right-click. For sidebar focus, the card starts at the selected row top, covers that row, matches its width, and shows the item as its first highlighted line above the actions. |
 | R-11 | Any sidebar item (`Places`, `Devices`, `Remote`, `Favorite files`) can be opened in a new tab via `sidebar:open-in-new-tab` (`t` / `Ctrl+Enter`), middle-click, or the context menu. |
 | R-12 | The sidebar highlights the row matching the active pane's current directory even when focus is outside the sidebar. |
 | R-13 | `Devices` rows show a compact muted free-space suffix (from `Mount.free`) and reveal a hover unmount/eject button calling `device:unmount` / `device:eject`. |

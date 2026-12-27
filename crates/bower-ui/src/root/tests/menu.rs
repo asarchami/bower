@@ -510,6 +510,38 @@ fn menu_shortcuts_follow_the_live_bindings() {
     assert_eq!(properties, "C-i");
 }
 
+#[gpui_kit::test]
+fn keyboard_sidebar_menu_forms_a_card_over_the_selected_row(cx: &mut TestAppContext) {
+    let mut state = state();
+    state.focus = FocusId::Sidebar;
+    state.sidebar.places = vec![
+        place("Home", "home", "/tmp", PlaceKind::Fixed),
+        place("Work", "dir", "/tmp/work", PlaceKind::Favorite),
+    ];
+    state.sidebar.cursor = 1;
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let row = window.find(("sidebar-row", 1usize)).bounds();
+        window.press(",", cx);
+        window.press(",", cx);
+        window.render_frame(cx);
+        let card = window.find(("menu-panel", 0usize)).bounds();
+        assert!((card.left().as_f32() - row.left().as_f32()).abs() < 1.0);
+        assert!((card.top().as_f32() - row.top().as_f32()).abs() < 1.0);
+        assert!((card.size.width.as_f32() - row.size.width.as_f32()).abs() < 1.0);
+        assert!(window.try_find("menu-header").is_some());
+        view.read_with(cx, |root, _| {
+            assert!(root.menu_keyboard);
+            assert!(root.menu_width.is_some());
+            assert!(root.notifier.is_empty());
+        });
+    })
+    .unwrap();
+}
+
 #[test]
 fn menu_keyboard_open_uses_the_focused_region_target_and_anchor() {
     let mut pane = root();
