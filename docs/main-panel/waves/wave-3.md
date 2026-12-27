@@ -22,7 +22,7 @@ Shared interfaces: `docs/main-panel/design.md` (`Approach` steps 3–5, `Mouse s
     2. Add unit tests confirming the `+` button renders on the right, applies hover styling when `add_hover == true`, and keeps existing chip layout intact.
   - Done when: `cargo test -p bower-ui tabbar && cargo test -p bower-ui --test theme` pass.
 
-- [ ] W3-T3 Add View Mode rows to `PaneEmpty` context menu and upgrade `PropertiesPanel` to structured Dolphin fields | files: crates/bower-ui/src/menu.rs, crates/bower-ui/src/properties.rs | test: cargo test -p bower-ui menu && cargo test -p bower-ui properties | commit: feat(ui): add PaneEmpty view-mode menu rows and structured PropertiesPanel
+- [x] W3-T3 Add View Mode rows to `PaneEmpty` context menu and upgrade `PropertiesPanel` to structured Dolphin fields | files: crates/bower-ui/src/menu.rs, crates/bower-ui/src/properties.rs | test: cargo test -p bower-ui menu && cargo test -p bower-ui properties | commit: feat(ui): add PaneEmpty view-mode menu rows and structured PropertiesPanel
   - Why: R-7, R-8, C-2
   - Context: Read `crates/bower-ui/src/menu.rs` (`MenuTarget::PaneEmpty` around L515–560) and `crates/bower-ui/src/properties.rs` (`PropertyRow` L136–205, `PropertiesPanel` L229–261).
   - Steps:
