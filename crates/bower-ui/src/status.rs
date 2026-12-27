@@ -12,8 +12,9 @@ use bower_shared::format::{size_label, stamp_label};
 use bower_shared::{Kind, Location};
 
 use crate::gpui_prelude::{Div, FontWeight, ParentElement, Styled, div, px};
+use crate::layout_metrics::LayoutMetrics;
 use crate::pane::trash_meta_label;
-use crate::surface;
+use crate::surface::{SectionId, resolve_section};
 
 /// The text of a field that the entry does not hold (R-135).
 pub const UNKNOWN: &str = "-";
@@ -207,15 +208,17 @@ impl StatusView {
     /// The height argument stays in the shell call shape. The resolved status
     /// surface sets the row height and the visual style.
     pub fn element(&self, theme: &Theme, _height: f32) -> Div {
-        let style = surface::resolve(theme, "status");
+        let style = resolve_section(theme, SectionId::MainStatus);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.status();
         let mut bar = div()
             .flex()
             .flex_row()
             .flex_shrink_0()
-            .h(style.shape.height)
+            .h(role.height)
             .w_full()
             .items_center()
-            .px(style.shape.padding_x)
+            .px(role.padding_x)
             .rounded(style.radius)
             .bg(style.bg)
             .border_t(style.border.width)
@@ -280,7 +283,7 @@ mod tests {
     use bower_shared::{Entry, Kind, Listing, Location, PaneId, Perms, Scheme, TabId};
 
     use super::*;
-    use crate::colour::{self, token};
+    use crate::colour;
     use crate::gpui_prelude::Styled;
 
     fn theme_with(text: &str) -> Theme {
@@ -601,6 +604,7 @@ mod tests {
     #[test]
     fn the_default_status_bar_keeps_the_current_look_and_no_corner_radius() {
         let theme = shipped();
+        let resolved = resolve_section(&theme, SectionId::MainStatus);
         let mut bar = StatusView::empty().element(&theme, 22.0);
         let style = bar.style();
 
@@ -611,20 +615,11 @@ mod tests {
         assert_eq!(style.corner_radii.top_right, Some(px(0.0).into()));
         assert_eq!(style.corner_radii.bottom_left, Some(px(0.0).into()));
         assert_eq!(style.corner_radii.bottom_right, Some(px(0.0).into()));
-        assert_eq!(
-            style.background,
-            Some(token(&theme, "region", "status_bg").into())
-        );
+        assert_eq!(style.background, Some(resolved.bg.into()));
         assert_eq!(style.border_widths.top, Some(px(1.0).into()));
-        assert_eq!(
-            style.border_color,
-            Some(token(&theme, "region", "border").into())
-        );
-        assert_eq!(
-            style.text.font_size,
-            Some(px(theme.typography.size.unwrap_or(13.0)).into())
-        );
-        assert_eq!(style.text.color, Some(token(&theme, "row", "meta").into()));
+        assert_eq!(style.border_color, Some(resolved.border.color.into()));
+        assert_eq!(style.text.font_size, Some(px(resolved.font.size).into()));
+        assert_eq!(style.text.color, Some(resolved.fg.into()));
         assert_eq!(style.text.font_family, Some("monospace".into()));
         assert_eq!(style.text.font_weight, Some(FontWeight::from(400.0)));
     }

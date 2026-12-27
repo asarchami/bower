@@ -12,7 +12,8 @@ use crate::gpui_prelude::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
     Render, Rgba, Role, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use crate::surface::{self, ResolvedSurface};
+use crate::layout_metrics::{LayoutMetrics, RoleMetrics};
+use crate::surface::{ResolvedSection, SectionId, resolve_section};
 
 /// The marker text of a tab that holds a remote pane or SSH session (R-6, R-15).
 pub const REMOTE_MARKER: &str = "SSH";
@@ -135,12 +136,12 @@ impl TabBar {
 
     /// The background colour of one chip: active, hover, or none (R-183).
     pub fn chip_background(&self, index: usize) -> Option<Rgba> {
-        let style = surface::resolve(&self.theme, "tabbar");
+        let style = resolve_section(&self.theme, SectionId::MainTabbar);
         self.chip_background_with(&style, index)
     }
 
     /// The background colour of one chip from a resolved tab bar style.
-    fn chip_background_with(&self, style: &ResolvedSurface, index: usize) -> Option<Rgba> {
+    fn chip_background_with(&self, style: &ResolvedSection, index: usize) -> Option<Rgba> {
         let chip = self.chips.get(index)?;
         if chip.active {
             Some(style.active_bg)
@@ -153,12 +154,12 @@ impl TabBar {
 
     /// The background colour of the new-tab button on hover (R-9).
     pub fn add_background(&self) -> Option<Rgba> {
-        let style = surface::resolve(&self.theme, "tabbar");
+        let style = resolve_section(&self.theme, SectionId::MainTabbar);
         self.add_background_with(&style)
     }
 
     /// The background colour of the new-tab button from a resolved style.
-    fn add_background_with(&self, style: &ResolvedSurface) -> Option<Rgba> {
+    fn add_background_with(&self, style: &ResolvedSection) -> Option<Rgba> {
         self.add_hover.then_some(style.hover_bg)
     }
 
@@ -169,17 +170,17 @@ impl TabBar {
     }
 
     /// The new-tab button at the right end of the bar (R-9).
-    fn add_button(&self, style: &ResolvedSurface) -> Stateful<Div> {
+    fn add_button(&self, style: &ResolvedSection, role: &RoleMetrics) -> Stateful<Div> {
         let mut button = div()
             .id(ADD_BUTTON_ID)
             .flex()
             .flex_row()
             .items_center()
             .justify_center()
-            .w(style.shape.add_button_size)
-            .h(style.shape.add_button_size)
+            .w(role.add_button_size)
+            .h(role.add_button_size)
             .rounded(style.radius)
-            .text_size(px(style.shape.icon_size))
+            .text_size(px(style.icon_size))
             .text_color(style.fg)
             .role(Role::Button)
             .aria_label(ADD_TOOLTIP)
@@ -227,27 +228,29 @@ impl TabBar {
         on_bar: impl FnOnce(Div) -> AnyElement,
         on_add: impl FnOnce(Stateful<Div>) -> AnyElement,
     ) -> AnyElement {
-        let style = surface::resolve(&self.theme, "tabbar");
-        let mut chips_row = div().flex().flex_row().flex_1().gap(style.shape.gap);
+        let style = resolve_section(&self.theme, SectionId::MainTabbar);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.tabbar();
+        let mut chips_row = div().flex().flex_row().flex_1().gap(role.gap);
         for (index, chip) in self.chips.iter().enumerate() {
-            let chip_row = self.chip_row(&style, index, chip);
+            let chip_row = self.chip_row(&style, &role, index, chip);
             chips_row = chips_row.child(on_chip(index, chip_row));
         }
         let row = self
-            .styled_row(&style)
+            .styled_row(&style, &role)
             .child(chips_row)
-            .child(on_add(self.add_button(&style)));
+            .child(on_add(self.add_button(&style, &role)));
         on_bar(row)
     }
 
     /// The outer row of the tab bar with its surface style (R-9).
-    fn styled_row(&self, style: &ResolvedSurface) -> Div {
+    fn styled_row(&self, style: &ResolvedSection, role: &RoleMetrics) -> Div {
         let mut row = div()
             .flex()
             .flex_row()
-            .gap(style.shape.gap)
-            .px(style.shape.padding_x)
-            .py(style.shape.padding_y)
+            .gap(role.gap)
+            .px(role.padding_x)
+            .py(role.padding_y)
             .rounded(style.radius)
             .bg(style.bg)
             .opacity(style.opacity)
@@ -272,21 +275,23 @@ impl TabBar {
     }
 
     /// One chip row with its active, hover, or plain background (R-178, R-183).
-    fn chip_row(&self, style: &ResolvedSurface, index: usize, chip: &TabChip) -> Div {
+    fn chip_row(
+        &self,
+        style: &ResolvedSection,
+        role: &RoleMetrics,
+        index: usize,
+        chip: &TabChip,
+    ) -> Div {
         let mut chip_row = div()
             .flex()
             .flex_row()
-            .px(style.shape.item_padding_x)
-            .py(style.shape.item_padding_y)
+            .px(role.item_padding_x)
+            .py(role.item_padding_y)
             .text_size(px(style.font.size))
-            .text_color(if chip.active {
-                style.fg
-            } else {
-                style.muted_fg
-            })
+            .text_color(if chip.active { style.fg } else { style.muted })
             .child(chip_text(chip));
-        if style.shape.height != Pixels::default() {
-            chip_row = chip_row.h(style.shape.height);
+        if role.height != Pixels::default() {
+            chip_row = chip_row.h(role.height);
         }
         if let Some(background) = self.chip_background_with(style, index) {
             chip_row = chip_row.bg(background);
@@ -310,7 +315,7 @@ mod tests {
     use bower_shared::{Listing, Location, PaneId, TabId};
 
     use super::*;
-    use crate::colour::{self, token};
+    use crate::colour;
     use crate::gpui_prelude::test::{TestSupportExt, TestWindowExt};
     use crate::gpui_prelude::{
         AppContext, Bounds, StyleRefinement, TestAppContext, WindowBounds, WindowOptions,
@@ -440,24 +445,16 @@ mod tests {
     #[test]
     fn a_hovered_chip_takes_the_theme_hover_tint_and_the_active_chip_keeps_its_own() {
         let theme = Theme::default();
+        let style = resolve_section(&theme, SectionId::MainTabbar);
         let mut bar = TabBar::new(chips(&three_tabs(), 1, &[]), theme.clone());
         assert_eq!(bar.hover, None);
         assert_eq!(bar.chip_background(0), None);
-        assert_eq!(
-            bar.chip_background(1),
-            Some(token(&theme, "row", "cursor_bg"))
-        );
+        assert_eq!(bar.chip_background(1), Some(style.active_bg));
         bar.hover = Some(2);
-        assert_eq!(
-            bar.chip_background(2),
-            Some(token(&theme, "row", "hover_bg"))
-        );
+        assert_eq!(bar.chip_background(2), Some(style.hover_bg));
         assert_eq!(bar.chip_background(0), None);
         bar.hover = Some(1);
-        assert_eq!(
-            bar.chip_background(1),
-            Some(token(&theme, "row", "cursor_bg"))
-        );
+        assert_eq!(bar.chip_background(1), Some(style.active_bg));
         assert_eq!(bar.chip_background(9), None);
     }
 
@@ -550,6 +547,7 @@ mod tests {
     #[test]
     fn the_default_tab_bar_keeps_the_current_look_and_no_corner_radius() {
         let theme = shipped();
+        let resolved = resolve_section(&theme, SectionId::MainTabbar);
         let bar = TabBar::new(chips(&three_tabs(), 1, &[]), theme.clone());
         let (row, chips) = drawn(&bar);
 
@@ -558,10 +556,7 @@ mod tests {
         assert_eq!(row.corner_radii.top_right, Some(px(0.0).into()));
         assert_eq!(row.corner_radii.bottom_left, Some(px(0.0).into()));
         assert_eq!(row.corner_radii.bottom_right, Some(px(0.0).into()));
-        assert_eq!(
-            row.background,
-            Some(token(&theme, "region", "pane_bg").into())
-        );
+        assert_eq!(row.background, Some(resolved.bg.into()));
         assert_eq!(row.text.font_family, Some("monospace".into()));
         assert_eq!(row.text.font_weight, Some(FontWeight::from(400.0)));
         assert_eq!(row.border_widths.top, None);
@@ -569,18 +564,9 @@ mod tests {
 
         assert_eq!(chips.len(), 3);
         assert_chip_padding(&chips, 13.0);
-        assert_eq!(
-            chips[1].text.color,
-            Some(token(&theme, "row", "name").into())
-        );
-        assert_eq!(
-            chips[0].text.color,
-            Some(token(&theme, "row", "meta").into())
-        );
-        assert_eq!(
-            chips[1].background,
-            Some(token(&theme, "row", "cursor_bg").into())
-        );
+        assert_eq!(chips[1].text.color, Some(resolved.fg.into()));
+        assert_eq!(chips[0].text.color, Some(resolved.muted.into()));
+        assert_eq!(chips[1].background, Some(resolved.active_bg.into()));
         assert_eq!(chips[0].background, None);
         assert_eq!(chips[2].background, None);
     }
@@ -649,7 +635,8 @@ mod tests {
     #[test]
     fn the_new_tab_button_takes_the_hover_tint_and_tooltip() {
         let theme = Theme::default();
-        let style = surface::resolve(&theme, "tabbar");
+        let style = resolve_section(&theme, SectionId::MainTabbar);
+        let role = LayoutMetrics::for_text_size(style.font.size).tabbar();
         let mut bar = TabBar::new(chips(&three_tabs(), 0, &[]), theme.clone());
         assert!(!bar.add_hover);
         assert_eq!(bar.add_background(), None);
@@ -657,18 +644,15 @@ mod tests {
 
         let idle = add_style(&bar);
         assert_eq!(idle.background, None);
-        assert_eq!(idle.size.width, Some(style.shape.add_button_size.into()));
-        assert_eq!(idle.size.height, Some(style.shape.add_button_size.into()));
-        assert_eq!(idle.text.font_size, Some(px(style.shape.icon_size).into()));
+        assert_eq!(idle.size.width, Some(role.add_button_size.into()));
+        assert_eq!(idle.size.height, Some(role.add_button_size.into()));
+        assert_eq!(idle.text.font_size, Some(px(style.icon_size).into()));
 
         bar.add_hover = true;
-        assert_eq!(bar.add_background(), Some(token(&theme, "row", "hover_bg")));
+        assert_eq!(bar.add_background(), Some(style.hover_bg));
         assert_eq!(bar.add_tooltip(), Some("New tab"));
         let hovered = add_style(&bar);
-        assert_eq!(
-            hovered.background,
-            Some(token(&theme, "row", "hover_bg").into())
-        );
+        assert_eq!(hovered.background, Some(style.hover_bg.into()));
     }
 
     #[test]
@@ -741,8 +725,9 @@ mod tests {
             let first = window.find(("probe-chip", 0usize)).bounds();
             let second = window.find(("probe-chip", 1usize)).bounds();
             let third = window.find(("probe-chip", 2usize)).bounds();
-            let style = surface::resolve(&theme, "tabbar");
-            let expected_right = bar_bounds.right() - style.shape.padding_x;
+            let style = resolve_section(&theme, SectionId::MainTabbar);
+            let role = LayoutMetrics::for_text_size(style.font.size).tabbar();
+            let expected_right = bar_bounds.right() - role.padding_x;
             let gap = (expected_right - add_bounds.right()).as_f32().abs();
             assert!(
                 gap < 1.0,

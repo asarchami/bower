@@ -4,7 +4,7 @@ Depends on: W3
 Delivers: Standalone views, file picker, and overlays move to `SectionId` and `LayoutMetrics`. Tooltips use `OverlayTooltip`. The picker matches the main app. `ViewSettings` gets a persisted `Light theme` row.
 Shared interfaces: `docs/theming/design.md` (`Approach` step 4, `Mouse support`, `Data and interfaces`)
 
-- [ ] W4-T1 Migrate standalone views | files: crates/bower-ui/src/{sidebar,pane,tabbar,status,tasks,notification,shell}.rs | test: cargo test -p bower-ui --lib | commit: feat(ui): migrate standalone views
+- [x] W4-T1 Migrate standalone views | files: crates/bower-ui/src/{sidebar,pane,tabbar,status,tasks,notification,shell}.rs | test: cargo test -p bower-ui --lib | commit: feat(ui): migrate standalone views
   - Why: R-1, R-2, R-4, R-5, R-6, R-10, N-2
   - Context: Read `surface.rs` (`SectionId`, `ResolvedSection`) and `layout_metrics.rs` (`LayoutMetrics`). Read the seven view files and their current tests.
   - Steps:
@@ -19,6 +19,14 @@ Shared interfaces: `docs/theming/design.md` (`Approach` step 4, `Mouse support`,
     9. Update old `[surface.*]` TOML fixtures in all seven test suites to hierarchical sections. Keep the tests free of direct `token` calls outside test helpers.
   - Done when: `cargo test -p bower-ui --lib` passes and the scan reports no literal styles.
   - Watch: Do not edit `layout_metrics.rs`. Report a missing role field as a W3 defect.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T1 | Kept temporary `PaneStyle` and `NoticeStyle` traits for remaining root callers | W5 owns `root/list.rs` and `root/render.rs`. The traits keep the workspace compiling until then. |
+| W4-T1 | Kept flat pane style fields for `PaneView` and `PaneDelegate` callers | Root caller migration belongs to W5. Pane drawing uses `ResolvedSection` and `LayoutMetrics`. |
+| W4-T1 | Did not refactor pre-existing long functions and duplication blocks in migrated views | Baseline codescan has the same rule and symbol categories. These findings are existing debt, not new defects. |
 
 - [ ] W4-T2 Unify picker on shared sections | files: crates/bower-ui/src/picker/{view,run,tests}.rs | test: cargo test -p bower-ui picker | commit: feat(picker): share main theme sections
   - Why: R-1, R-3, R-6, R-7, R-9, AG-2, D-2
