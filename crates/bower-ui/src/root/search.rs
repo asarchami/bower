@@ -11,7 +11,7 @@ use bower_shared::{Entry, Listing, Location, PaneId, Scheme, TabId};
 
 use crate::gpui_prelude::{App, Entity, ScrollDelta, Window};
 use crate::search::{RECURSIVE_WINDOW, ResultList};
-use crate::surface;
+use crate::surface::{SectionId, resolve_section};
 
 use super::Overlay;
 use super::Root;
@@ -1858,9 +1858,9 @@ impl Root {
         self.edit_recursive_query(String::clear)
     }
 
-    /// Edit the recursive or content query, bump the generation, clear the
-    /// rows, and start the one scan or debounced `rg` job on a non-empty
-    /// query (R-210, R-211, R-10, A-6, N-40).
+    /// Edit the recursive or content query and bump the generation.
+    /// Clear the rows and start one scan or one debounced `rg` job.
+    /// The query must be non-empty (R-210, R-211, R-10, A-6, N-40).
     fn edit_recursive_query(&mut self, edit: impl FnOnce(&mut String)) -> bool {
         let (mode, mut query) = {
             let Some(ui) = self.search.as_ref() else {
@@ -2135,7 +2135,7 @@ impl Root {
 
     /// Move the recursive visible window by one wheel event (R-215, D-207).
     pub fn scroll_recursive_wheel(&mut self, delta: ScrollDelta) -> bool {
-        let pane_style = surface::resolve(&self.theme, "pane");
+        let pane_style = resolve_section(&self.theme, SectionId::MainPane);
         let steps = wheel_row_steps(delta, crate::pane::row_height(&pane_style));
         self.scroll_recursive(steps)
     }

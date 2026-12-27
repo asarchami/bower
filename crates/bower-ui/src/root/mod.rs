@@ -44,12 +44,11 @@ use bower_fs::desktop_apps::DesktopApp;
 use bower_fs::{ElevatedStorage, Storage, WatcherHandle};
 use bower_shared::{Location, PaneId, SshSession, TabId};
 
-use crate::colour::token;
 use crate::dispatch::Dispatcher;
 use crate::drag_ui::DragUi;
 use crate::favorite_files::FavoriteFilesPanel;
 use crate::gpui_prelude::component::list::ListState;
-use crate::gpui_prelude::{Entity, FocusHandle, Rgba};
+use crate::gpui_prelude::{Entity, FocusHandle};
 use crate::hints::HintPanel;
 use crate::menu::MenuTarget;
 use crate::palette::Palette;
@@ -707,11 +706,6 @@ impl Root {
     /// (design section 18, R-67).
     pub fn prompt_text(&self) -> Option<String> {
         self.prompt.clone()
-    }
-
-    /// Read one token as a colour, with the palette behind a missing token.
-    fn colour(&self, group: &str, name: &str) -> Rgba {
-        token(&self.theme, group, name)
     }
 }
 

@@ -4,7 +4,7 @@ Depends on: W4
 Delivers: Remaining `root/` draw sites move to `SectionId` and `LayoutMetrics`. Main-window reload syncs `Theme.mode`. The `bower` binary wires boot modes and atomic theme persistence.
 Shared interfaces: `docs/theming/design.md` (`Approach` steps 2 and 4, `Edge cases and errors`, `Data and interfaces`)
 
-- [ ] W5-T1 Root views and reload | files: crates/bower-ui/src/root/{render,drag,keys,list,frecency,bulk_rename,search,events,mod,tests/{drag,menu,events,overlays}}.rs | test: cargo test -p bower-ui --lib | commit: feat(ui): migrate root views
+- [x] W5-T1 Root views and reload | files: crates/bower-ui/src/root/{render,drag,keys,list,frecency,bulk_rename,search,events,mod,tests/{drag,menu,events,overlays}}.rs | test: cargo test -p bower-ui --lib | commit: feat(ui): migrate root views
   - Why: R-1, R-2, R-6, R-7, R-8, R-10
   - Context: Read all `surface::resolve` and `self.colour` calls in `root/`. Check `render.rs` around line 1438 and `drag_ghost_element` around line 1505. Read `apply_config_reload` in `events.rs`.
   - Steps:
@@ -18,6 +18,14 @@ Shared interfaces: `docs/theming/design.md` (`Approach` steps 2 and 4, `Edge cas
     8. Remove direct token calls from remaining root view files.
   - Done when: `cargo test -p bower-ui --lib` passes and the reload test passes.
   - Watch: Do not edit `layout_metrics.rs`. Report a missing role field as a W3 defect.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W5-T1 | `root/tests/overlays.rs` needed no edit | The file has no old surface snippets or removed helper assertions. |
+| W5-T1 | `list.rs` still builds bridge surfaces through `PaneView::new` | `PaneView` and `PaneDelegate` keep `ResolvedSurface` callers until W6 removes the bridge. |
+| W5-T1 | Did not refactor pre-existing findings in touched root files | Baseline codescan has the same rule and symbol categories. |
 
 - [ ] W5-T2 Boot mode and atomic persistence | files: crates/bower/src/{main,lib,persist}.rs | test: cargo test -p bower | commit: feat(app): wire boot and persistence
   - Why: R-7, R-8, R-9, AG-2, A-6, D-7

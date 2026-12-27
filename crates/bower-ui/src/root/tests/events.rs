@@ -267,6 +267,44 @@ fn events_config_reloaded_updates_the_live_state(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn events_config_reload_syncs_the_theme_mode_and_keeps_it(cx: &mut TestAppContext) {
+    let config_dir = checked!(tempfile::tempdir());
+    let config_path = config_dir.path().join(bower_config::defaults::CONFIG_FILE);
+    let write_config = |text: &str| {
+        std::fs::write(&config_path, text).expect("the config write");
+        bower_config::load_dir(config_dir.path()).expect("the config files load")
+    };
+    let dark = write_config("[general]\ntheme = \"dark\"\nhint_delay = 300\n");
+    let light = write_config("[general]\ntheme = \"light\"\nhint_delay = 300\n");
+    let other = write_config("[general]\ntheme = \"light\"\nhint_delay = 450\n");
+    let back = write_config("[general]\ntheme = \"dark\"\nhint_delay = 450\n");
+    let start = checked!(tempfile::tempdir());
+    let root = checked!(root_elsewhere(&start));
+    let (window, view) = live_window(root, cx);
+    checked!(cx.update_window(window, |_, window, cx| {
+        for (loaded, expected, hint_delay) in [
+            (dark, bower_config::ThemeMode::Dark, 300),
+            (light, bower_config::ThemeMode::Light, 300),
+            (other, bower_config::ThemeMode::Light, 450),
+            (back, bower_config::ThemeMode::Dark, 450),
+        ] {
+            view.update(cx, |root, cx| {
+                root.handle_external_event(
+                    ExternalEvent::ConfigReloaded(Box::new(loaded)),
+                    window,
+                    cx,
+                );
+            });
+            view.read_with(cx, |root, _| {
+                assert_eq!(root.theme.mode, expected);
+                assert_eq!(root.state.theme_mode, expected);
+                assert_eq!(root.hint_delay, hint_delay);
+            });
+        }
+    }));
+}
+
+#[gpui_kit::test]
 fn events_config_reload_failed_keeps_the_live_state_and_notifies(cx: &mut TestAppContext) {
     let start = checked!(tempfile::tempdir());
     let root = checked!(root_elsewhere(&start));
@@ -732,12 +770,18 @@ fn keyboard_menu_anchor_follows_the_visible_sidebar_row() {
     ];
     state.sidebar.cursor = 0;
     let mut root = Root::new(state, Theme::default(), handles());
-    let row_height = crate::pane::row_height(&crate::surface::resolve(&root.theme, "pane"));
-    let sidebar = crate::surface::resolve(&root.theme, "sidebar");
-    let heading_height = sidebar.heading.size
-        + sidebar.heading.margin_top.as_f32()
-        + sidebar.heading.padding_top.as_f32()
-        + sidebar.heading.border_width.as_f32();
+    let row_height = crate::pane::row_height(&crate::surface::resolve_section(
+        &root.theme,
+        crate::surface::SectionId::MainPane,
+    ));
+    let sidebar = crate::surface::resolve_section(&root.theme, crate::surface::SectionId::Sidebar);
+    let heading =
+        crate::surface::resolve_section(&root.theme, crate::surface::SectionId::SidebarHeading);
+    let metrics = crate::layout_metrics::LayoutMetrics::for_text_size(sidebar.font.size);
+    let heading_height = heading.heading_size
+        + metrics.heading_margin_top.as_f32()
+        + metrics.heading_padding_top.as_f32()
+        + heading.border.width.as_f32();
     assert_eq!(root.keyboard_menu_anchor(), (24.0, 96.0 + heading_height));
     root.state.sidebar.cursor = 2;
     assert_eq!(

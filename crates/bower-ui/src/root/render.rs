@@ -13,17 +13,19 @@ use crate::gpui_prelude::assets::IconName;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, ExternalPaths, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, Rgba, Role, ScrollEvent, ScrollStrategy, Stateful,
-    StatefulInteractiveElement, Styled, TestSupportExt, WeakEntity, Window, div, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, Entity, ExternalPaths, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba, Role, ScrollEvent, ScrollStrategy,
+    Stateful, StatefulInteractiveElement, Styled, TestSupportExt, WeakEntity, Window, div, px,
+    relative,
 };
+use crate::layout_metrics::{LayoutMetrics, LayoutRole, RoleMetrics};
 use crate::notification::{self, NotificationArea};
 use crate::pane::{
     DetailsColumnsHandler, DetailsHeader, DetailsSortHandler, PaneCallbacks, PaneDelegate, PaneView,
 };
 use crate::status::StatusView;
-use crate::surface::{self, ResolvedSurface};
+use crate::surface::{ResolvedSection, SectionId, resolve_section};
 
 use super::Root;
 use super::drag::{RESIZE_GUTTER_WIDTH, ResizeTarget, walk_drag, walk_sidebar_tooltip};
@@ -31,7 +33,6 @@ use super::events::walk_mount_refresh;
 use super::frecency::{PATH_BAR_KEY_CONTEXT, PathBarComplete};
 use super::keys::{KeyPress, key_of_event, walk_hint};
 use super::model::{RETRY_LABEL, focus_pane, split_plan};
-use super::overlay::{apply_font, border_override_set, caret_element, field_element};
 use super::root_mode::walk_root_mode;
 use super::search::walk_search;
 
@@ -49,95 +50,181 @@ struct SidebarPaint {
 /// The time between two external event poll ticks (R-2, A-10).
 const EXTERNAL_EVENT_POLL: Duration = Duration::from_millis(50);
 
-/// Build the styled pane header row without its text (R-125, R-103).
-fn pane_header_shell(theme: &Theme) -> (Div, crate::surface::ResolvedSurface) {
-    let style = surface::resolve(theme, "pane_header");
-    let mut header = div()
-        .flex()
-        .flex_row()
-        .px(style.shape.padding_x)
-        .py(style.shape.padding_y)
+/// True when one section override sets a border key (D-255, R-256).
+fn border_key_set(style: &bower_config::theme::SectionStyle) -> bool {
+    style.border_width.is_some() || style.border_color.is_some()
+}
+
+/// True when a section override sets a border key on the section or its parent.
+fn border_override_set(theme: &Theme, section: SectionId) -> bool {
+    let own = match section {
+        SectionId::Window => &theme.window,
+        SectionId::MainHeader => &theme.main.header,
+        SectionId::MainPane => &theme.main.pane,
+        SectionId::MainStatus => &theme.main.status,
+        _ => return false,
+    };
+    let parent = matches!(
+        section,
+        SectionId::MainHeader | SectionId::MainPane | SectionId::MainStatus
+    ) && border_key_set(&theme.main.base);
+    parent || border_key_set(own)
+}
+
+/// Apply the resolved body font of one section to an element (D-258).
+fn apply_section_font(element: Div, style: &ResolvedSection) -> Div {
+    let mut element = element.text_size(px(style.font.size));
+    if let Some(family) = &style.font.family {
+        element = element.font_family(family.clone());
+    }
+    match style.font.weight {
+        Some(weight) => element.font_weight(FontWeight(weight)),
+        None => element,
+    }
+}
+
+/// Apply the rounded surface shell and padding of one section to an element.
+fn surface_box(element: Div, style: &ResolvedSection, padding_x: Pixels, padding_y: Pixels) -> Div {
+    let element = element
+        .px(padding_x)
+        .py(padding_y)
         .bg(style.bg)
         .rounded(style.radius)
         .opacity(style.opacity)
         .shadow(style.shadow.boxes.clone())
         .text_color(style.fg);
-    if border_override_set(theme, "pane_header") {
-        header = header
-            .border(style.border.width)
-            .border_color(style.border.color);
-    }
-    (apply_font(header, &style), style)
+    apply_section_font(element, style)
 }
 
-/// Build one pane header row from the resolved `pane_header` surface
+/// Apply the border, background, and text shell of one floating element.
+fn floating_box(element: Div, style: &ResolvedSection) -> Div {
+    let element = element
+        .border(style.border.width)
+        .border_color(style.border.color)
+        .bg(style.bg);
+    let element = element.rounded(style.radius).opacity(style.opacity);
+    let element = element
+        .shadow(style.shadow.boxes.clone())
+        .text_color(style.fg);
+    apply_section_font(element, style)
+}
+
+/// Build one floating panel from its resolved section and role (D-62).
+fn panel_box(style: &ResolvedSection, role: &RoleMetrics) -> Div {
+    let panel = div().flex().flex_col();
+    let panel = panel.gap(role.gap).px(role.padding_x).py(role.padding_y);
+    floating_box(panel, style)
+}
+
+/// Style one text field from its resolved section and role (R-257, R-258).
+fn field_box(field: Div, style: &ResolvedSection, role: &RoleMetrics) -> Div {
+    let field = field
+        .min_h(role.min_height)
+        .px(role.padding_x)
+        .py(role.padding_y);
+    floating_box(field, style)
+}
+
+/// The caret box of one resolved section (R-258).
+fn caret_box(style: &ResolvedSection) -> Div {
+    div()
+        .w(style.caret.width)
+        .h(style.caret.height)
+        .bg(style.caret.color)
+}
+
+/// Build the styled pane header row without its text (R-125, R-103).
+fn pane_header_shell(theme: &Theme) -> (Div, ResolvedSection, RoleMetrics) {
+    let style = resolve_section(theme, SectionId::MainHeader);
+    let role = LayoutMetrics::for_text_size(style.font.size).pane_header();
+    let header = surface_box(
+        div().flex().flex_row(),
+        &style,
+        role.padding_x,
+        role.padding_y,
+    );
+    let header = if border_override_set(theme, SectionId::MainHeader) {
+        header
+            .border(style.border.width)
+            .border_color(style.border.color)
+    } else {
+        header
+    };
+    (header, style, role)
+}
+
+/// Build one pane header row from the resolved `main.header` section
 /// (R-125, R-103).
 fn pane_header_element(theme: &Theme, text: String) -> Div {
-    let (header, _) = pane_header_shell(theme);
+    let (header, _, _) = pane_header_shell(theme);
     header.child(text)
 }
 
-/// Build the empty pane column from the resolved `pane_empty` surface
+/// Build the empty pane column from the resolved `main.pane` section
 /// (design section 5).
 fn pane_empty_element(theme: &Theme, at: String) -> Div {
-    let style = surface::resolve(theme, "pane_empty");
-    let mut column = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .px(style.shape.padding_x)
-        .py(style.shape.padding_y)
-        .bg(style.bg)
-        .rounded(style.radius)
-        .opacity(style.opacity)
-        .shadow(style.shadow.boxes.clone())
-        .text_color(style.fg);
-    if border_override_set(theme, "pane_empty") {
-        column = column
+    let style = resolve_section(theme, SectionId::MainPane);
+    let role = LayoutMetrics::for_text_size(style.font.size).role(LayoutRole::PaneEmpty);
+    let column = surface_box(
+        div().flex().flex_col().flex_1(),
+        &style,
+        role.padding_x,
+        role.padding_y,
+    );
+    let column = if border_override_set(theme, SectionId::MainPane) {
+        column
             .border(style.border.width)
-            .border_color(style.border.color);
-    }
-    apply_font(column, &style).child(at)
+            .border_color(style.border.color)
+    } else {
+        column
+    };
+    column.child(at)
 }
 
-/// Build the prompt row from the resolved `prompt` surface (R-70).
+/// Build the prompt row from the resolved `main.status` section (R-70).
 fn prompt_element(theme: &Theme, prompt: String) -> Div {
-    let style = surface::resolve(theme, "prompt");
-    let mut row = div()
-        .h(style.shape.height)
-        .px(style.shape.padding_x)
-        .bg(style.bg)
-        .rounded(style.radius)
-        .opacity(style.opacity)
-        .shadow(style.shadow.boxes.clone())
-        .text_color(style.fg);
-    if border_override_set(theme, "prompt") {
-        row = row
-            .border(style.border.width)
-            .border_color(style.border.color);
-    }
-    apply_font(row, &style).child(prompt)
+    let style = resolve_section(theme, SectionId::MainStatus);
+    let role = LayoutMetrics::for_text_size(style.font.size).role(LayoutRole::Prompt);
+    let row = surface_box(div().h(role.height), &style, role.padding_x, role.padding_y)
+        .text_color(style.accent);
+    let row = if border_override_set(theme, SectionId::MainStatus) {
+        row.border(style.border.width)
+            .border_color(style.border.color)
+    } else {
+        row
+    };
+    row.child(prompt)
 }
 
-/// The height of the status row from the resolved `status` surface (R-135).
+/// The height of the status row from the resolved `main.status` section
+/// (R-135).
 fn status_bar_height(theme: &Theme) -> f32 {
-    surface::resolve(theme, "status").shape.height.as_f32()
+    let style = resolve_section(theme, SectionId::MainStatus);
+    LayoutMetrics::for_text_size(style.font.size)
+        .status()
+        .height
+        .as_f32()
+}
+
+/// Build one breadcrumb separator with its padding (R-1).
+fn breadcrumb_separator(colour: Rgba, padding_x: Pixels) -> Div {
+    div().px(padding_x).text_color(colour).child("›")
 }
 
 /// Build the styled breadcrumb bar shell without its items (R-1).
-fn breadcrumb_shell(theme: &Theme) -> (Div, ResolvedSurface) {
-    let (bar, style) = pane_header_shell(theme);
+fn breadcrumb_shell(theme: &Theme) -> (Div, ResolvedSection, RoleMetrics) {
+    let (bar, style, role) = pane_header_shell(theme);
     let mut bar = bar
         .items_center()
-        .gap(style.shape.gap)
+        .gap(role.gap)
         .border_b(style.border.width)
         .border_color(style.border.color);
-    if border_override_set(theme, "pane_header") {
+    if border_override_set(theme, SectionId::MainHeader) {
         bar = bar
             .border(style.border.width)
             .border_color(style.border.color);
     }
-    (bar, style)
+    (bar, style, role)
 }
 
 /// The paint inputs of one breadcrumb segment (R-1).
@@ -149,7 +236,8 @@ struct BreadcrumbItem<'a> {
     last: bool,
     focused: bool,
     hovered: bool,
-    style: &'a ResolvedSurface,
+    style: &'a ResolvedSection,
+    role: &'a RoleMetrics,
 }
 
 /// The label and glyph of one right-side breadcrumb toolbar button (R-1).
@@ -184,7 +272,8 @@ struct BreadcrumbToolbar<'a> {
     pane_id: PaneId,
     segment_count: usize,
     focused_cursor: Option<usize>,
-    style: &'a ResolvedSurface,
+    style: &'a ResolvedSection,
+    role: &'a RoleMetrics,
 }
 
 /// The inputs of one pane box draw (R-125, R-176).
@@ -239,7 +328,7 @@ impl Root {
     /// Build one clickable breadcrumb bar from the resolved `pane_header`
     /// surface (R-1).
     fn breadcrumb_element(&self, pane_id: PaneId, cx: &mut Context<Self>) -> AnyElement {
-        let (mut bar, style) = breadcrumb_shell(&self.theme);
+        let (mut bar, style, role) = breadcrumb_shell(&self.theme);
         let segments = self.breadcrumb_segments(pane_id);
         let segment_count = segments.len();
         let last_index = segment_count.saturating_sub(1);
@@ -252,12 +341,7 @@ impl Root {
             .then_some(cursor.min(segment_count + 3));
         for (index, segment) in segments.iter().enumerate() {
             if index > 0 {
-                bar = bar.child(
-                    div()
-                        .px(style.shape.item_padding_x)
-                        .text_color(style.muted_fg)
-                        .child("›"),
-                );
+                bar = bar.child(breadcrumb_separator(style.muted, role.item_padding_x));
             }
             let item = BreadcrumbItem {
                 pane_id,
@@ -268,6 +352,7 @@ impl Root {
                 focused: focused_cursor == Some(index),
                 hovered: self.breadcrumb_hover == Some((pane_id, index)),
                 style: &style,
+                role: &role,
             };
             bar = bar.child(self.breadcrumb_segment_element(item, cx));
         }
@@ -277,6 +362,7 @@ impl Root {
             segment_count,
             focused_cursor,
             style: &style,
+            role: &role,
         };
         let bar = self.breadcrumb_toolbar_element(bar, &toolbar, cx);
         Self::attach_breadcrumb_bar_events(bar, pane_id, cx)
@@ -329,8 +415,8 @@ impl Root {
         let drop_at = item.at.clone();
         let style = item.style;
         let mut line = div()
-            .px(style.shape.item_padding_x)
-            .py(style.shape.item_padding_y)
+            .px(item.role.item_padding_x)
+            .py(item.role.item_padding_y)
             .child(item.label.to_string());
         if item.last {
             line = line.text_color(style.fg);
@@ -359,7 +445,7 @@ impl Root {
     fn breadcrumb_empty_element(
         &self,
         pane_id: PaneId,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut empty = div().flex_1().h_full();
@@ -407,16 +493,17 @@ impl Root {
         let pane_id = toolbar.pane_id;
         let index = toolbar.segment_count + offset;
         let style = toolbar.style;
+        let role = toolbar.role;
         let mut button = div()
             .id(format!("breadcrumb-{}-{}", pane_id.0, index))
             .flex()
             .flex_row()
             .items_center()
             .justify_center()
-            .w(style.shape.toolbar_button_size)
-            .h(style.shape.toolbar_button_size)
+            .w(role.toolbar_button_size)
+            .h(role.toolbar_button_size)
             .rounded(style.radius)
-            .text_size(px(style.shape.icon_size))
+            .text_size(px(style.icon_size))
             .text_color(style.fg)
             .role(Role::Button)
             .aria_label(toolbar_aria_label(label))
@@ -453,39 +540,35 @@ impl Root {
         )
     }
 
-    /// Build the editable path bar from the resolved `pane_header` and
-    /// `input_field` surfaces (R-1).
+    /// Build the editable path bar from the resolved `main.header` and
+    /// `overlay.input` sections (R-1).
     fn path_bar_element(&self, pane_id: PaneId) -> impl IntoElement + use<> {
-        let style = surface::resolve(&self.theme, "pane_header");
-        let field_style = surface::resolve(&self.theme, "input_field");
-        let mut bar = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(style.shape.item_gap)
-            .px(style.shape.padding_x)
-            .py(style.shape.padding_y)
-            .bg(style.bg)
-            .rounded(style.radius)
-            .opacity(style.opacity)
-            .shadow(style.shadow.boxes.clone())
-            .text_color(style.fg);
-        if border_override_set(&self.theme, "pane_header") {
+        let style = resolve_section(&self.theme, SectionId::MainHeader);
+        let role = LayoutMetrics::for_text_size(style.font.size).pane_header();
+        let field_style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let field_role = LayoutMetrics::for_text_size(field_style.font.size).input_field();
+        let mut bar = surface_box(
+            div().flex().flex_row().items_center().gap(role.item_gap),
+            &style,
+            role.padding_x,
+            role.padding_y,
+        );
+        if border_override_set(&self.theme, SectionId::MainHeader) {
             bar = bar
                 .border(style.border.width)
                 .border_color(style.border.color);
         }
-        let bar = apply_font(bar, &style);
         let chars: Vec<char> = self.path_bar.text.chars().collect();
         let cursor = self.path_bar.cursor.min(chars.len());
         let before: String = chars[..cursor].iter().collect();
         let after: String = chars[cursor..].iter().collect();
-        let field = field_element(
+        let field = field_box(
             div().flex().flex_row().items_center().w_full(),
             &field_style,
+            &field_role,
         )
         .child(div().child(before))
-        .child(caret_element(&field_style))
+        .child(caret_box(&field_style))
         .child(div().child(after));
         bar.child(
             field
@@ -499,7 +582,7 @@ impl Root {
     /// The colour of one resize gutter from the resolved `pane` surface
     /// (R-5).
     pub(super) fn resize_gutter_colour(&self, target: ResizeTarget) -> Rgba {
-        let style = surface::resolve(&self.theme, "pane");
+        let style = resolve_section(&self.theme, SectionId::MainPane);
         let hovered = match target {
             ResizeTarget::Sidebar => self.sidebar_gutter_hover,
             ResizeTarget::Split(_) => self.split_gutter_hover,
@@ -573,12 +656,12 @@ impl Root {
         if !retry {
             return boxed.child(pane_header_element(&self.theme, text));
         }
-        let (header, style) = pane_header_shell(&self.theme);
+        let (header, style, role) = pane_header_shell(&self.theme);
         let header = header.child(text);
         let hovered = self.retry_hovered(pane_id);
         let button = div()
-            .px(style.shape.control_padding_x)
-            .py(style.shape.control_padding_y)
+            .px(role.control_padding_x)
+            .py(role.control_padding_y)
             .bg(if hovered {
                 style.hover_bg
             } else {
@@ -825,10 +908,10 @@ impl Root {
     /// Build the floating full-name tooltip of a truncated pane row (R-2).
     fn pane_item_tooltip_element(&self, window_size: (f32, f32)) -> Option<AnyElement> {
         let (_, _, name, anchor) = self.pane_hover_tooltip.as_ref()?;
-        let style = surface::resolve(&self.theme, "hint");
+        let style = resolve_section(&self.theme, SectionId::OverlayTooltip);
+        let role = LayoutMetrics::for_text_size(style.font.size).tooltip();
         let (x, y) = tooltip_origin(&style, name, *anchor, window_size);
-        let tooltip = self
-            .panel_with(&style)
+        let tooltip = panel_box(&style, &role)
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -847,10 +930,10 @@ impl Root {
         pointer: (f32, f32),
     ) -> Option<AnyElement> {
         let (id, text) = self.active_pane_tooltip()?;
-        let style = surface::resolve(&self.theme, "hint");
+        let style = resolve_section(&self.theme, SectionId::OverlayTooltip);
+        let role = LayoutMetrics::for_text_size(style.font.size).tooltip();
         let (x, y) = tooltip_origin(&style, text, pointer, window_size);
-        let tooltip = self
-            .panel_with(&style)
+        let tooltip = panel_box(&style, &role)
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -888,15 +971,19 @@ impl Root {
             notices,
             theme: self.theme.clone(),
         };
-        let notices_style = surface::resolve(&self.theme, "notices");
-        let status = surface::resolve(&self.theme, "status");
+        let notices_style = resolve_section(&self.theme, SectionId::OverlayNotice);
+        let notices_role = LayoutMetrics::for_text_size(notices_style.font.size).notices();
+        let status = resolve_section(&self.theme, SectionId::MainStatus);
+        let status_height = LayoutMetrics::for_text_size(status.font.size)
+            .status()
+            .height;
         Some(
             div()
                 .absolute()
                 .right(px(8.0))
-                .bottom(status.shape.height + px(8.0))
+                .bottom(status_height + px(8.0))
                 .child(
-                    self.panel_with(&notices_style)
+                    panel_box(&notices_style, &notices_role)
                         .child(area.element_with_style(cx, &notices_style)),
                 ),
         )
@@ -909,7 +996,7 @@ impl Root {
         let paint = SidebarPaint {
             drop_mark: self.sidebar_drop_mark(),
             heading_drop: self.sidebar_heading_drop_mark(),
-            hover_bg: surface::resolve(&self.theme, "sidebar").hover_bg,
+            hover_bg: resolve_section(&self.theme, SectionId::Sidebar).hover_bg,
         };
         let place_sections: Vec<SidebarSection> = self
             .state
@@ -1365,7 +1452,7 @@ impl Root {
     /// Set the list hover and active tokens from the resolved pane surface
     /// (D-57, D-263).
     fn set_hover_tokens(&mut self, cx: &mut Context<Self>) {
-        let pane = surface::resolve(&self.theme, "pane");
+        let pane = resolve_section(&self.theme, SectionId::MainPane);
         let hsla: crate::gpui_prelude::Hsla = pane.hover_bg.into();
         let cursor: crate::gpui_prelude::Hsla = pane.active_bg.into();
         let theme = crate::gpui_prelude::component::Theme::global_mut(cx);
@@ -1433,9 +1520,9 @@ impl Root {
 impl Root {
     /// Build the window frame around the sidebar and the main column (R-1).
     fn frame_element(&self, sidebar: Div, main: Div, cx: &mut Context<Self>) -> Div {
-        let style = surface::resolve(&self.theme, "window");
+        let style = resolve_section(&self.theme, SectionId::Window);
         let surface = style.bg;
-        let sidebar_bg = self.colour("region", "sidebar_bg");
+        let sidebar_bg = resolve_section(&self.theme, SectionId::Sidebar).bg;
         let border = style.border.color;
         let border_width = style.border.width;
         let regions = div()
@@ -1470,54 +1557,61 @@ impl Root {
             .opacity(style.opacity)
             .shadow(style.shadow.boxes.clone())
             .text_color(style.fg);
-        if border_override_set(&self.theme, "window") {
+        if border_override_set(&self.theme, SectionId::Window) {
             root = root
                 .border(style.border.width)
                 .border_color(style.border.color);
         }
-        let mut root = apply_font(root, &style);
+        let mut root = apply_section_font(root, &style);
         if let Some(handle) = &self.root_focus {
             root = root.track_focus(handle);
         }
-        root = root.child(content);
-        // The notification area sits above the status bar and covers no row
-        // (R-41).
-        if let Some(notices) = self.notification_element(cx) {
-            root = root.child(notices);
+        let root = root.child(content);
+        self.frame_attachments(root, cx)
+    }
+
+    /// Attach the notification, overlay, menu, and drag layers to the frame
+    /// (R-41, R-82).
+    fn frame_attachments(&self, root: Div, cx: &mut Context<Self>) -> Div {
+        let root = match self.notification_element(cx) {
+            Some(notices) => root.child(notices),
+            None => root,
+        };
+        let root = match self.overlay_element_for(cx) {
+            Some(overlay) => root.child(overlay),
+            None => root,
+        };
+        let root = match self.nav_menu_element_for(cx) {
+            Some(menu) => root.child(menu),
+            None => root,
+        };
+        match self.drag_ghost_element() {
+            Some(ghost) => root.child(ghost),
+            None => root,
         }
-        // The overlay sits above the regions and holds no layout space (R-82).
-        if let Some(overlay) = self.overlay_element_for(cx) {
-            root = root.child(overlay);
-        }
-        if let Some(menu) = self.nav_menu_element_for(cx) {
-            root = root.child(menu);
-        }
-        if let Some(ghost) = self.drag_ghost_element() {
-            root = root.child(ghost);
-        }
-        root
     }
 
     /// Build the translucent chip that follows the pointer during one drag.
     fn drag_ghost_element(&self) -> Option<Div> {
         let label = self.drag_ghost_text()?;
         let drag = self.drag.as_ref()?;
-        let style = surface::resolve(&self.theme, "input_field");
+        let style = resolve_section(&self.theme, SectionId::OverlayTooltip);
+        let role = LayoutMetrics::for_text_size(style.font.size).tooltip();
         let ghost = div()
             .absolute()
             .left(px(drag.pointer.0))
             .top(px(drag.pointer.1))
-            .px(style.shape.padding_x)
-            .py(style.shape.padding_y)
+            .px(role.padding_x)
+            .py(role.padding_y)
             .bg(style.bg)
             .border(style.border.width)
             .border_color(style.accent)
             .rounded(style.radius)
             .text_color(style.fg)
-            .opacity(0.72)
+            .opacity(style.opacity)
             .shadow(style.shadow.boxes.clone())
             .child(label);
-        Some(apply_font(ghost, &style))
+        Some(apply_section_font(ghost, &style))
     }
 
     /// Schedule the next frame work of the task list and root mode (R-27,
@@ -1701,16 +1795,17 @@ fn attach_breadcrumb_hover(
 
 /// The clamped top-left origin of one floating tooltip (R-1, R-9).
 fn tooltip_origin(
-    style: &ResolvedSurface,
+    style: &ResolvedSection,
     text: &str,
     pointer: (f32, f32),
     window_size: (f32, f32),
 ) -> (f32, f32) {
-    let padding_x = style.shape.padding_x.as_f32();
-    let padding_y = style.shape.padding_y.as_f32();
+    let role = LayoutMetrics::for_text_size(style.font.size).tooltip();
+    let padding_x = role.padding_x.as_f32();
+    let padding_y = role.padding_y.as_f32();
     let width = text.chars().count() as f32 * style.font.size + padding_x + padding_x;
     let height = style.font.size + padding_y + padding_y;
-    let offset = style.shape.gap.as_f32();
+    let offset = role.gap.as_f32();
     let at = (pointer.0 + offset, pointer.1 + offset);
     crate::menu::clamp_menu_origin(at, (width, height), window_size)
 }
@@ -2070,8 +2165,9 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::colour::{hex, token};
+    use crate::colour::hex;
     use crate::gpui_prelude::{FontWeight, Styled};
+    use bower_fs::Storage;
 
     fn theme_with(text: &str) -> Theme {
         Theme::from_text(Path::new("/tmp/theme-render.toml"), text).expect("the theme text parses")
@@ -2088,13 +2184,13 @@ mod tests {
     #[test]
     fn the_default_pane_header_empty_column_and_prompt_keep_the_look() {
         let theme = Theme::default();
+        let header_style = resolve_section(&theme, SectionId::MainHeader);
+        let pane_style = resolve_section(&theme, SectionId::MainPane);
+        let status_style = resolve_section(&theme, SectionId::MainStatus);
         let mut header = pane_header_element(&theme, "archive:/tmp/a.zip:/inner".to_string());
         let style = header.style();
-        assert_eq!(
-            style.background,
-            Some(token(&theme, "region", "pane_bg").into())
-        );
-        assert_eq!(style.text.color, Some(token(&theme, "row", "meta").into()));
+        assert_eq!(style.background, Some(header_style.bg.into()));
+        assert_eq!(style.text.color, Some(header_style.fg.into()));
         assert_eq!(style.text.font_size, Some(px(13.0).into()));
         assert_eq!(style.padding.left, Some(px(8.0).into()));
         assert_eq!(style.padding.top, Some(px(2.0).into()));
@@ -2103,11 +2199,8 @@ mod tests {
 
         let mut empty = pane_empty_element(&theme, "/tmp/one".to_string());
         let style = empty.style();
-        assert_eq!(
-            style.background,
-            Some(token(&theme, "region", "pane_bg").into())
-        );
-        assert_eq!(style.text.color, Some(token(&theme, "row", "name").into()));
+        assert_eq!(style.background, Some(pane_style.bg.into()));
+        assert_eq!(style.text.color, Some(pane_style.fg.into()));
         assert_eq!(style.text.font_size, Some(px(13.0).into()));
         assert_eq!(style.padding.left, Some(px(8.0).into()));
         assert_eq!(style.padding.top, Some(px(4.0).into()));
@@ -2117,10 +2210,7 @@ mod tests {
         let style = prompt.style();
         assert_eq!(style.size.height, Some(px(20.0).into()));
         assert_eq!(style.padding.left, Some(px(8.0).into()));
-        assert_eq!(
-            style.text.color,
-            Some(token(&theme, "palette", "accent").into())
-        );
+        assert_eq!(style.text.color, Some(status_style.accent.into()));
         assert_eq!(style.text.font_size, Some(px(13.0).into()));
         assert!(no_shadow(style));
         assert_eq!(status_bar_height(&theme), crate::shell::STATUS_HEIGHT);
@@ -2177,15 +2267,15 @@ mod tests {
     }
 
     #[test]
-    fn the_global_shadow_skips_fixed_surfaces_and_explicit_shadow_draws() {
+    fn the_metrics_shadow_reaches_every_section_and_an_explicit_shadow_draws() {
         let global =
             theme_with("[metrics.shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
         let mut header = pane_header_element(&global, "header".to_string());
-        assert!(no_shadow(header.style()));
+        assert_eq!(shadow_count(header.style()), 1);
         let mut empty = pane_empty_element(&global, "/tmp/one".to_string());
-        assert!(no_shadow(empty.style()));
+        assert_eq!(shadow_count(empty.style()), 1);
         let mut prompt = prompt_element(&global, "go".to_string());
-        assert!(no_shadow(prompt.style()));
+        assert_eq!(shadow_count(prompt.style()), 1);
 
         let explicit = theme_with(
             "[main.pane]\n\
@@ -2199,5 +2289,27 @@ mod tests {
         assert_eq!(shadow_count(header.style()), 1);
         let mut prompt = prompt_element(&explicit, "go".to_string());
         assert!(no_shadow(prompt.style()));
+    }
+
+    #[test]
+    fn the_drag_ghost_uses_the_resolved_tooltip_style_and_opacity() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let storage = bower_fs::Local::new();
+        let at = Location::new_local(dir.path());
+        storage.write(&at.join("a.txt"), b"a").expect("the file");
+        let mut root = crate::root::test_root_over(&storage, &at);
+        root.theme = theme_with("[overlay.tooltip]\nopacity = 0.55\nbg = \"#010203\"\n");
+        let mods = DragMods {
+            shift: false,
+            ctrl: false,
+        };
+        assert!(root.begin_pane_drag(PaneId(1), 0, (10.0, 10.0), mods));
+        assert!(root.drag_move((20.0, 20.0), mods, Instant::now()));
+        let mut ghost = root.drag_ghost_element().expect("the drag ghost");
+        let style = ghost.style();
+        let tooltip = resolve_section(&root.theme, SectionId::OverlayTooltip);
+        assert_eq!(style.opacity, Some(0.55));
+        assert_eq!(style.background, Some(hex("#010203").into()));
+        assert_eq!(style.border_color, Some(tooltip.accent.into()));
     }
 }

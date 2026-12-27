@@ -15,6 +15,8 @@ use bower_shared::{Listing, Location, PaneId, Scheme};
 
 use crate::gpui_prelude::{App, Global, KeyBinding, ScrollDelta};
 use crate::input::edit_text;
+use crate::layout_metrics::LayoutMetrics;
+use crate::surface::{SectionId, resolve_section};
 
 use super::Root;
 use super::model::{focus_pane, pane_mut_by_id};
@@ -435,7 +437,7 @@ impl Root {
 
     /// Scroll the recent-folder rows by one wheel step (R-2).
     pub(super) fn scroll_frecency_wheel(&mut self, delta: ScrollDelta) -> bool {
-        let pane_style = crate::surface::resolve(&self.theme, "pane");
+        let pane_style = resolve_section(&self.theme, SectionId::MainPane);
         let steps = super::list::wheel_row_steps(delta, crate::pane::row_height(&pane_style));
         let max_scroll = self
             .frecency
@@ -865,9 +867,10 @@ impl Root {
         let Some((left, top, width, _)) = self.pane_content_bounds(pane_id) else {
             return (0.0, 0.0);
         };
-        let header = crate::surface::resolve(&self.theme, "pane_header");
-        let button = header.shape.toolbar_button_size.as_f32();
-        let padding = header.shape.padding_x.as_f32();
+        let header = resolve_section(&self.theme, SectionId::MainHeader);
+        let role = LayoutMetrics::for_text_size(header.font.size).pane_header();
+        let button = role.toolbar_button_size.as_f32();
+        let padding = role.padding_x.as_f32();
         let x = (left + width - padding - button).max(left);
         (x, top.max(0.0))
     }

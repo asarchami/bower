@@ -312,6 +312,7 @@ impl Root {
             }
         };
         self.theme = theme;
+        self.state.theme_mode = self.theme.mode;
         self.hover_token_set = false;
         self.dispatcher.set_bindings(bindings);
         self.hint_delay = config.general.hint_delay;

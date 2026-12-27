@@ -12,13 +12,15 @@ use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{App, Context, Entity, ScrollDelta, ScrollStrategy, Window};
 use crate::menu::{self, MenuTarget};
-use crate::pane::{PaneDelegate, PanePointerSink, PaneRowClick, PaneView, RowSource};
-use crate::surface;
+use crate::pane::{
+    PaneDelegate, PanePointerSink, PaneRowClick, PaneView, PaneViewInput, RowSource,
+};
+use crate::surface::{ResolvedSurface, SectionId, resolve_section};
 use crate::tabbar::{TabBar, chips};
 
 use super::model::{
-    focus_pane, focus_pane_mut, other_leaf, palette_context_of, pane_mut_by_id, revision_of,
-    row_count, row_source,
+    clip_rows, focus_pane, focus_pane_mut, marked_rows, other_leaf, palette_context_of,
+    pane_mut_by_id, revision_of, row_count, row_source,
 };
 use super::preview::lock_value;
 use super::{PropertyMetadata, Root, ViewSettingsState};
@@ -507,7 +509,7 @@ impl Root {
     /// theme row height and rounds. The cursor clamps to the row range. True
     /// means the cursor moved.
     pub fn scroll_pane(&mut self, pane_id: PaneId, delta: ScrollDelta) -> bool {
-        let pane_style = surface::resolve(&self.theme, "pane");
+        let pane_style = resolve_section(&self.theme, SectionId::MainPane);
         let steps = wheel_row_steps(delta, crate::pane::row_height(&pane_style));
         let Some(tab) = self.state.active_tab_mut() else {
             return false;
@@ -845,16 +847,25 @@ impl Root {
         let cursor = pane.cursor;
         let pane_id = pane.id;
         let source = pane_row_source(spec.state, pane, spec.linemode, spec.highlight);
-        let pane_style = surface::resolve(spec.theme, "pane");
-        let drag_style = surface::resolve(spec.theme, "drag");
+        let mut view = PaneView::new(PaneViewInput {
+            pane,
+            linemode: spec.linemode,
+            marked: marked_rows(spec.state, pane),
+            clip: clip_rows(spec.state, pane),
+            sizes: spec.state.dir_sizes.clone(),
+            at: pane.at.clone(),
+            theme: spec.theme.clone(),
+            focused: spec.focused,
+        });
+        view.rows = source;
         let root = cx.weak_entity();
         let selection_row = pane_selection_row(existing.as_ref(), cursor);
         if let Some(list) = existing {
             let update = ListUpdate {
-                source,
-                pane_style,
-                drag_style,
-                focused: spec.focused,
+                source: view.rows,
+                pane_style: view.surface,
+                drag_style: view.drag,
+                focused: view.focused,
                 pane_id,
                 selection_row,
                 root,
@@ -862,13 +873,7 @@ impl Root {
             update_existing_list(&list, update, window, cx);
             return list;
         }
-        let list = PaneView {
-            rows: source,
-            surface: pane_style,
-            drag: drag_style,
-            focused: spec.focused,
-        }
-        .state(window, cx);
+        let list = view.state(window, cx);
         list.update(cx, |state, cx| {
             state.delegate_mut().pointer = Some(PanePointerSink::new(root, pane_id));
             apply_list_selection(state, (spec.focused, selection_row), window, cx);
@@ -881,7 +886,7 @@ impl Root {
     pub fn rebuild_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A page step moves half a viewport, as vim does (R-3).
         let height = window.viewport_size().height.as_f32();
-        let pane_style = surface::resolve(&self.theme, "pane");
+        let pane_style = resolve_section(&self.theme, SectionId::MainPane);
         let half = (height / crate::pane::row_height(&pane_style) / 2.0) as usize;
         self.state.page_rows = half.max(1);
         self.pane_hover_tooltip = None;
@@ -909,8 +914,8 @@ fn pane_selection_row(_existing: Option<&Entity<ListState<PaneDelegate>>>, curso
 /// One existing list update (R-2 to R-4, D-54).
 struct ListUpdate {
     source: RowSource,
-    pane_style: crate::surface::ResolvedSurface,
-    drag_style: crate::surface::ResolvedSurface,
+    pane_style: ResolvedSurface,
+    drag_style: ResolvedSurface,
     focused: bool,
     pane_id: PaneId,
     selection_row: usize,
