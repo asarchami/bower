@@ -4,11 +4,12 @@
 //! The module holds the `Root` drag helpers. It reads and writes the state and
 //! calls the storage and task seams, so it makes no file system call (N-35).
 
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use bower_core::{
-    Axis, ConflictChoice, ConflictPolicy, ConflictPrompt, DragAction, Node, Pane, PlaceKind, Plan,
-    PlanKind, PlanRequest, Priority, build_plan, keep_both_name,
+    Axis, ConflictChoice, ConflictPolicy, ConflictPrompt, DragAction, Node, Pane, Place, PlaceKind,
+    Plan, PlanKind, PlanRequest, Priority, START_PX, SidebarSection, build_plan, keep_both_name,
+    section_of,
 };
 use bower_fs::Storage;
 use bower_shared::{Kind, Location, PaneId, Scheme};
@@ -67,6 +68,39 @@ pub(super) struct ResizeDrag {
     span: f32,
 }
 
+/// The armed or active sidebar row reorder drag (R-7, C-2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SidebarReorderDrag {
+    /// The section that owns the dragged row.
+    pub(super) section: SidebarSection,
+    /// The row index of the left press.
+    pub(super) from_index: usize,
+    /// The pointer position of the left press.
+    pub(super) start_at: (f32, f32),
+    /// True once the pointer moved past `START_PX`.
+    pub(super) active: bool,
+    /// The same-section row under the pointer.
+    pub(super) target_index: Option<usize>,
+}
+
+/// The approximate width of one sidebar name character in ems (R-9).
+const SIDEBAR_NAME_WIDTH_EM: f32 = 0.6;
+
+/// The delay before a user-added favorite row shows its full path (R-9).
+const SIDEBAR_PATH_TOOLTIP_DELAY: Duration = Duration::from_millis(600);
+
+/// The displayed sidebar tooltip: row index, text, and pointer anchor (R-9).
+type SidebarTooltip = (usize, String, (f32, f32));
+
+/// The pending full-path tooltip of one hovered favorite row (R-9).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SidebarTooltipTimer {
+    index: usize,
+    path: String,
+    anchor: (f32, f32),
+    due: Instant,
+}
+
 /// The sources and target of one external copy drop.
 struct ExternalCopy {
     sources: Vec<Location>,
@@ -92,8 +126,8 @@ pub(super) enum DragTarget {
         at: Location,
         kind: PlaceKind,
     },
-    /// One sidebar favorites heading anchor row (R-223, R-224).
-    SidebarFavorites { anchor: usize },
+    /// One sidebar `Places` heading anchor row (R-1, A-4, R-224).
+    SidebarPlacesHeading { anchor: usize },
     /// One tab chip (R-191).
     TabChip { index: usize, at: Location },
 }
@@ -102,7 +136,7 @@ impl DragTarget {
     /// True when the target accepts a favorite addition (R-223).
     fn adds_favorite(&self) -> bool {
         match self {
-            DragTarget::SidebarFavorites { .. } => true,
+            DragTarget::SidebarPlacesHeading { .. } => true,
             DragTarget::SidebarRow { kind, .. } => {
                 matches!(kind, PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore)
             }
@@ -117,7 +151,7 @@ impl DragTarget {
                 !matches!(kind, PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore)
                     && at.scheme != Scheme::Local
             }
-            DragTarget::SidebarFavorites { .. } => false,
+            DragTarget::SidebarPlacesHeading { .. } => false,
             _ => false,
         }
     }
@@ -136,7 +170,7 @@ impl DragTarget {
                 }
             }
             DragTarget::SidebarRow { at, .. } => at.clone(),
-            DragTarget::SidebarFavorites { .. } => Location::new_local(""),
+            DragTarget::SidebarPlacesHeading { .. } => Location::new_local(""),
             DragTarget::TabChip { at, .. } => at.clone(),
         }
     }
@@ -166,7 +200,7 @@ impl DragTarget {
     /// The sidebar heading anchor that the drag highlights.
     fn heading_index(&self) -> Option<usize> {
         match self {
-            DragTarget::SidebarFavorites { anchor } => Some(*anchor),
+            DragTarget::SidebarPlacesHeading { anchor } => Some(*anchor),
             _ => None,
         }
     }
@@ -224,7 +258,7 @@ fn answer_for(drag: &DragUi, target: &DragTarget) -> ZoneAnswer {
         DragTarget::PaneBody { at, .. } => dropzone::pane_zone(session, at, shift),
         DragTarget::PaneRow { .. } => dropzone::pane_zone(session, &target.directory(), shift),
         DragTarget::SidebarRow { at, .. } => dropzone::place_zone(session, at, shift),
-        DragTarget::SidebarFavorites { .. } => favorites_answer(shift),
+        DragTarget::SidebarPlacesHeading { .. } => favorites_answer(shift),
         DragTarget::TabChip { at, .. } => dropzone::tab_zone(session, at, shift),
     };
     let mut answer = dropzone::with_ctrl(base, session, ctrl);
@@ -356,6 +390,388 @@ impl Root {
     }
 }
 
+impl Root {
+    /// True when `anchor` is the `Places` heading row (R-1, A-4).
+    fn places_heading_anchor(&self, anchor: usize) -> bool {
+        let places = &self.state.sidebar.places;
+        if places.is_empty() {
+            return anchor == 0;
+        }
+        places.get(anchor).is_some_and(|place| {
+            section_of(place.kind) == SidebarSection::Places
+                && places[..anchor]
+                    .iter()
+                    .all(|earlier| section_of(earlier.kind) != SidebarSection::Places)
+        })
+    }
+
+    /// Arm a sidebar row reorder drag on a left press (R-7, C-2).
+    pub fn begin_sidebar_reorder(&mut self, index: usize, at: (f32, f32)) -> bool {
+        let Some(place) = self.state.sidebar.places.get(index) else {
+            return false;
+        };
+        if place.kind == PlaceKind::FavoriteFilesMore {
+            return false;
+        }
+        self.sidebar_reorder = Some(SidebarReorderDrag {
+            section: section_of(place.kind),
+            from_index: index,
+            start_at: at,
+            active: false,
+            target_index: None,
+        });
+        self.drag_target_at = None;
+        self.drag_suppress_click = false;
+        self.sidebar.reorder_target = None;
+        self.clear_sidebar_tooltip();
+        true
+    }
+
+    /// Activate an armed sidebar reorder drag after `START_PX` (R-7).
+    fn activate_sidebar_reorder(&mut self, at: (f32, f32)) -> bool {
+        let Some(drag) = self.sidebar_reorder else {
+            return false;
+        };
+        if drag.active {
+            return false;
+        }
+        let distance = (at.0 - drag.start_at.0).hypot(at.1 - drag.start_at.1);
+        if distance < START_PX {
+            return false;
+        }
+        if let Some(drag) = self.sidebar_reorder.as_mut() {
+            drag.active = true;
+        }
+        self.clear_sidebar_tooltip();
+        true
+    }
+
+    /// Record a pointer move over one sidebar row during a reorder drag
+    /// (R-7).
+    pub fn sidebar_reorder_row(&mut self, index: usize, at: (f32, f32)) -> bool {
+        if self.sidebar_reorder.is_none() {
+            return false;
+        }
+        self.drag_target_at = Some(at);
+        let section = self.sidebar_reorder.map(|drag| drag.section);
+        let same_section = section.is_some_and(|section| {
+            self.state.sidebar.places.get(index).is_some_and(|place| {
+                place.kind != PlaceKind::FavoriteFilesMore && section_of(place.kind) == section
+            })
+        });
+        let mut changed = self.activate_sidebar_reorder(at);
+        let active = self.sidebar_reorder.is_some_and(|drag| drag.active);
+        let target = (active && same_section).then_some(index);
+        if let Some(drag) = self.sidebar_reorder.as_mut()
+            && drag.target_index != target
+        {
+            drag.target_index = target;
+            changed = true;
+        }
+        if self.sidebar.reorder_target != target {
+            self.sidebar.reorder_target = target;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Record a pointer move outside the sidebar rows during a reorder drag
+    /// (R-7).
+    pub fn sidebar_reorder_move(&mut self, at: (f32, f32)) -> bool {
+        if self.sidebar_reorder.is_none() || self.drag_target_at == Some(at) {
+            return false;
+        }
+        self.drag_target_at = Some(at);
+        let mut changed = self.activate_sidebar_reorder(at);
+        if let Some(drag) = self.sidebar_reorder.as_mut()
+            && drag.target_index.take().is_some()
+        {
+            changed = true;
+        }
+        if self.sidebar.reorder_target.take().is_some() {
+            changed = true;
+        }
+        if self.sidebar.hover_tooltip.take().is_some()
+            || self.sidebar_tooltip_timer.take().is_some()
+        {
+            changed = true;
+        }
+        changed
+    }
+
+    /// Complete one sidebar reorder drag on mouse up (R-7, C-2).
+    pub fn sidebar_reorder_release(&mut self) -> bool {
+        let Some(drag) = self.sidebar_reorder.take() else {
+            return false;
+        };
+        self.settle_sidebar_reorder(drag);
+        if drag.active
+            && let Some(to) = drag.target_index
+            && to != drag.from_index
+        {
+            return self.reorder_sidebar(drag.from_index, to);
+        }
+        false
+    }
+
+    /// Cancel one sidebar reorder drag on `Esc` (R-7, C-2).
+    pub fn cancel_sidebar_reorder(&mut self) -> bool {
+        let Some(drag) = self.sidebar_reorder.take() else {
+            return false;
+        };
+        self.settle_sidebar_reorder(drag);
+        self.stale = true;
+        true
+    }
+
+    /// Clear the shared state of a finished sidebar reorder drag (R-7).
+    fn settle_sidebar_reorder(&mut self, drag: SidebarReorderDrag) {
+        self.drag_target_at = None;
+        self.sidebar.reorder_target = None;
+        self.clear_sidebar_tooltip();
+        self.drag_suppress_click = drag.active;
+    }
+
+    /// The full name of one sidebar row when its drawn name truncates (R-9).
+    fn sidebar_truncated_name(&self, index: usize, window_size: (f32, f32)) -> Option<String> {
+        let place = self.state.sidebar.places.get(index)?;
+        let style = surface::resolve(&self.theme, "sidebar");
+        let available = self.sidebar_available_width(place, &style, window_size);
+        if available <= 0.0 {
+            return Some(place.name.clone());
+        }
+        let width = place.name.chars().count() as f32 * style.font.size * SIDEBAR_NAME_WIDTH_EM;
+        (width > available).then(|| place.name.clone())
+    }
+
+    /// The horizontal space left for one sidebar row name (R-9, AG-2).
+    fn sidebar_available_width(
+        &self,
+        place: &Place,
+        style: &ResolvedSurface,
+        window_size: (f32, f32),
+    ) -> f32 {
+        let mut available = window_size.0 * self.sidebar_share
+            - style.shape.padding_x.as_f32() * 2.0
+            - style.shape.icon_width.as_f32()
+            - style.shape.item_gap.as_f32()
+            - style.border.focus_width.as_f32();
+        let em = |text: &str, size: f32| text.chars().count() as f32 * size * SIDEBAR_NAME_WIDTH_EM;
+        if place.kind == PlaceKind::Device {
+            available -= style.shape.icon_width.as_f32() + style.shape.item_gap.as_f32();
+            if let Some(free) = self.state.sidebar.device_free.get(&place.at) {
+                available -= em(&crate::sidebar::free_space_label(*free), style.heading.size)
+                    + style.shape.item_gap.as_f32();
+            }
+        }
+        if matches!(place.at.scheme, Scheme::Ssh { .. }) {
+            available -=
+                em(crate::sidebar::SSH_BADGE, style.heading.size) + style.shape.item_gap.as_f32();
+        }
+        let connected = place.kind == PlaceKind::Server
+            && match &place.at.scheme {
+                Scheme::Ssh { destination, .. } => {
+                    self.sidebar.connected_destinations.contains(destination)
+                }
+                _ => false,
+            };
+        let trash = place.icon.as_str() == "trash" && self.state.sidebar.trash_has_items;
+        if connected || trash {
+            available -= style.shape.indicator_size.as_f32() + style.shape.indicator_gap.as_f32();
+        }
+        available
+    }
+
+    /// Update the hover row and tooltip from one sidebar hover event.
+    pub fn update_sidebar_row_hover(
+        &mut self,
+        index: usize,
+        hovered: bool,
+        mouse: (f32, f32),
+        viewport: (f32, f32),
+    ) -> bool {
+        let mut changed = false;
+        let next = hovered.then_some(index);
+        if self.sidebar.hover != next {
+            self.sidebar.hover = next;
+            changed = true;
+        }
+        if hovered {
+            if self.drag.is_none() && self.sidebar_reorder.is_none() {
+                changed |= self.update_sidebar_hover_tooltip(index, mouse, viewport);
+            }
+        } else {
+            changed |= self.clear_sidebar_hover_tooltip(index);
+        }
+        changed
+    }
+
+    /// Update the floating tooltip of one hovered sidebar row (R-9, AG-2).
+    pub fn update_sidebar_hover_tooltip(
+        &mut self,
+        index: usize,
+        anchor: (f32, f32),
+        window_size: (f32, f32),
+    ) -> bool {
+        self.update_sidebar_hover_tooltip_at(index, anchor, window_size, Instant::now())
+    }
+
+    /// Update the floating tooltip at one given time (R-9, AG-2).
+    pub fn update_sidebar_hover_tooltip_at(
+        &mut self,
+        index: usize,
+        anchor: (f32, f32),
+        window_size: (f32, f32),
+        now: Instant,
+    ) -> bool {
+        if self.drag.is_some() || self.sidebar_reorder.is_some() {
+            let changed =
+                self.sidebar.hover_tooltip.is_some() || self.sidebar_tooltip_timer.is_some();
+            self.clear_sidebar_tooltip();
+            return changed;
+        }
+        if self.sidebar.state.places.get(index).is_none() {
+            let changed =
+                self.sidebar.hover_tooltip.is_some() || self.sidebar_tooltip_timer.is_some();
+            self.clear_sidebar_tooltip();
+            return changed;
+        }
+        let (next_tooltip, next_timer) = self.next_sidebar_tooltip(index, anchor, window_size, now);
+        let changed =
+            self.sidebar.hover_tooltip != next_tooltip || self.sidebar_tooltip_timer != next_timer;
+        self.sidebar.hover_tooltip = next_tooltip;
+        self.sidebar_tooltip_timer = next_timer;
+        changed
+    }
+
+    /// The tooltip content and pending path timer of one hovered row (R-9).
+    fn next_sidebar_tooltip(
+        &self,
+        index: usize,
+        anchor: (f32, f32),
+        window_size: (f32, f32),
+        now: Instant,
+    ) -> (Option<SidebarTooltip>, Option<SidebarTooltipTimer>) {
+        let name = self.sidebar_truncated_name(index, window_size);
+        let path = self.sidebar_path_tooltip_text(index);
+        let path_shown = self
+            .sidebar
+            .hover_tooltip
+            .as_ref()
+            .is_some_and(|(row, text, _)| *row == index && path.as_deref() == Some(text.as_str()));
+        let mut tooltip = name.map(|name| (index, name, anchor));
+        let mut timer = None;
+        let Some(path) = path else {
+            return (tooltip, timer);
+        };
+        if path_shown {
+            return (Some((index, path, anchor)), timer);
+        }
+        let due = self
+            .sidebar_tooltip_timer
+            .as_ref()
+            .filter(|timer| timer.index == index && timer.path == path)
+            .map(|timer| timer.due)
+            .unwrap_or(now + SIDEBAR_PATH_TOOLTIP_DELAY);
+        if now >= due {
+            tooltip = Some((index, path, anchor));
+        } else {
+            timer = Some(SidebarTooltipTimer {
+                index,
+                path,
+                anchor,
+                due,
+            });
+        }
+        (tooltip, timer)
+    }
+
+    /// Clear the floating tooltip when its hovered row leaves (R-9).
+    pub fn clear_sidebar_hover_tooltip(&mut self, index: usize) -> bool {
+        let cleared_tooltip = self
+            .sidebar
+            .hover_tooltip
+            .as_ref()
+            .is_some_and(|(row, _, _)| *row == index);
+        let cleared_timer = self
+            .sidebar_tooltip_timer
+            .as_ref()
+            .is_some_and(|timer| timer.index == index);
+        if cleared_tooltip {
+            self.sidebar.hover_tooltip = None;
+        }
+        if cleared_timer {
+            self.sidebar_tooltip_timer = None;
+        }
+        cleared_tooltip || cleared_timer
+    }
+
+    /// Clear the hover tooltip and its pending timer.
+    fn clear_sidebar_tooltip(&mut self) {
+        self.sidebar.hover_tooltip = None;
+        self.sidebar_tooltip_timer = None;
+    }
+
+    /// The full path text of one user-added favorite row (R-9).
+    fn sidebar_path_tooltip_text(&self, index: usize) -> Option<String> {
+        let place = self.state.sidebar.places.get(index)?;
+        matches!(place.kind, PlaceKind::Favorite | PlaceKind::FavoriteFile)
+            .then(|| place.at.to_string())
+    }
+
+    /// Drop hover tooltip state that points at a hidden or removed row (R-9).
+    pub(super) fn prune_sidebar_hover(&mut self) {
+        let visible = bower_core::sidebar::visible_indices(&self.state.sidebar);
+        if self
+            .sidebar
+            .hover
+            .is_some_and(|index| !visible.contains(&index))
+        {
+            self.sidebar.hover = None;
+        }
+        if self
+            .sidebar
+            .hover_tooltip
+            .as_ref()
+            .is_some_and(|(index, _, _)| !visible.contains(index))
+        {
+            self.sidebar.hover_tooltip = None;
+        }
+        if self
+            .sidebar_tooltip_timer
+            .as_ref()
+            .is_some_and(|timer| !visible.contains(&timer.index))
+        {
+            self.sidebar_tooltip_timer = None;
+        }
+    }
+
+    /// True while the delayed path tooltip still waits for its frame (R-9).
+    pub(super) fn sidebar_tooltip_walking(&self) -> bool {
+        self.sidebar_tooltip_timer.is_some()
+    }
+
+    /// Show the full-path tooltip once its delay ends (R-9).
+    pub(super) fn tick_sidebar_tooltip(&mut self, now: Instant) -> bool {
+        let Some(timer) = self.sidebar_tooltip_timer.as_ref() else {
+            return false;
+        };
+        if now < timer.due {
+            return false;
+        }
+        let Some(timer) = self.sidebar_tooltip_timer.take() else {
+            return false;
+        };
+        if self.sidebar.hover != Some(timer.index) {
+            return false;
+        }
+        let next = (timer.index, timer.path, timer.anchor);
+        let changed = self.sidebar.hover_tooltip.as_ref() != Some(&next);
+        self.sidebar.hover_tooltip = Some(next);
+        changed
+    }
+}
+
 /// Set the ratio of the first split on one axis and report a change (R-5).
 fn set_node_ratio(node: &mut Node, axis: Axis, ratio: f32) -> bool {
     match node {
@@ -423,6 +839,7 @@ impl Root {
         self.drag_suppress_click = false;
         self.drag_frame_scheduled = false;
         self.sidebar.drag_leave();
+        self.clear_sidebar_tooltip();
         true
     }
 
@@ -682,6 +1099,7 @@ impl Root {
         self.drag_target = target;
         self.drag_answer = answer;
         self.sidebar.drag_leave();
+        self.clear_sidebar_tooltip();
         if let Some(index) = sidebar_index {
             self.sidebar.drag_over(index);
         }
@@ -756,9 +1174,9 @@ impl Root {
         self.apply_drag_move(target, at, mods, now)
     }
 
-    /// Handle a pointer move over one favorites heading (R-223, R-224).
+    /// Handle a pointer move over the `Places` heading (R-1, A-4, R-224).
     ///
-    /// The SSH heading takes no favorite drop.
+    /// The other section headings take no favorite drop.
     pub fn drag_sidebar_heading(
         &mut self,
         anchor: usize,
@@ -766,27 +1184,11 @@ impl Root {
         mods: DragMods,
         now: Instant,
     ) -> bool {
-        if self.drag.is_none() {
-            return false;
-        }
-        let places = &self.state.sidebar.places;
-        let favorite_heading = places.get(anchor).is_some_and(|place| {
-            matches!(
-                place.kind,
-                bower_core::PlaceKind::Favorite | bower_core::PlaceKind::FavoriteFile
-            )
-        }) || (anchor == places.len()
-            && !places.iter().any(|place| {
-                matches!(
-                    place.kind,
-                    bower_core::PlaceKind::Favorite | bower_core::PlaceKind::FavoriteFile
-                )
-            }));
-        if !favorite_heading {
+        if self.drag.is_none() || !self.places_heading_anchor(anchor) {
             return false;
         }
         self.drag_target_at = Some(at);
-        let target = Some(DragTarget::SidebarFavorites { anchor });
+        let target = Some(DragTarget::SidebarPlacesHeading { anchor });
         self.apply_drag_move(target, at, mods, now)
     }
 
@@ -1211,7 +1613,7 @@ impl Root {
     pub(crate) fn sidebar_heading_drop_mark(&self) -> Option<(usize, Rgba)> {
         let look = self.drag_look()?;
         match self.drag_target.as_ref()? {
-            DragTarget::SidebarFavorites { anchor } => Some((*anchor, self.drag_colour(look))),
+            DragTarget::SidebarPlacesHeading { anchor } => Some((*anchor, self.drag_colour(look))),
             _ => None,
         }
     }
@@ -1400,6 +1802,21 @@ pub(super) fn walk_drag(entity: Entity<Root>, window: &mut Window, cx: &mut App)
             root.drag_frame_scheduled = true;
         });
         window.on_next_frame(move |window, cx| walk_drag(entity, window, cx));
+    }
+}
+
+/// Walk one frame of the delayed favorite path tooltip (R-9).
+pub(super) fn walk_sidebar_tooltip(entity: Entity<Root>, window: &mut Window, cx: &mut App) {
+    let changed = entity.update(cx, |root, cx| {
+        let changed = root.tick_sidebar_tooltip(Instant::now());
+        if changed {
+            cx.notify();
+        }
+        changed
+    });
+    let _ = changed;
+    if entity.read(cx).sidebar_tooltip_walking() {
+        window.on_next_frame(move |window, cx| walk_sidebar_tooltip(entity, window, cx));
     }
 }
 

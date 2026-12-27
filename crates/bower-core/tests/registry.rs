@@ -81,6 +81,8 @@ const ADDED_IDS: &[&str] = &[
     "file:bulk-rename",
     "file:editor-rename",
     "find:content",
+    "sidebar:open-in-new-tab",
+    "sidebar:toggle-section",
 ];
 
 /// The ids of the table in design section 9.1, in table order.

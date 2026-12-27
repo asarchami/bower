@@ -64,7 +64,9 @@ pub use select_cmds::{
     InputCancel, SelectAll, SelectClear, SelectGlob, SelectInvert, SelectNone, SelectSameExt,
     SelectToggle, SelectVisual,
 };
-pub use sidebar_cmds::{SidebarCursorDown, SidebarCursorUp, SidebarGoto};
+pub use sidebar_cmds::{
+    SidebarCursorDown, SidebarCursorUp, SidebarGoto, SidebarOpenInNewTab, SidebarToggleSection,
+};
 pub use ssh_cmds::{FileDelete, SshAdd, SshReconnect, SshRemove};
 pub use tab_cmds::{
     TabClose, TabCloseOthers, TabNew, TabNext, TabPrev, TabRename, TabSelect, TabSwap,
@@ -180,6 +182,8 @@ pub fn sidebar_commands() -> Vec<Box<dyn Command>> {
         Box::new(SidebarCursorDown),
         Box::new(SidebarCursorUp),
         Box::new(SidebarGoto),
+        Box::new(SidebarOpenInNewTab),
+        Box::new(SidebarToggleSection),
     ]
 }
 

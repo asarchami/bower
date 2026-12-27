@@ -1,6 +1,15 @@
 use super::overlays::live_window;
 use super::*;
 
+use bower_config::ServerRow;
+use bower_core::frecency::FrecencyRow;
+use bower_core::{
+    CmdCtx, Command, CommandId, FocusId as CoreFocusId, Group, Outcome, Registry, SshSessionEntry,
+    SshState,
+};
+use bower_shared::SshSession;
+
+use crate::gpui_prelude::test::TestWindowExt;
 use crate::gpui_prelude::{AppContext, TestAppContext};
 
 /// Run one fallible test expression or fail the test without a panic call.
@@ -301,8 +310,7 @@ fn events_mounts_changed_updates_mounts_and_keeps_favorite_files(cx: &mut TestAp
     let dir = checked!(tempfile::tempdir());
     let storage = bower_fs::Local::new();
     let home = Location::new_local(dir.path());
-    let usb = home.join("usb");
-    checked!(storage.create_dir(&usb));
+    let usb = Location::new_local("/mnt/bower-test-usb");
     let listing = checked!(storage.read_dir(&home));
     let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
     state.sidebar.places = vec![bower_core::Place {
@@ -344,12 +352,12 @@ fn events_mounts_changed_updates_mounts_and_keeps_favorite_files(cx: &mut TestAp
         });
         view.read_with(cx, |root, _| {
             let places = &root.state.sidebar.places;
-            assert!(
-                !places
-                    .iter()
-                    .any(|place| place.icon == IconId::new("mount")),
-                "sidebar mount rows stay hidden"
-            );
+            let device = places
+                .iter()
+                .find(|place| place.kind == bower_core::PlaceKind::Device)
+                .expect("the live mount appears in Devices");
+            assert_eq!(device.name, "USB");
+            assert_eq!(device.at, usb);
             assert!(places.iter().any(|place| {
                 place.kind == bower_core::PlaceKind::FavoriteFile && place.name == "notes.txt"
             }));
@@ -419,4 +427,401 @@ fn events_fs_watch_refreshes_the_pane_after_a_file_creation(cx: &mut TestAppCont
         });
         assert!(done, "the debounced watch event refreshes the pane");
     }));
+}
+
+/// One favorite save recorded by `EventPersist`.
+type EventFavoriteSave = (Vec<(String, String)>, Vec<(String, String)>);
+
+/// One persistence hook that records each sidebar, favorite, and server save.
+#[derive(Default)]
+struct EventPersist {
+    sessions: Mutex<Vec<AppState>>,
+    favorites: Mutex<Vec<EventFavoriteSave>>,
+    servers: Mutex<Vec<Vec<ServerRow>>>,
+    frecency: Mutex<Vec<Vec<FrecencyRow>>>,
+    sidebar: Mutex<Vec<bower_config::SidebarPersist>>,
+}
+
+impl EventPersist {
+    fn sidebar_saves(&self) -> Vec<bower_config::SidebarPersist> {
+        lock_value(&self.sidebar).clone()
+    }
+
+    fn favorite_saves(&self) -> Vec<EventFavoriteSave> {
+        lock_value(&self.favorites).clone()
+    }
+
+    fn server_saves(&self) -> Vec<Vec<ServerRow>> {
+        lock_value(&self.servers).clone()
+    }
+}
+
+impl Persist for EventPersist {
+    fn session(&self, state: &AppState) {
+        lock_value(&self.sessions).push(state.clone());
+    }
+
+    fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]) {
+        lock_value(&self.favorites).push((folders.to_vec(), files.to_vec()));
+    }
+
+    fn servers(&self, rows: &[ServerRow]) {
+        lock_value(&self.servers).push(rows.to_vec());
+    }
+
+    fn frecency(&self, rows: &[FrecencyRow]) {
+        lock_value(&self.frecency).push(rows.to_vec());
+    }
+
+    fn sidebar(&self, data: &bower_config::SidebarPersist) {
+        lock_value(&self.sidebar).push(data.clone());
+    }
+}
+
+/// Handles with one recording persistence hook.
+fn event_handles(persist: Arc<EventPersist>) -> WindowHandles {
+    let mut window_handles = handles();
+    window_handles.persist = persist;
+    window_handles
+}
+
+/// One command that records its id when it runs.
+struct RecordCommand {
+    id: CommandId,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Command for RecordCommand {
+    fn id(&self) -> CommandId {
+        self.id
+    }
+
+    fn title(&self) -> &'static str {
+        "Record"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+        lock_value(&self.calls).push(self.id.as_str());
+        Outcome::Handled
+    }
+}
+
+/// Handles whose device commands record their ids instead of touching UDisks.
+fn device_record_handles(calls: Arc<Mutex<Vec<&'static str>>>) -> WindowHandles {
+    let mut window_handles = handles();
+    let mut registry = Registry::new();
+    for id in ["device:unmount", "device:eject"] {
+        registry
+            .add(Box::new(RecordCommand {
+                id: CommandId(id),
+                calls: Arc::clone(&calls),
+            }))
+            .expect("the recording command adds");
+    }
+    let old = window_handles.dispatcher;
+    let bindings = old.bindings;
+    window_handles.dispatcher = Dispatcher::new(bindings, registry);
+    window_handles
+}
+
+#[gpui_kit::test]
+fn events_mount_refresh_updates_devices_missing_favorites_and_trash(cx: &mut TestAppContext) {
+    let dir = checked!(tempfile::tempdir());
+    let storage = bower_fs::Local::new();
+    let home = Location::new_local(dir.path());
+    let usb = Location::new_local("/mnt/bower-test-usb");
+    let trash = home.join("Trash").join("files");
+    checked!(storage.create_dir(&home.join("Trash")));
+    checked!(storage.create_dir(&trash));
+    checked!(storage.write(&trash.join("old.txt"), b"old"));
+    let gone = home.join("gone");
+    let listing = checked!(storage.read_dir(&home));
+    let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    state.sidebar.places = vec![
+        bower_core::Place {
+            name: "Home".to_string(),
+            icon: IconId::new("home"),
+            at: home.clone(),
+            kind: bower_core::PlaceKind::Fixed,
+        },
+        bower_core::Place {
+            name: "Gone".to_string(),
+            icon: IconId::new("dir"),
+            at: gone.clone(),
+            kind: bower_core::PlaceKind::Favorite,
+        },
+    ];
+    let free = 42 * 1024 * 1024 * 1024;
+    let mount = Mount {
+        at: usb.clone(),
+        name: "USB".to_string(),
+        free: Some(free),
+    };
+    let test_storage: Arc<dyn Storage> = Arc::new(TestStorage::with_mounts(vec![mount]));
+    let mut window_handles = handles();
+    window_handles.storage = Arc::clone(&test_storage);
+    window_handles.tasks = TaskEngine::new(1, Arc::clone(&test_storage));
+    window_handles.fixed_folders = bower_core::FixedFolders {
+        home: Some(home.clone()),
+        trash: Some(trash),
+        ..bower_core::FixedFolders::default()
+    };
+    let root = Root::new(state, Theme::default(), window_handles);
+    let (window, view) = live_window(root, cx);
+    checked!(cx.update_window(window, |_, window, cx| {
+        view.update(cx, |root, cx| {
+            root.handle_external_event(ExternalEvent::MountsChanged, window, cx);
+            assert!(
+                wait_until(|| root.poll_mount_refresh()),
+                "the background mount read applies"
+            );
+        });
+        view.read_with(cx, |root, _| {
+            let sidebar = &root.state.sidebar;
+            let device = sidebar
+                .places
+                .iter()
+                .find(|place| place.kind == bower_core::PlaceKind::Device)
+                .expect("the mount appears in Devices");
+            assert_eq!(device.at, usb);
+            assert_eq!(sidebar.device_free.get(&usb), Some(&free));
+            assert!(sidebar.missing_places.contains(&gone));
+            assert!(sidebar.trash_has_items);
+        });
+    }));
+}
+
+#[test]
+fn reorder_sidebar_moves_the_row_and_persists_the_order() {
+    let dir = tempfile::tempdir().expect("a temp directory");
+    let state = two_places_state(&dir);
+    let persist = Arc::new(EventPersist::default());
+    let mut root = Root::new(state, Theme::default(), event_handles(Arc::clone(&persist)));
+    assert!(root.reorder_sidebar(0, 1));
+    let names: Vec<&str> = root
+        .state
+        .sidebar
+        .places
+        .iter()
+        .map(|place| place.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["Work", "Home"]);
+    let expected = bower_core::sidebar::persist_snapshot(
+        &root.state.sidebar,
+        &bower_config::SidebarPersist::default(),
+    );
+    assert_eq!(root.sidebar_order, expected);
+    assert_eq!(
+        persist.sidebar_saves().last(),
+        Some(&expected),
+        "the new order reaches sidebar.toml"
+    );
+    assert_eq!(persist.favorite_saves().len(), 1);
+    assert_eq!(persist.server_saves().len(), 1);
+}
+
+#[test]
+fn toggle_sidebar_section_collapses_and_persists_the_section() {
+    let dir = tempfile::tempdir().expect("a temp directory");
+    let state = two_places_state(&dir);
+    let persist = Arc::new(EventPersist::default());
+    let mut root = Root::new(state, Theme::default(), event_handles(Arc::clone(&persist)));
+    root.toggle_sidebar_section(bower_core::SidebarSection::Places);
+    assert!(
+        root.state
+            .sidebar
+            .collapsed_sections
+            .contains(&bower_core::SidebarSection::Places)
+    );
+    assert!(root.stale);
+    let snapshot = bower_core::sidebar::persist_snapshot(
+        &root.state.sidebar,
+        &bower_config::SidebarPersist::default(),
+    );
+    assert_eq!(snapshot.collapsed, vec!["places".to_string()]);
+    assert_eq!(root.sidebar_order, snapshot);
+    assert_eq!(persist.sidebar_saves().last(), Some(&snapshot));
+}
+
+#[test]
+fn middle_click_sidebar_opens_the_selected_place_in_a_new_tab() {
+    let dir = tempfile::tempdir().expect("a temp directory");
+    let state = two_places_state(&dir);
+    let work = Location::new_local(dir.path().join("sub"));
+    let mut root = Root::new(state, Theme::default(), handles());
+    let before = root.state.tabs.len();
+    root.middle_click_sidebar(1);
+    assert_eq!(root.state.sidebar.cursor, 1);
+    assert_eq!(root.state.tabs.len(), before + 1);
+    let pane = root
+        .state
+        .active_tab()
+        .and_then(Tab::focused)
+        .expect("the new tab holds a focused pane");
+    assert_eq!(pane.at, work);
+    assert!(!root.sidebar.focused);
+}
+
+#[test]
+fn eject_sidebar_device_selects_the_row_and_dispatches_the_device_action() {
+    let dir = tempfile::tempdir().expect("a temp directory");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut state = two_places_state(&dir);
+    state.sidebar.places.push(bower_core::Place {
+        name: "USB".to_string(),
+        icon: IconId::new("mount"),
+        at: Location::new_local(dir.path().join("usb")),
+        kind: bower_core::PlaceKind::Device,
+    });
+    let mut root = Root::new(
+        state,
+        Theme::default(),
+        device_record_handles(Arc::clone(&calls)),
+    );
+    root.eject_sidebar_device(2, false);
+    assert_eq!(root.state.focus, CoreFocusId::Sidebar);
+    assert_eq!(root.state.sidebar.cursor, 2);
+    assert_eq!(*lock_value(&calls), vec!["device:unmount"]);
+    root.eject_sidebar_device(2, true);
+    assert_eq!(*lock_value(&calls), vec!["device:unmount", "device:eject"]);
+    root.eject_sidebar_device(0, false);
+    assert_eq!(
+        *lock_value(&calls),
+        vec!["device:unmount", "device:eject"],
+        "a non-device row dispatches no device command"
+    );
+}
+
+#[test]
+fn keyboard_menu_anchor_follows_the_visible_sidebar_row() {
+    let dir = tempfile::tempdir().expect("a temp directory");
+    let at = Location::new_local(dir.path());
+    let mut state = state();
+    state.focus = CoreFocusId::Sidebar;
+    state.sidebar.places = vec![
+        bower_core::Place {
+            name: "Home".to_string(),
+            icon: IconId::new("home"),
+            at: at.clone(),
+            kind: bower_core::PlaceKind::Fixed,
+        },
+        bower_core::Place {
+            name: "USB".to_string(),
+            icon: IconId::new("mount"),
+            at: at.join("usb"),
+            kind: bower_core::PlaceKind::Device,
+        },
+        bower_core::Place {
+            name: "box".to_string(),
+            icon: IconId::new("server"),
+            at: Location::parse_stored("ssh://box/"),
+            kind: bower_core::PlaceKind::Server,
+        },
+    ];
+    state.sidebar.cursor = 0;
+    let mut root = Root::new(state, Theme::default(), handles());
+    let row_height = crate::pane::row_height(&crate::surface::resolve(&root.theme, "pane"));
+    let sidebar = crate::surface::resolve(&root.theme, "sidebar");
+    let heading_height = sidebar.heading.size
+        + sidebar.heading.margin_top.as_f32()
+        + sidebar.heading.padding_top.as_f32()
+        + sidebar.heading.border_width.as_f32();
+    assert_eq!(root.keyboard_menu_anchor(), (24.0, 96.0 + heading_height));
+    root.state.sidebar.cursor = 2;
+    assert_eq!(
+        root.keyboard_menu_anchor(),
+        (24.0, 96.0 + 2.0 * row_height + 3.0 * heading_height),
+        "the menu anchor follows row two and counts three headings"
+    );
+    root.state
+        .sidebar
+        .collapsed_sections
+        .insert(bower_core::SidebarSection::Devices);
+    assert_eq!(
+        root.keyboard_menu_anchor(),
+        (24.0, 96.0 + row_height + 3.0 * heading_height),
+        "a collapsed row does not count in the visible row index"
+    );
+}
+
+#[gpui_kit::test]
+fn rebuild_views_syncs_the_active_location_and_ready_remote_destinations(cx: &mut TestAppContext) {
+    let dir = checked!(tempfile::tempdir());
+    let remote = Location::from_parts(
+        Scheme::Ssh {
+            destination: "box".to_string(),
+            session: SshSession(7),
+        },
+        dir.path().to_path_buf(),
+    );
+    let listing = Listing::empty(remote.clone(), 0);
+    let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    state.tabs[0].ssh_sessions.insert(
+        SshSession(7),
+        SshSessionEntry {
+            destination: "box".to_string(),
+            state: SshState::Ready,
+        },
+    );
+    state.tabs[0].ssh_sessions.insert(
+        SshSession(8),
+        SshSessionEntry {
+            destination: "lost".to_string(),
+            state: SshState::Disconnected,
+        },
+    );
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    checked!(cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.sidebar.active_location, Some(remote.clone()));
+            assert!(root.sidebar.connected_destinations.contains("box"));
+            assert!(!root.sidebar.connected_destinations.contains("lost"));
+        });
+    }));
+}
+
+#[test]
+fn sidebar_reorder_and_toggle_commands_persist_the_sidebar_snapshot() {
+    let dir = tempfile::tempdir().expect("a temp directory");
+    let mut state = two_places_state(&dir);
+    state.focus = FocusId::Sidebar;
+    let persist = Arc::new(EventPersist::default());
+    let mut root = Root::new(state, Theme::default(), event_handles(Arc::clone(&persist)));
+    assert!(root.run_command(CommandId("sidebar:toggle-section"), None));
+    let collapsed = persist
+        .sidebar_saves()
+        .last()
+        .cloned()
+        .expect("the toggle saves sidebar.toml");
+    assert_eq!(collapsed.collapsed, vec!["places".to_string()]);
+    assert_eq!(
+        collapsed,
+        bower_core::sidebar::persist_snapshot(
+            &root.state.sidebar,
+            &bower_config::SidebarPersist::default()
+        )
+    );
+
+    root.toggle_sidebar_section(bower_core::SidebarSection::Places);
+    let saves = persist.sidebar_saves().len();
+    assert!(root.run_command(CommandId("sidebar:favorite-move-down"), None));
+    assert_eq!(persist.sidebar_saves().len(), saves + 1);
+    assert_eq!(
+        persist.sidebar_saves().last(),
+        Some(&bower_core::sidebar::persist_snapshot(
+            &root.state.sidebar,
+            &bower_config::SidebarPersist::default()
+        ))
+    );
 }

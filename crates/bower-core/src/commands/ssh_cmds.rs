@@ -77,7 +77,7 @@ fn remember_server(state: &mut AppState, destination: &str) -> bool {
         .position(|place| {
             matches!(
                 place.kind,
-                PlaceKind::Favorite | PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore
+                PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore
             )
         })
         .unwrap_or(state.sidebar.places.len());

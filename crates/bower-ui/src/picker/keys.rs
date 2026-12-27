@@ -754,11 +754,20 @@ mod tests {
         apply_key(&mut model, KeyChord::new("h").ctrl());
         assert_eq!(model.focus, PickerFocus::Places);
         apply_key(&mut model, KeyChord::new("j").ctrl());
-        assert_eq!(model.place_cursor, 1);
+        assert_eq!(
+            model.place_cursor, 2,
+            "Home and Work share the merged Places section, so the next section is Favorite files"
+        );
         apply_key(&mut model, KeyChord::new("j").ctrl());
-        assert_eq!(model.place_cursor, 2);
+        assert_eq!(
+            model.place_cursor, 2,
+            "the last section keeps the cursor when no later section follows"
+        );
         apply_key(&mut model, KeyChord::new("k").ctrl());
-        assert_eq!(model.place_cursor, 1);
+        assert_eq!(
+            model.place_cursor, 0,
+            "the previous section starts at the first Places row"
+        );
         assert_eq!(key_action(&open_model(), KeyChord::new("j").ctrl()), None);
     }
 

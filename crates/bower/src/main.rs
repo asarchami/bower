@@ -4,7 +4,7 @@
 // workspace lint that keeps `bower-core` and `bower-ui` free of file calls.
 #![allow(clippy::disallowed_methods)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -20,7 +20,7 @@ use bower::{
     cli, config_dir, favorites, file_manager, frecency, home_dir, instance, persist, servers,
     session, user_dirs,
 };
-use bower_config::{Config, Keymap, SearchEngine, ServerRow, Theme, defaults};
+use bower_config::{Config, Keymap, SearchEngine, ServerRow, SidebarPersist, Theme, defaults};
 use bower_core::{
     AppState, Bindings, FocusId, Notifier, Pane, PaneDefaults, Registry, RuntimeConfig, Tab,
     TaskEngine, build_keymap, full_registry,
@@ -28,8 +28,8 @@ use bower_core::{
 use bower_fs::elevated::{ElevatedOp, ElevatedStorage, Reply, Request, WireEntry};
 use bower_fs::trash::{empty_at, restore_at};
 use bower_fs::{
-    Engine, Local, Progress, ProgressMsg, Router, Storage, decode, encode, error_kind_to_u8, frame,
-    read_frame, wire_to_time,
+    Engine, Local, Mount, Progress, ProgressMsg, Router, Storage, decode, encode, error_kind_to_u8,
+    frame, read_frame, wire_to_time,
 };
 use bower_shared::{
     BowerError, CancelToken, ErrorKind, Listing, Location, PaneId, Result as FsResult, Scheme,
@@ -179,12 +179,26 @@ fn run_desktop_window(
         favorites::load_or_migrate(&paths.favorites_path, &settings.config.favorites.items);
     let server_rows = servers::load_servers(&paths.servers_path);
     let frecency_rows = frecency::load(&paths.frecency_path);
+    let (sidebar_order, sidebar_warning) = persist::load_sidebar(&paths.sidebar_path);
+    if let Some(reason) = sidebar_warning {
+        let line = reason.replace(['\n', '\r'], " ");
+        eprintln!("the sidebar file does not load: {line}");
+    }
+    let mounts = match storage.mounts() {
+        Ok(mounts) => mounts,
+        Err(error) => {
+            eprintln!("cannot read the mount list: {error}");
+            Vec::new()
+        }
+    };
     let boot = Boot {
         paths,
         restored,
         favorite_rows,
         server_rows,
         frecency_rows,
+        sidebar_order,
+        mounts,
         cli_path: args.path.is_some(),
         cli_cursor,
         extra_tabs,
@@ -470,6 +484,8 @@ struct Boot {
     favorite_rows: favorites::FavoriteRows,
     server_rows: Vec<ServerRow>,
     frecency_rows: Vec<bower_core::FrecencyRow>,
+    sidebar_order: SidebarPersist,
+    mounts: Vec<Mount>,
     cli_path: bool,
     cli_cursor: Option<String>,
     extra_tabs: Vec<(Location, Option<String>)>,
@@ -483,11 +499,12 @@ struct BootPaths {
     favorites_path: PathBuf,
     servers_path: PathBuf,
     frecency_path: PathBuf,
+    sidebar_path: PathBuf,
 }
 
 impl BootPaths {
-    /// Resolve the home, data, favorites, servers, and session paths (R-151,
-    /// R-153, R-4, A-5).
+    /// Resolve the home, data, favorites, servers, frecency, session, and
+    /// sidebar paths (R-151, R-153, R-4, A-5, R-7).
     fn resolve() -> Self {
         let home = Location::new_local(home_dir());
         let data_home = bower_shared::paths::data_home(None);
@@ -499,6 +516,7 @@ impl BootPaths {
             favorites_path: favorites::favorites_path(Some(data_home.clone())),
             servers_path: servers::servers_path(Some(data_home.clone())),
             frecency_path,
+            sidebar_path: persist::sidebar_path(Some(data_home.clone())),
             data_home,
         }
     }
@@ -519,7 +537,7 @@ fn load_session(restore: bool, path: &Path) -> Option<session::Session> {
     session
 }
 
-/// Append the saved server rows after the fixed and mount rows (R-4, A-5).
+/// Append the saved server rows to a place list (R-4, A-5).
 fn append_server_places(places: &mut Vec<bower_core::Place>, rows: &[ServerRow]) {
     let destinations: Vec<String> = rows.iter().map(|row| row.destination.clone()).collect();
     places.extend(bower_core::sidebar::server_places(&destinations));
@@ -713,6 +731,10 @@ impl Persist for AppPersist {
     fn frecency(&self, rows: &[bower_core::FrecencyRow]) {
         self.0.frecency(rows);
     }
+
+    fn sidebar(&self, data: &SidebarPersist) {
+        self.0.sidebar(data);
+    }
 }
 
 /// Map the config engine onto the file system runner engine (R-210).
@@ -747,6 +769,8 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
         favorite_rows,
         server_rows,
         frecency_rows,
+        sidebar_order,
+        mounts,
         cli_path,
         cli_cursor,
         extra_tabs,
@@ -762,11 +786,19 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
             settings,
             paths: &paths,
             events,
-            fixed_folders: folders,
+            fixed_folders: folders.clone(),
             frecency_rows,
+            sidebar_order: sidebar_order.clone(),
         },
     );
-    let places = build_places(&paths, &dirs, server_rows);
+    let sidebar = build_sidebar(
+        &paths,
+        &folders,
+        &mounts,
+        &favorite_rows,
+        &server_rows,
+        &sidebar_order,
+    );
     let mut state = match restored {
         Some(session) => {
             let exists_path = |path: &Path| path.is_dir();
@@ -786,8 +818,7 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
         None => AppState::new(cli_tab(listing, cli_cursor.as_deref(), pane_defaults)),
     };
     append_extra_tabs(&mut state, extra_tabs, storage, pane_defaults);
-    state.sidebar.places = places;
-    set_boot_favorites(&mut state.sidebar, &favorite_rows, &paths.home.path);
+    state.sidebar = sidebar;
     state.linemode = config.general.linemode;
     state.config = runtime;
     if let Some(pane) = state.active_tab().and_then(Tab::focused)
@@ -812,6 +843,7 @@ struct HandleParts<'a> {
     events: Option<mpsc::Receiver<ExternalEvent>>,
     fixed_folders: bower_core::FixedFolders,
     frecency_rows: Vec<bower_core::FrecencyRow>,
+    sidebar_order: SidebarPersist,
 }
 
 /// Build the window handles from one loaded settings tree.
@@ -822,6 +854,7 @@ fn build_handles(storage: &Arc<dyn Storage>, parts: HandleParts<'_>) -> WindowHa
         events,
         fixed_folders,
         frecency_rows,
+        sidebar_order,
     } = parts;
     let restore = settings.config.session.restore;
     let disk = persist::DiskPersist {
@@ -829,6 +862,7 @@ fn build_handles(storage: &Arc<dyn Storage>, parts: HandleParts<'_>) -> WindowHa
         favorites_path: paths.favorites_path.clone(),
         servers_path: paths.servers_path.clone(),
         frecency_path: paths.frecency_path.clone(),
+        sidebar_path: paths.sidebar_path.clone(),
         home: paths.home.path.clone(),
     };
     WindowHandles {
@@ -861,6 +895,7 @@ fn build_handles(storage: &Arc<dyn Storage>, parts: HandleParts<'_>) -> WindowHa
         async_local_reads: true,
         frecency_rows,
         home: paths.home.path.clone(),
+        sidebar_order,
     }
 }
 
@@ -877,31 +912,61 @@ fn build_fixed_folders(paths: &BootPaths, dirs: &[(&str, PathBuf)]) -> bower_cor
         downloads: folder("Downloads"),
         documents: folder("Documents"),
         pictures: folder("Pictures"),
+        videos: folder("Videos"),
+        music: folder("Music"),
         trash: Some(Location::new_local(
             paths.data_home.join("Trash").join("files"),
         )),
     }
 }
 
-/// Build the sidebar places at boot (R-6, R-154, R-157).
-///
-/// The sidebar holds only the home folders and saved places. Mount rows stay
-/// out of the sidebar.
-fn build_places(
+/// True when one local location exists on disk (R-2, R-17).
+fn local_exists(at: &Location) -> bool {
+    std::fs::metadata(&at.path).is_ok()
+}
+
+/// True when the Trash folder holds at least one item (R-17).
+fn trash_has_items(path: &Path) -> bool {
+    std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// The local favorite rows whose target is absent on disk (R-17).
+fn missing_local_favorites(
+    sidebar: &bower_core::SidebarState,
+    exists: impl Fn(&Location) -> bool,
+) -> HashSet<Location> {
+    sidebar
+        .places
+        .iter()
+        .filter(|place| {
+            matches!(
+                place.kind,
+                bower_core::PlaceKind::Favorite | bower_core::PlaceKind::FavoriteFile
+            )
+        })
+        .filter(|place| matches!(place.at.scheme, Scheme::Local))
+        .filter(|place| !exists(&place.at))
+        .map(|place| place.at.clone())
+        .collect()
+}
+
+/// Build the booted sidebar state from the folders, mounts, saved places, and
+/// sidebar order (R-2, R-4, R-7, R-13, R-15, R-17, D-2).
+fn build_sidebar(
     paths: &BootPaths,
-    dirs: &[(&str, PathBuf)],
-    server_rows: Vec<ServerRow>,
-) -> Vec<bower_core::Place> {
-    let exists_location = |at: &Location| std::fs::metadata(&at.path).is_ok();
-    let mut places = bower_core::sidebar::boot_places(bower_core::sidebar::BootPlaces {
-        home: &paths.home,
-        data_home: &paths.data_home,
-        dirs,
-        mounts: &[],
-        exists: &exists_location,
-    });
-    append_server_places(&mut places, &server_rows);
-    places
+    folders: &bower_core::FixedFolders,
+    mounts: &[Mount],
+    favorite_rows: &favorites::FavoriteRows,
+    server_rows: &[ServerRow],
+    order: &SidebarPersist,
+) -> bower_core::SidebarState {
+    let mut sidebar = bower_core::SidebarState::default();
+    append_server_places(&mut sidebar.places, server_rows);
+    set_boot_favorites(&mut sidebar, favorite_rows, &paths.home.path);
+    bower_core::sidebar::load_into(&mut sidebar, folders, mounts, order, local_exists);
+    sidebar.missing_places = missing_local_favorites(&sidebar, local_exists);
+    sidebar.trash_has_items = trash_has_items(&paths.data_home.join("Trash").join("files"));
+    sidebar
 }
 
 /// Append one tab for each extra command line path (A-6).
@@ -2218,6 +2283,191 @@ mod persistence_tests {
     /// The path of the current test binary.
     fn current_exe() -> PathBuf {
         std::env::current_exe().expect("the test binary")
+    }
+
+    #[test]
+    fn boot_sidebar_loads_videos_music_mounts_order_and_metadata() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let root = dir.path();
+        let home = root.join("home");
+        let data_home = root.join("data");
+        for name in [
+            "Desktop",
+            "Downloads",
+            "Documents",
+            "Pictures",
+            "Videos",
+            "Music",
+        ] {
+            fs::create_dir_all(home.join(name)).expect("the user folder");
+        }
+        let work = root.join("work");
+        fs::create_dir_all(&work).expect("the favorite folder");
+        let trash_files = data_home.join("Trash").join("files");
+        fs::create_dir_all(&trash_files).expect("the Trash folder");
+        fs::write(trash_files.join("old.txt"), b"x").expect("the trash item");
+        let notes = home.join("notes.txt");
+        fs::write(&notes, b"x").expect("the favorite file");
+        let shortcuts = vec![
+            ("Desktop", home.join("Desktop")),
+            ("Downloads", home.join("Downloads")),
+            ("Documents", home.join("Documents")),
+            ("Pictures", home.join("Pictures")),
+            ("Videos", home.join("Videos")),
+            ("Music", home.join("Music")),
+        ];
+        let paths = BootPaths {
+            home: Location::new_local(&home),
+            data_home: data_home.clone(),
+            session_path: root.join("session.toml"),
+            favorites_path: root.join("favorites.toml"),
+            servers_path: root.join("servers.toml"),
+            frecency_path: root.join("frecency.toml"),
+            sidebar_path: root.join("sidebar.toml"),
+        };
+        let folders = build_fixed_folders(&paths, &shortcuts);
+        let mounts = vec![
+            Mount {
+                at: Location::new_local("/"),
+                name: "root".to_string(),
+                free: Some(1),
+            },
+            Mount {
+                at: Location::new_local("/mnt/a"),
+                name: "A".to_string(),
+                free: Some(1024),
+            },
+            Mount {
+                at: Location::new_local("/mnt/b"),
+                name: "B".to_string(),
+                free: Some(2048),
+            },
+        ];
+        let order = SidebarPersist {
+            places: vec!["downloads".to_string(), "home".to_string()],
+            devices: vec!["disk:/mnt/b".to_string(), "disk:/mnt/a".to_string()],
+            collapsed: vec!["remote".to_string()],
+        };
+        let gone = root.join("gone");
+        let lost = home.join("lost.txt");
+        let favorite_rows = favorites::FavoriteRows {
+            folders: vec![
+                ("Work".to_string(), work.to_string_lossy().into_owned()),
+                ("Gone".to_string(), gone.to_string_lossy().into_owned()),
+            ],
+            files: vec![
+                (
+                    "notes.txt".to_string(),
+                    notes.to_string_lossy().into_owned(),
+                ),
+                ("lost.txt".to_string(), lost.to_string_lossy().into_owned()),
+            ],
+        };
+        let server_rows = vec![ServerRow {
+            destination: "box".to_string(),
+        }];
+        let sidebar = build_sidebar(
+            &paths,
+            &folders,
+            &mounts,
+            &favorite_rows,
+            &server_rows,
+            &order,
+        );
+        let names: Vec<&str> = sidebar
+            .places
+            .iter()
+            .map(|place| place.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "Downloads",
+                "Home",
+                "Desktop",
+                "Documents",
+                "Pictures",
+                "Videos",
+                "Music",
+                "Trash",
+                "Work",
+                "Gone",
+                "B",
+                "A",
+                "root",
+                "box",
+                "notes.txt",
+                "lost.txt"
+            ]
+        );
+        assert_eq!(sidebar.places[5].icon, IconId::new("videos"));
+        assert_eq!(sidebar.places[6].icon, IconId::new("music"));
+        assert_eq!(sidebar.places[10].kind, PlaceKind::Device);
+        assert_eq!(sidebar.places[11].kind, PlaceKind::Device);
+        assert_eq!(sidebar.places[12].kind, PlaceKind::Device);
+        assert_eq!(sidebar.places[13].kind, PlaceKind::Server);
+        assert_eq!(sidebar.places[14].kind, PlaceKind::FavoriteFile);
+        assert_eq!(
+            sidebar.device_free.get(&Location::new_local("/mnt/a")),
+            Some(&1024)
+        );
+        assert_eq!(
+            sidebar.device_free.get(&Location::new_local("/mnt/b")),
+            Some(&2048)
+        );
+        assert_eq!(sidebar.device_free.get(&Location::new_local("/")), Some(&1));
+        assert!(sidebar.missing_places.contains(&Location::new_local(&gone)));
+        assert!(sidebar.missing_places.contains(&Location::new_local(&lost)));
+        assert!(!sidebar.missing_places.contains(&Location::new_local(&work)));
+        assert!(
+            !sidebar
+                .missing_places
+                .contains(&Location::new_local(&notes))
+        );
+        assert!(sidebar.trash_has_items);
+        assert!(
+            sidebar
+                .collapsed_sections
+                .contains(&bower_core::SidebarSection::Remote)
+        );
+        assert_eq!(sidebar.favorite_files.len(), 2);
+    }
+
+    #[test]
+    fn boot_sidebar_keeps_the_trash_indicator_off_when_trash_is_empty() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let root = dir.path();
+        let home = root.join("home");
+        let data_home = root.join("data");
+        fs::create_dir_all(&home).expect("the home folder");
+        fs::create_dir_all(data_home.join("Trash").join("files")).expect("the Trash folder");
+        let paths = BootPaths {
+            home: Location::new_local(&home),
+            data_home: data_home.clone(),
+            session_path: root.join("session.toml"),
+            favorites_path: root.join("favorites.toml"),
+            servers_path: root.join("servers.toml"),
+            frecency_path: root.join("frecency.toml"),
+            sidebar_path: root.join("sidebar.toml"),
+        };
+        let folders = build_fixed_folders(&paths, &[]);
+        let sidebar = build_sidebar(
+            &paths,
+            &folders,
+            &[],
+            &favorites::FavoriteRows::default(),
+            &[],
+            &SidebarPersist::default(),
+        );
+        let names: Vec<&str> = sidebar
+            .places
+            .iter()
+            .map(|place| place.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Home", "Trash"]);
+        assert!(!sidebar.trash_has_items);
+        assert!(sidebar.device_free.is_empty());
+        assert!(sidebar.missing_places.is_empty());
     }
 
     #[test]

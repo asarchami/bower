@@ -6,11 +6,11 @@ use crate::drag_ui::{DragMods, SPRING_LOAD_DELAY};
 use crate::gpui_prelude::test::{TestEventExt, TestWindowExt};
 use crate::gpui_prelude::{
     App, AppContext, Bounds, ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent,
-    InputEvent, MouseButton, Pixels, Point, TestAppContext, Window, WindowBounds, WindowOptions,
-    point, px,
+    InputEvent, Modifiers, MouseButton, Pixels, Point, TestAppContext, Window, WindowBounds,
+    WindowOptions, point, px,
 };
 use crate::pane::{DropLook, PaneDrag};
-use bower_core::TaskView;
+use bower_core::{CmdCtx, Command, CommandId, Group, Outcome, PlaceKind, Registry, TaskView};
 
 fn no_mods() -> DragMods {
     DragMods {
@@ -1107,6 +1107,655 @@ fn a_live_favorite_drop_rebuilds_the_sidebar_view_immediately(cx: &mut TestAppCo
                         && place.name == "a.txt"),
                 "the sidebar view shows the dropped favorite"
             );
+        });
+    })
+    .unwrap();
+}
+
+/// One favorite save recorded by `SidebarRecordPersist`.
+type SidebarFavoriteSave = (Vec<(String, String)>, Vec<(String, String)>);
+
+/// One persistence hook that records the sidebar and favorite saves of the
+/// pointer tests.
+#[derive(Default)]
+struct SidebarRecordPersist {
+    sidebar: Mutex<Vec<bower_config::SidebarPersist>>,
+    favorites: Mutex<Vec<SidebarFavoriteSave>>,
+}
+
+impl SidebarRecordPersist {
+    fn sidebar_saves(&self) -> Vec<bower_config::SidebarPersist> {
+        lock_value(&self.sidebar).clone()
+    }
+
+    fn favorite_saves(&self) -> Vec<SidebarFavoriteSave> {
+        lock_value(&self.favorites).clone()
+    }
+}
+
+impl Persist for SidebarRecordPersist {
+    fn session(&self, _state: &AppState) {}
+
+    fn favorites(&self, folders: &[(String, String)], files: &[(String, String)]) {
+        lock_value(&self.favorites).push((folders.to_vec(), files.to_vec()));
+    }
+
+    fn servers(&self, _rows: &[bower_config::ServerRow]) {}
+
+    fn frecency(&self, _rows: &[bower_core::frecency::FrecencyRow]) {}
+
+    fn sidebar(&self, data: &bower_config::SidebarPersist) {
+        lock_value(&self.sidebar).push(data.clone());
+    }
+}
+
+/// Handles with one recording persistence hook.
+fn sidebar_pointer_handles(persist: Arc<SidebarRecordPersist>) -> WindowHandles {
+    let mut window_handles = handles();
+    window_handles.persist = persist;
+    window_handles
+}
+
+/// One command that records its id when it runs.
+struct RecordDeviceCommand {
+    id: CommandId,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Command for RecordDeviceCommand {
+    fn id(&self) -> CommandId {
+        self.id
+    }
+
+    fn title(&self) -> &'static str {
+        "Record"
+    }
+
+    fn group(&self) -> Group {
+        Group::File
+    }
+
+    fn default_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn run(&self, _cx: &mut CmdCtx) -> Outcome {
+        lock_value(&self.calls).push(self.id.as_str());
+        Outcome::Handled
+    }
+}
+
+/// Handles whose device commands record their ids instead of touching UDisks.
+fn device_pointer_handles(calls: Arc<Mutex<Vec<&'static str>>>) -> WindowHandles {
+    let mut window_handles = handles();
+    let mut registry = Registry::new();
+    for id in ["device:unmount", "device:eject"] {
+        registry
+            .add(Box::new(RecordDeviceCommand {
+                id: CommandId(id),
+                calls: Arc::clone(&calls),
+            }))
+            .expect("the recording command adds");
+    }
+    let old = window_handles.dispatcher;
+    let bindings = old.bindings;
+    window_handles.dispatcher = Dispatcher::new(bindings, registry);
+    window_handles
+}
+
+/// One sidebar with `Home` and `Work` in `Places`, and the pane at `Work`.
+fn sidebar_places_state(dir: &tempfile::TempDir) -> AppState {
+    let storage = Local::new();
+    let home = Location::new_local(dir.path());
+    let work = home.join("sub");
+    storage.create_dir(&work).unwrap();
+    let listing = storage.read_dir(&work).unwrap();
+    let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    state.sidebar.places = vec![
+        bower_core::Place {
+            name: "Home".to_string(),
+            icon: IconId::new("home"),
+            at: home,
+            kind: PlaceKind::Fixed,
+        },
+        bower_core::Place {
+            name: "Work".to_string(),
+            icon: IconId::new("dir"),
+            at: work,
+            kind: PlaceKind::Favorite,
+        },
+    ];
+    state
+}
+
+/// One sidebar with `Home`, `Work`, and one `Devices` row, and the pane at
+/// `Work`.
+fn sidebar_devices_state(dir: &tempfile::TempDir) -> AppState {
+    let mut state = sidebar_places_state(dir);
+    let usb = Location::new_local(dir.path()).join("usb");
+    Local::new().create_dir(&usb).unwrap();
+    state.sidebar.places.push(bower_core::Place {
+        name: "USB".to_string(),
+        icon: IconId::new("mount"),
+        at: usb,
+        kind: PlaceKind::Device,
+    });
+    state
+}
+
+#[gpui_kit::test]
+fn a_short_sidebar_drag_stays_a_click(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let persist = Arc::new(SidebarRecordPersist::default());
+    let root = Root::new(
+        sidebar_places_state(&dir),
+        Theme::default(),
+        sidebar_pointer_handles(Arc::clone(&persist)),
+    );
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let start = window.find(("sidebar-row", 1usize)).bounds().center();
+        let small = point(start.x + px(2.0), start.y + px(1.0));
+        window.pointer_down(start, MouseButton::Left, cx);
+        window.pointer_move(small, Some(MouseButton::Left), cx);
+        window.pointer_up(small, MouseButton::Left, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let names: Vec<&str> = root
+                .state
+                .sidebar
+                .places
+                .iter()
+                .map(|place| place.name.as_str())
+                .collect();
+            assert_eq!(names, vec!["Home", "Work"]);
+            assert_eq!(root.state.sidebar.cursor, 1);
+            let pane = focus_pane(&root.state).expect("the tab holds a pane");
+            assert_eq!(pane.at, Location::new_local(dir.path()).join("sub"));
+            assert!(root.sidebar_reorder.is_none());
+            assert!(persist.sidebar_saves().is_empty());
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_long_sidebar_drag_reorders_its_section_and_persists(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let persist = Arc::new(SidebarRecordPersist::default());
+    let root = Root::new(
+        sidebar_places_state(&dir),
+        Theme::default(),
+        sidebar_pointer_handles(Arc::clone(&persist)),
+    );
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let work = window.find(("sidebar-row", 1usize)).bounds().center();
+        let home = window.find(("sidebar-row", 0usize)).bounds().center();
+        window.pointer_down(work, MouseButton::Left, cx);
+        window.pointer_move(point(work.x, work.y - px(2.0)), Some(MouseButton::Left), cx);
+        window.pointer_move(home, Some(MouseButton::Left), cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.sidebar.reorder_target, Some(0));
+            assert!(
+                root.sidebar_reorder
+                    .is_some_and(|drag| drag.active && drag.target_index == Some(0)),
+                "the active drag points at the hovered row"
+            );
+        });
+        window.pointer_up(home, MouseButton::Left, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let names: Vec<&str> = root
+                .state
+                .sidebar
+                .places
+                .iter()
+                .map(|place| place.name.as_str())
+                .collect();
+            assert_eq!(names, vec!["Work", "Home"]);
+            assert!(root.sidebar_reorder.is_none());
+            assert_eq!(root.sidebar.reorder_target, None);
+            assert_eq!(
+                root.sidebar_order,
+                bower_core::sidebar::persist_snapshot(
+                    &root.state.sidebar,
+                    &bower_config::SidebarPersist::default()
+                )
+            );
+            let pane = focus_pane(&root.state).expect("the tab holds a pane");
+            assert_eq!(
+                pane.at,
+                Location::new_local(dir.path()).join("sub"),
+                "the release does not navigate"
+            );
+            assert_eq!(persist.sidebar_saves().last(), Some(&root.sidebar_order));
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_cross_section_sidebar_drag_is_a_no_op(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let persist = Arc::new(SidebarRecordPersist::default());
+    let root = Root::new(
+        sidebar_devices_state(&dir),
+        Theme::default(),
+        sidebar_pointer_handles(Arc::clone(&persist)),
+    );
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let work = window.find(("sidebar-row", 1usize)).bounds().center();
+        let usb = window.find(("sidebar-row", 2usize)).bounds().center();
+        window.pointer_down(work, MouseButton::Left, cx);
+        window.pointer_move(usb, Some(MouseButton::Left), cx);
+        view.read_with(cx, |root, _| {
+            assert!(
+                root.sidebar_reorder
+                    .is_some_and(|drag| drag.active && drag.target_index.is_none()),
+                "the cross-section row takes no target"
+            );
+            assert_eq!(root.sidebar.reorder_target, None);
+        });
+        window.pointer_up(usb, MouseButton::Left, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let names: Vec<&str> = root
+                .state
+                .sidebar
+                .places
+                .iter()
+                .map(|place| place.name.as_str())
+                .collect();
+            assert_eq!(names, vec!["Home", "Work", "USB"]);
+            assert!(root.sidebar_reorder.is_none());
+            let pane = focus_pane(&root.state).expect("the tab holds a pane");
+            assert_eq!(pane.at, Location::new_local(dir.path()).join("sub"));
+            assert!(persist.sidebar_saves().is_empty());
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn esc_cancels_an_active_sidebar_reorder_drag(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let persist = Arc::new(SidebarRecordPersist::default());
+    let root = Root::new(
+        sidebar_places_state(&dir),
+        Theme::default(),
+        sidebar_pointer_handles(Arc::clone(&persist)),
+    );
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let work = window.find(("sidebar-row", 1usize)).bounds().center();
+        let home = window.find(("sidebar-row", 0usize)).bounds().center();
+        window.pointer_down(work, MouseButton::Left, cx);
+        window.pointer_move(home, Some(MouseButton::Left), cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.sidebar_reorder.is_some_and(|drag| drag.active));
+        });
+        window.press("escape", cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.sidebar_reorder.is_none());
+            assert_eq!(root.sidebar.reorder_target, None);
+            let names: Vec<&str> = root
+                .state
+                .sidebar
+                .places
+                .iter()
+                .map(|place| place.name.as_str())
+                .collect();
+            assert_eq!(names, vec!["Home", "Work"]);
+        });
+        window.pointer_up(home, MouseButton::Left, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let names: Vec<&str> = root
+                .state
+                .sidebar
+                .places
+                .iter()
+                .map(|place| place.name.as_str())
+                .collect();
+            assert_eq!(names, vec!["Home", "Work"]);
+            let pane = focus_pane(&root.state).expect("the tab holds a pane");
+            assert_eq!(pane.at, Location::new_local(dir.path()).join("sub"));
+            assert!(persist.sidebar_saves().is_empty());
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_pane_folder_dropped_on_the_places_heading_adds_a_favorite(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Local::new();
+    let home = Location::new_local(dir.path());
+    let sub = home.join("sub");
+    storage.create_dir(&sub).unwrap();
+    let listing = storage.read_dir(&home).unwrap();
+    let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    state.sidebar.places = vec![bower_core::Place {
+        name: "Home".to_string(),
+        icon: IconId::new("home"),
+        at: home,
+        kind: PlaceKind::Fixed,
+    }];
+    let persist = Arc::new(SidebarRecordPersist::default());
+    let root = Root::new(
+        state,
+        Theme::default(),
+        sidebar_pointer_handles(Arc::clone(&persist)),
+    );
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let row = window.find(("row", 0usize)).bounds().center();
+        let heading = window.find(("sidebar-heading", 0usize)).bounds().center();
+        window.drag(row, heading, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                bower_core::sidebar::favorite_rows(&root.state.sidebar),
+                vec![("sub".to_string(), sub.to_string())]
+            );
+            assert!(
+                root.sidebar
+                    .state
+                    .places
+                    .iter()
+                    .any(|place| { place.name == "sub" && place.kind == PlaceKind::Favorite }),
+                "the sidebar view draws the new favorite"
+            );
+            assert_eq!(
+                persist.favorite_saves().last(),
+                Some(&(vec![("sub".to_string(), sub.to_string())], Vec::new(),))
+            );
+            assert!(
+                !root
+                    .state
+                    .sidebar
+                    .collapsed_sections
+                    .contains(&bower_core::SidebarSection::Places),
+                "the drop does not click the heading"
+            );
+            assert!(persist.sidebar_saves().is_empty());
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn middle_clicking_a_sidebar_row_opens_it_in_a_new_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Root::new(sidebar_places_state(&dir), Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let home = window.find(("sidebar-row", 0usize)).bounds().center();
+        let before = view.read_with(cx, |root, _| root.state.tabs.len());
+        window.pointer_down(home, MouseButton::Middle, cx);
+        window.pointer_up(home, MouseButton::Middle, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.state.tabs.len(), before + 1);
+            let pane = root
+                .state
+                .active_tab()
+                .and_then(Tab::focused)
+                .expect("a pane");
+            assert_eq!(pane.at, Location::new_local(dir.path()));
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn clicking_a_section_heading_collapses_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let persist = Arc::new(SidebarRecordPersist::default());
+    let root = Root::new(
+        sidebar_places_state(&dir),
+        Theme::default(),
+        sidebar_pointer_handles(Arc::clone(&persist)),
+    );
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click(("sidebar-heading", 0usize), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert!(
+                root.state
+                    .sidebar
+                    .collapsed_sections
+                    .contains(&bower_core::SidebarSection::Places)
+            );
+            assert!(
+                root.sidebar
+                    .state
+                    .collapsed_sections
+                    .contains(&bower_core::SidebarSection::Places)
+            );
+            assert_eq!(root.sidebar_order.collapsed, vec!["places".to_string()]);
+            assert_eq!(persist.sidebar_saves().last(), Some(&root.sidebar_order));
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn clicking_the_device_eject_button_unmounts_and_shift_click_ejects(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let root = Root::new(
+        sidebar_devices_state(&dir),
+        Theme::default(),
+        device_pointer_handles(Arc::clone(&calls)),
+    );
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click(("sidebar-eject", 2usize), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(*lock_value(&calls), vec!["device:unmount"]);
+            assert_eq!(root.state.sidebar.cursor, 2);
+            let pane = focus_pane(&root.state).expect("the tab holds a pane");
+            assert_eq!(
+                pane.at,
+                Location::new_local(dir.path()).join("sub"),
+                "the eject click does not open the row"
+            );
+        });
+        window.click_with_modifiers(("sidebar-eject", 2usize), Modifiers::shift(), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(*lock_value(&calls), vec!["device:unmount", "device:eject"]);
+            let pane = focus_pane(&root.state).expect("the tab holds a pane");
+            assert_eq!(pane.at, Location::new_local(dir.path()).join("sub"));
+        });
+    })
+    .unwrap();
+}
+
+/// Add one long-named favorite folder row to a sidebar test state.
+fn push_long_favorite(state: &mut AppState, dir: &tempfile::TempDir, long: &str) {
+    state.sidebar.places.push(bower_core::Place {
+        name: long.to_string(),
+        icon: IconId::new("dir"),
+        at: Location::new_local(dir.path()).join(long),
+        kind: PlaceKind::Favorite,
+    });
+}
+
+#[gpui_kit::test]
+fn hovering_a_truncated_sidebar_name_shows_the_floating_tooltip(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = sidebar_places_state(&dir);
+    let long = format!("{}folder-name", "very-long-sidebar-".repeat(4));
+    push_long_favorite(&mut state, &dir, &long);
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.hover(("sidebar-row", 2usize), cx);
+        view.read_with(cx, |root, _| {
+            let tooltip = root.sidebar.hover_tooltip.as_ref();
+            assert_eq!(
+                tooltip.map(|(index, name, _)| (*index, name.as_str())),
+                Some((2, long.as_str()))
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("sidebar-tooltip").is_some());
+        window.hover(("sidebar-row", 0usize), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.sidebar.hover_tooltip.is_none());
+        });
+        assert!(window.try_find("sidebar-tooltip").is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn hover_tooltip_stays_while_the_hovered_row_remains_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = sidebar_places_state(&dir);
+    let long = format!("{}folder-name", "very-long-sidebar-".repeat(4));
+    push_long_favorite(&mut state, &dir, &long);
+    let mut root = Root::new(state, Theme::default(), handles());
+    let now = Instant::now();
+    assert!(root.update_sidebar_row_hover(2, true, (10.0, 20.0), (800.0, 600.0)));
+    root.update_sidebar_hover_tooltip_at(2, (10.0, 20.0), (800.0, 600.0), now);
+    let before = root.sidebar.hover_tooltip.clone();
+    assert_eq!(
+        before
+            .as_ref()
+            .map(|(index, text, _)| (*index, text.as_str())),
+        Some((2, long.as_str()))
+    );
+    root.sync_sidebar_view(true);
+    assert_eq!(root.sidebar.hover_tooltip, before);
+    assert_eq!(root.sidebar.hover, Some(2));
+}
+
+#[test]
+fn a_user_favorite_shows_its_full_path_after_a_hover_delay() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = sidebar_places_state(&dir);
+    let file = Location::new_local(dir.path()).join("notes.txt");
+    state.sidebar.places.push(bower_core::Place {
+        name: "notes.txt".to_string(),
+        icon: IconId::new("file"),
+        at: file.clone(),
+        kind: PlaceKind::FavoriteFile,
+    });
+    let mut root = Root::new(state, Theme::default(), handles());
+    let now = Instant::now();
+    root.update_sidebar_row_hover(1, true, (10.0, 20.0), (800.0, 600.0));
+    let folder_path = Location::new_local(dir.path()).join("sub");
+    assert!(root.sidebar.hover_tooltip.is_none());
+    assert!(!root.tick_sidebar_tooltip(now));
+    assert!(root.tick_sidebar_tooltip(Instant::now() + Duration::from_secs(2)));
+    let folder_text = folder_path.to_string();
+    assert_eq!(
+        root.sidebar
+            .hover_tooltip
+            .as_ref()
+            .map(|(row, text, _)| (*row, text.as_str())),
+        Some((1, folder_text.as_str()))
+    );
+    root.update_sidebar_row_hover(2, true, (12.0, 22.0), (800.0, 600.0));
+    assert!(root.sidebar.hover_tooltip.is_none());
+    assert!(root.tick_sidebar_tooltip(Instant::now() + Duration::from_secs(2)));
+    let file_text = file.to_string();
+    assert_eq!(
+        root.sidebar
+            .hover_tooltip
+            .as_ref()
+            .map(|(row, text, _)| (*row, text.as_str())),
+        Some((2, file_text.as_str()))
+    );
+}
+
+#[gpui_kit::test]
+fn sidebar_more_row_cannot_start_or_take_a_reorder_drag(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = sidebar_places_state(&dir);
+    let files: Vec<(String, String)> = (0..6)
+        .map(|index| {
+            (
+                format!("file{index}.txt"),
+                dir.path()
+                    .join(format!("file{index}.txt"))
+                    .display()
+                    .to_string(),
+            )
+        })
+        .collect();
+    bower_core::sidebar::set_favorite_files(&mut state.sidebar, &files, dir.path());
+    let more = state
+        .sidebar
+        .places
+        .iter()
+        .position(|place| place.kind == PlaceKind::FavoriteFilesMore)
+        .expect("the more row exists");
+    let before: Vec<String> = state
+        .sidebar
+        .places
+        .iter()
+        .map(|place| place.name.clone())
+        .collect();
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let more_point = window.find(("sidebar-row", more)).bounds().center();
+        let first_file = window.find(("sidebar-row", 2usize)).bounds().center();
+        window.pointer_down(more_point, MouseButton::Left, cx);
+        window.pointer_move(first_file, Some(MouseButton::Left), cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.sidebar_reorder.is_none(), "the more row arms no drag");
+        });
+        window.pointer_up(first_file, MouseButton::Left, cx);
+        window.render_frame(cx);
+        window.pointer_down(first_file, MouseButton::Left, cx);
+        window.pointer_move(more_point, Some(MouseButton::Left), cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                root.sidebar.reorder_target, None,
+                "the more row rejects a target"
+            );
+        });
+        window.pointer_up(more_point, MouseButton::Left, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let after: Vec<String> = root
+                .state
+                .sidebar
+                .places
+                .iter()
+                .map(|place| place.name.clone())
+                .collect();
+            assert_eq!(after, before);
         });
     })
     .unwrap();

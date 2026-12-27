@@ -6,6 +6,7 @@
 
 use bower_shared::{Listing, PaneId, TabId};
 
+use crate::FocusId;
 use crate::layout::{Pane, Tab};
 use crate::ssh::bind_in_tab;
 use crate::state::AppState;
@@ -65,7 +66,22 @@ pub fn close(state: &mut AppState, index: usize) -> bool {
         state.active -= 1;
     }
     state.active = state.active.min(state.tabs.len() - 1);
+    sync_focus_to_active_tab(state);
     true
+}
+
+/// Move a stale pane focus to the focused pane of the active tab.
+fn sync_focus_to_active_tab(state: &mut AppState) {
+    let Some(tab) = state.tabs.get(state.active) else {
+        return;
+    };
+    let valid = match state.focus {
+        FocusId::Pane(id) => tab.panes.contains_key(&id),
+        FocusId::Sidebar => true,
+    };
+    if !valid {
+        state.focus = FocusId::Pane(tab.focus);
+    }
 }
 
 /// Close every tab except the active one (R-94).
@@ -82,6 +98,7 @@ pub fn close_others(state: &mut AppState) -> usize {
     let closed = state.tabs.len() - 1;
     state.tabs = vec![active];
     state.active = 0;
+    sync_focus_to_active_tab(state);
     closed
 }
 
@@ -122,6 +139,7 @@ pub fn swap(state: &mut AppState, first: usize, second: usize) -> bool {
 pub fn next(state: &mut AppState) -> usize {
     if !state.tabs.is_empty() {
         state.active = (state.active + 1) % state.tabs.len();
+        sync_focus_to_active_tab(state);
     }
     state.active
 }
@@ -130,6 +148,7 @@ pub fn next(state: &mut AppState) -> usize {
 pub fn prev(state: &mut AppState) -> usize {
     if !state.tabs.is_empty() {
         state.active = (state.active + state.tabs.len() - 1) % state.tabs.len();
+        sync_focus_to_active_tab(state);
     }
     state.active
 }
@@ -142,6 +161,7 @@ pub fn activate(state: &mut AppState, index: usize) -> bool {
         return false;
     }
     state.active = index;
+    sync_focus_to_active_tab(state);
     true
 }
 
@@ -168,6 +188,29 @@ mod tests {
         let mut state = AppState::new(first);
         state.tabs.push(second);
         state
+    }
+
+    #[test]
+    fn closing_the_active_tab_moves_a_pane_focus_to_the_new_active_tab() {
+        let mut state = two_tab_state();
+        state.active = 1;
+        state.focus = FocusId::Pane(PaneId(3));
+        assert!(close(&mut state, 1));
+        assert_eq!(state.active, 0);
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
+    }
+
+    #[test]
+    fn switching_tabs_moves_a_pane_focus_to_the_new_active_tab() {
+        let mut state = two_tab_state();
+        state.focus = FocusId::Pane(PaneId(1));
+        assert!(activate(&mut state, 1));
+        assert_eq!(state.focus, FocusId::Pane(PaneId(3)));
+        state.focus = FocusId::Pane(PaneId(3));
+        assert_eq!(next(&mut state), 0);
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
+        assert_eq!(prev(&mut state), 1);
+        assert_eq!(state.focus, FocusId::Pane(PaneId(3)));
     }
 
     #[test]

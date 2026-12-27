@@ -319,10 +319,19 @@ fn menu_sidebar_targets_follow_the_row_kind_and_the_tab_target_uses_the_tab_coun
 
     root.right_click_sidebar(0, (10.0, 20.0));
     assert_eq!(root.menu_target, MenuTarget::SidebarFixed);
-    assert_eq!(row_ids(&root), vec!["sidebar:goto"]);
+    assert_eq!(
+        row_ids(&root),
+        vec![
+            "sidebar:goto",
+            "sidebar:open-in-new-tab",
+            "sidebar:favorite-move-up",
+            "sidebar:favorite-move-down"
+        ]
+    );
 
     let manage = vec![
         "sidebar:goto",
+        "sidebar:open-in-new-tab",
         "sidebar:favorite-rename",
         "sidebar:favorite-move-up",
         "sidebar:favorite-move-down",
@@ -365,40 +374,51 @@ fn menu_trash_shows_empty_trash_and_a_mount_row_offers_device_rows() {
     state.sidebar.places = vec![
         place("Home", "home", "/tmp/one", PlaceKind::Fixed),
         place("Trash", "trash", "/tmp/trash", PlaceKind::Fixed),
-        place("data", "mount", "/mnt/data", PlaceKind::Fixed),
+        place("data", "mount", "/mnt/data", PlaceKind::Device),
     ];
     let mut root = Root::new(state, Theme::default(), handles());
 
     root.right_click_sidebar(0, (10.0, 20.0));
-    assert_eq!(entry_ids(&root.menu_entries()), vec!["sidebar:goto"]);
+    assert_eq!(
+        entry_ids(&root.menu_entries()),
+        vec![
+            "sidebar:goto",
+            "sidebar:open-in-new-tab",
+            "|",
+            "sidebar:favorite-move-up",
+            "sidebar:favorite-move-down"
+        ]
+    );
 
     root.right_click_sidebar(1, (10.0, 20.0));
     assert_eq!(root.menu_target, MenuTarget::SidebarFixed);
     assert_eq!(
         entry_ids(&root.menu_entries()),
-        vec!["sidebar:goto", "|", "trash:empty"]
+        vec![
+            "sidebar:goto",
+            "sidebar:open-in-new-tab",
+            "|",
+            "sidebar:favorite-move-up",
+            "sidebar:favorite-move-down",
+            "|",
+            "trash:empty"
+        ]
     );
     assert!(!row_ids(&root).iter().any(|id| id.starts_with("device:")));
 
     root.right_click_sidebar(2, (10.0, 20.0));
-    assert_eq!(root.menu_target, MenuTarget::SidebarFixed);
-    assert_eq!(
-        row_ids(&root),
-        vec![
-            "sidebar:goto",
-            "device:mount",
-            "device:unmount",
-            "device:eject"
-        ]
-    );
+    assert_eq!(root.menu_target, MenuTarget::SidebarDevice);
     assert_eq!(
         entry_ids(&root.menu_entries()),
         vec![
             "sidebar:goto",
+            "sidebar:open-in-new-tab",
             "|",
-            "device:mount",
             "device:unmount",
-            "device:eject"
+            "device:eject",
+            "|",
+            "sidebar:favorite-move-up",
+            "sidebar:favorite-move-down"
         ]
     );
 }
@@ -521,7 +541,16 @@ fn menu_keyboard_open_uses_the_focused_region_target_and_anchor() {
     let mut sidebar = Root::new(state, Theme::default(), handles());
     assert!(sidebar.on_key("M", true, false, false));
     assert_eq!(sidebar.menu_target, MenuTarget::SidebarFixed);
-    assert_eq!(sidebar.menu_anchor, Some((24.0, 96.0)));
+    let sidebar_style = crate::surface::resolve(&sidebar.theme, "sidebar");
+    let heading_height = sidebar_style.heading.size
+        + sidebar_style.heading.margin_top.as_f32()
+        + sidebar_style.heading.padding_top.as_f32()
+        + sidebar_style.heading.border_width.as_f32();
+    assert_eq!(
+        sidebar.menu_anchor,
+        Some((24.0, 96.0 + heading_height)),
+        "the first sidebar row sits below the Places heading"
+    );
     assert!(sidebar.on_key("Esc", false, false, false));
     assert!(!sidebar.state.menu_open);
     assert_eq!(sidebar.menu_anchor, None);
@@ -889,4 +918,87 @@ fn pane_menu_open_with_pointer_sets_the_request_and_closes_the_prompt(cx: &mut T
             path,
         ]
     );
+}
+
+/// Press the double-comma context-menu chord.
+fn open_keyboard_menu_with_commas(root: &mut Root) {
+    assert!(root.on_key(",", false, false, false));
+    assert!(root.on_key(",", false, false, false));
+}
+
+#[gpui_kit::test]
+fn context_menu_opens_with_two_comma_keys_in_a_live_window(cx: &mut TestAppContext) {
+    let root = root();
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press(",", cx);
+        window.press(",", cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.state.menu_open);
+            assert_eq!(root.overlay, Overlay::Menu);
+            assert!(root.notifier.is_empty());
+        });
+        assert!(window.try_find(("menu-panel", 0usize)).is_some());
+    })
+    .unwrap();
+}
+
+#[test]
+fn context_menu_reopens_after_escape_cancel() {
+    let mut root = root();
+    open_keyboard_menu_with_commas(&mut root);
+    assert!(root.state.menu_open);
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(!root.state.menu_open);
+    assert!(root.notifier.is_empty());
+    open_keyboard_menu_with_commas(&mut root);
+    assert!(root.state.menu_open);
+    assert_eq!(root.overlay, Overlay::Menu);
+    assert!(root.notifier.is_empty());
+}
+
+#[gpui_kit::test]
+fn context_menu_reopens_after_outside_click_cancel(cx: &mut TestAppContext) {
+    let mut root = root();
+    open_keyboard_menu_with_commas(&mut root);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        click_at(window, point(px(4.0), px(4.0)), cx);
+        view.update(cx, |root, cx| {
+            assert!(!root.state.menu_open);
+            assert!(root.notifier.is_empty());
+            open_keyboard_menu_with_commas(root);
+            assert!(root.state.menu_open);
+            assert_eq!(root.overlay, Overlay::Menu);
+            assert!(root.notifier.is_empty());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("menu-panel", 0usize)).is_some());
+    })
+    .unwrap();
+}
+
+#[test]
+fn context_menu_reopens_after_canceling_a_menu_action() {
+    let mut root = empty_menu_root();
+    root.open_menu(MenuTarget::PaneEmpty, (20.0, 20.0));
+    root.refresh_overlays();
+    let index = entry_index(&root, "file:create-dir");
+    root.state.menu_cursor = index;
+    root.refresh_overlays();
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(root.input.is_some());
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(root.input.is_none());
+    assert!(root.notifier.is_empty());
+    open_keyboard_menu_with_commas(&mut root);
+    assert!(root.state.menu_open);
+    assert_eq!(root.overlay, Overlay::Menu);
+    assert!(root.notifier.is_empty());
 }

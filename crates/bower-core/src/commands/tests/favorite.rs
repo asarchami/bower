@@ -19,6 +19,12 @@ fn the_favorite_commands_hold_their_ids_and_groups() {
         ("sidebar:cursor-down", "Next place", Group::Navigate),
         ("sidebar:cursor-up", "Previous place", Group::Navigate),
         ("sidebar:goto", "Open the place", Group::Navigate),
+        (
+            "sidebar:open-in-new-tab",
+            "Open in new tab",
+            Group::Navigate,
+        ),
+        ("sidebar:toggle-section", "Toggle section", Group::Navigate),
     ];
     assert_eq!(commands.len(), rows.len());
     for (command, (id, title, group)) in commands.iter().zip(rows) {
@@ -199,6 +205,46 @@ fn the_delete_key_reaches_favorite_remove_in_the_sidebar_section() {
         assert_eq!(
             bindings.lookup(crate::Section::Sidebar, &sequence),
             Some(CommandId("sidebar:favorite-remove")),
+            "{chord}"
+        );
+    }
+}
+
+#[test]
+fn the_double_comma_and_comma_chords_resolve_together() {
+    let bindings = crate::build_keymap(
+        &bower_config::Keymap::default(),
+        &crate::full_registry(),
+        "\\",
+    )
+    .expect("the default chords build");
+    let cases = [
+        (",,", "input:context-menu"),
+        (",l", "pane:follow-link"),
+        (",M", "device:mount"),
+        (",U", "device:unmount"),
+        (",X", "device:eject"),
+    ];
+    for (chord, id) in cases {
+        let sequence = crate::parse_sequence(chord).expect("the chord parses");
+        assert_eq!(
+            bindings.lookup(crate::Section::Mgr, &sequence),
+            Some(CommandId(id)),
+            "{chord}"
+        );
+    }
+    let comma = crate::parse_sequence(",").expect("the comma parses");
+    assert_eq!(bindings.lookup(crate::Section::Mgr, &comma), None);
+    assert!(bindings.is_prefix(crate::Section::Mgr, &comma));
+    for (chord, id) in [
+        ("t", "sidebar:open-in-new-tab"),
+        ("Ctrl+Enter", "sidebar:open-in-new-tab"),
+        ("z", "sidebar:toggle-section"),
+    ] {
+        let sequence = crate::parse_sequence(chord).expect("the chord parses");
+        assert_eq!(
+            bindings.lookup(crate::Section::Sidebar, &sequence),
+            Some(CommandId(id)),
             "{chord}"
         );
     }
@@ -454,6 +500,96 @@ fn a_favorite_move_up_reorders_two_file_rows() {
 fn the_directory_add_is_hidden_from_the_palette() {
     assert!(!crate::commands::FavoriteAdd.in_palette());
     assert!(crate::commands::FavoriteFileAdd.in_palette());
+}
+
+#[test]
+fn a_move_reorders_places_devices_and_remote_rows() {
+    let mut state = sidebar_state(&[("Work", "/work"), ("Notes", "/notes")]);
+    state.sidebar.places.extend(crate::sidebar::mount_places(&[
+        bower_fs::Mount {
+            at: Location::new_local("/mnt/a"),
+            name: "A".to_string(),
+            free: None,
+        },
+        bower_fs::Mount {
+            at: Location::new_local("/mnt/b"),
+            name: "B".to_string(),
+            free: None,
+        },
+    ]));
+    state.sidebar.places.extend(crate::sidebar::server_places(&[
+        "box".to_string(),
+        "host".to_string(),
+    ]));
+    let mut run = TestRun::new(state);
+    run.state.sidebar.cursor = 0;
+    assert_eq!(run.run(&FavoriteMoveDown), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 1);
+    assert_eq!(run.state.sidebar.places[0].name, "Work");
+    assert_eq!(run.state.sidebar.places[1].name, "Home");
+
+    run.state.sidebar.cursor = 2;
+    assert_eq!(run.run(&FavoriteMoveUp), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 1);
+    assert_eq!(run.state.sidebar.places[1].name, "Notes");
+    assert_eq!(run.state.sidebar.places[2].name, "Home");
+
+    run.state.sidebar.cursor = 3;
+    assert_eq!(run.run(&FavoriteMoveDown), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 4);
+    assert_eq!(run.state.sidebar.places[3].name, "B");
+    assert_eq!(run.state.sidebar.places[4].name, "A");
+
+    run.state.sidebar.cursor = 5;
+    assert_eq!(run.run(&FavoriteMoveDown), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 6);
+    assert_eq!(run.state.sidebar.places[5].name, "host");
+    assert_eq!(run.state.sidebar.places[6].name, "box");
+
+    run.state.sidebar.cursor = 6;
+    assert_eq!(run.run(&FavoriteMoveUp), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 5);
+    assert_eq!(run.state.sidebar.places[5].name, "box");
+    assert_eq!(run.state.sidebar.places[6].name, "host");
+}
+
+#[test]
+fn a_move_at_a_section_edge_keeps_the_order_and_the_cursor() {
+    let mut run = TestRun::new(sidebar_state(&[("Work", "/work")]));
+    run.state.sidebar.cursor = 0;
+    assert_eq!(run.run(&FavoriteMoveUp), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 0);
+    assert_eq!(run.state.sidebar.places[0].name, "Home");
+    run.state.sidebar.cursor = 1;
+    assert_eq!(run.run(&FavoriteMoveDown), Outcome::Handled);
+    assert_eq!(run.state.sidebar.cursor, 1);
+    assert_eq!(run.state.sidebar.places[1].name, "Work");
+}
+
+#[test]
+fn a_move_does_not_swap_a_file_row_with_the_more_row() {
+    let six = [
+        ("f0.txt", "/home/ada/f0.txt"),
+        ("f1.txt", "/home/ada/f1.txt"),
+        ("f2.txt", "/home/ada/f2.txt"),
+        ("f3.txt", "/home/ada/f3.txt"),
+        ("f4.txt", "/home/ada/f4.txt"),
+        ("f5.txt", "/home/ada/f5.txt"),
+    ];
+    let mut run = TestRun::new(sidebar_with_files(&[], &six));
+    let more = run
+        .state
+        .sidebar
+        .places
+        .iter()
+        .position(|place| place.kind == PlaceKind::FavoriteFilesMore)
+        .expect("the sidebar holds the more row");
+    run.state.sidebar.cursor = more - 1;
+    assert_eq!(run.run(&FavoriteMoveDown), Outcome::Handled);
+    assert_eq!(
+        run.state.sidebar.places[more].kind,
+        PlaceKind::FavoriteFilesMore
+    );
 }
 
 #[test]

@@ -168,21 +168,37 @@ fn ssh_pointer_server_row_menu_offers_four_pointer_rows(cx: &mut TestAppContext)
             let ids: Vec<&str> = rows.iter().map(|row| row.id).collect();
             assert_eq!(
                 ids,
-                vec!["sidebar:goto", "ssh:reconnect", "ssh:remove", "ssh:add"]
+                vec![
+                    "sidebar:goto",
+                    "sidebar:open-in-new-tab",
+                    "ssh:reconnect",
+                    "ssh:remove",
+                    "ssh:add",
+                    "sidebar:favorite-move-up",
+                    "sidebar:favorite-move-down"
+                ]
             );
             let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
             assert_eq!(
                 titles,
-                vec!["Connect", "Reconnect", "Remove", "Add SSH server"]
+                vec![
+                    "Connect",
+                    "Open in new tab",
+                    "Reconnect",
+                    "Remove",
+                    "Add SSH server",
+                    "Move up",
+                    "Move down"
+                ]
             );
         });
         window.render_frame(cx);
-        window.hover(("menu-row", 2usize), cx);
+        window.hover(("menu-row", 3usize), cx);
         view.read_with(cx, |root, _| {
-            assert_eq!(root.menu_hover, Some(2));
-            assert_eq!(root.state.menu_cursor, 2);
+            assert_eq!(root.menu_hover, Some(3));
+            assert_eq!(root.state.menu_cursor, 3);
         });
-        window.click(("menu-row", 2usize), cx);
+        window.click(("menu-row", 3usize), cx);
         view.read_with(cx, |root, _| {
             assert_eq!(root.state.sidebar.places.len(), 1);
             assert_eq!(root.state.sidebar.places[0].kind, PlaceKind::Favorite);
@@ -217,12 +233,12 @@ fn ssh_pointer_server_menu_add_row_has_hover_and_click(cx: &mut TestAppContext) 
         window.right_click(("sidebar-row", 1usize), cx);
         window.render_frame(cx);
         window.render_frame(cx);
-        window.hover(("menu-row", 3usize), cx);
+        window.hover(("menu-row", 4usize), cx);
         view.read_with(cx, |root, _| {
-            assert_eq!(root.menu_hover, Some(3));
-            assert_eq!(root.state.menu_cursor, 3);
+            assert_eq!(root.menu_hover, Some(4));
+            assert_eq!(root.state.menu_cursor, 4);
         });
-        window.click(("menu-row", 3usize), cx);
+        window.click(("menu-row", 4usize), cx);
         view.read_with(cx, |root, _| {
             assert!(!root.state.menu_open);
             assert_eq!(

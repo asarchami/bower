@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bower_config::{LineMode, Theme};
-use bower_core::{AppState, CommandId, FocusId, NameQuery, Pane, PlaceKind};
+use bower_core::{AppState, CommandId, FocusId, NameQuery, Pane, PlaceKind, SidebarSection};
 use bower_shared::{Entry, Kind, Location, PaneId, Scheme};
 
 use crate::gpui_prelude::component::IndexPath;
@@ -12,7 +12,6 @@ use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{App, Context, Entity, ScrollDelta, ScrollStrategy, Window};
 use crate::menu::{self, MenuTarget};
 use crate::pane::{PaneDelegate, PanePointerSink, PaneRowClick, PaneView};
-use crate::sidebar::SidebarView;
 use crate::surface;
 use crate::tabbar::{TabBar, chips};
 
@@ -40,6 +39,72 @@ impl Root {
         self.stale = true;
         self.open_place(index);
         self.sync_prewarm_change(now);
+    }
+
+    /// Collapse or expand one sidebar section from a pointer heading, saving
+    /// the new collapse state (R-15, C-2, D-2).
+    pub fn toggle_sidebar_section(&mut self, section: SidebarSection) {
+        bower_core::sidebar::toggle_section(&mut self.state.sidebar, section);
+        self.persist_sidebar();
+        self.stale = true;
+    }
+
+    /// The middle press on one sidebar row opens its place in a new tab
+    /// (R-11, C-2).
+    pub fn middle_click_sidebar(&mut self, index: usize) {
+        let now = Instant::now();
+        self.note_search_activity(now);
+        self.end_search_session();
+        if index >= self.state.sidebar.places.len() {
+            return;
+        }
+        self.state.focus = FocusId::Sidebar;
+        self.state.sidebar.cursor = index;
+        self.sidebar.focused = true;
+        self.stale = true;
+        self.run_command(CommandId("sidebar:open-in-new-tab"), None);
+        self.sidebar.focused = self.state.focus == FocusId::Sidebar;
+        self.sync_prewarm_change(now);
+    }
+
+    /// The eject control press on one device row unmounts or ejects its mount
+    /// (R-13, C-2).
+    pub fn eject_sidebar_device(&mut self, index: usize, eject: bool) {
+        let now = Instant::now();
+        self.note_search_activity(now);
+        self.end_search_session();
+        if self
+            .state
+            .sidebar
+            .places
+            .get(index)
+            .is_none_or(|place| place.kind != PlaceKind::Device)
+        {
+            return;
+        }
+        self.state.focus = FocusId::Sidebar;
+        self.state.sidebar.cursor = index;
+        self.sidebar.focused = true;
+        self.stale = true;
+        let id = if eject {
+            CommandId("device:eject")
+        } else {
+            CommandId("device:unmount")
+        };
+        self.run_command(id, None);
+        self.sync_prewarm_change(now);
+    }
+
+    /// Move one sidebar row inside its section and save the new order
+    /// (R-7, C-2, D-2).
+    pub fn reorder_sidebar(&mut self, from: usize, to: usize) -> bool {
+        if !bower_core::sidebar::move_in_section(&mut self.state.sidebar, from, to) {
+            return false;
+        }
+        self.persist_sidebar();
+        self.persist_sidebar_rows();
+        self.stale = true;
+        true
     }
 
     /// The right press on one sidebar row (R-174).
@@ -520,7 +585,7 @@ impl Root {
                 self.state.menu_open = false;
                 self.overlay = self.derive_overlay();
             }
-            PlaceKind::Fixed | PlaceKind::Server | PlaceKind::Favorite => {
+            PlaceKind::Fixed | PlaceKind::Device | PlaceKind::Server | PlaceKind::Favorite => {
                 self.open_folder_place(place.at)
             }
         }
@@ -836,7 +901,7 @@ impl Root {
         self.palette_context = palette_context_of(&self.state);
         self.refresh_overlays();
         let focused = self.state.focus == FocusId::Sidebar && self.window_active;
-        self.sidebar = SidebarView::new(self.state.sidebar.clone(), focused, self.theme.clone());
+        self.sync_sidebar_view(focused);
         self.tabbar = TabBar::new(
             chips(&self.state.tabs, self.state.active, &[]),
             self.theme.clone(),

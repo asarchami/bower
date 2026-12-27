@@ -111,12 +111,19 @@ impl Overlay {
 impl Root {
     /// Close only the open context menu (R-181).
     pub(super) fn close_menu(&mut self) {
+        self.reset_menu_state();
+        self.dispatcher.reset();
+        self.overlay = self.derive_overlay();
+    }
+
+    /// Clear the stored context-menu flags and anchor (R-181).
+    fn reset_menu_state(&mut self) {
         self.state.menu_open = false;
         self.state.menu_cursor = 0;
+        self.menu_target = crate::menu::MenuTarget::PaneEmpty;
         self.menu_anchor = None;
         self.menu_hover = None;
         self.menu_first = 0;
-        self.overlay = self.derive_overlay();
     }
 
     /// Clear every overlay flag before a new panel or menu opens (R-181).
@@ -130,11 +137,8 @@ impl Root {
         self.state.properties_open = false;
         self.state.favorite_files_open = false;
         self.state.checksums.clear();
-        self.state.menu_open = false;
-        self.state.menu_cursor = 0;
-        self.menu_anchor = None;
-        self.menu_hover = None;
-        self.menu_first = 0;
+        self.reset_menu_state();
+        self.dispatcher.reset();
         self.frecency.open = false;
         self.nav_menu = None;
         if let Some(ui) = self.search.as_mut() {

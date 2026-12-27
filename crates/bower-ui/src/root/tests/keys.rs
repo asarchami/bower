@@ -290,3 +290,20 @@ fn the_colon_opens_the_palette() {
     assert!(root.on_key(":", false, false, false));
     assert!(root.state.palette_open, "the colon opens the palette");
 }
+
+#[test]
+fn period_in_the_sidebar_is_a_silent_no_op() {
+    let mut root = root();
+    root.state.focus = FocusId::Sidebar;
+    assert!(root.on_key(".", false, false, false));
+    assert!(root.notifier.is_empty());
+}
+
+#[test]
+fn closing_the_active_tab_keeps_cursor_keys_working_without_a_pane_error() {
+    let mut root = root();
+    assert!(root.run_command(bower_core::CommandId("tab:new"), None));
+    assert!(root.run_command(bower_core::CommandId("tab:close"), None));
+    assert!(root.on_key("j", false, false, false));
+    assert!(root.notifier.is_empty());
+}

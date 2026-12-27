@@ -6,7 +6,9 @@ use bower_shared::{Location, Scheme};
 
 use crate::FocusId;
 use crate::io::{IoJob, IoReply};
-use crate::state::{Place, PlaceKind};
+use crate::sidebar;
+use crate::state::{Place, PlaceKind, SidebarSection};
+use crate::tabs;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::command_meta;
@@ -50,9 +52,27 @@ fn step_sidebar(cx: &mut CmdCtx, step: i32) -> Outcome {
     if cx.state.focus != FocusId::Sidebar {
         return Outcome::rejected("the sidebar holds no focus");
     }
-    let last = cx.state.sidebar.places.len().saturating_sub(1);
-    let cursor = cx.state.sidebar.cursor as i32 + step;
-    cx.state.sidebar.cursor = cursor.clamp(0, last as i32) as usize;
+    let visible = sidebar::visible_indices(&cx.state.sidebar);
+    let Some(first) = visible.first().copied() else {
+        cx.state.sidebar.clamp_cursor();
+        return Outcome::Handled;
+    };
+    let cursor = cx.state.sidebar.cursor;
+    let target = if step > 0 {
+        visible
+            .iter()
+            .copied()
+            .find(|index| *index > cursor)
+            .unwrap_or_else(|| visible.last().copied().unwrap_or(first))
+    } else {
+        visible
+            .iter()
+            .rev()
+            .copied()
+            .find(|index| *index < cursor)
+            .unwrap_or(first)
+    };
+    cx.state.sidebar.cursor = target;
     Outcome::Handled
 }
 
@@ -84,11 +104,141 @@ impl Command for SidebarGoto {
                 cx.state.menu_open = false;
                 Outcome::Handled
             }
-            PlaceKind::Fixed | PlaceKind::Server | PlaceKind::Favorite => {
+            PlaceKind::Fixed | PlaceKind::Device | PlaceKind::Server | PlaceKind::Favorite => {
                 goto_folder_place(cx, &place.at)
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Open the place under the sidebar cursor in a new tab (R-11).
+pub struct SidebarOpenInNewTab;
+
+impl Command for SidebarOpenInNewTab {
+    command_meta!(
+        "sidebar:open-in-new-tab",
+        "Open in new tab",
+        Group::Navigate,
+        &["t", "Ctrl+Enter"]
+    );
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        open_in_new_tab(cx)
+    }
+}
+
+/// Open the place under the sidebar cursor in a new tab (R-11).
+fn open_in_new_tab(cx: &mut CmdCtx) -> Outcome {
+    let Some(place) = cx.state.sidebar.current().cloned() else {
+        return Outcome::rejected("the sidebar holds no row");
+    };
+    match place.kind {
+        PlaceKind::FavoriteFilesMore => Outcome::rejected("the sidebar row holds no place"),
+        PlaceKind::FavoriteFile => {
+            let Some(parent) = place.at.parent() else {
+                return Outcome::rejected("the favorite file has no parent folder");
+            };
+            let name = place.at.file_name().map(|name| name.to_os_string());
+            open_target_in_new_tab(cx, &parent, name.as_deref())
+        }
+        PlaceKind::Fixed | PlaceKind::Device | PlaceKind::Server | PlaceKind::Favorite => {
+            open_target_in_new_tab(cx, &place.at, None)
+        }
+    }
+}
+
+/// Create a new tab and move its focused pane to one target (R-11).
+fn open_target_in_new_tab(
+    cx: &mut CmdCtx,
+    at: &Location,
+    file: Option<&std::ffi::OsStr>,
+) -> Outcome {
+    if matches!(at.scheme, Scheme::Ssh { .. }) {
+        return open_remote_in_new_tab(cx, at);
+    }
+    let listing = match cx.storage.read_dir(at) {
+        Ok(listing) => listing,
+        Err(error) => return Outcome::rejected(error.message),
+    };
+    let id = tabs::next_id(cx.state);
+    let Some(index) = tabs::duplicate(cx.state, id) else {
+        return Outcome::rejected("the tab list holds no tab");
+    };
+    let Some(tab) = cx.state.tabs.get_mut(index) else {
+        return Outcome::rejected("the tab is gone");
+    };
+    let pane_id = tab.focus;
+    let Some(pane) = tab.panes.get_mut(&pane_id) else {
+        return Outcome::rejected("the pane is gone");
+    };
+    pane.move_to(at.clone(), listing);
+    if let Some(name) = file
+        && let Some(cursor) = pane
+            .listing
+            .entries
+            .iter()
+            .position(|entry| entry.name.as_os_str() == name)
+    {
+        pane.cursor = cursor;
+    }
+    cx.state.focus = FocusId::Pane(pane_id);
+    Outcome::Handled
+}
+
+/// Create a new tab and submit the remote listing read of one target (R-11).
+fn open_remote_in_new_tab(cx: &mut CmdCtx, at: &Location) -> Outcome {
+    let id = tabs::next_id(cx.state);
+    if tabs::duplicate(cx.state, id).is_none() {
+        return Outcome::rejected("the tab list holds no tab");
+    }
+    goto_remote_folder(cx, at)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Collapse or expand the sidebar section under the cursor (R-15, A-7).
+pub struct SidebarToggleSection;
+
+impl Command for SidebarToggleSection {
+    command_meta!(
+        "sidebar:toggle-section",
+        "Toggle section",
+        Group::Navigate,
+        &["z"]
+    );
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        toggle_sidebar_section(cx)
+    }
+}
+
+/// All sidebar sections, for the expand-all rule (R-15, A-7).
+const ALL_SECTIONS: [SidebarSection; 4] = [
+    SidebarSection::Places,
+    SidebarSection::Devices,
+    SidebarSection::Remote,
+    SidebarSection::FavoriteFiles,
+];
+
+/// Toggle the cursor section. Expand all sections when the collapsed set
+/// holds every section (R-15, A-7).
+fn toggle_sidebar_section(cx: &mut CmdCtx) -> Outcome {
+    let Some(kind) = cx.state.sidebar.current().map(|place| place.kind) else {
+        return Outcome::rejected("the sidebar holds no row");
+    };
+    let all_collapsed = ALL_SECTIONS
+        .iter()
+        .all(|section| cx.state.sidebar.collapsed_sections.contains(section));
+    if all_collapsed {
+        cx.state.sidebar.collapsed_sections.clear();
+    } else {
+        sidebar::toggle_section(&mut cx.state.sidebar, sidebar::section_of(kind));
+    }
+    let visible = sidebar::visible_indices(&cx.state.sidebar);
+    if !visible.is_empty() && !visible.contains(&cx.state.sidebar.cursor) {
+        cx.state.sidebar.cursor = visible[0];
+    }
+    Outcome::Handled
 }
 
 /// Open one folder place in the focused pane.
@@ -242,6 +392,10 @@ mod tests {
         }
 
         fn goto(&mut self) -> Outcome {
+            self.run_command(&SidebarGoto)
+        }
+
+        fn run_command(&mut self, command: &dyn Command) -> Outcome {
             let mut cx = CmdCtx {
                 state: &mut self.state,
                 storage: &self.storage,
@@ -257,7 +411,7 @@ mod tests {
                 answer: None,
                 io: &self.io,
             };
-            SidebarGoto.run(&mut cx)
+            command.run(&mut cx)
         }
     }
 
@@ -479,6 +633,64 @@ mod tests {
             } => {
                 assert_eq!(reply_session, session);
                 assert_eq!(at.canonical(), Some(remote_text));
+            }
+            other => panic!("expected a listing reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sidebar_open_in_new_tab_server_creates_tab_and_submits_remote_read() {
+        let dir = tempfile::tempdir().expect("the remote folder");
+        let remote_text = format!("ssh://box{}", dir.path().display());
+        let mut state = sidebar_state(vec![
+            place(
+                "Home",
+                "home",
+                Location::new_local("/tmp"),
+                PlaceKind::Fixed,
+            ),
+            place(
+                "box",
+                "server",
+                Location::parse_stored(&remote_text),
+                PlaceKind::Server,
+            ),
+        ]);
+        state.focus = FocusId::Sidebar;
+        state.sidebar.cursor = 1;
+
+        let mut fixture = Fixture::new(state);
+        assert_eq!(fixture.run_command(&SidebarOpenInNewTab), Outcome::Handled);
+        assert_eq!(fixture.state.tabs.len(), 2);
+        assert_eq!(fixture.state.active, 1);
+        assert_eq!(fixture.state.tabs[0].ssh_sessions.len(), 0);
+        assert_eq!(fixture.state.tabs[1].ssh_sessions.len(), 1);
+        let (session, entry) = fixture.state.tabs[1]
+            .ssh_sessions
+            .iter()
+            .next()
+            .expect("the new tab session");
+        assert_eq!(entry.destination, "box");
+        assert_eq!(entry.state, SshState::Connecting);
+        assert_eq!(fixture.state.focus, FocusId::Pane(PaneId(2)));
+        let replies = fixture.io.take();
+        assert_eq!(replies.len(), 1);
+        match &replies[0] {
+            IoReply::Listing {
+                tab,
+                pane,
+                session: reply_session,
+                at,
+                listing,
+                generation,
+            } => {
+                assert_eq!(*tab, TabId(2));
+                assert_eq!(*pane, PaneId(2));
+                assert_eq!(reply_session, session);
+                assert_eq!(*generation, 0);
+                assert_eq!(at.canonical(), Some(remote_text));
+                assert_eq!(listing.at, *at);
+                assert!(listing.readable);
             }
             other => panic!("expected a listing reply, got {other:?}"),
         }

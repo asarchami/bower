@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use bower_config::Theme;
-use bower_core::Axis;
+use bower_core::{Axis, SidebarSection, section_of};
 use bower_shared::{Location, PaneId};
 
 use crate::drag_ui::DragMods;
@@ -12,8 +12,8 @@ use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{
     AnyElement, ClickEvent, Context, Div, Entity, ExternalPaths, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, Rgba, Role, ScrollEvent, ScrollStrategy, StatefulInteractiveElement, Styled,
-    TestSupportExt, Window, div, px, relative,
+    Point, Render, Rgba, Role, ScrollEvent, ScrollStrategy, Stateful, StatefulInteractiveElement,
+    Styled, TestSupportExt, Window, div, px, relative,
 };
 use crate::notification::{self, NotificationArea};
 use crate::pane::{PaneDelegate, PaneView};
@@ -21,7 +21,7 @@ use crate::status::StatusView;
 use crate::surface;
 
 use super::Root;
-use super::drag::{RESIZE_GUTTER_WIDTH, ResizeTarget, walk_drag};
+use super::drag::{RESIZE_GUTTER_WIDTH, ResizeTarget, walk_drag, walk_sidebar_tooltip};
 use super::events::walk_mount_refresh;
 use super::frecency::{PATH_BAR_KEY_CONTEXT, PathBarComplete};
 use super::keys::{KeyPress, key_of_event, walk_hint};
@@ -32,6 +32,14 @@ use super::search::walk_search;
 
 /// The time between two task poll ticks (R-102, R-126).
 const TASK_POLL: Duration = Duration::from_millis(100);
+
+/// The drop marks and hover colour shared by one sidebar draw.
+#[derive(Clone, Copy)]
+struct SidebarPaint {
+    drop_mark: Option<(usize, Rgba)>,
+    heading_drop: Option<(usize, Rgba)>,
+    hover_bg: Rgba,
+}
 
 /// The time between two external event poll ticks (R-2, A-10).
 const EXTERNAL_EVENT_POLL: Duration = Duration::from_millis(50);
@@ -662,96 +670,252 @@ impl Root {
         )
     }
 
-    /// Build the sidebar with the row press and hover handlers (R-8, R-72,
-    /// R-173, R-174, D-47, D-57).
+    /// Build the sidebar with the row press, hover, heading, eject, and
+    /// reorder handlers (R-7, R-8, R-9, R-11, R-13, R-15, C-2, D-47, D-57).
     fn sidebar_element(&self, cx: &mut Context<Self>) -> Div {
         let context: &Context<Self> = cx;
-        let drop_mark = self.sidebar_drop_mark();
-        let heading_drop = self.sidebar_heading_drop_mark();
-        self.sidebar.element_with(
-            |index, row| {
-                let row = if let Some((mark, colour)) = drop_mark
-                    && mark == index
-                {
-                    row.bg(colour)
-                } else {
-                    row
-                };
-                row.id(("sidebar-row", index))
-                    .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
-                        root.click_sidebar(index);
-                        if root.needs_rebuild() {
-                            root.rebuild_views(window, cx);
-                        }
-                        cx.notify();
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        context.listener(move |root, event: &MouseDownEvent, window, cx| {
-                            root.right_click_sidebar(index, anchor_of(event.position));
-                            if root.needs_rebuild() {
-                                root.rebuild_views(window, cx);
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_move(context.listener(
-                        move |root, event: &MouseMoveEvent, _window, cx| {
-                            if root.drag.is_none() {
-                                return;
-                            }
-                            let at = anchor_of(event.position);
-                            let mods = DragMods {
-                                shift: event.modifiers.shift,
-                                ctrl: event.modifiers.control,
-                            };
-                            root.drag_sidebar_row(index, at, mods, Instant::now());
-                            root.sync_drag_lists(cx);
-                            cx.notify();
-                        },
-                    ))
-                    // A row under the pointer takes the light hover tint (D-57).
-                    .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
-                        if std::env::var_os("BOWER_KEY_LOG").is_some() {
-                            eprintln!("bower hover: row {index} hovered={hovered}");
-                        }
-                        let next = hovered.then_some(index);
-                        if root.sidebar.hover != next {
-                            root.sidebar.hover = next;
-                            cx.notify();
-                        }
-                    }))
-                    .test_support()
-                    .into_any_element()
-            },
+        let paint = SidebarPaint {
+            drop_mark: self.sidebar_drop_mark(),
+            heading_drop: self.sidebar_heading_drop_mark(),
+            hover_bg: surface::resolve(&self.theme, "sidebar").hover_bg,
+        };
+        let place_sections: Vec<SidebarSection> = self
+            .state
+            .sidebar
+            .places
+            .iter()
+            .map(|place| section_of(place.kind))
+            .collect();
+        self.sidebar.element_with_eject(
+            |index, row| Self::sidebar_row_element(context, index, row, paint),
             |anchor, heading| {
-                let heading = if let Some((mark, colour)) = heading_drop
-                    && mark == anchor
-                {
-                    heading.bg(colour)
-                } else {
-                    heading
-                };
-                heading
-                    .id(("sidebar-heading", anchor))
-                    .on_mouse_move(context.listener(
-                        move |root, event: &MouseMoveEvent, _window, cx| {
-                            if root.drag.is_none() {
-                                return;
-                            }
-                            let at = anchor_of(event.position);
-                            let mods = DragMods {
-                                shift: event.modifiers.shift,
-                                ctrl: event.modifiers.control,
-                            };
-                            root.drag_sidebar_heading(anchor, at, mods, Instant::now());
-                            cx.notify();
-                        },
-                    ))
-                    .test_support()
-                    .into_any_element()
+                let section = place_sections
+                    .get(anchor)
+                    .copied()
+                    .unwrap_or(SidebarSection::Places);
+                Self::sidebar_heading_element(context, heading, paint, (anchor, section))
             },
+            |index, control| Self::sidebar_eject_element(context, index, control, paint.hover_bg),
         )
+    }
+
+    /// Attach row pointer and hover handlers to one sidebar row.
+    fn sidebar_row_element(
+        context: &Context<Self>,
+        index: usize,
+        mut row: Div,
+        paint: SidebarPaint,
+    ) -> AnyElement {
+        if let Some((mark, colour)) = paint.drop_mark
+            && mark == index
+        {
+            row = row.bg(colour);
+        }
+        let row = row.id(("sidebar-row", index));
+        let row = Self::attach_sidebar_row_click(row, context, index);
+        let row = Self::attach_sidebar_row_left_press(row, context, index);
+        let row = Self::attach_sidebar_row_middle_press(row, context, index);
+        let row = Self::attach_sidebar_row_right_press(row, context, index);
+        let row = Self::attach_sidebar_row_move(row, context, index);
+        let row = Self::attach_sidebar_row_hover(row, context, index, paint.hover_bg);
+        row.test_support().into_any_element()
+    }
+
+    /// Attach the left click navigation to one sidebar row.
+    fn attach_sidebar_row_click(
+        row: Stateful<Div>,
+        context: &Context<Self>,
+        index: usize,
+    ) -> Stateful<Div> {
+        row.on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+            if root.take_drag_suppress_click() {
+                cx.stop_propagation();
+                return;
+            }
+            root.click_sidebar(index);
+            if root.needs_rebuild() {
+                root.rebuild_views(window, cx);
+            }
+            cx.notify();
+        }))
+    }
+
+    /// Attach the armed reorder press to one sidebar row.
+    fn attach_sidebar_row_left_press(
+        row: Stateful<Div>,
+        context: &Context<Self>,
+        index: usize,
+    ) -> Stateful<Div> {
+        row.on_mouse_down(
+            MouseButton::Left,
+            context.listener(move |root, event: &MouseDownEvent, _window, cx| {
+                if root.begin_sidebar_reorder(index, anchor_of(event.position)) {
+                    cx.notify();
+                }
+            }),
+        )
+    }
+
+    /// Attach the middle click new-tab action to one sidebar row.
+    fn attach_sidebar_row_middle_press(
+        row: Stateful<Div>,
+        context: &Context<Self>,
+        index: usize,
+    ) -> Stateful<Div> {
+        row.on_mouse_down(
+            MouseButton::Middle,
+            context.listener(move |root, _: &MouseDownEvent, window, cx| {
+                root.middle_click_sidebar(index);
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }),
+        )
+    }
+
+    /// Attach the right click context menu to one sidebar row.
+    fn attach_sidebar_row_right_press(
+        row: Stateful<Div>,
+        context: &Context<Self>,
+        index: usize,
+    ) -> Stateful<Div> {
+        row.on_mouse_down(
+            MouseButton::Right,
+            context.listener(move |root, event: &MouseDownEvent, window, cx| {
+                root.right_click_sidebar(index, anchor_of(event.position));
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }),
+        )
+    }
+
+    /// Attach drag reorder, file drop hover, and tooltip updates to a row.
+    fn attach_sidebar_row_move(
+        row: Stateful<Div>,
+        context: &Context<Self>,
+        index: usize,
+    ) -> Stateful<Div> {
+        row.on_mouse_move(
+            context.listener(move |root, event: &MouseMoveEvent, window, cx| {
+                let at = anchor_of(event.position);
+                if root.drag.is_some() {
+                    let mods = DragMods {
+                        shift: event.modifiers.shift,
+                        ctrl: event.modifiers.control,
+                    };
+                    root.drag_sidebar_row(index, at, mods, Instant::now());
+                    root.sync_drag_lists(cx);
+                    cx.notify();
+                    return;
+                }
+                if root.sidebar_reorder.is_some() {
+                    root.sidebar_reorder_row(index, at);
+                    cx.notify();
+                    return;
+                }
+                let size = window.viewport_size();
+                root.update_sidebar_hover_tooltip(
+                    index,
+                    at,
+                    (size.width.as_f32(), size.height.as_f32()),
+                );
+                cx.notify();
+            }),
+        )
+    }
+
+    /// Attach the sidebar row hover tint and tooltip state.
+    fn attach_sidebar_row_hover(
+        row: Stateful<Div>,
+        context: &Context<Self>,
+        index: usize,
+        hover_bg: Rgba,
+    ) -> Stateful<Div> {
+        row.on_hover(context.listener(move |root, hovered: &bool, window, cx| {
+            if std::env::var_os("BOWER_KEY_LOG").is_some() {
+                eprintln!("bower hover: row {index} hovered={hovered}");
+            }
+            let mouse = window.mouse_position();
+            let viewport = window.viewport_size();
+            if root.update_sidebar_row_hover(
+                index,
+                *hovered,
+                (mouse.x.as_f32(), mouse.y.as_f32()),
+                (viewport.width.as_f32(), viewport.height.as_f32()),
+            ) {
+                cx.notify();
+            }
+        }))
+        .hover(move |style| style.bg(hover_bg))
+    }
+
+    /// Build one sidebar section heading with its drop and collapse handlers.
+    fn sidebar_heading_element(
+        context: &Context<Self>,
+        mut heading: Div,
+        paint: SidebarPaint,
+        spot: (usize, SidebarSection),
+    ) -> AnyElement {
+        let (anchor, section) = spot;
+        heading = if let Some((mark, colour)) = paint.heading_drop
+            && mark == anchor
+        {
+            heading.bg(colour)
+        } else {
+            let hover_bg = paint.hover_bg;
+            heading.hover(move |style| style.bg(hover_bg))
+        };
+        heading
+            .id(("sidebar-heading", anchor))
+            .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+                root.toggle_sidebar_section(section);
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }))
+            .on_mouse_move(
+                context.listener(move |root, event: &MouseMoveEvent, _window, cx| {
+                    let (at, mods) = drag_pointer(event);
+                    root.drag_sidebar_heading(anchor, at, mods, Instant::now());
+                    cx.notify();
+                }),
+            )
+            .test_support()
+            .into_any_element()
+    }
+
+    /// Build one hover eject/unmount control of a sidebar device row.
+    fn sidebar_eject_element(
+        context: &Context<Self>,
+        index: usize,
+        control: Stateful<Div>,
+        hover_bg: Rgba,
+    ) -> AnyElement {
+        control
+            .role(Role::Button)
+            .on_mouse_down(
+                MouseButton::Left,
+                context.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_click(
+                context.listener(move |root, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    root.eject_sidebar_device(index, event.modifiers().shift);
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    cx.notify();
+                }),
+            )
+            .hover(move |style| style.bg(hover_bg))
+            .test_support()
+            .into_any_element()
     }
 
     /// Build the tab bar with the chip and bar pointer handlers (R-178,
@@ -1114,6 +1278,16 @@ impl Root {
             let entity = cx.entity();
             window.on_next_frame(move |window, cx| walk_drag(entity, window, cx));
         }
+        // A user favorite waits for the path tooltip delay (R-9).
+        self.schedule_sidebar_tooltip_frame(window, cx);
+    }
+
+    /// Schedule one frame for the delayed favorite path tooltip (R-9).
+    fn schedule_sidebar_tooltip_frame(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_tooltip_walking() {
+            let entity = cx.entity();
+            window.on_next_frame(move |window, cx| walk_sidebar_tooltip(entity, window, cx));
+        }
     }
 
     /// Start the external event poll loop when one receiver is present.
@@ -1178,6 +1352,17 @@ fn anchor_of(position: Point<Pixels>) -> (f32, f32) {
     (position.x.as_f32(), position.y.as_f32())
 }
 
+/// The pointer anchor and drag modifiers of one mouse move event.
+fn drag_pointer(event: &MouseMoveEvent) -> ((f32, f32), DragMods) {
+    (
+        anchor_of(event.position),
+        DragMods {
+            shift: event.modifiers.shift,
+            ctrl: event.modifiers.control,
+        },
+    )
+}
+
 /// One region of the window (R-1).
 ///
 /// `left_edge` marks the region with a left border. The sidebar draws none, so
@@ -1226,16 +1411,25 @@ impl Render for Root {
         } else {
             root
         };
-        root.on_key_down(keys)
+        let window_size = {
+            let size = window.viewport_size();
+            (size.width.as_f32(), size.height.as_f32())
+        };
+        let root = root
+            .on_key_down(keys)
             .on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _window, cx| {
+                let at = anchor_of(event.position);
                 if root.resize.is_some() {
-                    root.resize_move(anchor_of(event.position));
+                    root.resize_move(at);
+                    cx.notify();
+                }
+                if root.sidebar_reorder.is_some() {
+                    root.sidebar_reorder_move(at);
                     cx.notify();
                 }
                 if root.drag.is_none() {
                     return;
                 }
-                let at = anchor_of(event.position);
                 let mods = DragMods {
                     shift: event.modifiers.shift,
                     ctrl: event.modifiers.control,
@@ -1248,6 +1442,13 @@ impl Render for Root {
                 MouseButton::Left,
                 cx.listener(|root, event: &MouseUpEvent, window, cx| {
                     if root.resize_release() {
+                        cx.notify();
+                    }
+                    if root.sidebar_reorder.is_some() {
+                        root.sidebar_reorder_release();
+                        if root.needs_rebuild() {
+                            root.rebuild_views(window, cx);
+                        }
                         cx.notify();
                     }
                     if root.drag.is_none() {
@@ -1265,7 +1466,12 @@ impl Render for Root {
                     }
                     cx.notify();
                 }),
-            )
+            );
+        if let Some(tooltip) = self.sidebar.tooltip_element(window_size) {
+            root.child(tooltip)
+        } else {
+            root
+        }
     }
 }
 

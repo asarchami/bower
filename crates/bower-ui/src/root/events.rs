@@ -5,7 +5,7 @@
 //! on a window-scoped poll loop, opens tabs or the properties overlay, and
 //! raises the window.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -72,6 +72,8 @@ impl Eq for ExternalEvent {}
 pub(super) struct MountRead {
     generation: u64,
     mounts: std::result::Result<Vec<Mount>, String>,
+    missing: HashSet<Location>,
+    trash_has_items: bool,
 }
 
 /// The next free tab id: one more than the highest id in the list.
@@ -404,7 +406,7 @@ impl Root {
         }
     }
 
-    /// Start one background read of the mount list (R-2).
+    /// Start one background read of the mount list (R-2, R-4, R-17).
     fn start_mount_refresh(&mut self) {
         if self.mount_pending {
             return;
@@ -413,13 +415,48 @@ impl Root {
         let generation = self.mount_generation;
         let slot = Arc::clone(&self.mount_slot);
         let storage = Arc::clone(&self.storage);
+        let favorite_locations: Vec<Location> = self
+            .state
+            .sidebar
+            .places
+            .iter()
+            .filter(|place| {
+                matches!(
+                    place.kind,
+                    bower_core::PlaceKind::Favorite | bower_core::PlaceKind::FavoriteFile
+                )
+            })
+            .filter(|place| matches!(place.at.scheme, Scheme::Local))
+            .map(|place| place.at.clone())
+            .collect();
+        let trash = self.fixed_folders.trash.clone();
         *lock_value(&self.mount_slot) = None;
         self.mount_pending = true;
         let built = std::thread::Builder::new()
             .name("bower-mounts-read".to_string())
             .spawn(move || {
                 let mounts = storage.mounts().map_err(|error| error.to_string());
-                *lock_value(&slot) = Some(MountRead { generation, mounts });
+                let (missing, trash_has_items) = match &mounts {
+                    Ok(_) => {
+                        let missing = favorite_locations
+                            .into_iter()
+                            .filter(|at| storage.stat(at).is_err())
+                            .collect();
+                        let trash_has_items = trash.as_ref().is_some_and(|trash| {
+                            storage
+                                .read_dir(trash)
+                                .is_ok_and(|listing| !listing.entries.is_empty())
+                        });
+                        (missing, trash_has_items)
+                    }
+                    Err(_) => (HashSet::new(), false),
+                };
+                *lock_value(&slot) = Some(MountRead {
+                    generation,
+                    mounts,
+                    missing,
+                    trash_has_items,
+                });
             });
         if let Err(error) = built {
             self.mount_pending = false;
@@ -437,13 +474,27 @@ impl Root {
             return false;
         }
         self.mount_pending = false;
-        match done.mounts {
-            Ok(_mounts) => {
+        let MountRead {
+            generation: _,
+            mounts,
+            missing,
+            trash_has_items,
+        } = done;
+        match mounts {
+            Ok(mounts) => {
                 let storage = Arc::clone(&self.storage);
                 let exists =
                     move |at: &Location| storage.stat(at).is_ok_and(|entry| entry.kind.is_dir());
                 let folders = self.fixed_folders.clone();
-                bower_core::sidebar::load_into(&mut self.state.sidebar, &folders, exists);
+                bower_core::sidebar::load_into(
+                    &mut self.state.sidebar,
+                    &folders,
+                    &mounts,
+                    &self.sidebar_order,
+                    exists,
+                );
+                self.state.sidebar.missing_places = missing;
+                self.state.sidebar.trash_has_items = trash_has_items;
                 self.stale = true;
                 true
             }
