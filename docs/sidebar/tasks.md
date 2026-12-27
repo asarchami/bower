@@ -1,6 +1,6 @@
 # sidebar: tasks
 
-**Progress:** 11/11 tasks across 7 waves
+**Progress:** 11/13 tasks across 8 waves
 
 - [x] W1 2/2 [wave-1.md](waves/wave-1.md) Config schema for `sidebar.toml` and default keymap bindings (`,,`, `t`, `z`)
 - [x] W2 1/1 [wave-2.md](waves/wave-2.md) Core sidebar model (`PlaceKind::Device`, `SidebarSection`, Videos/Music, mount filter, merged `Places`, reorder/collapse)
@@ -9,6 +9,7 @@
 - [x] W5 1/1 [wave-5.md](waves/wave-5.md) `Persist::sidebar` trait hook, `DiskPersist` storage, and desktop boot mount/XDG wiring
 - [x] W6 1/1 [wave-6.md](waves/wave-6.md) `Root` state, mount refresh, persistence triggers, row-relative `,,` menu anchor, and action helpers
 - [x] W7 1/1 [wave-7.md](waves/wave-7.md) `Root` drag-to-reorder, pointer handlers, tooltip overlay, and full workspace verification gate
+- [ ] W8 0/2 [wave-8.md](waves/wave-8.md) Verification fixes: guard `FavoriteFilesMore` reorder, preserve unplugged device order, and clear new `codescan` complexity/panic findings
 
 ## Manual checks
 
