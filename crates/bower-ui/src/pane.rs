@@ -22,7 +22,7 @@ use crate::gpui_prelude::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Empty, Entity, ExternalDragPayload,
     FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, Pixels, Point, Rgba, Role, Stateful, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, div, px,
+    TestSupportExt, WeakEntity, Window, div, px,
 };
 use crate::root::Root;
 use crate::surface::ResolvedSurface;
@@ -1423,7 +1423,7 @@ impl PaneDelegate {
         index: usize,
         entry: &Entry,
         list: &WeakEntity<ListState<PaneDelegate>>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let paint = self.tile_paint(index, entry);
         let mut tile = self.tile_shell(index, entry, &paint, list);
         if let Some(sink) = &self.pointer {
@@ -1436,7 +1436,7 @@ impl PaneDelegate {
             };
             tile = attach_pointer_handlers(tile, &pointer);
         }
-        tile
+        tile.test_support().into_any_element()
     }
 
     /// Apply the pane font to one list row (R-251).
@@ -1676,10 +1676,12 @@ impl PaneDelegate {
     }
 
     /// One entry cell of one Miller column (R-4).
-    fn column_cell(&self, ctx: ColumnCellContext<'_>) -> impl IntoElement {
+    fn column_cell(&self, ctx: ColumnCellContext<'_>) -> AnyElement {
         let paint = self.column_cell_paint(&ctx);
         let cell = self.column_cell_element(&ctx, &paint);
         self.attach_column_pointer(cell, &ctx)
+            .test_support()
+            .into_any_element()
     }
 
     /// Attach the view-mode callbacks of one Miller column cell (R-4, C-2).
@@ -1727,6 +1729,7 @@ impl PaneDelegate {
         let width = px(columns_strip_width(columns, &self.surface));
         let list = cx.weak_entity();
         let base_row = ListItem::new(("columns-row", row))
+            .flex_row()
             .w(width)
             .h(px(row_height(&self.surface)))
             .text_size(px(self.surface.font.size))
@@ -2196,7 +2199,7 @@ fn details_header_cell(
     ctx: &DetailsHeaderContext<'_>,
     index: usize,
     cell: &DetailsHeaderCell,
-) -> Stateful<Div> {
+) -> AnyElement {
     let target = cell.target;
     let mut item = details_header_cell_shell(ctx, index, cell);
     item = item.on_hover(hover_flag_handler(
@@ -2221,7 +2224,7 @@ fn details_header_cell(
             },
         );
     }
-    item
+    item.test_support().into_any_element()
 }
 
 #[cfg(test)]

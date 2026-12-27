@@ -4,7 +4,7 @@ Depends on: W6
 Delivers: Breadcrumb right-side 4 glyph buttons + hover tooltips, tab bar `+` button & `auto_hide_single_tab`, `Details`/`Icons`/`Columns` pointer handlers (column-header sort click, tile/column select & right-click), pointer tests, and full workspace verification gate.
 Shared interfaces: `docs/main-panel/design.md` (`Mouse support`, `Testing`)
 
-- [ ] W7-T1 Wire breadcrumb toolbar buttons, `+`/auto-hide tab bar, view-mode pointer handlers, and run full verification gate | files: crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests/drag.rs, crates/bower-ui/src/root/tests/menu.rs | test: cargo test --workspace -- --skip metadata_chown_undo_then_redo_applies_the_new_owner && cargo test -p bower-ui --test theme && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check | commit: feat(ui): render breadcrumb toolbar, tabbar +/auto-hide, and view-mode pointers
+- [x] W7-T1 Wire breadcrumb toolbar buttons, `+`/auto-hide tab bar, view-mode pointer handlers, and run full verification gate | files: crates/bower-ui/src/root/render.rs, crates/bower-ui/src/root/tests/drag.rs, crates/bower-ui/src/root/tests/menu.rs | test: cargo test --workspace -- --skip metadata_chown_undo_then_redo_applies_the_new_owner && cargo test -p bower-ui --test theme && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check | commit: feat(ui): render breadcrumb toolbar, tabbar +/auto-hide, and view-mode pointers
   - Why: R-1, R-2, R-3, R-4, R-5, R-8, R-9, R-10, R-12, R-13, N-2, C-2
   - Context: Read `crates/bower-ui/src/root/render.rs` (`breadcrumb_element` L152–260, `pane_box` L410–484, `main_column` L498–516, `tab_bar_element` L921–1007).
   - Steps:
@@ -20,3 +20,11 @@ Shared interfaces: `docs/main-panel/design.md` (`Mouse support`, `Testing`)
     5. Run full verification gate: workspace tests, `tests/theme.rs`, `clippy -- -D warnings`, and `rustfmt --check`.
   - Done when: All automated tests, theme literal scan, clippy, and rustfmt pass with zero warnings or errors.
   - Watch: Keep all helper functions compact (<= 50 lines, cyclomatic complexity <= 10 where practical) and avoid any literal `px(...)`/colour/spacing values in `render.rs` (`tests/theme.rs`).
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W7-T1 | Updated `root/overlay.rs` `keyboard_menu_geometry_follows_the_selected_item` to compare each mode against its current rendered geometry | The new sticky `Details` header shifts row bounds; the anchor invariant still holds per mode |
+| W7-T1 | Added `.test_support()` to W4 `Details` header cells, `Icons` tiles, and `Columns` cells and added `.flex_row()` to `columns_row_item` in `pane.rs` | Headless pointer tests need observed elements, and Miller columns must lay out horizontally |
+| W7-T1 | Kept the verification gate command from the task and fixed all new codescan duplication findings | Workspace tests, theme scan, clippy, rustfmt, and the diff quality scan pass |

@@ -1760,3 +1760,309 @@ fn sidebar_more_row_cannot_start_or_take_a_reorder_drag(cx: &mut TestAppContext)
     })
     .unwrap();
 }
+
+/// Draw two frames so a freshly opened test window settles.
+fn render_two_frames(window: &mut Window, cx: &mut App) {
+    window.render_frame(cx);
+    window.render_frame(cx);
+}
+
+/// Assert that the view-settings popover is open for pane one.
+fn assert_view_settings_open(root: &Root) {
+    assert_eq!(root.overlay, Overlay::ViewSettings);
+    assert_eq!(
+        root.view_settings.as_ref().map(|state| state.pane),
+        Some(PaneId(1))
+    );
+}
+
+#[gpui_kit::test]
+fn breadcrumb_toolbar_buttons_hover_click_and_show_tooltips(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut root = single_file_root(&dir);
+    root.state.focus = FocusId::Pane(PaneId(1));
+    let segment_count = root.breadcrumb_segments(PaneId(1)).len();
+    let view_settings = format!("breadcrumb-1-{}", segment_count + 3);
+    let search = format!("breadcrumb-1-{}", segment_count + 2);
+    let split_v = format!("breadcrumb-1-{}", segment_count);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.hover(view_settings.clone(), cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.breadcrumb_hover, Some((PaneId(1), segment_count + 3)));
+            assert!(root.tabbar.add_tooltip().is_none());
+        });
+        assert!(window.try_find("breadcrumb-tooltip").is_some());
+        window.click(view_settings, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| assert_view_settings_open(root));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| assert!(root.view_settings.is_none()));
+
+        window.hover(search.clone(), cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.breadcrumb_hover, Some((PaneId(1), segment_count + 2)));
+        });
+        assert!(window.try_find("breadcrumb-tooltip").is_some());
+        window.click(search, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| assert!(root.search.is_some()));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click(split_v, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let panes = root
+                .state
+                .active_tab()
+                .map(|tab| tab.panes.len())
+                .unwrap_or(0);
+            assert_eq!(panes, 2, "the split toolbar button splits the pane");
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn breadcrumb_focus_highlight_follows_the_toolbar_cursor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut root = single_file_root(&dir);
+    let segment_count = root.breadcrumb_segments(PaneId(1)).len();
+    root.state.focus = FocusId::Breadcrumb(PaneId(1));
+    if let Some(pane) = root
+        .state
+        .active_tab_mut()
+        .and_then(|tab| tab.panes.get_mut(&PaneId(1)))
+    {
+        pane.breadcrumb_cursor = segment_count + 3;
+    }
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(format!("breadcrumb-1-{}", segment_count + 3))
+                .is_some()
+        );
+        window.press("h", cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.state.focus, FocusId::Breadcrumb(PaneId(1)));
+            let cursor = root
+                .state
+                .active_tab()
+                .and_then(|tab| tab.panes.get(&PaneId(1)))
+                .map(|pane| pane.breadcrumb_cursor);
+            assert_eq!(cursor, Some(segment_count + 2));
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn tab_bar_add_button_clicks_and_shows_the_new_tab_tooltip(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = single_file_root(&dir);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        render_two_frames(window, cx);
+        assert!(window.try_find("tab-add").is_some());
+        window.hover("tab-add", cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.tabbar.add_hover);
+            assert_eq!(root.tabbar.add_tooltip(), Some("New tab"));
+        });
+        assert!(window.try_find("tab-add-tooltip").is_some());
+        window.click("tab-add", cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.state.tabs.len(), 2);
+            assert!(!root.tabbar.add_hover);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn auto_hide_single_tab_hides_only_a_single_tab_bar(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut root = single_file_root(&dir);
+    root.state.auto_hide_single_tab = true;
+    let (window, _view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("tab-add").is_none());
+        assert!(window.try_find(("tab-chip", 0usize)).is_none());
+    })
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let dst = tempfile::tempdir().unwrap();
+    let mut root = two_tab_root(&dir, &dst);
+    root.state.auto_hide_single_tab = true;
+    let (window, _view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("tab-add").is_some());
+        assert!(window.try_find(("tab-chip", 0usize)).is_some());
+        assert!(window.try_find(("tab-chip", 1usize)).is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn details_column_header_click_sorts_reverses_and_right_click_opens_columns(
+    cx: &mut TestAppContext,
+) {
+    let at = Location::new_local("/tmp/details-menu");
+    let mut big = Entry::file("big.txt");
+    big.size = 200;
+    let mut small = Entry::file("small.txt");
+    small.size = 10;
+    let listing = Listing {
+        at,
+        entries: Arc::from(vec![big, small]),
+        generation: 0,
+        readable: true,
+        truncated: false,
+    };
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("details-header", 1usize)).is_some());
+        window.click(("details-header", 1usize), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.sort, bower_fs::SortKey::Size);
+            assert!(!pane.reverse);
+            assert_eq!(pane.listing.entries[0].name_lossy(), "small.txt");
+        });
+        window.click(("details-header", 1usize), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.sort, bower_fs::SortKey::Size);
+            assert!(pane.reverse);
+            assert_eq!(pane.listing.entries[0].name_lossy(), "big.txt");
+        });
+        window.right_click(("details-header", 1usize), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| assert_view_settings_open(root));
+        assert!(window.try_find(("view-settings-row", 3usize)).is_some());
+        window.click(("view-settings-row", 3usize), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert!(
+                !pane
+                    .details_columns
+                    .contains(&bower_config::DetailsColumn::Size)
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn icons_tiles_click_double_click_and_right_click(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Local::new();
+    let at = Location::new_local(dir.path());
+    let sub = at.join("sub");
+    storage.create_dir(&sub).unwrap();
+    storage.write(&at.join("file.txt"), b"data").unwrap();
+    let listing = storage.read_dir(&at).unwrap();
+    let file_index = listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "file.txt")
+        .expect("the file row");
+    let sub_index = listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "sub")
+        .expect("the directory row");
+    let mut pane = Pane::new(PaneId(1), listing);
+    pane.view_mode = bower_config::ViewMode::Icons;
+    let state = AppState::new(Tab::new(TabId(1), pane));
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        render_two_frames(window, cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("tile", file_index)).is_some());
+        window.click(("tile", file_index), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.cursor, file_index);
+        });
+        window.right_click(("tile", sub_index), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(root.menu_target, MenuTarget::PaneFolder);
+            assert!(root.state.menu_open);
+        });
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.double_click(("tile", sub_index), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.at, sub);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn columns_ancestor_click_navigates_the_pane(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Local::new();
+    let at = Location::new_local(dir.path());
+    let alpha = at.join("alpha");
+    let beta = at.join("beta");
+    storage.create_dir(&alpha).unwrap();
+    storage.create_dir(&beta).unwrap();
+    storage.write(&alpha.join("one.txt"), b"1").unwrap();
+    let root_listing = storage.read_dir(&at).unwrap();
+    let beta_listing = storage.read_dir(&beta).unwrap();
+    let alpha_index = root_listing
+        .entries
+        .iter()
+        .position(|entry| entry.name_lossy() == "alpha")
+        .expect("the alpha row");
+    let mut pane = Pane::new(PaneId(1), beta_listing);
+    pane.view_mode = bower_config::ViewMode::Columns;
+    pane.columns_trail = vec![bower_core::ColumnSlice {
+        at: at.clone(),
+        listing: root_listing,
+        cursor: alpha_index,
+    }];
+    let state = AppState::new(Tab::new(TabId(1), pane));
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        render_two_frames(window, cx);
+        let cell = ("columns-cell", alpha_index * 2);
+        assert!(window.try_find(cell).is_some());
+        window.click(cell, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.at, alpha);
+        });
+    })
+    .unwrap();
+}

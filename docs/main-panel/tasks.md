@@ -1,6 +1,6 @@
 # main-panel: tasks
 
-**Progress:** 9/10 tasks across 7 waves
+**Progress:** 10/10 tasks across 7 waves
 
 - [x] W1 2/2 [wave-1.md](waves/wave-1.md) Config schema (`ViewMode`, `DetailsColumn`, `auto_hide_single_tab`) and `.desktop`/MIME app discovery
 - [x] W2 1/1 [wave-2.md](waves/wave-2.md) Core `FocusId::Breadcrumb`, per-pane view modes/columns, wrapping `C-h`/`C-l`, `C-k`/`C-j`, and view commands
@@ -8,7 +8,7 @@
 - [x] W4 1/1 [wave-4.md](waves/wave-4.md) `PaneView` directory view modes: sortable `Details` columns, responsive virtualized `Icons` grid, and Miller `Columns`
 - [x] W5 1/1 [wave-5.md](waves/wave-5.md) `Root` state, config wiring, Miller column async reads, `OpenWith` discovery/launch, `Properties` metadata, and action helpers
 - [x] W6 1/1 [wave-6.md](waves/wave-6.md) `Root` overlays (`ViewSettings`, `OpenWith` without `Paste`, `Properties` dialog), breadcrumb keyboard nav, and item-anchored `,,`
-- [ ] W7 0/1 [wave-7.md](waves/wave-7.md) `Root` breadcrumb toolbar + tooltips, `+`/auto-hide tab bar, view-mode pointer handlers, and full verification gate
+- [x] W7 1/1 [wave-7.md](waves/wave-7.md) `Root` breadcrumb toolbar + tooltips, `+`/auto-hide tab bar, view-mode pointer handlers, and full verification gate
 
 ## Manual checks
 

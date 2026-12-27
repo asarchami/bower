@@ -1,24 +1,31 @@
 //! The `Render` impl, main column, pane box, status, and notification area.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use bower_config::Theme;
-use bower_core::{Axis, SidebarSection, section_of};
+use bower_config::{DetailsColumn, Theme};
+use bower_core::{Axis, FocusId, SidebarSection, section_of};
+use bower_fs::SortKey;
 use bower_shared::{Location, PaneId};
 
 use crate::drag_ui::DragMods;
+use crate::gpui_prelude::assets::IconName;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{
-    AnyElement, ClickEvent, Context, Div, Entity, ExternalPaths, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, Rgba, Role, ScrollEvent, ScrollStrategy, Stateful, StatefulInteractiveElement,
-    Styled, TestSupportExt, Window, div, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, Entity, ExternalPaths, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, Rgba, Role, ScrollEvent, ScrollStrategy, Stateful,
+    StatefulInteractiveElement, Styled, TestSupportExt, WeakEntity, Window, div, px, relative,
 };
 use crate::notification::{self, NotificationArea};
-use crate::pane::{PaneDelegate, PaneView};
+use crate::pane::{
+    ColumnEntryDragHandler, ColumnEntryHandler, ColumnEntryPressHandler, ColumnEntryRightHandler,
+    DetailsColumnsHandler, DetailsHeader, DetailsSortHandler, PaneCallbacks, PaneDelegate,
+    PaneRowClick, PaneView,
+};
 use crate::status::StatusView;
-use crate::surface;
+use crate::surface::{self, ResolvedSurface};
 
 use super::Root;
 use super::drag::{RESIZE_GUTTER_WIDTH, ResizeTarget, walk_drag, walk_sidebar_tooltip};
@@ -119,6 +126,85 @@ fn status_bar_height(theme: &Theme) -> f32 {
     surface::resolve(theme, "status").shape.height.as_f32()
 }
 
+/// Build the styled breadcrumb bar shell without its items (R-1).
+fn breadcrumb_shell(theme: &Theme) -> (Div, ResolvedSurface) {
+    let (bar, style) = pane_header_shell(theme);
+    let mut bar = bar
+        .items_center()
+        .gap(style.shape.gap)
+        .border_b(style.border.width)
+        .border_color(style.border.color);
+    if border_override_set(theme, "pane_header") {
+        bar = bar
+            .border(style.border.width)
+            .border_color(style.border.color);
+    }
+    (bar, style)
+}
+
+/// The paint inputs of one breadcrumb segment (R-1).
+struct BreadcrumbItem<'a> {
+    pane_id: PaneId,
+    index: usize,
+    label: &'a str,
+    at: &'a Location,
+    last: bool,
+    focused: bool,
+    hovered: bool,
+    style: &'a ResolvedSurface,
+}
+
+/// The label and glyph of one right-side breadcrumb toolbar button (R-1).
+fn toolbar_button_spec(offset: usize) -> Option<(&'static str, IconName)> {
+    match offset {
+        0 => Some(("Split vertically", crate::icons::split_vertical_icon())),
+        1 => Some(("Split horizontally", crate::icons::split_horizontal_icon())),
+        2 => Some(("Search", crate::icons::search_icon())),
+        3 => Some(("View settings", crate::icons::view_settings_icon())),
+        _ => None,
+    }
+}
+
+/// The tooltip text of one right-side breadcrumb toolbar button (R-1).
+fn toolbar_tooltip(offset: usize) -> Option<&'static str> {
+    toolbar_button_spec(offset).map(|(label, _)| label)
+}
+
+/// The screen-reader label of one toolbar button (R-1, C-2).
+///
+/// The Search button keeps a distinct label so the search dialog field owns
+/// the shared `Search` name.
+fn toolbar_aria_label(label: &'static str) -> &'static str {
+    match label {
+        "Search" => "Search here",
+        other => other,
+    }
+}
+
+/// The paint inputs of one breadcrumb toolbar row (R-1, R-12).
+struct BreadcrumbToolbar<'a> {
+    pane_id: PaneId,
+    segment_count: usize,
+    focused_cursor: Option<usize>,
+    style: &'a ResolvedSurface,
+}
+
+/// The inputs of one pane box draw (R-125, R-176).
+struct PaneBoxInput<'a> {
+    boxed: Div,
+    pane: Option<(PaneId, Location, bool)>,
+    list: &'a Entity<ListState<PaneDelegate>>,
+    width: f32,
+}
+
+/// The inputs of one split pane column draw (R-11).
+struct SplitColumnInput<'a> {
+    list: &'a Entity<ListState<PaneDelegate>>,
+    id: PaneId,
+    second: &'a Entity<ListState<PaneDelegate>>,
+    width: f32,
+}
+
 /// The colours and width of one window region (R-1).
 struct RegionSpec {
     share: f32,
@@ -154,35 +240,19 @@ impl Root {
 
     /// Build one clickable breadcrumb bar from the resolved `pane_header`
     /// surface (R-1).
-    fn breadcrumb_element(
-        &self,
-        pane_id: PaneId,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let style = surface::resolve(&self.theme, "pane_header");
-        let mut bar = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(style.shape.gap)
-            .px(style.shape.padding_x)
-            .py(style.shape.padding_y)
-            .bg(style.bg)
-            .border_b(style.border.width)
-            .border_color(style.border.color)
-            .rounded(style.radius)
-            .opacity(style.opacity)
-            .shadow(style.shadow.boxes.clone())
-            .text_color(style.fg);
-        if border_override_set(&self.theme, "pane_header") {
-            bar = bar
-                .border(style.border.width)
-                .border_color(style.border.color);
-        }
-        let mut bar = apply_font(bar, &style);
+    fn breadcrumb_element(&self, pane_id: PaneId, cx: &mut Context<Self>) -> AnyElement {
+        let (mut bar, style) = breadcrumb_shell(&self.theme);
         let segments = self.breadcrumb_segments(pane_id);
-        let last_index = segments.len().saturating_sub(1);
-        for (index, segment) in segments.into_iter().enumerate() {
+        let segment_count = segments.len();
+        let last_index = segment_count.saturating_sub(1);
+        let cursor = self
+            .state
+            .active_tab()
+            .and_then(|tab| tab.panes.get(&pane_id))
+            .map_or(0, |pane| pane.breadcrumb_cursor);
+        let focused_cursor = (self.state.focus == FocusId::Breadcrumb(pane_id))
+            .then_some(cursor.min(segment_count + 3));
+        for (index, segment) in segments.iter().enumerate() {
             if index > 0 {
                 bar = bar.child(
                     div()
@@ -191,100 +261,198 @@ impl Root {
                         .child("›"),
                 );
             }
-            let drop_at = segment.at.clone();
-            let mut line = div()
-                .px(style.shape.item_padding_x)
-                .py(style.shape.item_padding_y)
-                .child(segment.label.clone());
-            if index == last_index {
-                line = line.text_color(style.fg);
-            }
-            if self.breadcrumb_hover == Some((pane_id, index)) {
-                line = line.bg(style.hover_bg);
-            }
-            bar = bar.child(
-                line.id(format!("breadcrumb-{}-{}", pane_id.0, index))
-                    .role(Role::Button)
-                    .on_click(cx.listener(move |root, event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        if event.click_count() >= 2 {
-                            root.enter_path_bar(Some(pane_id));
-                        } else {
-                            root.click_breadcrumb_segment(pane_id, index);
-                        }
-                        if root.needs_rebuild() {
-                            root.rebuild_views(window, cx);
-                        }
-                        cx.notify();
-                    }))
-                    .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
-                        root.hover_breadcrumb_segment(pane_id, index, *hovered);
-                        cx.notify();
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |root, event: &MouseDownEvent, _window, cx| {
-                            cx.stop_propagation();
-                            root.right_click_breadcrumb_segment(
-                                pane_id,
-                                index,
-                                (event.position.x.as_f32(), event.position.y.as_f32()),
-                            );
-                            cx.notify();
-                        }),
-                    )
-                    .on_drop(cx.listener(move |root, paths: &ExternalPaths, window, cx| {
-                        cx.stop_propagation();
-                        root.drop_external_on_location(drop_at.clone(), paths, window, cx);
-                    }))
-                    .test_support(),
-            );
+            let item = BreadcrumbItem {
+                pane_id,
+                index,
+                label: &segment.label,
+                at: &segment.at,
+                last: index == last_index,
+                focused: focused_cursor == Some(index),
+                hovered: self.breadcrumb_hover == Some((pane_id, index)),
+                style: &style,
+            };
+            bar = bar.child(self.breadcrumb_segment_element(item, cx));
         }
+        bar = bar.child(self.breadcrumb_empty_element(pane_id, &style, cx));
+        let toolbar = BreadcrumbToolbar {
+            pane_id,
+            segment_count,
+            focused_cursor,
+            style: &style,
+        };
+        let bar = self.breadcrumb_toolbar_element(bar, &toolbar, cx);
+        Self::attach_breadcrumb_bar_events(bar, pane_id, cx)
+    }
+
+    /// Attach the bar click and right click of the breadcrumb line (R-1).
+    fn attach_breadcrumb_bar_events(
+        bar: Div,
+        pane_id: PaneId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let bar = bar
+            .id(format!("breadcrumb-bar-{}", pane_id.0))
+            .on_click(cx.listener(move |root, _: &ClickEvent, _window, cx| {
+                root.enter_path_bar(Some(pane_id));
+                cx.notify();
+            }));
+        Self::attach_breadcrumb_bar_right_click(bar, pane_id, cx)
+            .test_support()
+            .into_any_element()
+    }
+
+    /// Attach the right press of the breadcrumb bar or its empty space (R-1).
+    fn attach_breadcrumb_bar_right_click(
+        bar: Stateful<Div>,
+        pane_id: PaneId,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        bar.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |root, event: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+                root.right_click_breadcrumb_bar(
+                    pane_id,
+                    (event.position.x.as_f32(), event.position.y.as_f32()),
+                );
+                cx.notify();
+            }),
+        )
+    }
+
+    /// Build one clickable breadcrumb segment (R-1).
+    fn breadcrumb_segment_element(
+        &self,
+        item: BreadcrumbItem<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pane_id = item.pane_id;
+        let index = item.index;
+        let drop_at = item.at.clone();
+        let style = item.style;
+        let mut line = div()
+            .px(style.shape.item_padding_x)
+            .py(style.shape.item_padding_y)
+            .child(item.label.to_string());
+        if item.last {
+            line = line.text_color(style.fg);
+        }
+        if item.focused {
+            line = line.bg(style.active_bg).text_color(style.fg);
+        } else if item.hovered {
+            line = line.bg(style.hover_bg);
+        }
+        let line = attach_breadcrumb_segment_click(
+            line.id(format!("breadcrumb-{}-{}", pane_id.0, index))
+                .role(Role::Button),
+            pane_id,
+            index,
+            cx,
+        );
+        line.on_drop(cx.listener(move |root, paths: &ExternalPaths, window, cx| {
+            cx.stop_propagation();
+            root.drop_external_on_location(drop_at.clone(), paths, window, cx);
+        }))
+        .test_support()
+        .into_any_element()
+    }
+
+    /// Build the breadcrumb empty-space click target (R-1).
+    fn breadcrumb_empty_element(
+        &self,
+        pane_id: PaneId,
+        style: &ResolvedSurface,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut empty = div().flex_1().h_full();
         if self.breadcrumb_bar_hover == Some(pane_id) {
             empty = empty.bg(style.hover_bg);
         }
-        bar = bar.child(
-            empty
-                .id(format!("breadcrumb-empty-{}", pane_id.0))
-                .on_click(cx.listener(move |root, _: &ClickEvent, _window, cx| {
-                    root.enter_path_bar(Some(pane_id));
-                    cx.notify();
-                }))
-                .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
-                    root.hover_breadcrumb_bar(pane_id, *hovered);
-                    cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |root, event: &MouseDownEvent, _window, cx| {
-                        cx.stop_propagation();
-                        root.right_click_breadcrumb_bar(
-                            pane_id,
-                            (event.position.x.as_f32(), event.position.y.as_f32()),
-                        );
-                        cx.notify();
-                    }),
-                )
-                .test_support(),
-        );
-        bar.id(format!("breadcrumb-bar-{}", pane_id.0))
+        let empty = empty
+            .id(format!("breadcrumb-empty-{}", pane_id.0))
             .on_click(cx.listener(move |root, _: &ClickEvent, _window, cx| {
                 root.enter_path_bar(Some(pane_id));
                 cx.notify();
             }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |root, event: &MouseDownEvent, _window, cx| {
-                    cx.stop_propagation();
-                    root.right_click_breadcrumb_bar(
-                        pane_id,
-                        (event.position.x.as_f32(), event.position.y.as_f32()),
-                    );
-                    cx.notify();
-                }),
-            )
+            .on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+                root.hover_breadcrumb_bar(pane_id, *hovered);
+                cx.notify();
+            }));
+        Self::attach_breadcrumb_bar_right_click(empty, pane_id, cx)
             .test_support()
+            .into_any_element()
+    }
+
+    /// Append the four right-side breadcrumb toolbar buttons (R-1, R-12).
+    fn breadcrumb_toolbar_element(
+        &self,
+        mut bar: Div,
+        toolbar: &BreadcrumbToolbar<'_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        for offset in 0..4 {
+            if let Some(button) = self.breadcrumb_toolbar_button(offset, toolbar, cx) {
+                bar = bar.child(button);
+            }
+        }
+        bar
+    }
+
+    /// Build one right-side breadcrumb toolbar button (R-1, R-12).
+    fn breadcrumb_toolbar_button(
+        &self,
+        offset: usize,
+        toolbar: &BreadcrumbToolbar<'_>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (label, icon) = toolbar_button_spec(offset)?;
+        let pane_id = toolbar.pane_id;
+        let index = toolbar.segment_count + offset;
+        let style = toolbar.style;
+        let mut button = div()
+            .id(format!("breadcrumb-{}-{}", pane_id.0, index))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .w(style.shape.toolbar_button_size)
+            .h(style.shape.toolbar_button_size)
+            .rounded(style.radius)
+            .text_size(px(style.shape.icon_size))
+            .text_color(style.fg)
+            .role(Role::Button)
+            .aria_label(toolbar_aria_label(label))
+            .child(icon);
+        if toolbar.focused_cursor == Some(index) {
+            button = button.bg(style.active_bg);
+        } else if self.breadcrumb_hover == Some((pane_id, index)) {
+            button = button.bg(style.hover_bg);
+        }
+        Some(
+            Self::attach_toolbar_button_events(button, pane_id, index, cx)
+                .test_support()
+                .into_any_element(),
+        )
+    }
+
+    /// Attach the pointer events of one breadcrumb toolbar button (R-1).
+    fn attach_toolbar_button_events(
+        button: Stateful<Div>,
+        pane_id: PaneId,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let button = button.on_click(cx.listener(move |root, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            let _ = root.activate_breadcrumb_item(pane_id, index);
+            refresh_pane_views(root, window, cx);
+        }));
+        attach_breadcrumb_hover(button, pane_id, index, cx).on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|_root, _: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+            }),
+        )
     }
 
     /// Build the editable path bar from the resolved `pane_header` and
@@ -441,91 +609,37 @@ impl Root {
 
     /// Add one pane list below its header row (R-125, R-11, R-176, R-177).
     #[allow(deprecated)]
-    fn pane_box(
-        &self,
-        boxed: Div,
-        pane: Option<(PaneId, Location, bool)>,
-        list: &Entity<ListState<PaneDelegate>>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn pane_box(&self, input: PaneBoxInput<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let PaneBoxInput {
+            boxed,
+            pane,
+            list,
+            width,
+        } = input;
         let pane_id = pane.as_ref().map(|(id, _, _)| *id);
         let mut boxed = boxed;
         if let Some(id) = pane_id
-            && let Some((colour, width)) = self.pane_body_mark(id)
+            && let Some((colour, mark_width)) = self.pane_body_mark(id)
         {
-            boxed = boxed.border(width).border_color(colour);
+            boxed = boxed.border(mark_width).border_color(colour);
         }
+        self.sync_pane_view(list, width, cx);
         let boxed = self.add_breadcrumb_header(boxed, pane_id, cx);
         let body = self
             .add_pane_header(boxed, pane_id, cx)
-            .child(PaneView::element(list));
+            .child(PaneView::element_in(list, cx));
         let Some(pane_id) = pane_id else {
             return body.into_any_element();
         };
         let context: &Context<Self> = cx;
-        let right_list = list.clone();
-        let scroll_list = list.clone();
-        body.id(("pane-box", pane_id.0))
-            .on_drop(
-                context.listener(move |root, paths: &ExternalPaths, window, cx| {
-                    root.drop_external_on_pane(pane_id, paths, window, cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                context.listener(move |root, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    root.right_click_pane_empty(pane_id, anchor_of(event.position));
-                    right_list.update(cx, |state, cx| {
-                        state.set_right_clicked_index(None, window, cx);
-                    });
-                    if root.needs_rebuild() {
-                        root.rebuild_views(window, cx);
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(
-                context.listener(move |root, event: &MouseMoveEvent, _window, cx| {
-                    if root.drag.is_none() {
-                        return;
-                    }
-                    let at = anchor_of(event.position);
-                    let mods = DragMods {
-                        shift: event.modifiers.shift,
-                        ctrl: event.modifiers.control,
-                    };
-                    root.drag_pane_body(pane_id, at, mods, Instant::now());
-                    root.sync_drag_lists(cx);
-                    cx.notify();
-                }),
-            )
-            .on_scroll_wheel(
-                context.listener(move |root, event: &ScrollEvent, window, cx| {
-                    cx.stop_propagation();
-                    let changed = root.scroll_pane(pane_id, event.delta);
-                    if changed && root.needs_rebuild() {
-                        root.rebuild_views(window, cx);
-                    }
-                    let cursor = root
-                        .state
-                        .active_tab()
-                        .and_then(|tab| tab.panes.get(&pane_id))
-                        .map(|pane| pane.cursor);
-                    if let Some(cursor) = cursor {
-                        scroll_list.update(cx, |state, cx| {
-                            state.scroll_to_item(
-                                IndexPath::new(cursor),
-                                ScrollStrategy::Nearest,
-                                window,
-                                cx,
-                            );
-                        });
-                    }
-                    cx.notify();
-                }),
-            )
-            .into_any_element()
+        let body = body.id(("pane-box", pane_id.0)).on_drop(context.listener(
+            move |root, paths: &ExternalPaths, window, cx| {
+                root.drop_external_on_pane(pane_id, paths, window, cx);
+            },
+        ));
+        let body = attach_pane_box_right_click(body, pane_id, list, context);
+        let body = attach_pane_box_move(body, pane_id, context);
+        attach_pane_box_scroll(body, pane_id, list, context).into_any_element()
     }
 
     /// The location and root flag of the pane at one leaf of the active tab
@@ -540,33 +654,53 @@ impl Root {
     }
 
     /// The middle column: the tab bar over the pane list.
-    fn main_column(&self, cx: &mut Context<Self>) -> Div {
+    fn main_column(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let width = self.main_content_width(window);
         let body = match (&self.list, &self.second) {
             // Two panes draw side by side or stacked, at the split ratio (R-11).
-            (Some(list), Some((id, second))) => self.split_column(list, *id, second, cx),
-            (Some(list), None) => self.single_column(list, cx),
+            (Some(list), Some((id, second))) => self.split_column(
+                SplitColumnInput {
+                    list,
+                    id: *id,
+                    second,
+                    width,
+                },
+                cx,
+            ),
+            (Some(list), None) => self.single_column(list, width, cx),
             (None, _) => self.empty_column(),
         };
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .child(self.tab_bar_element(cx))
-            .child(body);
+        let mut column = div().flex().flex_col().flex_1();
+        if self.tab_bar_visible() {
+            column = column.child(self.tab_bar_element(cx));
+        }
+        column = column.child(body);
         if let Some(prompt) = self.prompt_row() {
             column = column.child(prompt);
         }
         column
     }
 
+    /// The available width of the main column (R-2, R-11).
+    fn main_content_width(&self, window: &Window) -> f32 {
+        let viewport = window.viewport_size().width.as_f32();
+        let sidebar = viewport * self.sidebar_share;
+        (viewport - sidebar - RESIZE_GUTTER_WIDTH).max(0.0)
+    }
+
+    /// True when the tab bar draws (R-10).
+    fn tab_bar_visible(&self) -> bool {
+        !(self.state.auto_hide_single_tab && self.state.tabs.len() <= 1)
+    }
+
     /// Build the body of a split tab from its two pane lists (R-11, R-93).
-    fn split_column(
-        &self,
-        list: &Entity<ListState<PaneDelegate>>,
-        id: PaneId,
-        second: &Entity<ListState<PaneDelegate>>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn split_column(&self, input: SplitColumnInput<'_>, cx: &mut Context<Self>) -> Div {
+        let SplitColumnInput {
+            list,
+            id,
+            second,
+            width,
+        } = input;
         let (axis, ratio) = split_plan(&self.state).unwrap_or((Axis::Horizontal, 0.5));
         // The tree names the order, so a swap moves the panes (R-93).
         let first = self
@@ -578,39 +712,48 @@ impl Root {
         } else {
             (list, second)
         };
-        let near = relative(ratio);
         let near_pane = self.pane_state_of_leaf(0);
         let far_pane = self.pane_state_of_leaf(1);
         let horizontal = axis == Axis::Horizontal;
-        let near_box = if horizontal {
-            div().flex().flex_col().w(near).h_full()
-        } else {
-            div().flex().flex_col().h(near).w_full()
-        };
-        let far_box = if horizontal {
-            div().flex().flex_col().flex_1().h_full()
-        } else {
-            div().flex().flex_col().flex_1().w_full()
-        };
-        let split = div().flex().flex_1();
-        let split = if horizontal {
-            split.flex_row()
-        } else {
-            split.flex_col()
-        };
+        let (near_width, far_width) = split_widths(horizontal, ratio, width);
+        let (near_box, far_box, split) = split_layout(horizontal, ratio);
         split
-            .child(self.pane_box(near_box, near_pane, near_list, cx))
+            .child(self.pane_box(
+                PaneBoxInput {
+                    boxed: near_box,
+                    pane: near_pane,
+                    list: near_list,
+                    width: near_width,
+                },
+                cx,
+            ))
             .child(self.resize_gutter_element(ResizeTarget::Split(axis), cx))
-            .child(self.pane_box(far_box, far_pane, far_list, cx))
+            .child(self.pane_box(
+                PaneBoxInput {
+                    boxed: far_box,
+                    pane: far_pane,
+                    list: far_list,
+                    width: far_width,
+                },
+                cx,
+            ))
     }
 
     /// Build the body of a tab with one pane (R-11).
-    fn single_column(&self, list: &Entity<ListState<PaneDelegate>>, cx: &mut Context<Self>) -> Div {
+    fn single_column(
+        &self,
+        list: &Entity<ListState<PaneDelegate>>,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let pane = focus_pane(&self.state).map(|pane| (pane.id, pane.at.clone(), pane.root));
         div().flex().flex_col().flex_1().child(self.pane_box(
-            div().flex().flex_col().flex_1(),
-            pane,
-            list,
+            PaneBoxInput {
+                boxed: div().flex().flex_col().flex_1(),
+                pane,
+                list,
+                width,
+            },
             cx,
         ))
     }
@@ -627,6 +770,71 @@ impl Root {
     fn prompt_row(&self) -> Option<Div> {
         let prompt = self.prompt_text()?;
         Some(prompt_element(&self.theme, prompt))
+    }
+
+    /// Bind the pane callbacks and grid width before one pane draws (R-2 to
+    /// R-4, C-2).
+    fn sync_pane_view(
+        &self,
+        list: &Entity<ListState<PaneDelegate>>,
+        viewport_width: f32,
+        cx: &mut Context<Self>,
+    ) {
+        PaneView::set_viewport_width(list, viewport_width, cx);
+        let bound = list.read_with(cx, |state, _| {
+            let callbacks = &state.delegate().callbacks;
+            callbacks.details_sort.is_some()
+                && callbacks.details_columns.is_some()
+                && callbacks.column_entry.is_some()
+                && callbacks.column_entry_right.is_some()
+                && callbacks.column_entry_press.is_some()
+                && callbacks.column_entry_drag.is_some()
+        });
+        if !bound {
+            let callbacks = pane_callbacks(cx.weak_entity(), list.downgrade());
+            PaneView::bind(list, callbacks, cx);
+        }
+    }
+
+    /// The visible floating tooltip text and id (R-1, R-9).
+    fn active_pane_tooltip(&self) -> Option<(&'static str, &'static str)> {
+        if let Some((pane_id, index)) = self.breadcrumb_hover {
+            let segments = self.breadcrumb_segments(pane_id).len();
+            if index >= segments
+                && let Some(text) = toolbar_tooltip(index - segments)
+            {
+                return Some(("breadcrumb-tooltip", text));
+            }
+        }
+        if self.tab_bar_visible()
+            && self.tabbar.add_hover
+            && let Some(text) = self.tabbar.add_tooltip()
+        {
+            return Some(("tab-add-tooltip", text));
+        }
+        None
+    }
+
+    /// Build the floating tooltip of a hovered toolbar or tab button (R-1,
+    /// R-9).
+    fn pane_tooltip_element(
+        &self,
+        window_size: (f32, f32),
+        pointer: (f32, f32),
+    ) -> Option<AnyElement> {
+        let (id, text) = self.active_pane_tooltip()?;
+        let style = surface::resolve(&self.theme, "hint");
+        let (x, y) = tooltip_origin(&style, text, pointer, window_size);
+        let tooltip = self
+            .panel_with(&style)
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .child(text)
+            .id(id)
+            .test_support()
+            .into_any_element();
+        Some(tooltip)
     }
 }
 
@@ -918,97 +1126,149 @@ impl Root {
             .into_any_element()
     }
 
-    /// Build the tab bar with the chip and bar pointer handlers (R-178,
-    /// R-183).
+    /// Build the tab bar with the chip, bar, and add pointer handlers
+    /// (R-178, R-183, R-9).
     fn tab_bar_element(&self, cx: &mut Context<Self>) -> AnyElement {
         let context: &Context<Self> = cx;
         let chip_drop = self.tab_chip_drop_mark();
-        self.tabbar.element_with(
-            |index, chip| {
-                let chip = if let Some((mark, colour)) = chip_drop
-                    && mark == index
-                {
-                    chip.bg(colour)
-                } else {
-                    chip
-                };
-                chip.id(("tab-chip", index))
-                    .on_drop(
-                        context.listener(move |root, paths: &ExternalPaths, window, cx| {
-                            root.drop_external_on_tab_bar(paths, window, cx);
-                        }),
-                    )
-                    .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
-                        root.click_tab(index);
-                        if root.needs_rebuild() {
-                            root.rebuild_views(window, cx);
-                        }
-                        cx.notify();
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        context.listener(move |root, _: &MouseDownEvent, window, cx| {
-                            root.middle_click_tab(index);
-                            if root.needs_rebuild() {
-                                root.rebuild_views(window, cx);
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        context.listener(move |root, event: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            root.right_click_tab(index, anchor_of(event.position));
-                            if root.needs_rebuild() {
-                                root.rebuild_views(window, cx);
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_move(context.listener(
-                        move |root, event: &MouseMoveEvent, _window, cx| {
-                            if root.drag.is_none() {
-                                return;
-                            }
-                            let at = anchor_of(event.position);
-                            let mods = DragMods {
-                                shift: event.modifiers.shift,
-                                ctrl: event.modifiers.control,
-                            };
-                            root.drag_tab_chip(index, at, mods, Instant::now());
-                            root.sync_drag_lists(cx);
-                            cx.notify();
-                        },
-                    ))
-                    .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
-                        let next = hovered.then_some(index);
-                        if root.tabbar.hover != next {
-                            root.tabbar.hover = next;
-                            cx.notify();
-                        }
-                    }))
-                    .test_support()
-                    .into_any_element()
-            },
-            |bar| {
-                bar.id("tab-bar")
-                    .on_drop(context.listener(|root, paths: &ExternalPaths, window, cx| {
-                        root.drop_external_on_tab_bar(paths, window, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        context.listener(move |root, event: &MouseDownEvent, window, cx| {
-                            root.right_click_tab_bar(anchor_of(event.position));
-                            if root.needs_rebuild() {
-                                root.rebuild_views(window, cx);
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element()
-            },
+        self.tabbar.element_with_add(
+            |index, chip| Self::tab_chip_element(index, chip, chip_drop, context),
+            |bar| Self::tab_bar_row_element(bar, context),
+            |add| Self::tab_add_element(add, context),
         )
+    }
+
+    /// Build one tab chip with its pointer handlers (R-178, R-183).
+    fn tab_chip_element(
+        index: usize,
+        chip: Div,
+        chip_drop: Option<(usize, Rgba)>,
+        context: &Context<Self>,
+    ) -> AnyElement {
+        let chip = if let Some((mark, colour)) = chip_drop
+            && mark == index
+        {
+            chip.bg(colour)
+        } else {
+            chip
+        };
+        let chip = Self::attach_tab_chip_press(chip.id(("tab-chip", index)), index, context);
+        Self::attach_tab_chip_drag(chip, index, context)
+    }
+
+    /// Attach the drop, click, and menu presses of one tab chip (R-178).
+    fn attach_tab_chip_press(
+        chip: Stateful<Div>,
+        index: usize,
+        context: &Context<Self>,
+    ) -> Stateful<Div> {
+        chip.on_drop(
+            context.listener(move |root, paths: &ExternalPaths, window, cx| {
+                root.drop_external_on_tab_bar(paths, window, cx);
+            }),
+        )
+        .on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+            root.click_tab(index);
+            if root.needs_rebuild() {
+                root.rebuild_views(window, cx);
+            }
+            cx.notify();
+        }))
+        .on_mouse_down(
+            MouseButton::Middle,
+            context.listener(move |root, _: &MouseDownEvent, window, cx| {
+                root.middle_click_tab(index);
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            context.listener(move |root, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                root.right_click_tab(index, anchor_of(event.position));
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }),
+        )
+    }
+
+    /// Attach the drag and hover states of one tab chip (R-187, R-183).
+    fn attach_tab_chip_drag(
+        chip: Stateful<Div>,
+        index: usize,
+        context: &Context<Self>,
+    ) -> AnyElement {
+        chip.on_mouse_move(
+            context.listener(move |root, event: &MouseMoveEvent, _window, cx| {
+                if root.drag.is_none() {
+                    return;
+                }
+                let (at, mods) = drag_pointer(event);
+                root.drag_tab_chip(index, at, mods, Instant::now());
+                root.sync_drag_lists(cx);
+                cx.notify();
+            }),
+        )
+        .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+            let next = hovered.then_some(index);
+            if root.tabbar.hover != next {
+                root.tabbar.hover = next;
+                cx.notify();
+            }
+        }))
+        .test_support()
+        .into_any_element()
+    }
+
+    /// Build the tab bar row with its drop and right-click handlers (R-178).
+    fn tab_bar_row_element(bar: Div, context: &Context<Self>) -> AnyElement {
+        bar.id("tab-bar")
+            .on_drop(context.listener(|root, paths: &ExternalPaths, window, cx| {
+                root.drop_external_on_tab_bar(paths, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                context.listener(move |root, event: &MouseDownEvent, window, cx| {
+                    root.right_click_tab_bar(anchor_of(event.position));
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// Build the new-tab button with its hover, click, and tooltip state
+    /// (R-9).
+    fn tab_add_element(add: Stateful<Div>, context: &Context<Self>) -> AnyElement {
+        add.on_click(context.listener(move |root, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            root.run_command(bower_core::CommandId("tab:new"), None);
+            if root.needs_rebuild() {
+                root.rebuild_views(window, cx);
+            }
+            cx.notify();
+        }))
+        .on_hover(context.listener(move |root, hovered: &bool, _window, cx| {
+            if root.tabbar.add_hover != *hovered {
+                root.tabbar.add_hover = *hovered;
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            context.listener(|_root, _: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+            }),
+        )
+        .test_support()
+        .into_any_element()
     }
 }
 
@@ -1352,6 +1612,377 @@ fn anchor_of(position: Point<Pixels>) -> (f32, f32) {
     (position.x.as_f32(), position.y.as_f32())
 }
 
+/// Attach the click, hover, and right press of one breadcrumb segment (R-1).
+fn attach_breadcrumb_segment_click(
+    line: Stateful<Div>,
+    pane_id: PaneId,
+    index: usize,
+    cx: &mut Context<Root>,
+) -> Stateful<Div> {
+    let line = line.on_click(cx.listener(move |root, event: &ClickEvent, window, cx| {
+        cx.stop_propagation();
+        if event.click_count() >= 2 {
+            root.enter_path_bar(Some(pane_id));
+        } else {
+            root.click_breadcrumb_segment(pane_id, index);
+        }
+        refresh_pane_views(root, window, cx);
+    }));
+    attach_breadcrumb_hover(line, pane_id, index, cx).on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |root, event: &MouseDownEvent, _window, cx| {
+            cx.stop_propagation();
+            root.right_click_breadcrumb_segment(
+                pane_id,
+                index,
+                (event.position.x.as_f32(), event.position.y.as_f32()),
+            );
+            cx.notify();
+        }),
+    )
+}
+
+/// Attach the segment hover state of one breadcrumb item (R-1).
+fn attach_breadcrumb_hover(
+    element: Stateful<Div>,
+    pane_id: PaneId,
+    index: usize,
+    cx: &mut Context<Root>,
+) -> Stateful<Div> {
+    element.on_hover(cx.listener(move |root, hovered: &bool, _window, cx| {
+        root.hover_breadcrumb_segment(pane_id, index, *hovered);
+        cx.notify();
+    }))
+}
+
+/// The clamped top-left origin of one floating tooltip (R-1, R-9).
+fn tooltip_origin(
+    style: &ResolvedSurface,
+    text: &str,
+    pointer: (f32, f32),
+    window_size: (f32, f32),
+) -> (f32, f32) {
+    let padding_x = style.shape.padding_x.as_f32();
+    let padding_y = style.shape.padding_y.as_f32();
+    let width = text.chars().count() as f32 * style.font.size + padding_x + padding_x;
+    let height = style.font.size + padding_y + padding_y;
+    let offset = style.shape.gap.as_f32();
+    let at = (pointer.0 + offset, pointer.1 + offset);
+    crate::menu::clamp_menu_origin(at, (width, height), window_size)
+}
+
+/// The boxes and flex direction of one split pane layout (R-11).
+fn split_layout(horizontal: bool, ratio: f32) -> (Div, Div, Div) {
+    let near = relative(ratio);
+    let near_box = if horizontal {
+        div().flex().flex_col().w(near).h_full()
+    } else {
+        div().flex().flex_col().h(near).w_full()
+    };
+    let far_box = if horizontal {
+        div().flex().flex_col().flex_1().h_full()
+    } else {
+        div().flex().flex_col().flex_1().w_full()
+    };
+    let split = div().flex().flex_1();
+    let split = if horizontal {
+        split.flex_row()
+    } else {
+        split.flex_col()
+    };
+    (near_box, far_box, split)
+}
+
+/// The two pane widths of one split column (R-2, R-11).
+fn split_widths(horizontal: bool, ratio: f32, width: f32) -> (f32, f32) {
+    if !horizontal {
+        return (width, width);
+    }
+    let near = (width * ratio).max(0.0);
+    let far = (width - near - RESIZE_GUTTER_WIDTH).max(0.0);
+    (near, far)
+}
+
+/// Attach the empty-area right click to one pane box (R-176).
+fn attach_pane_box_right_click(
+    body: Stateful<Div>,
+    pane_id: PaneId,
+    list: &Entity<ListState<PaneDelegate>>,
+    context: &Context<Root>,
+) -> Stateful<Div> {
+    let right_list = list.clone();
+    body.on_mouse_down(
+        MouseButton::Right,
+        context.listener(move |root, event: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            root.right_click_pane_empty(pane_id, anchor_of(event.position));
+            right_list.update(cx, |state, cx| {
+                state.set_right_clicked_index(None, window, cx);
+            });
+            if root.needs_rebuild() {
+                root.rebuild_views(window, cx);
+            }
+            cx.notify();
+        }),
+    )
+}
+
+/// Attach the drag move to one pane box (R-187, R-191).
+fn attach_pane_box_move(
+    body: Stateful<Div>,
+    pane_id: PaneId,
+    context: &Context<Root>,
+) -> Stateful<Div> {
+    body.on_mouse_move(
+        context.listener(move |root, event: &MouseMoveEvent, _window, cx| {
+            if root.drag.is_none() {
+                return;
+            }
+            let (at, mods) = drag_pointer(event);
+            root.drag_pane_body(pane_id, at, mods, Instant::now());
+            root.sync_drag_lists(cx);
+            cx.notify();
+        }),
+    )
+}
+
+/// Attach the wheel scroll to one pane box (R-177, D-169).
+#[allow(deprecated)]
+fn attach_pane_box_scroll(
+    body: Stateful<Div>,
+    pane_id: PaneId,
+    list: &Entity<ListState<PaneDelegate>>,
+    context: &Context<Root>,
+) -> Stateful<Div> {
+    let scroll_list = list.clone();
+    body.on_scroll_wheel(
+        context.listener(move |root, event: &ScrollEvent, window, cx| {
+            cx.stop_propagation();
+            let changed = root.scroll_pane(pane_id, event.delta);
+            if changed && root.needs_rebuild() {
+                root.rebuild_views(window, cx);
+            }
+            let cursor = root
+                .state
+                .active_tab()
+                .and_then(|tab| tab.panes.get(&pane_id))
+                .map(|pane| pane.cursor);
+            if let Some(cursor) = cursor {
+                scroll_list.update(cx, |state, cx| {
+                    state.scroll_to_item(
+                        IndexPath::new(cursor),
+                        ScrollStrategy::Nearest,
+                        window,
+                        cx,
+                    );
+                });
+            }
+            cx.notify();
+        }),
+    )
+}
+
+/// The active column count of one pane (R-4).
+fn active_column(root: &Root, pane_id: PaneId) -> Option<usize> {
+    root.state
+        .active_tab()
+        .and_then(|tab| tab.panes.get(&pane_id))
+        .map(|pane| pane.columns_trail.len())
+}
+
+/// The pane id of one pane list entity (R-2 to R-4).
+fn pane_id_from_list(list: &WeakEntity<ListState<PaneDelegate>>, cx: &App) -> Option<PaneId> {
+    list.read_with(cx, |state, _| state.delegate().source.pane_id)
+        .ok()
+}
+
+/// Run one pane callback with the live root and pane id (R-3, R-4).
+fn with_pane_root(
+    root: WeakEntity<Root>,
+    list: WeakEntity<ListState<PaneDelegate>>,
+    cx: &mut App,
+    apply: impl FnOnce(&mut Root, PaneId, &mut Context<Root>),
+) {
+    let Some(root) = root.upgrade() else {
+        return;
+    };
+    let Some(pane_id) = pane_id_from_list(&list, cx) else {
+        return;
+    };
+    root.update(cx, |root, cx| apply(root, pane_id, cx));
+}
+
+/// Rebuild the views after one pane pointer action and repaint (R-3, R-4).
+fn refresh_pane_views(root: &mut Root, window: &mut Window, cx: &mut Context<Root>) {
+    if root.needs_rebuild() {
+        root.rebuild_views(window, cx);
+    }
+    cx.notify();
+}
+
+/// The `Details` header sort key of one header target (R-3).
+fn details_sort_key(target: DetailsHeader) -> Option<SortKey> {
+    match target {
+        DetailsHeader::Name => Some(SortKey::Name),
+        DetailsHeader::Column(DetailsColumn::Size) => Some(SortKey::Size),
+        DetailsHeader::Column(DetailsColumn::Modified) => Some(SortKey::Mtime),
+        DetailsHeader::Column(_) => None,
+    }
+}
+
+/// The pointer callbacks of one pane list (R-3, R-4, C-2).
+fn pane_callbacks(
+    root: WeakEntity<Root>,
+    list: WeakEntity<ListState<PaneDelegate>>,
+) -> PaneCallbacks {
+    PaneCallbacks {
+        details_sort: Some(details_sort_handler(root.clone(), list.clone())),
+        details_columns: Some(details_columns_handler(root.clone(), list.clone())),
+        column_entry: Some(column_entry_handler(root.clone(), list.clone())),
+        column_entry_right: Some(column_entry_right_handler(root.clone(), list.clone())),
+        column_entry_press: Some(column_entry_press_handler(root.clone(), list.clone())),
+        column_entry_drag: Some(column_entry_drag_handler(root, list)),
+    }
+}
+
+/// The `Details` header sort handler of one pane list (R-3).
+fn details_sort_handler(
+    root: WeakEntity<Root>,
+    list: WeakEntity<ListState<PaneDelegate>>,
+) -> DetailsSortHandler {
+    Rc::new(move |header, window, cx| {
+        let Some(key) = details_sort_key(header) else {
+            return;
+        };
+        with_pane_root(root.clone(), list.clone(), cx, |root, pane_id, cx| {
+            root.toggle_sort_key(pane_id, key);
+            refresh_pane_views(root, window, cx);
+        });
+    })
+}
+
+/// The `Details` header column-menu handler of one pane list (R-3).
+fn details_columns_handler(
+    root: WeakEntity<Root>,
+    list: WeakEntity<ListState<PaneDelegate>>,
+) -> DetailsColumnsHandler {
+    Rc::new(move |_header, at, window, cx| {
+        with_pane_root(root.clone(), list.clone(), cx, |root, pane_id, cx| {
+            let _ = root.open_view_settings(pane_id, at);
+            refresh_pane_views(root, window, cx);
+        });
+    })
+}
+
+/// The `Columns` entry click handler of one pane list (R-4).
+fn column_entry_handler(
+    root: WeakEntity<Root>,
+    list: WeakEntity<ListState<PaneDelegate>>,
+) -> ColumnEntryHandler {
+    Rc::new(move |column, row, action, window, cx| {
+        with_pane_root(root.clone(), list.clone(), cx, |root, pane_id, cx| {
+            if root.take_drag_suppress_click() {
+                return;
+            }
+            column_entry_click(
+                root,
+                ColumnClick {
+                    pane_id,
+                    column,
+                    row,
+                    action,
+                },
+                window,
+                cx,
+            );
+        });
+    })
+}
+
+/// One `Columns` entry left click target (R-4).
+#[derive(Clone, Copy)]
+struct ColumnClick {
+    pane_id: PaneId,
+    column: usize,
+    row: usize,
+    action: PaneRowClick,
+}
+
+/// Apply one `Columns` entry left click (R-4).
+fn column_entry_click(
+    root: &mut Root,
+    click: ColumnClick,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+) {
+    let ColumnClick {
+        pane_id,
+        column,
+        row,
+        action,
+    } = click;
+    if active_column(root, pane_id) == Some(column) && action != PaneRowClick::Selection {
+        root.handle_pane_row_click(pane_id, row, action, window, cx);
+        return;
+    }
+    let _ = root.open_column_entry(pane_id, column, row);
+    refresh_pane_views(root, window, cx);
+}
+
+/// The `Columns` entry right-press handler of one pane list (R-4).
+fn column_entry_right_handler(
+    root: WeakEntity<Root>,
+    list: WeakEntity<ListState<PaneDelegate>>,
+) -> ColumnEntryRightHandler {
+    Rc::new(move |column, row, at, window, cx| {
+        with_pane_root(root.clone(), list.clone(), cx, |root, pane_id, cx| {
+            if active_column(root, pane_id) != Some(column) {
+                let _ = root.open_column_entry(pane_id, column, row);
+            }
+            let index = root
+                .state
+                .active_tab()
+                .and_then(|tab| tab.panes.get(&pane_id))
+                .map_or(row, |pane| pane.cursor);
+            root.handle_right_click_pane_row(pane_id, index, at, window, cx);
+        });
+    })
+}
+
+/// The `Columns` entry left-press handler of one pane list (R-4).
+fn column_entry_press_handler(
+    root: WeakEntity<Root>,
+    list: WeakEntity<ListState<PaneDelegate>>,
+) -> ColumnEntryPressHandler {
+    Rc::new(move |column, row, at, mods, _window, cx| {
+        with_pane_root(root.clone(), list.clone(), cx, |root, pane_id, cx| {
+            if active_column(root, pane_id) != Some(column) {
+                return;
+            }
+            root.begin_pane_drag(pane_id, row, at, mods);
+            root.sync_drag_lists(cx);
+            cx.notify();
+        });
+    })
+}
+
+/// The `Columns` entry drag-move handler of one pane list (R-4).
+fn column_entry_drag_handler(
+    root: WeakEntity<Root>,
+    list: WeakEntity<ListState<PaneDelegate>>,
+) -> ColumnEntryDragHandler {
+    Rc::new(move |column, row, at, mods, _window, cx| {
+        with_pane_root(root.clone(), list.clone(), cx, |root, pane_id, cx| {
+            if root.drag.is_none() || active_column(root, pane_id) != Some(column) {
+                return;
+            }
+            root.drag_pane_row(pane_id, row, at, mods, Instant::now());
+            root.sync_drag_lists(cx);
+            cx.notify();
+        });
+    })
+}
+
 /// The pointer anchor and drag modifiers of one mouse move event.
 fn drag_pointer(event: &MouseMoveEvent) -> ((f32, f32), DragMods) {
     (
@@ -1391,7 +2022,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_frame(window, cx);
         let sidebar = self.sidebar_element(cx);
-        let main = self.main_column(cx);
+        let main = self.main_column(window, cx);
         // gpui binds a key listener to an element, so the root element holds
         // the handler. A prefix waits and a command run redraws the frame.
         let keys = cx.listener(|root, event: &KeyDownEvent, window, cx| {
@@ -1399,78 +2030,107 @@ impl Render for Root {
         });
         let root = self.frame_element(sidebar, main, cx);
         self.schedule_frames(window, cx);
-        let root = if self.path_bar.active {
-            root.key_context(PATH_BAR_KEY_CONTEXT)
-                .on_action(cx.listener(|root, _: &PathBarComplete, window, cx| {
-                    root.start_path_completion();
-                    if root.needs_rebuild() {
-                        root.rebuild_views(window, cx);
-                    }
-                    cx.notify();
-                }))
-        } else {
-            root
-        };
         let window_size = {
             let size = window.viewport_size();
             (size.width.as_f32(), size.height.as_f32())
         };
-        let root = root
-            .on_key_down(keys)
-            .on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _window, cx| {
-                let at = anchor_of(event.position);
-                if root.resize.is_some() {
-                    root.resize_move(at);
+        let pointer = window.mouse_position();
+        let pointer = (pointer.x.as_f32(), pointer.y.as_f32());
+        let root = self.attach_path_bar_completion(root, cx);
+        let root = Self::attach_root_pointer_events(root.on_key_down(keys), cx);
+        self.attach_frame_tooltips(root, window_size, pointer)
+    }
+}
+
+impl Root {
+    /// Attach the path-bar key completion to the root element (R-1).
+    fn attach_path_bar_completion(&self, root: Div, cx: &mut Context<Self>) -> Div {
+        if !self.path_bar.active {
+            return root;
+        }
+        root.key_context(PATH_BAR_KEY_CONTEXT)
+            .on_action(cx.listener(|root, _: &PathBarComplete, window, cx| {
+                root.start_path_completion();
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
+                cx.notify();
+            }))
+    }
+
+    /// Attach the root pointer move and release handlers (R-5, R-186).
+    fn attach_root_pointer_events(root: Div, cx: &mut Context<Self>) -> Div {
+        let root = root.on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _window, cx| {
+            let at = anchor_of(event.position);
+            if root.resize.is_some() {
+                root.resize_move(at);
+                cx.notify();
+            }
+            if root.sidebar_reorder.is_some() {
+                root.sidebar_reorder_move(at);
+                cx.notify();
+            }
+            if root.drag.is_none() {
+                return;
+            }
+            let mods = DragMods {
+                shift: event.modifiers.shift,
+                ctrl: event.modifiers.control,
+            };
+            root.drag_move(at, mods, Instant::now());
+            root.sync_drag_lists(cx);
+            cx.notify();
+        }));
+        Self::attach_root_release(root, cx)
+    }
+
+    /// Attach the root pointer release handler (R-5, R-186).
+    fn attach_root_release(root: Div, cx: &mut Context<Self>) -> Div {
+        root.on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|root, event: &MouseUpEvent, window, cx| {
+                if root.resize_release() {
                     cx.notify();
                 }
                 if root.sidebar_reorder.is_some() {
-                    root.sidebar_reorder_move(at);
+                    root.sidebar_reorder_release();
+                    if root.needs_rebuild() {
+                        root.rebuild_views(window, cx);
+                    }
                     cx.notify();
                 }
                 if root.drag.is_none() {
                     return;
                 }
+                let at = anchor_of(event.position);
                 let mods = DragMods {
                     shift: event.modifiers.shift,
                     ctrl: event.modifiers.control,
                 };
-                root.drag_move(at, mods, Instant::now());
+                root.drag_release(at, mods);
                 root.sync_drag_lists(cx);
+                if root.needs_rebuild() {
+                    root.rebuild_views(window, cx);
+                }
                 cx.notify();
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|root, event: &MouseUpEvent, window, cx| {
-                    if root.resize_release() {
-                        cx.notify();
-                    }
-                    if root.sidebar_reorder.is_some() {
-                        root.sidebar_reorder_release();
-                        if root.needs_rebuild() {
-                            root.rebuild_views(window, cx);
-                        }
-                        cx.notify();
-                    }
-                    if root.drag.is_none() {
-                        return;
-                    }
-                    let at = anchor_of(event.position);
-                    let mods = DragMods {
-                        shift: event.modifiers.shift,
-                        ctrl: event.modifiers.control,
-                    };
-                    root.drag_release(at, mods);
-                    root.sync_drag_lists(cx);
-                    if root.needs_rebuild() {
-                        root.rebuild_views(window, cx);
-                    }
-                    cx.notify();
-                }),
-            );
-        if let Some(tooltip) = self.sidebar.tooltip_element(window_size) {
-            root.child(tooltip)
-        } else {
-            root
+            }),
+        )
+    }
+
+    /// Attach the pane and sidebar floating tooltips (R-1, R-9).
+    fn attach_frame_tooltips(
+        &self,
+        root: Div,
+        window_size: (f32, f32),
+        pointer: (f32, f32),
+    ) -> Div {
+        let root = match self.pane_tooltip_element(window_size, pointer) {
+            Some(tooltip) => root.child(tooltip),
+            None => root,
+        };
+        match self.sidebar.tooltip_element(window_size) {
+            Some(tooltip) => root.child(tooltip),
+            None => root,
         }
     }
 }

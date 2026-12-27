@@ -3382,7 +3382,8 @@ mod w6_tests {
 
     use crate::gpui_prelude::test::TestWindowExt;
     use crate::gpui_prelude::{
-        AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
+        AnyWindowHandle, App, AppContext, Bounds, Entity, Pixels, TestAppContext, WindowBounds,
+        WindowOptions,
     };
     use crate::root::{test_root_over, wait_until};
 
@@ -3620,6 +3621,39 @@ mod w6_tests {
         assert_eq!(root.overlay, Overlay::None);
     }
 
+    fn assert_mode_menu_anchor(root: &Root, app: &App, row: Bounds<Pixels>, mode: ViewMode) {
+        let surface = crate::surface::resolve(&root.theme, "pane");
+        let row_height = crate::pane::row_height(&surface);
+        let content_top = row.top().as_f32() - 2.0 * row_height;
+        let left = row.left().as_f32();
+        let anchor = root.keyboard_menu_anchor();
+        let (expected_x, expected_y) = match mode {
+            ViewMode::Columns => (
+                left + surface.shape.miller_column_width.as_f32(),
+                content_top + 2.0 * row_height,
+            ),
+            ViewMode::Icons => {
+                let list = root.list.as_ref().expect("the pane list");
+                let width = list.read(app).delegate().viewport_width;
+                let grid = crate::pane::grid_columns_for_surface(width, &surface);
+                let (x, y) = crate::pane::tile_origin_in_pane(1, grid, 0.0, &surface);
+                (
+                    left + x,
+                    content_top + y + surface.shape.tile_height.as_f32(),
+                )
+            }
+            ViewMode::Details => (left, row.bottom().as_f32()),
+        };
+        assert!(
+            (anchor.0 - expected_x).abs() < 1.0,
+            "{mode:?} anchor {anchor:?} expected x {expected_x}"
+        );
+        assert!(
+            (anchor.1 - expected_y).abs() < 1.0,
+            "{mode:?} anchor {anchor:?} expected y {expected_y}"
+        );
+    }
+
     #[gpui_kit::test]
     fn keyboard_menu_geometry_follows_the_selected_item(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().expect("the test directory");
@@ -3637,21 +3671,23 @@ mod w6_tests {
             window.render_frame(cx);
             let row = window.find(("row", 1usize)).bounds();
             let viewport = window.viewport_size();
-            view.read_with(cx, |root, _| {
+            view.read_with(cx, |root, app| {
                 let anchor = root.keyboard_menu_anchor();
                 assert!((anchor.0 - row.left().as_f32()).abs() < 1.0);
                 assert!(anchor.1 >= row.bottom().as_f32());
                 assert!(anchor.0 <= viewport.width.as_f32());
                 assert!(anchor.1 <= viewport.height.as_f32());
+                assert_mode_menu_anchor(root, app, row, ViewMode::Details);
             });
             for mode in [ViewMode::Columns, ViewMode::Icons] {
-                view.update(cx, |root, _| set_pane_mode(root, mode));
+                view.update(cx, |root, cx| {
+                    set_pane_mode(root, mode);
+                    root.rebuild_views(window, cx);
+                });
                 window.render_frame(cx);
                 window.render_frame(cx);
-                view.read_with(cx, |root, _| {
-                    let anchor = root.keyboard_menu_anchor();
-                    assert!(anchor.0 > row.left().as_f32());
-                    assert!(anchor.1 >= row.bottom().as_f32());
+                view.read_with(cx, |root, app| {
+                    assert_mode_menu_anchor(root, app, row, mode);
                 });
             }
         })

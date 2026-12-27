@@ -5,8 +5,10 @@ use bower_core::command::PaletteContext;
 use bower_core::{CmdCtx, Command, CommandId, Outcome, Place, PlaceKind, ProcessSpec, Registry};
 use bower_shared::{Kind, Perms};
 
-use crate::gpui_prelude::test::TestWindowExt;
-use crate::gpui_prelude::{AppContext, TestAppContext, point, px};
+use crate::gpui_prelude::test::{TestEventExt, TestWindowExt};
+use crate::gpui_prelude::{
+    App, AppContext, Entity, MouseButton, TestAppContext, Window, point, px,
+};
 use crate::menu::{MenuEntry, MenuTarget};
 
 /// One place row for the sidebar target tests.
@@ -1054,4 +1056,125 @@ fn context_menu_reopens_after_canceling_a_menu_action() {
     assert!(root.state.menu_open);
     assert_eq!(root.overlay, Overlay::Menu);
     assert!(root.notifier.is_empty());
+}
+
+/// Draw two frames so a freshly opened test window settles.
+fn render_two_frames(window: &mut Window, cx: &mut App) {
+    window.render_frame(cx);
+    window.render_frame(cx);
+}
+
+/// Move one menu row into the ten-row window and click it.
+fn move_menu_cursor_and_click(
+    window: &mut Window,
+    view: &Entity<Root>,
+    cx: &mut App,
+    index: usize,
+) {
+    view.update(cx, |root, cx| {
+        root.state.menu_cursor = index;
+        root.menu_first = index.saturating_sub(crate::menu::MENU_WINDOW_ROWS - 1);
+        cx.notify();
+    });
+    window.render_frame(cx);
+    window.render_frame(cx);
+    assert!(window.try_find(("menu-row", index)).is_some());
+    window.click(("menu-row", index), cx);
+    window.render_frame(cx);
+}
+
+struct MenuClipboard {
+    copied: Mutex<Option<String>>,
+}
+
+impl bower_core::Clipboard for MenuClipboard {
+    fn copy(&self, text: &str) -> bower_shared::Result<Option<()>> {
+        match self.copied.lock() {
+            Ok(mut copied) => *copied = Some(text.to_string()),
+            Err(_) => return Ok(None),
+        }
+        Ok(Some(()))
+    }
+
+    fn paste(&self) -> bower_shared::Result<Option<String>> {
+        Ok(self.copied.lock().ok().and_then(|copied| copied.clone()))
+    }
+}
+
+#[gpui_kit::test]
+fn pane_empty_right_click_pointer_opens_the_view_mode_menu(cx: &mut TestAppContext) {
+    let root = empty_menu_root();
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let size = window.viewport_size();
+        let at = point(
+            px(size.width.as_f32() * 0.6),
+            px(size.height.as_f32() * 0.7),
+        );
+        window.pointer_down(at, MouseButton::Right, cx);
+        window.pointer_up(at, MouseButton::Right, cx);
+        window.render_frame(cx);
+        let index = view.read_with(cx, |root, _| {
+            assert_eq!(root.menu_target, MenuTarget::PaneEmpty);
+            assert!(root.state.menu_open);
+            let ids = row_ids(root);
+            for id in ["view:mode-icons", "view:mode-details", "view:mode-columns"] {
+                assert!(ids.contains(&id), "the empty-pane menu shows {id}");
+            }
+            entry_index(root, "view:mode-icons")
+        });
+        move_menu_cursor_and_click(window, &view, cx, index);
+        view.read_with(cx, |root, _| {
+            let pane = focus_pane(&root.state).expect("the pane");
+            assert_eq!(pane.view_mode, bower_config::ViewMode::Icons);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn pane_menu_properties_pointer_opens_dialog_and_copies_a_field(cx: &mut TestAppContext) {
+    let mut root = kind_menu_root();
+    let clipboard = Arc::new(MenuClipboard {
+        copied: Mutex::new(None),
+    });
+    root.clipboard = clipboard.clone();
+    let plain = pane_row(&root, "plain.txt");
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        render_two_frames(window, cx);
+        window.right_click(("row", plain), cx);
+        window.render_frame(cx);
+        let index = view.read_with(cx, |root, _| entry_index(root, "file:properties"));
+        move_menu_cursor_and_click(window, &view, cx, index);
+        window.render_frame(cx);
+        let expected = view.read_with(cx, |root, _| {
+            assert_eq!(root.overlay, Overlay::Properties);
+            assert!(root.state.properties_open);
+            root.properties
+                .fields
+                .get(2)
+                .map(|field| field.value.clone())
+                .expect("the location field")
+        });
+        assert!(window.try_find("properties-close").is_some());
+        window.click(("properties-field", 2usize), cx);
+        assert_eq!(
+            clipboard
+                .copied
+                .lock()
+                .ok()
+                .and_then(|copied| copied.clone()),
+            Some(expected)
+        );
+        window.click("properties-close", cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert!(!root.state.properties_open);
+            assert_eq!(root.overlay, Overlay::None);
+        });
+    })
+    .unwrap();
 }
