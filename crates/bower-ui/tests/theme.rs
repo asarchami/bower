@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use bower_config::theme::KNOWN_SURFACES;
+use bower_config::Theme;
+use bower_ui::{SectionId, resolve};
 
 const SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
 
@@ -301,12 +302,13 @@ fn view_code(source: &str) -> String {
 }
 
 /// Every view source below the crate source, without `colour.rs`, `surface.rs`,
-/// and test files.
+/// `layout_metrics.rs`, and test files.
 fn view_sources() -> Vec<(PathBuf, String)> {
     sources(Path::new(SRC))
         .into_iter()
         .filter(|path| name_of(path) != "colour.rs")
         .filter(|path| name_of(path) != "surface.rs")
+        .filter(|path| name_of(path) != "layout_metrics.rs")
         .filter(|path| !is_test_only(path))
         .map(|path| {
             let code = view_code(&read(&path));
@@ -724,79 +726,61 @@ fn split_arguments(text: &str) -> Vec<&str> {
     out
 }
 
-/// The value of one string literal argument.
-fn string_literal_value(text: &str) -> Option<String> {
-    let inner = text.trim().strip_prefix('"')?.strip_suffix('"')?;
-    if inner.contains('"') || inner.contains('\\') {
-        return None;
-    }
-    Some(inner.to_string())
-}
-
-/// The literal surface names each `surface::resolve` call in one source reads.
-fn resolved_surfaces(code: &str) -> Vec<String> {
-    let needle = "surface::resolve";
-    let bytes = code.as_bytes();
+/// The direct token reads that one view source must not hold (N-2, R-6).
+fn token_violations(code: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(found) = code[cursor..].find(needle) {
-        let at = cursor + found;
-        let mut open = at + needle.len();
-        while bytes.get(open).is_some_and(|b| b.is_ascii_whitespace()) {
-            open += 1;
-        }
-        if bytes.get(open) != Some(&b'(') {
-            cursor = at + needle.len();
-            continue;
-        }
-        let Some(close) = closing_paren(code, open) else {
-            cursor = open;
-            continue;
-        };
-        let args = split_arguments(&code[open + 1..close]);
-        if let Some(name) = args.get(1).and_then(|arg| string_literal_value(arg)) {
-            out.push(name);
-        }
-        cursor = close + 1;
+    if code.contains("colour::token") {
+        out.push("direct colour::token read".to_string());
+    }
+    if code.contains("Root::colour") {
+        out.push("direct Root::colour read".to_string());
+    }
+    if code.contains(".colour(") {
+        out.push("direct .colour( read".to_string());
+    }
+    for arg in free_call_arguments(code, "token") {
+        out.push(format!("legacy token({arg}) call"));
     }
     out
 }
 
-/// The draw site of each known surface, from the surface map.
-const SURFACE_DRAW_SITES: &[(&str, &str)] = &[
-    ("window", "root/render.rs"),
-    ("sidebar", "sidebar.rs"),
-    ("pane", "pane.rs"),
-    ("pane_empty", "root/render.rs"),
-    ("pane_header", "root/render.rs"),
-    ("prompt", "root/render.rs"),
-    ("tabbar", "tabbar.rs"),
-    ("status", "status.rs"),
-    ("notices", "notification.rs"),
-    ("hint", "root/overlay.rs"),
-    ("palette", "root/overlay.rs"),
-    ("favorite_files", "root/overlay.rs"),
-    ("tasks", "tasks.rs"),
-    ("history", "root/overlay.rs"),
-    ("properties", "root/overlay.rs"),
-    ("checksum", "root/overlay.rs"),
-    ("menu", "root/overlay.rs"),
-    ("input", "root/overlay.rs"),
-    ("input_field", "root/overlay.rs"),
-    ("search_bar", "root/overlay.rs"),
-    ("search_field", "root/overlay.rs"),
-    ("search_modal", "root/overlay.rs"),
-    ("drag", "root/drag.rs"),
-    ("picker_window", "picker/view.rs"),
-    ("picker_path", "picker/view.rs"),
-    ("picker_places", "picker/view.rs"),
-    ("picker_entries", "picker/view.rs"),
-    ("picker_filter", "picker/view.rs"),
-    ("picker_choices", "picker/view.rs"),
-    ("picker_save", "picker/view.rs"),
-    ("picker_new_folder", "picker/view.rs"),
-    ("picker_dialog", "picker/view.rs"),
-    ("picker_messages", "picker/view.rs"),
+/// The `SectionId` variant names each `resolve` call in one source reads.
+fn resolved_sections(code: &str) -> Vec<String> {
+    free_call_arguments(code, "resolve")
+        .into_iter()
+        .filter_map(|args| {
+            let args = split_arguments(args);
+            args.get(1).and_then(|arg| section_id_variant(arg))
+        })
+        .collect()
+}
+
+/// The `SectionId` variant name inside one call argument.
+fn section_id_variant(arg: &str) -> Option<String> {
+    let marker = "SectionId::";
+    let at = arg.find(marker)?;
+    let name: String = arg[at + marker.len()..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The draw site of each drawable section (D-8).
+const SECTION_DRAW_SITES: &[(SectionId, &str)] = &[
+    (SectionId::Window, "root/render.rs"),
+    (SectionId::Sidebar, "sidebar.rs"),
+    (SectionId::SidebarHeading, "sidebar.rs"),
+    (SectionId::MainTabbar, "tabbar.rs"),
+    (SectionId::MainHeader, "root/render.rs"),
+    (SectionId::MainPane, "pane.rs"),
+    (SectionId::MainStatus, "status.rs"),
+    (SectionId::OverlayMenu, "root/overlay.rs"),
+    (SectionId::OverlayInput, "root/overlay.rs"),
+    (SectionId::OverlayPanel, "root/overlay.rs"),
+    (SectionId::OverlayTooltip, "root/render.rs"),
+    (SectionId::OverlayNotice, "notification.rs"),
+    (SectionId::Picker, "picker/view.rs"),
 ];
 
 /// The body text of the first `fn name` in one source.
@@ -848,6 +832,21 @@ fn views_hold_no_local_style_literal() {
 }
 
 #[test]
+fn views_hold_no_direct_theme_token_reads() {
+    let mut failures = Vec::new();
+    for (path, code) in view_sources() {
+        for violation in token_violations(&code) {
+            failures.push(format!("{}: {violation}", path.display()));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "view source holds legacy token reads:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
 fn the_scan_reaches_the_view_files() {
     let views = view_sources();
     assert!(!views.is_empty(), "the scan found no view source");
@@ -864,67 +863,173 @@ fn the_scan_reaches_the_view_files() {
     );
     assert!(views.iter().all(|(path, _)| name_of(path) != "colour.rs"));
     assert!(views.iter().all(|(path, _)| name_of(path) != "surface.rs"));
+    assert!(
+        views
+            .iter()
+            .all(|(path, _)| name_of(path) != "layout_metrics.rs")
+    );
     assert!(views.iter().all(|(path, _)| !is_test_only(path)));
 }
 
 #[test]
-fn every_surface_name_resolves_at_a_draw_site() {
+fn every_drawable_section_resolves_at_a_draw_site() {
     let views: Vec<(String, Vec<String>)> = view_sources()
         .into_iter()
         .map(|(path, code)| {
             (
                 path.to_string_lossy().replace('\\', "/"),
-                resolved_surfaces(&code),
+                resolved_sections(&code),
             )
         })
         .collect();
+    let known: Vec<(String, SectionId)> = SectionId::all()
+        .map(|section| (format!("{section:?}"), section))
+        .collect();
     for (path, names) in &views {
         for name in names {
+            let Some((_, section)) = known.iter().find(|(variant, _)| variant == name) else {
+                panic!("{path} resolves an unknown section variant: {name}");
+            };
             assert!(
-                KNOWN_SURFACES.contains(&name.as_str()),
-                "{path} resolves an unknown surface name: {name}"
+                SectionId::DRAWABLE.contains(section),
+                "{path} resolves the parent-only section {name}"
             );
         }
     }
-    let site_names: Vec<&str> = SURFACE_DRAW_SITES.iter().map(|(name, _)| *name).collect();
+    assert_eq!(SECTION_DRAW_SITES.len(), 13);
+    let site_names: Vec<String> = SECTION_DRAW_SITES
+        .iter()
+        .map(|(section, _)| format!("{section:?}"))
+        .collect();
+    let drawable_names: Vec<String> = SectionId::DRAWABLE
+        .iter()
+        .map(|section| format!("{section:?}"))
+        .collect();
     assert_eq!(
-        site_names, KNOWN_SURFACES,
-        "the draw-site table covers all 33 known surfaces"
+        site_names, drawable_names,
+        "the draw-site table covers all 13 drawable sections"
     );
-    for &(name, site) in SURFACE_DRAW_SITES {
+    for &(section, site) in SECTION_DRAW_SITES {
+        let name = format!("{section:?}");
         let found = views.iter().any(|(path, names)| {
-            path.ends_with(site) && names.iter().any(|resolved| resolved == name)
+            path.ends_with(site) && names.iter().any(|resolved| resolved == &name)
         });
-        assert!(
-            found,
-            "{name} must resolve through surface::resolve at {site}"
+        assert!(found, "{section:?} must resolve at {site}");
+    }
+}
+
+fn inline_theme(text: &str) -> Result<Theme, bower_config::ConfigError> {
+    Theme::from_text(Path::new("/tmp/theme-scan.toml"), text)
+}
+
+#[test]
+fn sidebar_parent_values_reach_the_heading_child() -> Result<(), bower_config::ConfigError> {
+    let theme = inline_theme(
+        "[sidebar]\n\
+         bg = \"#050607\"\n\
+         radius = 7.0\n\
+         font_family = \"JetBrains Mono\"\n\
+         font_size = 18.0\n\
+         icon_size = 17.0\n\
+         \n[sidebar.heading]\n\
+         fg = \"#0d0e0f\"\n",
+    )?;
+    let sidebar = resolve(&theme, SectionId::Sidebar);
+    let heading = resolve(&theme, SectionId::SidebarHeading);
+    assert_eq!(heading.bg, sidebar.bg);
+    assert_eq!(heading.radius, sidebar.radius);
+    assert_eq!(heading.font, sidebar.font);
+    assert_eq!(heading.icon_size, sidebar.icon_size);
+    assert_ne!(heading.fg, sidebar.fg);
+    Ok(())
+}
+
+#[test]
+fn main_parent_values_reach_every_main_child() -> Result<(), bower_config::ConfigError> {
+    let theme = inline_theme(
+        "[main]\n\
+         bg = \"#212223\"\n\
+         radius = 5.0\n\
+         font_family = \"Cascadia Mono\"\n\
+         font_size = 16.0\n\
+         \n[main.pane]\n\
+         fg = \"#313233\"\n",
+    )?;
+    let main = resolve(&theme, SectionId::Main);
+    assert_eq!(main.bg, bower_ui::colour::hex("#212223"));
+    for child in [
+        SectionId::MainTabbar,
+        SectionId::MainHeader,
+        SectionId::MainPane,
+        SectionId::MainStatus,
+    ] {
+        let style = resolve(&theme, child);
+        assert_eq!(style.bg, main.bg, "{child:?} inherits Main bg");
+        assert_eq!(style.radius, main.radius, "{child:?} inherits Main radius");
+        assert_eq!(style.font, main.font, "{child:?} inherits Main font");
+    }
+    assert_eq!(
+        resolve(&theme, SectionId::MainPane).fg,
+        bower_ui::colour::hex("#313233")
+    );
+    Ok(())
+}
+
+#[test]
+fn overlay_parent_values_reach_every_overlay_child() -> Result<(), bower_config::ConfigError> {
+    let theme = inline_theme(
+        "[overlay]\n\
+         bg = \"#121314\"\n\
+         radius = 7.0\n\
+         opacity = 0.75\n\
+         accent = \"#a1b2c3\"\n\
+         \n[overlay.tooltip]\n\
+         opacity = 0.65\n",
+    )?;
+    let overlay = resolve(&theme, SectionId::Overlay);
+    assert!((overlay.opacity - 0.75).abs() < 0.001);
+    for child in [
+        SectionId::OverlayMenu,
+        SectionId::Picker,
+        SectionId::OverlayInput,
+        SectionId::OverlayPanel,
+        SectionId::OverlayTooltip,
+        SectionId::OverlayNotice,
+    ] {
+        let style = resolve(&theme, child);
+        assert_eq!(style.bg, overlay.bg, "{child:?} inherits Overlay bg");
+        assert_eq!(
+            style.radius, overlay.radius,
+            "{child:?} inherits Overlay radius"
+        );
+        assert_eq!(
+            style.accent, overlay.accent,
+            "{child:?} inherits Overlay accent"
         );
     }
+    assert!((resolve(&theme, SectionId::OverlayMenu).opacity - 0.75).abs() < 0.001);
+    let tooltip = resolve(&theme, SectionId::OverlayTooltip);
+    assert!((tooltip.opacity - 0.65).abs() < 0.001);
+    Ok(())
 }
 
 #[test]
 fn overlay_panel_resolves_radius_and_shadow() {
     let path = Path::new(SRC).join("root/overlay.rs");
     let code = view_code(&read(&path));
-    let panel = function_body(&code, "panel").expect("root/overlay.rs holds fn panel");
-    assert!(
-        panel.contains("named_panel("),
-        "the panel must delegate to named_panel"
-    );
-    let named = function_body(&code, "named_panel").expect("root/overlay.rs holds fn named_panel");
-    assert!(
-        named.contains("surface::resolve("),
-        "named_panel must resolve its named surface"
-    );
     let element =
         function_body(&code, "panel_element").expect("root/overlay.rs holds fn panel_element");
     assert!(
         element.contains(".rounded(style.radius)"),
-        "the panel must apply the resolved radius"
+        "panel_element must apply the resolved radius"
     );
     assert!(
         element.contains(".shadow(style.shadow.boxes.clone())"),
-        "the panel must apply the resolved shadow"
+        "panel_element must apply the resolved shadow"
+    );
+    assert!(
+        !code.contains("named_panel"),
+        "the overlay must not keep the legacy named panel bridge"
     );
     assert!(
         !code.contains("colour::radius("),
@@ -937,19 +1042,20 @@ fn overlay_panel_resolves_radius_and_shadow() {
 }
 
 #[test]
-fn the_scan_allows_the_resolver_colour_helper_and_helper_calls() {
+fn the_scan_allows_the_section_resolver_and_layout_metrics_calls() {
     let source = r##"
 fn clean_view(theme: &Theme) -> Div {
-    let surface = surface::resolve(theme, "pane");
-    let accent = colour::token(theme, "palette", "accent");
+    let surface = resolve(theme, SectionId::MainPane);
+    let metrics = LayoutMetrics::for_text_size(surface.font.size);
+    let role = metrics.pane();
     let row = row_height(&surface);
     div()
         .bg(surface.bg)
-        .text_color(accent)
+        .text_color(surface.accent)
         .text_size(px(surface.font.size))
         .w(px(row))
-        .px(surface.shape.padding_x)
-        .gap(surface.shape.item_gap)
+        .px(role.padding_x)
+        .gap(role.item_gap)
         .border(surface.border.width)
         .border_color(surface.border.color)
         .rounded(surface.radius)
@@ -958,10 +1064,15 @@ fn clean_view(theme: &Theme) -> Div {
         .border_l(surface.border.focus_width)
 }
 "##;
-    let violations = view_violations(&view_code(source));
+    let code = view_code(source);
+    let violations = view_violations(&code);
     assert!(
         violations.is_empty(),
         "the scan rejected an allowed helper call: {violations:?}"
+    );
+    assert!(
+        token_violations(&code).is_empty(),
+        "the scan rejected an allowed section resolver"
     );
 }
 
@@ -990,7 +1101,7 @@ fn layout_view(width: f32) -> Div {
 }
 
 #[test]
-fn picker_uses_token_helper_and_holds_no_hex_parser() {
+fn picker_uses_no_direct_token_and_holds_no_hex_parser() {
     let picker: Vec<(PathBuf, String)> = view_sources()
         .into_iter()
         .filter(|(path, _)| {
@@ -1004,9 +1115,10 @@ fn picker_uses_token_helper_and_holds_no_hex_parser() {
         .map(|(_, code)| code.as_str())
         .collect::<Vec<_>>()
         .join("\n");
+    let violations = token_violations(&text);
     assert!(
-        text.contains("token(") && (text.contains("colour::token") || text.contains("colour::{")),
-        "the picker must call the shared colour::token helper"
+        violations.is_empty(),
+        "the picker must not read legacy colour tokens: {violations:?}"
     );
     for marker in [
         "fn hex",
@@ -1039,7 +1151,7 @@ fn the_scan_catches_planted_violations() {
     );
     assert_eq!(local_colour_calls("let c = rgb(0x001b1b1f);").len(), 1);
     assert_eq!(local_colour_calls("let c = rgba(0x001b1b1f);").len(), 1);
-    assert!(local_colour_calls("let c = colour::token(theme, \"row\", \"name\");").is_empty());
+    assert!(local_colour_calls("let c = resolve(theme, SectionId::MainPane).bg;").is_empty());
 
     // Font literals.
     assert_eq!(literal_font_calls(".font_family(\"monospace\")").len(), 1);
@@ -1059,9 +1171,9 @@ fn the_scan_catches_planted_violations() {
     assert_eq!(literal_size_calls(".min_h(px(0.0))").len(), 1);
     assert_eq!(literal_size_calls(".w(relative(0.5))").len(), 1);
     assert!(literal_size_calls(".text_size(px(style.font.size))").is_empty());
-    assert!(literal_size_calls(".w(style.shape.icon_width)").is_empty());
+    assert!(literal_size_calls(".w(role.icon_width)").is_empty());
     assert!(literal_size_calls(".h(px(row_height(surface)))").is_empty());
-    assert!(literal_size_calls(".w(relative(style.shape.width_share))").is_empty());
+    assert!(literal_size_calls(".w(relative(role.width_share))").is_empty());
     assert!(literal_size_calls(".w(relative(width / 100.0))").is_empty());
 
     // Styled spacing literals.
@@ -1069,8 +1181,8 @@ fn the_scan_catches_planted_violations() {
     assert_eq!(literal_spacing_calls(".pt(px(8.0))").len(), 1);
     assert_eq!(literal_spacing_calls(".gap(px(4.0))").len(), 1);
     assert_eq!(literal_spacing_calls(".mx(4.0)").len(), 1);
-    assert!(literal_spacing_calls(".px(style.shape.padding_x)").is_empty());
-    assert!(literal_spacing_calls(".gap(style.shape.gap)").is_empty());
+    assert!(literal_spacing_calls(".px(role.padding_x)").is_empty());
+    assert!(literal_spacing_calls(".gap(role.gap)").is_empty());
     assert!(literal_spacing_calls(".mx(style.separator.margin_x)").is_empty());
 
     // Border, radius, and shadow literals.
@@ -1078,19 +1190,19 @@ fn the_scan_catches_planted_violations() {
     assert_eq!(fixed_border_widths(".border_l(px(2.0))").len(), 1);
     assert!(fixed_border_widths(".border(px(self.theme.border.width))").is_empty());
     assert_eq!(literal_radius_calls(".rounded(px(4.0))").len(), 1);
-    assert!(literal_radius_calls(".rounded(radius(&theme, \"row\"))").is_empty());
+    assert!(literal_radius_calls(".rounded(style.radius)").is_empty());
     assert_eq!(
         literal_shadow_calls(".shadow(vec![BoxShadow::new(px(0.0), px(0.0), rgba(0).into())])")
             .len(),
         1
     );
-    assert!(literal_shadow_calls(".shadow(colour::shadow(&self.theme))").is_empty());
+    assert!(literal_shadow_calls(".shadow(style.shadow.boxes.clone())").is_empty());
 
     // Caret literals.
     assert_eq!(literal_caret_calls(".caret_width(px(2.0))").len(), 1);
     assert_eq!(literal_caret_calls(".caret_color(\"red\")").len(), 1);
     assert!(literal_caret_calls(".caret_width(style.caret.width)").is_empty());
-    let caret_box = "fn caret_mark(style: &ResolvedSurface) -> Div { div().w(px(2.0)).h(px(16.0)).bg(transparent_black()) }";
+    let caret_box = "fn caret_mark(style: &ResolvedSection) -> Div { div().w(px(2.0)).h(px(16.0)).bg(transparent_black()) }";
     let caret_violations = view_violations(caret_box);
     assert!(
         caret_violations
@@ -1126,6 +1238,12 @@ fn the_scan_catches_planted_violations() {
             .any(|item| item.contains(".mx(px(4.0))"))
     );
 
+    // Direct token reads.
+    assert!(!token_violations("let c = colour::token(theme, \"row\", \"name\");").is_empty());
+    assert!(!token_violations("let c = Root::colour(theme, \"row\", \"name\");").is_empty());
+    assert!(!token_violations("fn token(theme: &Theme) -> Rgba { theme }").is_empty());
+    assert!(token_violations("let style = resolve(theme, SectionId::MainPane);").is_empty());
+
     // Every style literal class is caught end to end.
     for (label, snippet) in [
         ("colour", "let c = rgb(0x001b1b1f);"),
@@ -1154,7 +1272,7 @@ fn the_scan_skips_test_modules_and_comments() {
 // The comment names "#fff", .rounded(px(1.0)), rgb(0), .font_family("Iosevka"),
 // and .pt(px(8.0)).
 fn clean_view(theme: &Theme) -> Rgba {
-    colour::token(theme, "row", "name")
+    resolve(theme, SectionId::MainPane).bg
 }
 #[cfg(test)]
 mod tests {

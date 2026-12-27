@@ -1,15 +1,11 @@
-//! The built-in styles, the section resolver, and the temporary flat-surface
-//! bridge (design D-1, D-2, D-10).
-
-use std::collections::BTreeMap;
-use std::ops::Deref;
+//! The built-in styles and the section resolver (design D-1, D-2, D-10).
 
 use bower_config::Theme;
 use bower_config::theme::{SectionStyle, ShadowOverrides};
 
 use crate::colour;
-use crate::gpui_prelude::{BoxShadow, Pixels, Rgba, px};
-use crate::layout_metrics::{LayoutMetrics, LayoutRole, RoleMetrics};
+use crate::gpui_prelude::{BoxShadow, Div, FontWeight, Pixels, Rgba, Styled, px};
+use crate::layout_metrics::LayoutMetrics;
 
 /// One drawable or parent section of the hierarchical theme (D-1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -151,6 +147,20 @@ pub struct ResolvedSection {
     pub shadow: ResolvedShadow,
 }
 
+impl ResolvedSection {
+    /// Apply the resolved text colour, size, and font to one container.
+    pub fn style_text(&self, mut element: Div) -> Div {
+        element = element.text_size(px(self.font.size)).text_color(self.fg);
+        if let Some(family) = &self.font.family {
+            element = element.font_family(family.clone());
+        }
+        if let Some(weight) = self.font.weight {
+            element = element.font_weight(FontWeight(weight));
+        }
+        element
+    }
+}
+
 /// The resolved body font of one section.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedFont {
@@ -160,23 +170,6 @@ pub struct ResolvedFont {
     pub size: f32,
     /// The font weight.
     pub weight: Option<f32>,
-}
-
-/// The resolved heading style of one flat surface (bridge only).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResolvedHeading {
-    /// The heading font size.
-    pub size: f32,
-    /// The heading colour.
-    pub color: Rgba,
-    /// The top margin.
-    pub margin_top: Pixels,
-    /// The top padding.
-    pub padding_top: Pixels,
-    /// The heading border colour.
-    pub border_color: Rgba,
-    /// The heading border width.
-    pub border_width: Pixels,
 }
 
 /// The resolved border style of one section.
@@ -531,7 +524,7 @@ fn resolve_icons(theme: &Theme, preset: &Theme) -> ResolvedIcons {
 ///
 /// The resolver applies the preset section defaults, then the user base
 /// tokens, then the user parent section, then the user child section.
-pub fn resolve_section(theme: &Theme, section: SectionId) -> ResolvedSection {
+pub fn resolve(theme: &Theme, section: SectionId) -> ResolvedSection {
     let preset = Theme::preset(theme.mode);
     let mut values = StyleValues::from_preset(theme, &preset);
     values.apply_section(theme, preset_section(&preset, section));
@@ -617,268 +610,6 @@ fn build_section(theme: &Theme, preset: &Theme, values: StyleValues) -> Resolved
     }
 }
 
-// ---------------------------------------------------------------------------
-// Temporary flat-surface bridge (W3 to W5). W6 removes this block.
-// ---------------------------------------------------------------------------
-
-/// The concrete style of one named surface (old flat schema).
-#[allow(deprecated)]
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResolvedSurface {
-    /// The background colour.
-    pub bg: Rgba,
-    /// The foreground colour.
-    pub fg: Rgba,
-    /// The muted foreground colour.
-    pub muted_fg: Rgba,
-    /// The accent colour.
-    pub accent: Rgba,
-    /// The rejected colour.
-    pub rejected: Rgba,
-    /// The hidden foreground colour.
-    pub hidden_fg: Rgba,
-    /// The hover background colour.
-    pub hover_bg: Rgba,
-    /// The active background colour.
-    pub active_bg: Rgba,
-    /// The marked background colour.
-    pub marked_bg: Rgba,
-    /// The surface opacity.
-    pub opacity: f32,
-    /// The icon colours by icon class.
-    pub icon: BTreeMap<String, Rgba>,
-    /// The body font.
-    pub font: ResolvedFont,
-    /// The heading style.
-    pub heading: ResolvedHeading,
-    /// The border style.
-    pub border: ResolvedBorder,
-    /// The corner radius.
-    pub radius: Pixels,
-    /// The shape and spacing values.
-    pub shape: ResolvedShape,
-    /// The caret style.
-    pub caret: ResolvedCaret,
-    /// The separator style.
-    pub separator: ResolvedSeparator,
-    /// The panel shadow.
-    pub shadow: ResolvedShadow,
-}
-
-/// The resolved shape and spacing of one flat surface (bridge only).
-#[allow(deprecated)]
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResolvedShape {
-    /// The layout metrics of the surface role.
-    pub metrics: RoleMetrics,
-    /// The icon glyph size.
-    pub icon_size: f32,
-}
-
-impl Deref for ResolvedShape {
-    type Target = RoleMetrics;
-
-    fn deref(&self) -> &RoleMetrics {
-        &self.metrics
-    }
-}
-
-/// Map one old flat surface name to its section and layout role.
-const BRIDGE_TARGETS: [(&str, SectionId, LayoutRole); 33] = [
-    ("window", SectionId::Window, LayoutRole::Window),
-    ("sidebar", SectionId::Sidebar, LayoutRole::Sidebar),
-    ("pane", SectionId::MainPane, LayoutRole::Pane),
-    ("pane_empty", SectionId::MainPane, LayoutRole::PaneEmpty),
-    ("pane_header", SectionId::MainHeader, LayoutRole::PaneHeader),
-    ("prompt", SectionId::MainStatus, LayoutRole::Prompt),
-    ("tabbar", SectionId::MainTabbar, LayoutRole::Tabbar),
-    ("status", SectionId::MainStatus, LayoutRole::Status),
-    ("notices", SectionId::OverlayNotice, LayoutRole::Notices),
-    ("hint", SectionId::OverlayPanel, LayoutRole::Hint),
-    ("palette", SectionId::OverlayPanel, LayoutRole::Palette),
-    (
-        "favorite_files",
-        SectionId::OverlayPanel,
-        LayoutRole::FavoriteFiles,
-    ),
-    ("tasks", SectionId::OverlayPanel, LayoutRole::Tasks),
-    ("history", SectionId::OverlayPanel, LayoutRole::History),
-    (
-        "properties",
-        SectionId::OverlayPanel,
-        LayoutRole::Properties,
-    ),
-    ("checksum", SectionId::OverlayPanel, LayoutRole::Checksum),
-    ("menu", SectionId::OverlayMenu, LayoutRole::Menu),
-    ("input", SectionId::OverlayInput, LayoutRole::Input),
-    (
-        "input_field",
-        SectionId::OverlayInput,
-        LayoutRole::InputField,
-    ),
-    (
-        "search_field",
-        SectionId::OverlayInput,
-        LayoutRole::InputField,
-    ),
-    ("search_bar", SectionId::OverlayInput, LayoutRole::SearchBar),
-    (
-        "search_modal",
-        SectionId::OverlayPanel,
-        LayoutRole::SearchModal,
-    ),
-    ("drag", SectionId::MainPane, LayoutRole::Drag),
-    ("picker_window", SectionId::Window, LayoutRole::PickerWindow),
-    ("picker_path", SectionId::MainHeader, LayoutRole::PickerPath),
-    (
-        "picker_places",
-        SectionId::Sidebar,
-        LayoutRole::PickerPlaces,
-    ),
-    (
-        "picker_entries",
-        SectionId::MainPane,
-        LayoutRole::PickerEntries,
-    ),
-    ("picker_filter", SectionId::Picker, LayoutRole::PickerFilter),
-    (
-        "picker_choices",
-        SectionId::Picker,
-        LayoutRole::PickerChoices,
-    ),
-    ("picker_save", SectionId::Picker, LayoutRole::PickerSave),
-    (
-        "picker_new_folder",
-        SectionId::Picker,
-        LayoutRole::PickerNewFolder,
-    ),
-    ("picker_dialog", SectionId::Picker, LayoutRole::PickerDialog),
-    (
-        "picker_messages",
-        SectionId::OverlayNotice,
-        LayoutRole::PickerMessages,
-    ),
-];
-
-fn bridge_target(name: &str) -> (SectionId, LayoutRole) {
-    BRIDGE_TARGETS
-        .iter()
-        .find(|(key, _, _)| *key == name)
-        .map(|(_, section, role)| (*section, *role))
-        .unwrap_or((SectionId::MainPane, LayoutRole::Panel))
-}
-
-/// The old floating surfaces that draw the global shadow.
-fn draws_shadow(name: &str) -> bool {
-    matches!(
-        name,
-        "notices"
-            | "hint"
-            | "palette"
-            | "favorite_files"
-            | "tasks"
-            | "history"
-            | "properties"
-            | "checksum"
-            | "menu"
-            | "input"
-            | "search_bar"
-            | "search_modal"
-    )
-}
-
-/// True when a user section layer in the inheritance chain sets a shadow.
-fn user_shadow_set(theme: &Theme, section: SectionId) -> bool {
-    user_sections(theme, section)
-        .iter()
-        .any(|style| style.shadow.is_some())
-}
-
-/// Build the legacy icon map from the typed section icons.
-fn bridge_icons(section: &ResolvedSection) -> BTreeMap<String, Rgba> {
-    [
-        ("dir", section.icons.dir),
-        ("file", section.icons.file),
-        ("symlink", section.icons.symlink),
-        ("broken", section.icons.broken),
-        ("sidebar", section.icons.sidebar),
-    ]
-    .into_iter()
-    .map(|(class, colour)| (class.to_string(), colour))
-    .collect()
-}
-
-/// Build the legacy heading style for one old surface name.
-fn bridge_heading(
-    theme: &Theme,
-    name: &str,
-    section: &ResolvedSection,
-    metrics: &LayoutMetrics,
-) -> ResolvedHeading {
-    let sidebar_heading = matches!(name, "sidebar" | "picker_places");
-    let heading = if sidebar_heading {
-        resolve_section(theme, SectionId::SidebarHeading)
-    } else {
-        section.clone()
-    };
-    ResolvedHeading {
-        size: heading.heading_size,
-        color: if sidebar_heading {
-            heading.fg
-        } else {
-            section.muted
-        },
-        margin_top: metrics.heading_margin_top,
-        padding_top: metrics.heading_padding_top,
-        border_color: heading.border.color,
-        border_width: heading.border.width,
-    }
-}
-
-/// Resolve one old flat surface name from the hierarchical resolver (bridge).
-#[allow(deprecated)]
-pub fn resolve(theme: &Theme, name: &str) -> ResolvedSurface {
-    let (section_id, role_id) = bridge_target(name);
-    let section = resolve_section(theme, section_id);
-    let metrics = LayoutMetrics::for_text_size(section.font.size);
-    let role = metrics.role(role_id);
-    let heading = bridge_heading(theme, name, &section, &metrics);
-    let shadow = if draws_shadow(name) || user_shadow_set(theme, section_id) {
-        section.shadow.clone()
-    } else {
-        ResolvedShadow { boxes: Vec::new() }
-    };
-    let fg = if name == "prompt" {
-        section.accent
-    } else {
-        section.fg
-    };
-    ResolvedSurface {
-        bg: section.bg,
-        fg,
-        muted_fg: section.muted,
-        accent: section.accent,
-        rejected: section.danger,
-        hidden_fg: section.hidden,
-        hover_bg: section.hover_bg,
-        active_bg: section.active_bg,
-        marked_bg: section.marked_bg,
-        opacity: section.opacity,
-        icon: bridge_icons(&section),
-        font: section.font,
-        heading,
-        border: section.border,
-        radius: section.radius,
-        shape: ResolvedShape {
-            metrics: role,
-            icon_size: section.icon_size,
-        },
-        caret: section.caret,
-        separator: section.separator,
-        shadow,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -901,7 +632,7 @@ mod tests {
         for mode in [ThemeMode::Dark, ThemeMode::Light] {
             let theme = Theme::default().with_mode(mode);
             for section in SectionId::all() {
-                let style = resolve_section(&theme, section);
+                let style = resolve(&theme, section);
                 assert!(style.opacity > 0.0, "{section:?}");
                 assert!(style.font.size > 0.0, "{section:?}");
                 assert!(style.small_size > 0.0, "{section:?}");
@@ -916,9 +647,9 @@ mod tests {
     fn the_presets_match_the_design_look() {
         for mode in [ThemeMode::Dark, ThemeMode::Light] {
             let theme = Theme::default().with_mode(mode);
-            let window = resolve_section(&theme, SectionId::Window);
+            let window = resolve(&theme, SectionId::Window);
             assert_eq!(window.bg, mode_hex(mode, "#14161a", "#f6f7f9"));
-            let sidebar = resolve_section(&theme, SectionId::Sidebar);
+            let sidebar = resolve(&theme, SectionId::Sidebar);
             assert_eq!(sidebar.bg, mode_hex(mode, "#0f1115", "#eceef2"));
             assert_eq!(sidebar.icon_size, 15.0);
             assert_eq!(sidebar.font.family.as_deref(), Some("monospace"));
@@ -932,11 +663,11 @@ mod tests {
                 SectionId::MainHeader,
                 SectionId::MainStatus,
             ] {
-                let style = resolve_section(&theme, section);
+                let style = resolve(&theme, section);
                 assert_eq!(style.fg, style.muted, "{section:?}");
             }
             assert_eq!(
-                resolve_section(&theme, SectionId::MainTabbar).fg,
+                resolve(&theme, SectionId::MainTabbar).fg,
                 mode_hex(mode, "#e8e6e3", "#1b1f24")
             );
             assert_eq!(window.icons.dir, window.accent);
@@ -955,16 +686,16 @@ mod tests {
              \n[overlay.tooltip]\n\
              opacity = 0.8\n",
         );
-        let overlay = resolve_section(&theme, SectionId::Overlay);
+        let overlay = resolve(&theme, SectionId::Overlay);
         assert_eq!(overlay.bg, colour::hex("#101112"));
         assert_eq!(overlay.radius, px(6.0));
         assert!((overlay.opacity - 0.9).abs() < 0.001);
-        let tooltip = resolve_section(&theme, SectionId::OverlayTooltip);
+        let tooltip = resolve(&theme, SectionId::OverlayTooltip);
         assert_eq!(tooltip.bg, colour::hex("#101112"));
         assert_eq!(tooltip.radius, px(6.0));
         assert_eq!(tooltip.accent, colour::hex("#aabbcc"));
         assert!((tooltip.opacity - 0.8).abs() < 0.001);
-        let menu = resolve_section(&theme, SectionId::OverlayMenu);
+        let menu = resolve(&theme, SectionId::OverlayMenu);
         assert_eq!(menu.bg, colour::hex("#101112"));
         assert_eq!(menu.radius, px(6.0));
         assert!((menu.opacity - 0.9).abs() < 0.001);
@@ -981,13 +712,13 @@ mod tests {
              \n[main.pane]\n\
              fg = \"#303132\"\n",
         );
-        let pane = resolve_section(&theme, SectionId::MainPane);
+        let pane = resolve(&theme, SectionId::MainPane);
         assert_eq!(pane.bg, colour::hex("#202122"));
         assert_eq!(pane.fg, colour::hex("#303132"));
         assert_eq!(pane.radius, px(4.0));
         assert_eq!(pane.font.family.as_deref(), Some("Iosevka"));
         assert_eq!(pane.font.size, 15.0);
-        let header = resolve_section(&theme, SectionId::MainHeader);
+        let header = resolve(&theme, SectionId::MainHeader);
         assert_eq!(header.bg, colour::hex("#202122"));
         assert_eq!(header.radius, px(4.0));
         assert_eq!(header.font.family.as_deref(), Some("Iosevka"));
@@ -1008,10 +739,10 @@ mod tests {
              fg = \"#404142\"\n\
              font_size = 10.0\n",
         );
-        let sidebar = resolve_section(&theme, SectionId::Sidebar);
+        let sidebar = resolve(&theme, SectionId::Sidebar);
         assert_eq!(sidebar.bg, colour::hex("#111213"));
         assert_eq!(sidebar.icon_size, 16.0);
-        let heading = resolve_section(&theme, SectionId::SidebarHeading);
+        let heading = resolve(&theme, SectionId::SidebarHeading);
         assert_eq!(heading.bg, colour::hex("#111213"));
         assert_eq!(heading.fg, colour::hex("#404142"));
         assert_eq!(heading.radius, px(3.0));
@@ -1027,13 +758,10 @@ mod tests {
              \n[main]\nbg = \"#222222\"\n\
              \n[overlay]\nopacity = 0.5\n",
         );
-        let sidebar = resolve_section(&theme, SectionId::Sidebar);
+        let sidebar = resolve(&theme, SectionId::Sidebar);
         assert_eq!(sidebar.bg, colour::hex("#111111"));
-        assert_eq!(
-            resolve_section(&theme, SectionId::SidebarHeading).bg,
-            sidebar.bg
-        );
-        let main = resolve_section(&theme, SectionId::Main);
+        assert_eq!(resolve(&theme, SectionId::SidebarHeading).bg, sidebar.bg);
+        let main = resolve(&theme, SectionId::Main);
         assert_eq!(main.bg, colour::hex("#222222"));
         for child in [
             SectionId::MainTabbar,
@@ -1042,12 +770,12 @@ mod tests {
             SectionId::MainStatus,
         ] {
             assert_eq!(
-                resolve_section(&theme, child).bg,
+                resolve(&theme, child).bg,
                 main.bg,
                 "{child:?} inherits Main"
             );
         }
-        let overlay = resolve_section(&theme, SectionId::Overlay);
+        let overlay = resolve(&theme, SectionId::Overlay);
         assert!((overlay.opacity - 0.5).abs() < 0.001);
         for child in [
             SectionId::OverlayMenu,
@@ -1057,7 +785,7 @@ mod tests {
             SectionId::OverlayNotice,
         ] {
             assert!(
-                (resolve_section(&theme, child).opacity - overlay.opacity).abs() < 0.001,
+                (resolve(&theme, child).opacity - overlay.opacity).abs() < 0.001,
                 "{child:?} inherits Overlay"
             );
         }
@@ -1073,7 +801,7 @@ mod tests {
              \n[overlay.input]\nborder_color = \"#102030\"\n\
              \n[picker]\nbg = \"#405060\"\n",
         );
-        let picker = resolve_section(&theme, SectionId::Picker);
+        let picker = resolve(&theme, SectionId::Picker);
         assert_eq!(picker.bg, colour::hex("#405060"));
         assert_eq!(picker.radius, px(5.0));
         assert!((picker.opacity - 0.8).abs() < 0.001);
@@ -1092,7 +820,7 @@ mod tests {
              font_size = 15.0\n",
         );
         for section in SectionId::all() {
-            let style = resolve_section(&theme, section);
+            let style = resolve(&theme, section);
             assert_eq!(
                 style.font.family.as_deref(),
                 Some("JetBrains Mono"),
@@ -1119,7 +847,7 @@ mod tests {
              \n[sidebar]\n\
              icon_size = 16.0\n",
         );
-        let window = resolve_section(&theme, SectionId::Window);
+        let window = resolve(&theme, SectionId::Window);
         assert_eq!(window.icon_size, 14.0);
         assert_eq!(window.icons.dir, colour::hex("#010203"));
         assert_eq!(window.icons.sidebar, colour::hex("#abcdef"));
@@ -1128,9 +856,9 @@ mod tests {
             window.icons.file,
             "unknown kinds use the file colour"
         );
-        let sidebar = resolve_section(&theme, SectionId::Sidebar);
+        let sidebar = resolve(&theme, SectionId::Sidebar);
         assert_eq!(sidebar.icon_size, 16.0);
-        let heading = resolve_section(&theme, SectionId::SidebarHeading);
+        let heading = resolve(&theme, SectionId::SidebarHeading);
         assert_eq!(heading.icon_size, 16.0);
     }
 
@@ -1142,17 +870,11 @@ mod tests {
              \n[overlay.menu]\nborder_color = \"palette.accent\"\n",
         );
         let accent = colour::hex("#123456");
-        assert_eq!(resolve_section(&theme, SectionId::Window).accent, accent);
-        assert_eq!(resolve_section(&theme, SectionId::Sidebar).accent, accent);
-        assert_eq!(
-            resolve_section(&theme, SectionId::SidebarHeading).fg,
-            accent
-        );
-        assert_eq!(
-            resolve_section(&theme, SectionId::OverlayMenu).border.color,
-            accent
-        );
-        assert_eq!(resolve_section(&theme, SectionId::Picker).accent, accent);
+        assert_eq!(resolve(&theme, SectionId::Window).accent, accent);
+        assert_eq!(resolve(&theme, SectionId::Sidebar).accent, accent);
+        assert_eq!(resolve(&theme, SectionId::SidebarHeading).fg, accent);
+        assert_eq!(resolve(&theme, SectionId::OverlayMenu).border.color, accent);
+        assert_eq!(resolve(&theme, SectionId::Picker).accent, accent);
     }
 
     #[test]
@@ -1167,13 +889,13 @@ mod tests {
              \n[overlay]\nshadow = { blur = 10.0 }\n\
              \n[overlay.tooltip]\nshadow = { color = \"#44556680\" }\n",
         );
-        let window = resolve_section(&theme, SectionId::Window);
+        let window = resolve(&theme, SectionId::Window);
         assert_eq!(window.shadow.boxes.len(), 1);
-        let menu = resolve_section(&theme, SectionId::OverlayMenu);
+        let menu = resolve(&theme, SectionId::OverlayMenu);
         assert_eq!(menu.shadow.boxes.len(), 1);
         assert_eq!(menu.shadow.boxes[0].color, colour::hex("#11223380").into());
         assert_eq!(menu.shadow.boxes[0].blur_radius, px(10.0));
-        let tooltip = resolve_section(&theme, SectionId::OverlayTooltip);
+        let tooltip = resolve(&theme, SectionId::OverlayTooltip);
         assert_eq!(tooltip.shadow.boxes.len(), 1);
         assert_eq!(
             tooltip.shadow.boxes[0].color,
@@ -1192,13 +914,8 @@ mod tests {
             "[metrics.shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\n\
              \n[window]\nshadow = { color = \"#00000000\" }\n",
         );
-        assert!(
-            resolve_section(&theme, SectionId::Window)
-                .shadow
-                .boxes
-                .is_empty()
-        );
-        assert_eq!(resolve_section(&theme, SectionId::Window).opacity, 1.0);
+        assert!(resolve(&theme, SectionId::Window).shadow.boxes.is_empty());
+        assert_eq!(resolve(&theme, SectionId::Window).opacity, 1.0);
     }
 
     #[test]
@@ -1213,100 +930,12 @@ mod tests {
              accent = \"palette.accent\"\n\
              danger = \"palette.danger\"\n",
         );
-        let sidebar = resolve_section(&theme, SectionId::Sidebar);
+        let sidebar = resolve(&theme, SectionId::Sidebar);
         assert_eq!(sidebar.bg, colour::hex("#010203"));
         assert_eq!(sidebar.fg, colour::hex("#e8e6e3"));
         assert_eq!(sidebar.muted, colour::hex("#9aa0a6"));
         assert_eq!(sidebar.hidden, colour::hex("#9aa0a6"));
         assert_eq!(sidebar.accent, colour::hex("#abcdef"));
         assert_eq!(sidebar.danger, colour::hex("#f07178"));
-    }
-
-    #[test]
-    fn the_bridge_maps_old_surface_names_to_sections_and_layout() {
-        let theme = Theme::default();
-        let sidebar = resolve(&theme, "sidebar");
-        let section = resolve_section(&theme, SectionId::Sidebar);
-        assert_eq!(sidebar.bg, section.bg);
-        assert_eq!(sidebar.fg, section.fg);
-        assert_eq!(sidebar.muted_fg, section.muted);
-        assert_eq!(sidebar.shape.icon_size, section.icon_size);
-        assert_eq!(sidebar.shape.padding_x, px(8.0));
-        assert_eq!(sidebar.shape.padding_y, px(6.0));
-        assert_eq!(sidebar.shape.width_share, 0.0);
-
-        let drag = resolve(&theme, "drag");
-        let pane = resolve_section(&theme, SectionId::MainPane);
-        assert_eq!(drag.rejected, pane.danger);
-        assert_eq!(drag.marked_bg, pane.marked_bg);
-        assert_eq!(drag.accent, pane.accent);
-
-        let palette = resolve(&theme, "palette");
-        assert_eq!(palette.shape.padding_x, px(8.0));
-        assert!((palette.shape.width_share - 0.55).abs() < 0.001);
-        assert_eq!(
-            palette.separator.height,
-            LayoutMetrics::for_text_size(palette.font.size).separator_height
-        );
-
-        let menu = resolve(&theme, "menu");
-        assert_eq!(menu.shape.min_width, px(220.0));
-        assert_eq!(menu.separator.margin_x, px(4.0));
-        assert_eq!(menu.separator.margin_y, px(2.0));
-
-        let tasks = resolve(&theme, "tasks");
-        assert_eq!(tasks.shape.padding_x, px(16.0));
-        assert!((tasks.shape.width_share - 0.30).abs() < 0.001);
-
-        let picker_places = resolve(&theme, "picker_places");
-        assert_eq!(picker_places.shape.icon_width, px(18.0));
-        assert!((picker_places.shape.width_share - 0.18).abs() < 0.001);
-    }
-
-    #[test]
-    fn the_bridge_keeps_global_shadow_on_floating_surfaces_only() {
-        let global = theme(
-            "[metrics.shadow]\ncolor = \"#11223380\"\noffset_x = 2.0\noffset_y = 4.0\nblur = 8.0\nspread = 1.0\n",
-        );
-        let palette = resolve(&global, "palette");
-        assert_eq!(palette.shadow.boxes.len(), 1);
-        assert_eq!(
-            palette.shadow.boxes[0].color,
-            colour::hex("#11223380").into()
-        );
-        assert_eq!(palette.shadow.boxes[0].blur_radius, px(8.0));
-        assert_eq!(palette.shadow.boxes[0].spread_radius, px(1.0));
-        assert!(resolve(&global, "window").shadow.boxes.is_empty());
-        assert!(resolve(&global, "pane").shadow.boxes.is_empty());
-        assert!(resolve(&global, "status").shadow.boxes.is_empty());
-
-        let explicit = theme(
-            "[metrics.shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\n\
-             \n[window]\nshadow = { color = \"#44556680\" }\n",
-        );
-        let window = resolve(&explicit, "window");
-        assert_eq!(window.shadow.boxes.len(), 1);
-        assert_eq!(
-            window.shadow.boxes[0].color,
-            colour::hex("#44556680").into()
-        );
-    }
-
-    #[test]
-    fn the_bridge_preserves_prompt_accent_and_sidebar_heading_look() {
-        let theme = Theme::default();
-        let prompt = resolve(&theme, "prompt");
-        let status = resolve_section(&theme, SectionId::MainStatus);
-        assert_eq!(prompt.fg, status.accent);
-        assert_eq!(prompt.shape.height, px(20.0));
-        assert_eq!(prompt.shape.padding_x, px(8.0));
-
-        let sidebar = resolve(&theme, "sidebar");
-        let heading = resolve_section(&theme, SectionId::SidebarHeading);
-        assert_eq!(sidebar.heading.size, heading.heading_size);
-        assert_eq!(sidebar.heading.color, heading.fg);
-        assert_eq!(sidebar.heading.margin_top, px(4.0));
-        assert_eq!(sidebar.heading.padding_top, px(6.0));
-        assert_eq!(sidebar.heading.border_width, px(1.0));
     }
 }

@@ -17,7 +17,7 @@ use crate::gpui_prelude::{
     anchored, deferred, div, point, px,
 };
 use crate::layout_metrics::{LayoutMetrics, RoleMetrics};
-use crate::surface::{ResolvedSection, SectionId, resolve_section};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 /// The badge text of one remote favorite or saved server row (R-11, R-14).
 pub const SSH_BADGE: &str = "SSH";
@@ -527,7 +527,7 @@ impl SidebarView {
     /// of the sidebar (AG-2). It uses the tooltip section style.
     pub fn tooltip_element(&self, window_size: (f32, f32)) -> Option<AnyElement> {
         let (_, name, anchor) = self.hover_tooltip.as_ref()?;
-        let style = resolve_section(&self.theme, SectionId::OverlayTooltip);
+        let style = resolve(&self.theme, SectionId::OverlayTooltip);
         let origin = self.tooltip_origin(&style, name, *anchor, window_size);
         let anchored_tooltip = anchored()
             .position(point(px(origin.0), px(origin.1)))
@@ -583,8 +583,8 @@ impl SidebarView {
         mut on_heading: impl FnMut(usize, Div) -> AnyElement,
         mut on_eject: impl FnMut(usize, Stateful<Div>) -> AnyElement,
     ) -> Div {
-        let style = resolve_section(&self.theme, SectionId::Sidebar);
-        let heading_style = resolve_section(&self.theme, SectionId::SidebarHeading);
+        let style = resolve(&self.theme, SectionId::Sidebar);
+        let heading_style = resolve(&self.theme, SectionId::SidebarHeading);
         let role = LayoutMetrics::for_text_size(style.font.size).sidebar();
         let rows = self.rows();
         let headings = self.headings();
@@ -900,8 +900,8 @@ mod tests {
     #[test]
     fn the_default_sidebar_column_and_heading_keep_the_look() {
         let theme = shipped_theme();
-        let style = resolve_section(&theme, SectionId::Sidebar);
-        let heading_style = resolve_section(&theme, SectionId::SidebarHeading);
+        let style = resolve(&theme, SectionId::Sidebar);
+        let heading_style = resolve(&theme, SectionId::SidebarHeading);
         let view = SidebarView::new(state(), true, theme.clone());
         let captured = capture(&view);
 
@@ -940,7 +940,7 @@ mod tests {
     #[test]
     fn the_default_sidebar_rows_and_icons_keep_the_look() {
         let theme = shipped_theme();
-        let style = resolve_section(&theme, SectionId::Sidebar);
+        let style = resolve(&theme, SectionId::Sidebar);
         let view = SidebarView::new(state(), true, theme.clone());
         let captured = capture(&view);
 
@@ -1013,7 +1013,7 @@ mod tests {
         let (_, hovered) = &captured.rows[2];
         assert_eq!(hovered.background, Some(hex("#313233").into()));
 
-        let style = resolve_section(&view.theme, SectionId::Sidebar);
+        let style = resolve(&view.theme, SectionId::Sidebar);
         let rows = view.rows();
         let mut work = view.icon_element(&style, &rows[1]);
         assert_eq!(work.style().size.width, Some(px(18.0).into()));
@@ -1244,7 +1244,7 @@ mod tests {
             favorite_files: Vec::new(),
             ..SidebarState::default()
         };
-        let style = resolve_section(&theme, SectionId::Sidebar);
+        let style = resolve(&theme, SectionId::Sidebar);
         let mut view = SidebarView::new(state, true, theme.clone());
         view.hover = Some(1);
         let captured = capture(&view);
@@ -1302,7 +1302,7 @@ mod tests {
         let theme = Theme::default();
         let state = state();
         let target = state.places[1].at.clone();
-        let style = resolve_section(&theme, SectionId::Sidebar);
+        let style = resolve(&theme, SectionId::Sidebar);
         let mut view = SidebarView::new(state, false, theme.clone());
         view.active_location = Some(target);
         let captured = capture(&view);
@@ -1331,7 +1331,7 @@ mod tests {
         let mut state = device_state();
         state.device_free.insert(at, 42 * 1024 * 1024 * 1024);
         let mut view = SidebarView::new(state, true, theme.clone());
-        let style = resolve_section(&theme, SectionId::Sidebar);
+        let style = resolve(&theme, SectionId::Sidebar);
         let role = LayoutMetrics::for_text_size(style.font.size).sidebar();
         let rows = view.rows();
         assert_eq!(free_space_label(42 * 1024 * 1024 * 1024), "42G");
@@ -1389,7 +1389,7 @@ mod tests {
             ..SidebarState::default()
         };
         let mut view = SidebarView::new(state, true, theme.clone());
-        let style = resolve_section(&theme, SectionId::Sidebar);
+        let style = resolve(&theme, SectionId::Sidebar);
         let role = LayoutMetrics::for_text_size(style.font.size).sidebar();
         let rows = view.rows();
         assert!(view.remote_dot(&style, &rows[0]).is_none());
@@ -1415,7 +1415,7 @@ mod tests {
         let view = SidebarView::new(state, true, theme.clone());
         let captured = capture(&view);
         let rows = view.rows();
-        let style = resolve_section(&theme, SectionId::Sidebar);
+        let style = resolve(&theme, SectionId::Sidebar);
         let dim = &captured.rows[2].1;
         assert_eq!(dim.text.color, Some(style.hidden.into()));
         let visible = &captured.rows[0].1;
@@ -1445,7 +1445,7 @@ mod tests {
             ..SidebarState::default()
         };
         let mut view = SidebarView::new(state, true, theme.clone());
-        let style = resolve_section(&theme, SectionId::Sidebar);
+        let style = resolve(&theme, SectionId::Sidebar);
         let rows = view.rows();
         assert!(view.trash_dot(&style, &rows[1]).is_none());
         assert!(view.trash_dot(&style, &rows[0]).is_none());
@@ -1463,7 +1463,7 @@ mod tests {
         let mut view = SidebarView::new(state(), true, theme.clone());
         view.reorder_target = Some(1);
         let captured = capture(&view);
-        let style = resolve_section(&theme, SectionId::Sidebar);
+        let style = resolve(&theme, SectionId::Sidebar);
         let target = &captured.rows[1].1;
         assert_eq!(
             target.border_widths.top,
@@ -1491,7 +1491,7 @@ mod tests {
         let mut view = SidebarView::new(state(), true, theme.clone());
         let window = (800.0, 600.0);
         assert!(view.tooltip_element(window).is_none());
-        let style = resolve_section(&theme, SectionId::OverlayTooltip);
+        let style = resolve(&theme, SectionId::OverlayTooltip);
         let name = "a very long sidebar row name that truncates";
         let anchor = (795.0, 595.0);
         view.hover_tooltip = Some((1, name.to_string(), anchor));

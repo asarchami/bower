@@ -14,7 +14,7 @@ use bower_shared::{Kind, Location};
 use crate::gpui_prelude::{Div, FontWeight, ParentElement, Styled, div, px};
 use crate::layout_metrics::LayoutMetrics;
 use crate::pane::trash_meta_label;
-use crate::surface::{SectionId, resolve_section};
+use crate::surface::{SectionId, resolve};
 
 /// The text of a field that the entry does not hold (R-135).
 pub const UNKNOWN: &str = "-";
@@ -208,7 +208,7 @@ impl StatusView {
     /// The height argument stays in the shell call shape. The resolved status
     /// surface sets the row height and the visual style.
     pub fn element(&self, theme: &Theme, _height: f32) -> Div {
-        let style = resolve_section(theme, SectionId::MainStatus);
+        let style = resolve(theme, SectionId::MainStatus);
         let metrics = LayoutMetrics::for_text_size(style.font.size);
         let role = metrics.status();
         let mut bar = div()
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn the_default_status_bar_keeps_the_current_look_and_no_corner_radius() {
         let theme = shipped();
-        let resolved = resolve_section(&theme, SectionId::MainStatus);
+        let resolved = resolve(&theme, SectionId::MainStatus);
         let mut bar = StatusView::empty().element(&theme, 22.0);
         let style = bar.style();
 

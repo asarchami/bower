@@ -35,6 +35,6 @@ pub use root::ExternalEvent;
 
 pub use layout_metrics::{LayoutMetrics, LayoutRole, RoleMetrics};
 pub use surface::{
-    ResolvedBorder, ResolvedCaret, ResolvedFont, ResolvedHeading, ResolvedIcons, ResolvedSection,
-    ResolvedSeparator, ResolvedShadow, ResolvedShape, ResolvedSurface, SectionId, resolve_section,
+    ResolvedBorder, ResolvedCaret, ResolvedFont, ResolvedIcons, ResolvedSection, ResolvedSeparator,
+    ResolvedShadow, SectionId, resolve,
 };

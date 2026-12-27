@@ -13,7 +13,7 @@ use crate::gpui_prelude::{
     Render, Rgba, Role, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use crate::layout_metrics::{LayoutMetrics, RoleMetrics};
-use crate::surface::{ResolvedSection, SectionId, resolve_section};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 /// The marker text of a tab that holds a remote pane or SSH session (R-6, R-15).
 pub const REMOTE_MARKER: &str = "SSH";
@@ -136,7 +136,7 @@ impl TabBar {
 
     /// The background colour of one chip: active, hover, or none (R-183).
     pub fn chip_background(&self, index: usize) -> Option<Rgba> {
-        let style = resolve_section(&self.theme, SectionId::MainTabbar);
+        let style = resolve(&self.theme, SectionId::MainTabbar);
         self.chip_background_with(&style, index)
     }
 
@@ -154,7 +154,7 @@ impl TabBar {
 
     /// The background colour of the new-tab button on hover (R-9).
     pub fn add_background(&self) -> Option<Rgba> {
-        let style = resolve_section(&self.theme, SectionId::MainTabbar);
+        let style = resolve(&self.theme, SectionId::MainTabbar);
         self.add_background_with(&style)
     }
 
@@ -228,7 +228,7 @@ impl TabBar {
         on_bar: impl FnOnce(Div) -> AnyElement,
         on_add: impl FnOnce(Stateful<Div>) -> AnyElement,
     ) -> AnyElement {
-        let style = resolve_section(&self.theme, SectionId::MainTabbar);
+        let style = resolve(&self.theme, SectionId::MainTabbar);
         let metrics = LayoutMetrics::for_text_size(style.font.size);
         let role = metrics.tabbar();
         let mut chips_row = div().flex().flex_row().flex_1().gap(role.gap);
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn a_hovered_chip_takes_the_theme_hover_tint_and_the_active_chip_keeps_its_own() {
         let theme = Theme::default();
-        let style = resolve_section(&theme, SectionId::MainTabbar);
+        let style = resolve(&theme, SectionId::MainTabbar);
         let mut bar = TabBar::new(chips(&three_tabs(), 1, &[]), theme.clone());
         assert_eq!(bar.hover, None);
         assert_eq!(bar.chip_background(0), None);
@@ -547,7 +547,7 @@ mod tests {
     #[test]
     fn the_default_tab_bar_keeps_the_current_look_and_no_corner_radius() {
         let theme = shipped();
-        let resolved = resolve_section(&theme, SectionId::MainTabbar);
+        let resolved = resolve(&theme, SectionId::MainTabbar);
         let bar = TabBar::new(chips(&three_tabs(), 1, &[]), theme.clone());
         let (row, chips) = drawn(&bar);
 
@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn the_new_tab_button_takes_the_hover_tint_and_tooltip() {
         let theme = Theme::default();
-        let style = resolve_section(&theme, SectionId::MainTabbar);
+        let style = resolve(&theme, SectionId::MainTabbar);
         let role = LayoutMetrics::for_text_size(style.font.size).tabbar();
         let mut bar = TabBar::new(chips(&three_tabs(), 0, &[]), theme.clone());
         assert!(!bar.add_hover);
@@ -725,7 +725,7 @@ mod tests {
             let first = window.find(("probe-chip", 0usize)).bounds();
             let second = window.find(("probe-chip", 1usize)).bounds();
             let third = window.find(("probe-chip", 2usize)).bounds();
-            let style = resolve_section(&theme, SectionId::MainTabbar);
+            let style = resolve(&theme, SectionId::MainTabbar);
             let role = LayoutMetrics::for_text_size(style.font.size).tabbar();
             let expected_right = bar_bounds.right() - role.padding_x;
             let gap = (expected_right - add_bounds.right()).as_f32().abs();

@@ -11,7 +11,7 @@ use bower_shared::{Entry, Listing, Location, PaneId, Scheme, TabId};
 
 use crate::gpui_prelude::{App, Entity, ScrollDelta, Window};
 use crate::search::{RECURSIVE_WINDOW, ResultList};
-use crate::surface::{SectionId, resolve_section};
+use crate::surface::{SectionId, resolve};
 
 use super::Overlay;
 use super::Root;
@@ -2135,7 +2135,7 @@ impl Root {
 
     /// Move the recursive visible window by one wheel event (R-215, D-207).
     pub fn scroll_recursive_wheel(&mut self, delta: ScrollDelta) -> bool {
-        let pane_style = resolve_section(&self.theme, SectionId::MainPane);
+        let pane_style = resolve(&self.theme, SectionId::MainPane);
         let steps = wheel_row_steps(delta, crate::pane::row_height(&pane_style));
         self.scroll_recursive(steps)
     }

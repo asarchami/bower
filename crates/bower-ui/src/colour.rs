@@ -278,7 +278,7 @@ mod tests {
 
     use super::*;
     use crate::gpui_prelude::point;
-    use crate::surface::{SectionId, resolve_section};
+    use crate::surface::{SectionId, resolve};
 
     /// The lowest ratio that the standard asks of normal text.
     const GATE: f32 = 4.5;
@@ -312,7 +312,7 @@ mod tests {
         for mode in [ThemeMode::Dark, ThemeMode::Light] {
             let theme = Theme::preset(mode);
             for section in SectionId::DRAWABLE {
-                let style = resolve_section(&theme, section);
+                let style = resolve(&theme, section);
                 let foregrounds = [
                     ("fg", style.fg),
                     ("muted", style.muted),
@@ -346,8 +346,8 @@ mod tests {
             let preset = Theme::preset(mode);
             for section in SectionId::DRAWABLE {
                 assert_eq!(
-                    resolve_section(&theme, section),
-                    resolve_section(&preset, section),
+                    resolve(&theme, section),
+                    resolve(&preset, section),
                     "{mode:?} {section:?}"
                 );
             }

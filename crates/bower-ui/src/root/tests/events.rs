@@ -7,6 +7,7 @@ use bower_core::{
     CmdCtx, Command, CommandId, FocusId as CoreFocusId, Group, Outcome, Registry, SshSessionEntry,
     SshState,
 };
+use bower_fs::{Local, Storage};
 use bower_shared::SshSession;
 
 use crate::gpui_prelude::test::TestWindowExt;
@@ -271,7 +272,11 @@ fn events_config_reload_syncs_the_theme_mode_and_keeps_it(cx: &mut TestAppContex
     let config_dir = checked!(tempfile::tempdir());
     let config_path = config_dir.path().join(bower_config::defaults::CONFIG_FILE);
     let write_config = |text: &str| {
-        std::fs::write(&config_path, text).expect("the config write");
+        let storage = Local::new();
+        let file = Location::new_local(config_path.clone());
+        storage
+            .write(&file, text.as_bytes())
+            .expect("the config write");
         bower_config::load_dir(config_dir.path()).expect("the config files load")
     };
     let dark = write_config("[general]\ntheme = \"dark\"\nhint_delay = 300\n");
@@ -770,13 +775,12 @@ fn keyboard_menu_anchor_follows_the_visible_sidebar_row() {
     ];
     state.sidebar.cursor = 0;
     let mut root = Root::new(state, Theme::default(), handles());
-    let row_height = crate::pane::row_height(&crate::surface::resolve_section(
+    let row_height = crate::pane::row_height(&crate::surface::resolve(
         &root.theme,
         crate::surface::SectionId::MainPane,
     ));
-    let sidebar = crate::surface::resolve_section(&root.theme, crate::surface::SectionId::Sidebar);
-    let heading =
-        crate::surface::resolve_section(&root.theme, crate::surface::SectionId::SidebarHeading);
+    let sidebar = crate::surface::resolve(&root.theme, crate::surface::SectionId::Sidebar);
+    let heading = crate::surface::resolve(&root.theme, crate::surface::SectionId::SidebarHeading);
     let metrics = crate::layout_metrics::LayoutMetrics::for_text_size(sidebar.font.size);
     let heading_height = heading.heading_size
         + metrics.heading_margin_top.as_f32()

@@ -9,7 +9,7 @@ use crate::gpui_prelude::{
 };
 use crate::layout_metrics::LayoutMetrics;
 use crate::status::StatusView;
-use crate::surface::{ResolvedSection, SectionId, resolve_section};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 /// The height of the status row, in logical pixels (R-135).
 ///
@@ -166,7 +166,7 @@ impl Shell {
     /// The height of the status row from the resolved `status` section
     /// (R-135).
     fn status_height(&self) -> f32 {
-        let style = resolve_section(&self.theme, SectionId::MainStatus);
+        let style = resolve(&self.theme, SectionId::MainStatus);
         LayoutMetrics::for_text_size(style.font.size)
             .status()
             .height
@@ -176,7 +176,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let window = resolve_section(&self.theme, SectionId::Window);
+        let window = resolve(&self.theme, SectionId::Window);
         let metrics = LayoutMetrics::for_text_size(window.font.size);
         let role = metrics.window();
         let row = div()
@@ -272,7 +272,7 @@ mod tests {
         let mut theme = Theme::default();
         theme.metrics.border_width = Some(3.0);
         let shell = Shell::new(layout(), theme);
-        let window = resolve_section(&shell.theme, SectionId::Window);
+        let window = resolve(&shell.theme, SectionId::Window);
         let region = shell.layout.regions()[0];
         let mut boxed = shell.region_box(region, &window, div());
         let left = boxed
@@ -287,7 +287,7 @@ mod tests {
     fn the_default_shell_uses_the_window_section_look() {
         let theme = Theme::default();
         let shell = Shell::new(layout(), theme.clone());
-        let window = resolve_section(&theme, SectionId::Window);
+        let window = resolve(&theme, SectionId::Window);
         let role = LayoutMetrics::for_text_size(window.font.size).window();
         assert_eq!(window.bg, crate::colour::hex("#14161a"));
         assert_eq!(window.fg, crate::colour::hex("#e8e6e3"));
@@ -321,7 +321,7 @@ mod tests {
              font_size = 15.0\n",
         );
         let shell = Shell::new(layout(), theme);
-        let window = resolve_section(&shell.theme, SectionId::Window);
+        let window = resolve(&shell.theme, SectionId::Window);
         let role = LayoutMetrics::for_text_size(window.font.size).window();
         assert_eq!(window.bg, crate::colour::hex("#102030"));
         assert_eq!(window.fg, crate::colour::hex("#f0f1f2"));
@@ -346,7 +346,7 @@ mod tests {
     fn the_metrics_shadow_reaches_the_window_section() {
         let theme =
             theme_with("[metrics.shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
-        let window = resolve_section(&theme, SectionId::Window);
+        let window = resolve(&theme, SectionId::Window);
         assert_eq!(window.shadow.boxes.len(), 1);
         assert_eq!(window.shadow.boxes[0].blur_radius, px(4.0));
     }

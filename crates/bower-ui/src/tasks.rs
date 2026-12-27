@@ -13,10 +13,10 @@ use bower_shared::format::size_label;
 use crate::accessibility;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    Context, Div, FontWeight, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
+    Context, Div, IntoElement, ParentElement, Render, Rgba, Styled, Window, div, px,
 };
 use crate::layout_metrics::LayoutMetrics;
-use crate::surface::{ResolvedSection, SectionId, resolve_section};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 /// The colour of one task row (R-30).
 fn row_colour(style: &ResolvedSection, failed: bool) -> Rgba {
@@ -113,7 +113,7 @@ impl TaskPanel {
 
     /// The column of the panel.
     pub fn element(&self) -> Div {
-        let style = resolve_section(&self.theme, SectionId::OverlayPanel);
+        let style = resolve(&self.theme, SectionId::OverlayPanel);
         self.element_with_style(&style)
     }
 
@@ -121,18 +121,7 @@ impl TaskPanel {
     pub fn element_with_style(&self, style: &ResolvedSection) -> Div {
         let metrics = LayoutMetrics::for_text_size(style.font.size);
         let role = metrics.tasks();
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap(role.gap)
-            .text_size(px(style.font.size))
-            .text_color(style.fg);
-        if let Some(family) = &style.font.family {
-            column = column.font_family(family.clone());
-        }
-        if let Some(weight) = style.font.weight {
-            column = column.font_weight(FontWeight(weight));
-        }
+        let mut column = style.style_text(div().flex().flex_col().gap(role.gap));
         for (index, row) in self.rows().into_iter().enumerate() {
             let mut line = div()
                 .flex()
@@ -169,7 +158,7 @@ mod tests {
 
     use super::*;
     use crate::colour::hex;
-    use crate::gpui_prelude::{Styled, px};
+    use crate::gpui_prelude::{FontWeight, Styled, px};
     use bower_core::PlanKind;
 
     const MIB: u64 = 1024 * 1024;
@@ -264,12 +253,12 @@ mod tests {
     #[test]
     fn the_task_panel_draws_the_default_tasks_style() {
         let panel = running_panel(Theme::default());
-        let style = resolve_section(&panel.theme, SectionId::OverlayPanel);
+        let style = resolve(&panel.theme, SectionId::OverlayPanel);
         let role = LayoutMetrics::for_text_size(style.font.size).tasks();
         let mut element = panel.element();
         let drawn = element.style();
-        assert_panel_text(&drawn, style.fg, 13.0, 400.0);
-        assert_panel_owns_padding(&drawn);
+        assert_panel_text(drawn, style.fg, 13.0, 400.0);
+        assert_panel_owns_padding(drawn);
         assert_eq!(row_colour(&style, false), style.fg);
         assert_eq!(row_colour(&style, true), style.danger);
         assert_eq!(cancel_colour(&style), style.muted);
@@ -293,11 +282,11 @@ mod tests {
         )
         .unwrap_or_else(|error| panic!("the tasks theme parses: {error}"));
         let panel = running_panel(theme);
-        let style = resolve_section(&panel.theme, SectionId::OverlayPanel);
+        let style = resolve(&panel.theme, SectionId::OverlayPanel);
         let role = LayoutMetrics::for_text_size(style.font.size).tasks();
         let mut element = panel.element();
         let drawn = element.style();
-        assert_panel_text(&drawn, hex("#112233"), 14.0, 500.0);
+        assert_panel_text(drawn, hex("#112233"), 14.0, 500.0);
         assert_eq!(row_colour(&style, false), hex("#112233"));
         assert_eq!(row_colour(&style, true), hex("#445566"));
         assert_eq!(cancel_colour(&style), hex("#778899"));
@@ -305,7 +294,7 @@ mod tests {
         assert_eq!(style.small_size, 9.0);
         assert_eq!(role.control_gap, px(8.0));
         assert_eq!(role.padding_x, px(16.0));
-        assert_panel_owns_padding(&drawn);
+        assert_panel_owns_padding(drawn);
     }
 
     #[test]
@@ -322,7 +311,7 @@ mod tests {
              font_size = 17.0\n",
         )
         .unwrap_or_else(|error| panic!("the passed tasks theme parses: {error}"));
-        let style = resolve_section(&theme, SectionId::OverlayPanel);
+        let style = resolve(&theme, SectionId::OverlayPanel);
         let mut element = panel.element_with_style(&style);
         let drawn = element.style();
         assert_eq!(drawn.text.color, Some(hex("#123456").into()));

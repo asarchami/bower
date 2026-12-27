@@ -1,7 +1,7 @@
 //! The pane view: one virtualized list of the rows of one directory
 //! (design section 5, R-2, N-2).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,12 +24,9 @@ use crate::gpui_prelude::{
     ParentElement, Pixels, Point, Rgba, Role, Stateful, StatefulInteractiveElement, Styled,
     TestSupportExt, WeakEntity, Window, div, px,
 };
-use crate::layout_metrics::{LayoutMetrics, LayoutRole, RoleMetrics};
+use crate::layout_metrics::{LayoutMetrics, RoleMetrics};
 use crate::root::Root;
-use crate::surface::{
-    ResolvedHeading, ResolvedIcons, ResolvedSection, ResolvedShape, ResolvedSurface, SectionId,
-    resolve_section,
-};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 /// The height of one row at the default text size, in logical pixels.
 pub const ROW_HEIGHT: f32 = 22.0;
@@ -44,177 +41,15 @@ const SIZE_COLUMN: usize = 10;
 /// The character width of the modified column of `LineMode::All` (R-4, A-5).
 const MODIFIED_COLUMN: usize = 16;
 
-/// The layout queries of one pane style.
-///
-/// This trait bridges the old flat surface for the W5 callers.
-pub trait PaneStyle {
-    /// The height of one row.
-    fn pane_row_height(&self) -> Pixels;
-
-    /// The width of one `Details` column.
-    fn pane_details_width(&self, column: DetailsColumn) -> Pixels;
-
-    /// The background colour of one `Details` header cell.
-    fn pane_header_background(&self, hovered: bool) -> Rgba;
-
-    /// The text colour of one `Details` header cell.
-    fn pane_header_colour(&self, active: bool) -> Rgba;
-}
-
-impl PaneStyle for ResolvedSection {
-    fn pane_row_height(&self) -> Pixels {
-        LayoutMetrics::for_text_size(self.font.size)
-            .pane()
-            .row_height
-    }
-
-    fn pane_details_width(&self, column: DetailsColumn) -> Pixels {
-        let role = LayoutMetrics::for_text_size(self.font.size).pane();
-        match column {
-            DetailsColumn::Size => role.details_size_width,
-            DetailsColumn::Modified => role.details_modified_width,
-            DetailsColumn::Permissions => role.details_permissions_width,
-            DetailsColumn::Owner => role.details_owner_width,
-            DetailsColumn::Group => role.details_group_width,
-            DetailsColumn::Type => role.details_type_width,
-        }
-    }
-
-    fn pane_header_background(&self, hovered: bool) -> Rgba {
-        if hovered { self.hover_bg } else { self.bg }
-    }
-
-    fn pane_header_colour(&self, active: bool) -> Rgba {
-        if active { self.fg } else { self.muted }
-    }
-}
-
-impl PaneStyle for ResolvedSurface {
-    fn pane_row_height(&self) -> Pixels {
-        self.shape.row_height
-    }
-
-    fn pane_details_width(&self, column: DetailsColumn) -> Pixels {
-        match column {
-            DetailsColumn::Size => self.shape.details_size_width,
-            DetailsColumn::Modified => self.shape.details_modified_width,
-            DetailsColumn::Permissions => self.shape.details_permissions_width,
-            DetailsColumn::Owner => self.shape.details_owner_width,
-            DetailsColumn::Group => self.shape.details_group_width,
-            DetailsColumn::Type => self.shape.details_type_width,
-        }
-    }
-
-    fn pane_header_background(&self, hovered: bool) -> Rgba {
-        if hovered { self.hover_bg } else { self.bg }
-    }
-
-    fn pane_header_colour(&self, active: bool) -> Rgba {
-        if active { self.fg } else { self.muted_fg }
-    }
-}
-
-/// The icon map of one old flat surface (W5 compatibility).
-fn icon_map(icons: &ResolvedIcons) -> BTreeMap<String, Rgba> {
-    [
-        ("dir", icons.dir),
-        ("file", icons.file),
-        ("symlink", icons.symlink),
-        ("broken", icons.broken),
-        ("sidebar", icons.sidebar),
-    ]
-    .into_iter()
-    .map(|(class, colour)| (class.to_string(), colour))
-    .collect()
-}
-
-/// Build an old flat surface from one resolved section (W5 compatibility).
-fn compat_surface(section: &ResolvedSection, role: RoleMetrics) -> ResolvedSurface {
-    let metrics = LayoutMetrics::for_text_size(section.font.size);
-    let heading = ResolvedHeading {
-        size: section.heading_size,
-        color: section.muted,
-        margin_top: metrics.heading_margin_top,
-        padding_top: metrics.heading_padding_top,
-        border_color: section.border.color,
-        border_width: section.border.width,
-    };
-    ResolvedSurface {
-        bg: section.bg,
-        fg: section.fg,
-        accent: section.accent,
-        muted_fg: section.muted,
-        hidden_fg: section.hidden,
-        rejected: section.danger,
-        hover_bg: section.hover_bg,
-        active_bg: section.active_bg,
-        marked_bg: section.marked_bg,
-        opacity: section.opacity,
-        icon: icon_map(&section.icons),
-        font: section.font.clone(),
-        heading,
-        border: section.border.clone(),
-        radius: section.radius,
-        shape: ResolvedShape {
-            metrics: role,
-            icon_size: section.icon_size,
-        },
-        caret: section.caret.clone(),
-        separator: section.separator.clone(),
-        shadow: section.shadow.clone(),
-    }
-}
-
-/// Read one resolved pane section from an old flat surface (W5 compatibility).
-fn section_from_surface(surface: &ResolvedSurface) -> ResolvedSection {
-    let icons = ResolvedIcons {
-        dir: surface.icon.get("dir").copied().unwrap_or(surface.fg),
-        file: surface.icon.get("file").copied().unwrap_or(surface.fg),
-        symlink: surface
-            .icon
-            .get("symlink")
-            .copied()
-            .unwrap_or(surface.muted_fg),
-        broken: surface
-            .icon
-            .get("broken")
-            .copied()
-            .unwrap_or(surface.rejected),
-        sidebar: surface
-            .icon
-            .get("sidebar")
-            .copied()
-            .unwrap_or(surface.muted_fg),
-    };
-    ResolvedSection {
-        bg: surface.bg,
-        fg: surface.fg,
-        muted: surface.muted_fg,
-        hidden: surface.hidden_fg,
-        accent: surface.accent,
-        danger: surface.rejected,
-        clear: crate::colour::clear(),
-        hover_bg: surface.hover_bg,
-        active_bg: surface.active_bg,
-        marked_bg: surface.marked_bg,
-        opacity: surface.opacity,
-        radius: surface.radius,
-        font: surface.font.clone(),
-        small_size: surface.font.size,
-        heading_size: surface.heading.size,
-        icon_size: surface.shape.icon_size,
-        icons,
-        border: surface.border.clone(),
-        caret: surface.caret.clone(),
-        separator: surface.separator.clone(),
-        shadow: surface.shadow.clone(),
-    }
+/// The geometry of the pane role at one resolved text size.
+fn pane_role(style: &ResolvedSection) -> RoleMetrics {
+    LayoutMetrics::for_text_size(style.font.size).pane()
 }
 
 /// The height of one row from the resolved pane surface, in logical pixels
 /// (D-262).
-pub fn row_height<S: PaneStyle + ?Sized>(style: &S) -> f32 {
-    style.pane_row_height().as_f32()
+pub fn row_height(style: &ResolvedSection) -> f32 {
+    pane_role(style).row_height.as_f32()
 }
 
 /// The rows that one viewport shows, with the overscan of the kit.
@@ -242,13 +77,13 @@ pub fn selected_item_anchor(
     pane_bounds: (f32, f32, f32, f32),
 ) -> (f32, f32) {
     let theme = Theme::default();
-    let surface = resolve_section(&theme, SectionId::MainPane);
+    let surface = resolve(&theme, SectionId::MainPane);
     selected_item_anchor_with(&surface, cursor, scroll_offset, pane_bounds)
 }
 
 /// The top-left anchor directly below the selected row for one surface (R-5).
-pub fn selected_item_anchor_with<S: PaneStyle + ?Sized>(
-    surface: &S,
+pub fn selected_item_anchor_with(
+    surface: &ResolvedSection,
     row: usize,
     offset: f32,
     area: (f32, f32, f32, f32),
@@ -280,7 +115,7 @@ impl DetailsHeader {
     }
 
     /// The fixed column width, or `None` for the flex name column (R-3).
-    pub fn width<S: PaneStyle + ?Sized>(self, surface: &S) -> Option<Pixels> {
+    pub fn width(self, surface: &ResolvedSection) -> Option<Pixels> {
         match self {
             Self::Name => None,
             Self::Column(column) => Some(details_column_width(column, surface)),
@@ -301,8 +136,16 @@ pub fn details_column_label(column: DetailsColumn) -> &'static str {
 }
 
 /// The aligned width of one configurable `Details` column (R-3).
-pub fn details_column_width<S: PaneStyle + ?Sized>(column: DetailsColumn, surface: &S) -> Pixels {
-    surface.pane_details_width(column)
+pub fn details_column_width(column: DetailsColumn, surface: &ResolvedSection) -> Pixels {
+    let role = pane_role(surface);
+    match column {
+        DetailsColumn::Size => role.details_size_width,
+        DetailsColumn::Modified => role.details_modified_width,
+        DetailsColumn::Permissions => role.details_permissions_width,
+        DetailsColumn::Owner => role.details_owner_width,
+        DetailsColumn::Group => role.details_group_width,
+        DetailsColumn::Type => role.details_type_width,
+    }
 }
 
 /// The active `Details` header of one sort key (R-3).
@@ -335,10 +178,7 @@ pub struct DetailsHeaderCell {
 }
 
 /// The header cells of one `Details` pane (R-3).
-pub fn details_header_cells<S: PaneStyle + ?Sized>(
-    rows: &RowSource,
-    surface: &S,
-) -> Vec<DetailsHeaderCell> {
+pub fn details_header_cells(rows: &RowSource, surface: &ResolvedSection) -> Vec<DetailsHeaderCell> {
     let active = active_details_header(rows.sort);
     let mut cells = Vec::with_capacity(rows.details_columns.len() + 1);
     let targets = std::iter::once(DetailsHeader::Name).chain(
@@ -394,10 +234,10 @@ fn owner_name(names: &std::collections::HashMap<u32, String>, id: u32) -> String
 }
 
 /// The aligned cells of one `Details` row (R-3).
-pub fn details_row_cells<S: PaneStyle + ?Sized>(
+pub fn details_row_cells(
     rows: &RowSource,
     index: usize,
-    surface: &S,
+    surface: &ResolvedSection,
 ) -> Option<Vec<DetailsRowCell>> {
     let entry = rows.entry(index)?;
     let mut cells = Vec::with_capacity(rows.details_columns.len() + 1);
@@ -418,13 +258,17 @@ pub fn details_row_cells<S: PaneStyle + ?Sized>(
 }
 
 /// The background colour of one `Details` header cell (R-3, C-2).
-pub fn details_header_background<S: PaneStyle + ?Sized>(surface: &S, hovered: bool) -> Rgba {
-    surface.pane_header_background(hovered)
+pub fn details_header_background(surface: &ResolvedSection, hovered: bool) -> Rgba {
+    if hovered {
+        surface.hover_bg
+    } else {
+        surface.bg
+    }
 }
 
 /// The text colour of one `Details` header cell (R-3).
-pub fn details_header_colour<S: PaneStyle + ?Sized>(surface: &S, active: bool) -> Rgba {
-    surface.pane_header_colour(active)
+pub fn details_header_colour(surface: &ResolvedSection, active: bool) -> Rgba {
+    if active { surface.fg } else { surface.muted }
 }
 
 // The size text and the short age live in `bower-shared`, so a row and the
@@ -1050,8 +894,8 @@ fn same_handler<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
 /// The inputs of one pane delegate (R-148).
 struct DelegateInput {
     source: RowSource,
-    surface: ResolvedSurface,
-    drag: ResolvedSurface,
+    surface: ResolvedSection,
+    drag: ResolvedSection,
     focused: bool,
 }
 
@@ -1070,9 +914,9 @@ pub struct PaneDelegate {
     /// The selected row of the kit, or `None` when the pane has no focus.
     pub selected: Option<usize>,
     /// The resolved style of the pane (R-251 to R-263).
-    pub surface: ResolvedSurface,
+    pub surface: ResolvedSection,
     /// The resolved style of the pane drop marks (R-251 to R-263).
-    pub drag: ResolvedSurface,
+    pub drag: ResolvedSection,
     /// True when the pane holds the app focus (D-55).
     pub focused: bool,
     /// The row under the pointer (D-57).
@@ -1202,24 +1046,24 @@ impl PaneDelegate {
         cx: &mut Context<ListState<PaneDelegate>>,
     ) -> Option<ListItem> {
         let entry = self.source.entry(index)?;
-        let style = section_from_surface(&self.surface);
-        let drag = section_from_surface(&self.drag);
-        let role = LayoutMetrics::for_text_size(style.font.size).pane();
+        let style = &self.surface;
+        let drag = &self.drag;
+        let role = pane_role(style);
         let state = self.row_state(index);
         let label =
             accessibility::row_label(&self.source.label(index), state.marked, state.current);
-        let background = self.row_background(&style, &drag, index, state);
+        let background = self.row_background(style, drag, index, state);
         let mut row = ListItem::new(("row", index))
             .accessibility_label(label)
-            .h(px(row_height(&style)))
+            .h(px(row_height(style)))
             .text_size(px(style.font.size))
             .text_color(style.fg)
             .bg(background)
             .selected(state.current && self.focused)
             .border_l(style.border.focus_width)
-            .border_color(self.row_border(&style, state, background))
+            .border_color(self.row_border(style, state, background))
             .rounded(style.radius)
-            .child(self.row_content(&style, &role, index, entry));
+            .child(self.row_content(style, &role, index, entry));
         if let Some(sink) = &self.pointer {
             row = row.on_hover(pane_row_hover_handler(
                 sink.clone(),
@@ -1227,7 +1071,7 @@ impl PaneDelegate {
                 entry.name_lossy().into_owned(),
             ));
         }
-        let row = self.styled_list_row(&style, row);
+        let row = self.styled_list_row(style, row);
         let Some(sink) = self.pointer.clone() else {
             return Some(row);
         };
@@ -1374,8 +1218,8 @@ impl ListDelegate for PaneDelegate {
 struct PaneConfig<'a> {
     rows: RowInput<'a>,
     clip: Vec<Option<ClipFlag>>,
-    surface: ResolvedSurface,
-    drag: ResolvedSurface,
+    surface: ResolvedSection,
+    drag: ResolvedSection,
     focused: bool,
 }
 
@@ -1404,9 +1248,9 @@ pub struct PaneView {
     /// The text and the flags of the rows.
     pub rows: RowSource,
     /// The resolved style of the pane (R-251 to R-263).
-    pub surface: ResolvedSurface,
+    pub surface: ResolvedSection,
     /// The resolved style of the pane drop marks (R-251 to R-263).
-    pub drag: ResolvedSurface,
+    pub drag: ResolvedSection,
     /// True when the pane holds the app focus (D-55).
     pub focused: bool,
 }
@@ -1425,10 +1269,9 @@ impl PaneView {
 
     /// Build the pane view from one input group (R-148).
     pub fn new(input: PaneViewInput<'_>) -> Self {
-        let pane = resolve_section(&input.theme, SectionId::MainPane);
-        let metrics = LayoutMetrics::for_text_size(pane.font.size);
-        let surface = compat_surface(&pane, metrics.pane());
-        let drag = compat_surface(&pane, metrics.role(LayoutRole::Drag));
+        let pane = resolve(&input.theme, SectionId::MainPane);
+        let surface = pane.clone();
+        let drag = pane;
         Self::from_config(PaneConfig {
             rows: RowInput {
                 pane: input.pane,
@@ -1526,7 +1369,7 @@ fn pane_view_snapshot<C: AppContext>(
 ) -> PaneElementSnapshot {
     state.read_with(cx, |list, _| {
         let delegate = list.delegate();
-        let surface = section_from_surface(&delegate.surface);
+        let surface = delegate.surface.clone();
         PaneElementSnapshot {
             cells: details_header_cells(&delegate.source, &surface),
             hover: delegate.hover_header,
@@ -1664,20 +1507,19 @@ mod tests {
     }
 
     fn delegate_of(theme: &Theme) -> PaneDelegate {
-        let pane = resolve_section(theme, SectionId::MainPane);
-        let metrics = LayoutMetrics::for_text_size(pane.font.size);
+        let pane = resolve(theme, SectionId::MainPane);
         PaneDelegate::new(DelegateInput {
             source: source(4, LineMode::Name),
-            surface: compat_surface(&pane, metrics.pane()),
-            drag: compat_surface(&pane, metrics.role(LayoutRole::Drag)),
+            surface: pane.clone(),
+            drag: pane,
             focused: true,
         })
     }
 
     fn delegate_styles(theme: &Theme) -> (ResolvedSection, ResolvedSection) {
         (
-            resolve_section(theme, SectionId::MainPane),
-            resolve_section(theme, SectionId::MainPane),
+            resolve(theme, SectionId::MainPane),
+            resolve(theme, SectionId::MainPane),
         )
     }
 
@@ -1752,18 +1594,18 @@ mod tests {
     #[test]
     fn a_row_holds_the_theme_text_and_the_row_space() {
         let theme = Theme::default();
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         assert_eq!(row_height(&style), ROW_HEIGHT);
         let mut larger = theme.clone();
         larger.typography.size = Some(15.0);
-        let style = resolve_section(&larger, SectionId::MainPane);
+        let style = resolve(&larger, SectionId::MainPane);
         assert_eq!(row_height(&style), 24.0);
     }
 
     #[test]
     fn the_default_pane_surface_matches_the_current_look() {
         let theme = shipped();
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         let role = LayoutMetrics::for_text_size(style.font.size).pane();
         assert_eq!(style.bg, hex("#14161a"));
         assert_eq!(style.fg, hex("#e8e6e3"));
@@ -1830,7 +1672,7 @@ mod tests {
     #[test]
     fn a_pane_override_changes_the_row_style_and_row_height() {
         let theme = pane_override_theme();
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         let role = LayoutMetrics::for_text_size(style.font.size).pane();
         assert_eq!(style.bg, hex("#010203"));
         assert_eq!(style.fg, hex("#040506"));
@@ -1873,7 +1715,7 @@ mod tests {
              danger = \"#212223\"\n\
              accent = \"#313233\"\n",
         );
-        let pane = resolve_section(&theme, SectionId::MainPane);
+        let pane = resolve(&theme, SectionId::MainPane);
         let mut delegate = delegate_of(&theme);
         let plain = row_state(false, false);
         for (look, colour) in [
@@ -1911,22 +1753,9 @@ mod tests {
             theme: theme.clone(),
             focused: true,
         });
-        let expected = resolve_section(&theme, SectionId::MainPane);
-        let surface = section_from_surface(&view.surface);
-        assert_eq!(surface.bg, expected.bg);
-        assert_eq!(surface.fg, expected.fg);
-        assert_eq!(surface.muted, expected.muted);
-        assert_eq!(surface.hidden, expected.hidden);
-        assert_eq!(surface.accent, expected.accent);
-        assert_eq!(surface.danger, expected.danger);
-        assert_eq!(surface.marked_bg, expected.marked_bg);
-        assert_eq!(surface.icons, expected.icons);
-        assert_eq!(surface.border, expected.border);
-        assert_eq!(surface.font, expected.font);
-        let drag = section_from_surface(&view.drag);
-        assert_eq!(drag.bg, expected.bg);
-        assert_eq!(drag.marked_bg, expected.marked_bg);
-        assert_eq!(drag.font, expected.font);
+        let expected = resolve(&theme, SectionId::MainPane);
+        assert_eq!(view.surface, expected);
+        assert_eq!(view.drag, expected);
         assert_eq!(view.rows.count(), 1);
     }
 
@@ -2170,7 +1999,7 @@ mod tests {
     #[test]
     fn a_broken_symlink_uses_the_broken_icon_colour() {
         let theme = shipped();
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         let delegate = delegate_of(&theme);
         let mut broken = entry("broken", 0);
         broken.kind = Kind::Symlink;
@@ -2276,12 +2105,12 @@ mod tests {
     #[test]
     fn selected_anchor_sits_below_the_selected_details_row() {
         let theme = shipped();
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         let row = row_height(&style);
         let bounds = (100.0, 50.0, 800.0, 600.0);
         let details = selected_item_anchor_with(&style, 2, 10.0, bounds);
         assert_eq!(details, (100.0, 40.0 + 4.0 * row));
-        let default_style = resolve_section(&Theme::default(), SectionId::MainPane);
+        let default_style = resolve(&Theme::default(), SectionId::MainPane);
         assert_eq!(
             selected_item_anchor(1, 0.0, bounds),
             selected_item_anchor_with(&default_style, 1, 0.0, bounds)
@@ -2292,7 +2121,7 @@ mod tests {
     #[test]
     fn details_headers_show_enabled_columns_and_widths() {
         let theme = shipped();
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         let role = LayoutMetrics::for_text_size(style.font.size).pane();
         let rows = details_source();
         let cells = details_header_cells(&rows, &style);
@@ -2326,7 +2155,7 @@ mod tests {
     #[test]
     fn details_headers_show_sort_chevrons() {
         let theme = shipped();
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         let mut rows = details_source();
         let cells = details_header_cells(&rows, &style);
         assert_eq!(
@@ -2362,7 +2191,7 @@ mod tests {
     #[test]
     fn details_row_cells_align_values_and_widths() {
         let theme = shipped();
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         let role = LayoutMetrics::for_text_size(style.font.size).pane();
         let rows = details_source();
         let cells = details_row_cells(&rows, 0, &style).expect("the first row holds cells");
@@ -2397,7 +2226,7 @@ mod tests {
     #[test]
     fn details_owner_group_names_and_all_sort_headers_work() {
         let theme = shipped();
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         let mut rows = rows_of(
             vec![{
                 let mut entry = Entry::file("alpha.txt");
@@ -2442,7 +2271,7 @@ mod tests {
     #[test]
     fn hover_states_use_the_theme_hover_tint() {
         let theme = shipped();
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         assert_eq!(details_header_background(&style, false), style.bg);
         assert_eq!(details_header_background(&style, true), style.hover_bg);
         assert_eq!(details_header_colour(&style, true), style.fg);

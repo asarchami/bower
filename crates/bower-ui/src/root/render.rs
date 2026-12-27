@@ -25,7 +25,7 @@ use crate::pane::{
     DetailsColumnsHandler, DetailsHeader, DetailsSortHandler, PaneCallbacks, PaneDelegate, PaneView,
 };
 use crate::status::StatusView;
-use crate::surface::{ResolvedSection, SectionId, resolve_section};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 use super::Root;
 use super::drag::{RESIZE_GUTTER_WIDTH, ResizeTarget, walk_drag, walk_sidebar_tooltip};
@@ -135,7 +135,7 @@ fn caret_box(style: &ResolvedSection) -> Div {
 
 /// Build the styled pane header row without its text (R-125, R-103).
 fn pane_header_shell(theme: &Theme) -> (Div, ResolvedSection, RoleMetrics) {
-    let style = resolve_section(theme, SectionId::MainHeader);
+    let style = resolve(theme, SectionId::MainHeader);
     let role = LayoutMetrics::for_text_size(style.font.size).pane_header();
     let header = surface_box(
         div().flex().flex_row(),
@@ -163,7 +163,7 @@ fn pane_header_element(theme: &Theme, text: String) -> Div {
 /// Build the empty pane column from the resolved `main.pane` section
 /// (design section 5).
 fn pane_empty_element(theme: &Theme, at: String) -> Div {
-    let style = resolve_section(theme, SectionId::MainPane);
+    let style = resolve(theme, SectionId::MainPane);
     let role = LayoutMetrics::for_text_size(style.font.size).role(LayoutRole::PaneEmpty);
     let column = surface_box(
         div().flex().flex_col().flex_1(),
@@ -183,7 +183,7 @@ fn pane_empty_element(theme: &Theme, at: String) -> Div {
 
 /// Build the prompt row from the resolved `main.status` section (R-70).
 fn prompt_element(theme: &Theme, prompt: String) -> Div {
-    let style = resolve_section(theme, SectionId::MainStatus);
+    let style = resolve(theme, SectionId::MainStatus);
     let role = LayoutMetrics::for_text_size(style.font.size).role(LayoutRole::Prompt);
     let row = surface_box(div().h(role.height), &style, role.padding_x, role.padding_y)
         .text_color(style.accent);
@@ -199,7 +199,7 @@ fn prompt_element(theme: &Theme, prompt: String) -> Div {
 /// The height of the status row from the resolved `main.status` section
 /// (R-135).
 fn status_bar_height(theme: &Theme) -> f32 {
-    let style = resolve_section(theme, SectionId::MainStatus);
+    let style = resolve(theme, SectionId::MainStatus);
     LayoutMetrics::for_text_size(style.font.size)
         .status()
         .height
@@ -543,9 +543,9 @@ impl Root {
     /// Build the editable path bar from the resolved `main.header` and
     /// `overlay.input` sections (R-1).
     fn path_bar_element(&self, pane_id: PaneId) -> impl IntoElement + use<> {
-        let style = resolve_section(&self.theme, SectionId::MainHeader);
+        let style = resolve(&self.theme, SectionId::MainHeader);
         let role = LayoutMetrics::for_text_size(style.font.size).pane_header();
-        let field_style = resolve_section(&self.theme, SectionId::OverlayInput);
+        let field_style = resolve(&self.theme, SectionId::OverlayInput);
         let field_role = LayoutMetrics::for_text_size(field_style.font.size).input_field();
         let mut bar = surface_box(
             div().flex().flex_row().items_center().gap(role.item_gap),
@@ -582,7 +582,7 @@ impl Root {
     /// The colour of one resize gutter from the resolved `pane` surface
     /// (R-5).
     pub(super) fn resize_gutter_colour(&self, target: ResizeTarget) -> Rgba {
-        let style = resolve_section(&self.theme, SectionId::MainPane);
+        let style = resolve(&self.theme, SectionId::MainPane);
         let hovered = match target {
             ResizeTarget::Sidebar => self.sidebar_gutter_hover,
             ResizeTarget::Split(_) => self.split_gutter_hover,
@@ -689,7 +689,6 @@ impl Root {
     }
 
     /// Add one pane list below its header row (R-125, R-11, R-176, R-177).
-    #[allow(deprecated)]
     fn pane_box(&self, input: PaneBoxInput<'_>, cx: &mut Context<Self>) -> AnyElement {
         let PaneBoxInput {
             boxed,
@@ -908,7 +907,7 @@ impl Root {
     /// Build the floating full-name tooltip of a truncated pane row (R-2).
     fn pane_item_tooltip_element(&self, window_size: (f32, f32)) -> Option<AnyElement> {
         let (_, _, name, anchor) = self.pane_hover_tooltip.as_ref()?;
-        let style = resolve_section(&self.theme, SectionId::OverlayTooltip);
+        let style = resolve(&self.theme, SectionId::OverlayTooltip);
         let role = LayoutMetrics::for_text_size(style.font.size).tooltip();
         let (x, y) = tooltip_origin(&style, name, *anchor, window_size);
         let tooltip = panel_box(&style, &role)
@@ -930,7 +929,7 @@ impl Root {
         pointer: (f32, f32),
     ) -> Option<AnyElement> {
         let (id, text) = self.active_pane_tooltip()?;
-        let style = resolve_section(&self.theme, SectionId::OverlayTooltip);
+        let style = resolve(&self.theme, SectionId::OverlayTooltip);
         let role = LayoutMetrics::for_text_size(style.font.size).tooltip();
         let (x, y) = tooltip_origin(&style, text, pointer, window_size);
         let tooltip = panel_box(&style, &role)
@@ -971,9 +970,9 @@ impl Root {
             notices,
             theme: self.theme.clone(),
         };
-        let notices_style = resolve_section(&self.theme, SectionId::OverlayNotice);
+        let notices_style = resolve(&self.theme, SectionId::OverlayNotice);
         let notices_role = LayoutMetrics::for_text_size(notices_style.font.size).notices();
-        let status = resolve_section(&self.theme, SectionId::MainStatus);
+        let status = resolve(&self.theme, SectionId::MainStatus);
         let status_height = LayoutMetrics::for_text_size(status.font.size)
             .status()
             .height;
@@ -996,7 +995,7 @@ impl Root {
         let paint = SidebarPaint {
             drop_mark: self.sidebar_drop_mark(),
             heading_drop: self.sidebar_heading_drop_mark(),
-            hover_bg: resolve_section(&self.theme, SectionId::Sidebar).hover_bg,
+            hover_bg: resolve(&self.theme, SectionId::Sidebar).hover_bg,
         };
         let place_sections: Vec<SidebarSection> = self
             .state
@@ -1452,7 +1451,7 @@ impl Root {
     /// Set the list hover and active tokens from the resolved pane surface
     /// (D-57, D-263).
     fn set_hover_tokens(&mut self, cx: &mut Context<Self>) {
-        let pane = resolve_section(&self.theme, SectionId::MainPane);
+        let pane = resolve(&self.theme, SectionId::MainPane);
         let hsla: crate::gpui_prelude::Hsla = pane.hover_bg.into();
         let cursor: crate::gpui_prelude::Hsla = pane.active_bg.into();
         let theme = crate::gpui_prelude::component::Theme::global_mut(cx);
@@ -1520,9 +1519,9 @@ impl Root {
 impl Root {
     /// Build the window frame around the sidebar and the main column (R-1).
     fn frame_element(&self, sidebar: Div, main: Div, cx: &mut Context<Self>) -> Div {
-        let style = resolve_section(&self.theme, SectionId::Window);
+        let style = resolve(&self.theme, SectionId::Window);
         let surface = style.bg;
-        let sidebar_bg = resolve_section(&self.theme, SectionId::Sidebar).bg;
+        let sidebar_bg = resolve(&self.theme, SectionId::Sidebar).bg;
         let border = style.border.color;
         let border_width = style.border.width;
         let regions = div()
@@ -1595,7 +1594,7 @@ impl Root {
     fn drag_ghost_element(&self) -> Option<Div> {
         let label = self.drag_ghost_text()?;
         let drag = self.drag.as_ref()?;
-        let style = resolve_section(&self.theme, SectionId::OverlayTooltip);
+        let style = resolve(&self.theme, SectionId::OverlayTooltip);
         let role = LayoutMetrics::for_text_size(style.font.size).tooltip();
         let ghost = div()
             .absolute()
@@ -1886,7 +1885,6 @@ fn attach_pane_box_move(
 }
 
 /// Attach the wheel scroll to one pane box (R-177, D-169).
-#[allow(deprecated)]
 fn attach_pane_box_scroll(
     body: Stateful<Div>,
     pane_id: PaneId,
@@ -1894,7 +1892,7 @@ fn attach_pane_box_scroll(
     context: &Context<Root>,
 ) -> Stateful<Div> {
     let scroll_list = list.clone();
-    body.on_scroll_wheel(
+    body.on_scroll(
         context.listener(move |root, event: &ScrollEvent, window, cx| {
             cx.stop_propagation();
             let changed = root.scroll_pane(pane_id, event.delta);
@@ -2184,9 +2182,9 @@ mod tests {
     #[test]
     fn the_default_pane_header_empty_column_and_prompt_keep_the_look() {
         let theme = Theme::default();
-        let header_style = resolve_section(&theme, SectionId::MainHeader);
-        let pane_style = resolve_section(&theme, SectionId::MainPane);
-        let status_style = resolve_section(&theme, SectionId::MainStatus);
+        let header_style = resolve(&theme, SectionId::MainHeader);
+        let pane_style = resolve(&theme, SectionId::MainPane);
+        let status_style = resolve(&theme, SectionId::MainStatus);
         let mut header = pane_header_element(&theme, "archive:/tmp/a.zip:/inner".to_string());
         let style = header.style();
         assert_eq!(style.background, Some(header_style.bg.into()));
@@ -2307,7 +2305,7 @@ mod tests {
         assert!(root.drag_move((20.0, 20.0), mods, Instant::now()));
         let mut ghost = root.drag_ghost_element().expect("the drag ghost");
         let style = ghost.style();
-        let tooltip = resolve_section(&root.theme, SectionId::OverlayTooltip);
+        let tooltip = resolve(&root.theme, SectionId::OverlayTooltip);
         assert_eq!(style.opacity, Some(0.55));
         assert_eq!(style.background, Some(hex("#010203").into()));
         assert_eq!(style.border_color, Some(tooltip.accent.into()));

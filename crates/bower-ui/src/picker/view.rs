@@ -62,7 +62,7 @@ use crate::picker::model::{
 };
 use crate::picker::run::{PickerOutcomeMessage, PickerRunConfig};
 use crate::sidebar::SidebarView;
-use crate::surface::{ResolvedSection, SectionId, resolve_section};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 /// The minimum number of rows that a picker list or places column draws (D-4).
 const MIN_VISIBLE_ROWS: usize = 4;
@@ -242,19 +242,19 @@ impl PickerSurfaces {
     /// Resolve the shared main sections and the `Picker` overrides one time.
     fn resolve(theme: &Theme) -> Self {
         Self {
-            window: resolve_section(theme, SectionId::Window),
-            path: resolve_section(theme, SectionId::MainHeader),
-            path_field: resolve_section(theme, SectionId::OverlayInput),
-            places: resolve_section(theme, SectionId::Sidebar),
-            entries: resolve_section(theme, SectionId::MainPane),
-            filter: resolve_section(theme, SectionId::Picker),
-            choices: resolve_section(theme, SectionId::Picker),
-            save: resolve_section(theme, SectionId::Picker),
-            new_folder: resolve_section(theme, SectionId::Picker),
-            dialog: resolve_section(theme, SectionId::Picker),
-            messages: resolve_section(theme, SectionId::OverlayNotice),
-            tooltip: resolve_section(theme, SectionId::OverlayTooltip),
-            menu: resolve_section(theme, SectionId::OverlayMenu),
+            window: resolve(theme, SectionId::Window),
+            path: resolve(theme, SectionId::MainHeader),
+            path_field: resolve(theme, SectionId::OverlayInput),
+            places: resolve(theme, SectionId::Sidebar),
+            entries: resolve(theme, SectionId::MainPane),
+            filter: resolve(theme, SectionId::Picker),
+            choices: resolve(theme, SectionId::Picker),
+            save: resolve(theme, SectionId::Picker),
+            new_folder: resolve(theme, SectionId::Picker),
+            dialog: resolve(theme, SectionId::Picker),
+            messages: resolve(theme, SectionId::OverlayNotice),
+            tooltip: resolve(theme, SectionId::OverlayTooltip),
+            menu: resolve(theme, SectionId::OverlayMenu),
         }
     }
 
@@ -264,8 +264,10 @@ impl PickerSurfaces {
             PickerHover::Place(_) => &self.places,
             PickerHover::Breadcrumb(_) | PickerHover::Path => &self.path,
             PickerHover::Row(_) | PickerHover::ListEmpty => &self.entries,
-            PickerHover::Filter | PickerHover::FilterOption(_) => &self.filter,
-            PickerHover::QuickFilterField | PickerHover::QuickFilterClear => &self.filter,
+            PickerHover::Filter
+            | PickerHover::FilterOption(_)
+            | PickerHover::QuickFilterField
+            | PickerHover::QuickFilterClear => &self.filter,
             PickerHover::SortHeader(_) => &self.entries,
             PickerHover::MenuRow(_) => &self.menu,
             PickerHover::Choice(_) | PickerHover::ChoiceOption { .. } => &self.choices,

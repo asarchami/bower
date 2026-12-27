@@ -22,7 +22,7 @@ use crate::gpui_prelude::{
 };
 use crate::layout_metrics::LayoutMetrics;
 use crate::pane::{DropLook, PaneDelegate, PaneDrag};
-use crate::surface::{ResolvedSection, SectionId, resolve_section};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 use super::Root;
 use super::model::{focus_pane, pane_mut_by_id, split_plan};
@@ -539,7 +539,7 @@ impl Root {
     /// The full name of one sidebar row when its drawn name truncates (R-9).
     fn sidebar_truncated_name(&self, index: usize, window_size: (f32, f32)) -> Option<String> {
         let place = self.state.sidebar.places.get(index)?;
-        let style = resolve_section(&self.theme, SectionId::Sidebar);
+        let style = resolve(&self.theme, SectionId::Sidebar);
         let available = self.sidebar_available_width(place, &style, window_size);
         if available <= 0.0 {
             return Some(place.name.clone());
@@ -616,7 +616,7 @@ impl Root {
 
     /// True when one detail row name truncates at the available width (R-2).
     fn pane_item_truncated(&self, pane_id: PaneId, name: &str) -> bool {
-        let style = resolve_section(&self.theme, SectionId::MainPane);
+        let style = resolve(&self.theme, SectionId::MainPane);
         let role = LayoutMetrics::for_text_size(style.font.size).pane();
         let Some(pane) = self
             .state
@@ -1650,7 +1650,7 @@ impl Root {
     /// The theme colour of one drag highlight from the `drag` surface
     /// (R-190).
     pub(crate) fn drag_colour(&self, look: DropLook) -> Rgba {
-        let style = resolve_section(&self.theme, SectionId::MainPane);
+        let style = resolve(&self.theme, SectionId::MainPane);
         drag_colour_from(&style, look)
     }
 
@@ -1692,7 +1692,7 @@ impl Root {
 
     /// The highlight colour and border width of one pane body (R-190).
     pub(crate) fn pane_body_mark(&self, pane: PaneId) -> Option<(Rgba, Pixels)> {
-        let style = resolve_section(&self.theme, SectionId::MainPane);
+        let style = resolve(&self.theme, SectionId::MainPane);
         let look = self.drag_look()?;
         match self.drag_target.as_ref()? {
             DragTarget::PaneBody { pane: target, .. } if *target == pane => {
@@ -1900,7 +1900,7 @@ mod tests {
     #[test]
     fn the_default_drag_marks_keep_the_row_and_palette_colours() {
         let theme = Theme::default();
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         assert_eq!(drag_colour_from(&style, DropLook::Accept), style.marked_bg);
         assert_eq!(drag_colour_from(&style, DropLook::Reject), style.danger);
         assert_eq!(drag_colour_from(&style, DropLook::Duplicate), style.accent);
@@ -1920,7 +1920,7 @@ mod tests {
              danger = \"#303132\"\n\
              border_width = 3.0\n",
         );
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         assert_eq!(drag_colour_from(&style, DropLook::Accept), hex("#101112"));
         assert_eq!(drag_colour_from(&style, DropLook::Reject), hex("#303132"));
         assert_eq!(
@@ -1928,7 +1928,7 @@ mod tests {
             hex("#202122")
         );
         assert_eq!(style.border.width, px(3.0));
-        let pane = resolve_section(&theme, SectionId::MainPane);
+        let pane = resolve(&theme, SectionId::MainPane);
         assert_eq!(pane.marked_bg, hex("#101112"));
         assert_eq!(pane.accent, hex("#202122"));
     }
@@ -1948,7 +1948,7 @@ mod tests {
     fn the_drag_marks_follow_the_main_pane_section_under_a_global_shadow() {
         let theme =
             theme_with("[metrics.shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
-        let style = resolve_section(&theme, SectionId::MainPane);
+        let style = resolve(&theme, SectionId::MainPane);
         assert_eq!(style.shadow.boxes.len(), 1);
         assert_eq!(drag_colour_from(&style, DropLook::Accept), style.marked_bg);
         assert_eq!(drag_colour_from(&style, DropLook::Reject), style.danger);

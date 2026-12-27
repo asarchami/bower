@@ -575,10 +575,9 @@ fn menu_keyboard_open_uses_the_focused_region_target_and_anchor() {
     let mut sidebar = Root::new(state, Theme::default(), handles());
     assert!(sidebar.on_key("M", true, false, false));
     assert_eq!(sidebar.menu_target, MenuTarget::SidebarFixed);
-    let sidebar_style =
-        crate::surface::resolve_section(&sidebar.theme, crate::surface::SectionId::Sidebar);
+    let sidebar_style = crate::surface::resolve(&sidebar.theme, crate::surface::SectionId::Sidebar);
     let heading_style =
-        crate::surface::resolve_section(&sidebar.theme, crate::surface::SectionId::SidebarHeading);
+        crate::surface::resolve(&sidebar.theme, crate::surface::SectionId::SidebarHeading);
     let sidebar_metrics =
         crate::layout_metrics::LayoutMetrics::for_text_size(sidebar_style.font.size);
     let heading_height = heading_style.heading_size

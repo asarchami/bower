@@ -29,7 +29,7 @@ use crate::picker::run::{PickerOutcomeMessage, PickerRunConfig, PickerRunner};
 use crate::picker::view::{
     PickerHover, PickerSurfaces, PickerView, entry_icon, visible_list_rows, visible_place_rows,
 };
-use crate::surface::{ResolvedSection, SectionId, resolve_section};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 fn home() -> Location {
     Location::new_local("/home/ada")
@@ -197,19 +197,19 @@ fn theme_with(extra: &str) -> Theme {
 
 fn surfaces_for_theme(theme: Theme) -> PickerSurfaces {
     PickerSurfaces {
-        window: resolve_section(&theme, SectionId::Window),
-        path: resolve_section(&theme, SectionId::MainHeader),
-        path_field: resolve_section(&theme, SectionId::OverlayInput),
-        places: resolve_section(&theme, SectionId::Sidebar),
-        entries: resolve_section(&theme, SectionId::MainPane),
-        filter: resolve_section(&theme, SectionId::Picker),
-        choices: resolve_section(&theme, SectionId::Picker),
-        save: resolve_section(&theme, SectionId::Picker),
-        new_folder: resolve_section(&theme, SectionId::Picker),
-        dialog: resolve_section(&theme, SectionId::Picker),
-        messages: resolve_section(&theme, SectionId::OverlayNotice),
-        tooltip: resolve_section(&theme, SectionId::OverlayTooltip),
-        menu: resolve_section(&theme, SectionId::OverlayMenu),
+        window: resolve(&theme, SectionId::Window),
+        path: resolve(&theme, SectionId::MainHeader),
+        path_field: resolve(&theme, SectionId::OverlayInput),
+        places: resolve(&theme, SectionId::Sidebar),
+        entries: resolve(&theme, SectionId::MainPane),
+        filter: resolve(&theme, SectionId::Picker),
+        choices: resolve(&theme, SectionId::Picker),
+        save: resolve(&theme, SectionId::Picker),
+        new_folder: resolve(&theme, SectionId::Picker),
+        dialog: resolve(&theme, SectionId::Picker),
+        messages: resolve(&theme, SectionId::OverlayNotice),
+        tooltip: resolve(&theme, SectionId::OverlayTooltip),
+        menu: resolve(&theme, SectionId::OverlayMenu),
     }
 }
 
@@ -410,7 +410,7 @@ fn picker_view_hover_sets_each_surface_and_hover_tint(cx: &mut TestAppContext) {
     );
     let (window, entity) = open_live(view, cx);
     settle(&entity, cx);
-    let places = resolve_section(&Theme::default(), SectionId::Sidebar);
+    let places = resolve(&Theme::default(), SectionId::Sidebar);
     let (hover_bg, cursor_bg) = (places.hover_bg, places.active_bg);
     entity.update(cx, |view, cx| {
         view.model.error = Some("missing".to_string());
@@ -493,8 +493,8 @@ fn picker_row_fills_and_active_marker_come_from_the_theme() {
     theme.palette.marked = Some("#333333".to_string());
     view.theme = theme.clone();
     view.refresh_surfaces();
-    let entries = resolve_section(&theme, SectionId::MainPane);
-    let places = resolve_section(&theme, SectionId::Sidebar);
+    let entries = resolve(&theme, SectionId::MainPane);
+    let places = resolve(&theme, SectionId::Sidebar);
     assert_eq!(entries.active_bg, hex("#111111"));
     assert_eq!(entries.hover_bg, hex("#222222"));
     assert_eq!(entries.marked_bg, hex("#333333"));
@@ -546,7 +546,7 @@ fn picker_places_and_entries_keep_the_built_in_default_look() {
     let theme = shipped_theme();
     let surfaces = surfaces_for_theme(theme.clone());
     let entries_role = picker_entries_role(&surfaces.entries);
-    let heading = resolve_section(&theme, SectionId::SidebarHeading);
+    let heading = resolve(&theme, SectionId::SidebarHeading);
 
     assert_eq!(surfaces.places.bg, hex("#0f1115"));
     assert_eq!(surfaces.places.icon_size, 15.0);
@@ -762,7 +762,7 @@ fn picker_window_and_path_take_section_overrides() {
 fn picker_places_take_section_overrides() {
     let theme = picker_override_theme();
     let surfaces = surfaces_for_theme(theme.clone());
-    let heading = resolve_section(&theme, SectionId::SidebarHeading);
+    let heading = resolve(&theme, SectionId::SidebarHeading);
     let metrics = LayoutMetrics::for_text_size(surfaces.places.font.size);
 
     assert_eq!(surfaces.places.bg, hex("#303030"));
@@ -1012,11 +1012,7 @@ fn picker_matches_the_main_app_in_light_mode() {
         (&light.tooltip, SectionId::OverlayTooltip),
         (&light.menu, SectionId::OverlayMenu),
     ] {
-        assert_eq!(
-            style,
-            &resolve_section(&light_theme, section),
-            "{section:?}"
-        );
+        assert_eq!(style, &resolve(&light_theme, section), "{section:?}");
     }
 }
 
@@ -1066,17 +1062,15 @@ fn picker_row_fills_follow_palette_sidebar_and_main_pane_overrides() {
     view.model.place_cursor = 0;
     assert_eq!(
         view.row_fill(0, false),
-        Some(resolve_section(&theme, SectionId::MainPane).active_bg)
+        Some(resolve(&theme, SectionId::MainPane).active_bg)
     );
     assert_eq!(
         view.place_fill(0),
-        Some(resolve_section(&theme, SectionId::Sidebar).active_bg)
+        Some(resolve(&theme, SectionId::Sidebar).active_bg)
     );
     assert_eq!(
         view.marker_fill(true),
-        resolve_section(&theme, SectionId::MainPane)
-            .border
-            .focus_color
+        resolve(&theme, SectionId::MainPane).border.focus_color
     );
     assert_eq!(view.marker_fill(true), hex("#070809"));
 }
@@ -1103,17 +1097,14 @@ opacity = 0.85
     assert_eq!(surfaces.path_field.border.focus_color, hex("#373839"));
     assert_eq!(
         surfaces.path_field,
-        resolve_section(&theme, SectionId::OverlayInput)
+        resolve(&theme, SectionId::OverlayInput)
     );
     assert_eq!(surfaces.filter.bg, hex("#313233"));
     assert_eq!(surfaces.tooltip.bg, hex("#414243"));
     assert_eq!(surfaces.tooltip.fg, hex("#444546"));
     assert_eq!(surfaces.tooltip.radius, px(7.0));
     assert!((surfaces.tooltip.opacity - 0.85).abs() < 0.001);
-    assert_eq!(
-        surfaces.tooltip,
-        resolve_section(&theme, SectionId::OverlayTooltip)
-    );
+    assert_eq!(surfaces.tooltip, resolve(&theme, SectionId::OverlayTooltip));
 }
 
 #[gpui_kit::test]

@@ -15,7 +15,7 @@ use crate::menu::{self, MenuTarget};
 use crate::pane::{
     PaneDelegate, PanePointerSink, PaneRowClick, PaneView, PaneViewInput, RowSource,
 };
-use crate::surface::{ResolvedSurface, SectionId, resolve_section};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 use crate::tabbar::{TabBar, chips};
 
 use super::model::{
@@ -509,7 +509,7 @@ impl Root {
     /// theme row height and rounds. The cursor clamps to the row range. True
     /// means the cursor moved.
     pub fn scroll_pane(&mut self, pane_id: PaneId, delta: ScrollDelta) -> bool {
-        let pane_style = resolve_section(&self.theme, SectionId::MainPane);
+        let pane_style = resolve(&self.theme, SectionId::MainPane);
         let steps = wheel_row_steps(delta, crate::pane::row_height(&pane_style));
         let Some(tab) = self.state.active_tab_mut() else {
             return false;
@@ -886,7 +886,7 @@ impl Root {
     pub fn rebuild_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A page step moves half a viewport, as vim does (R-3).
         let height = window.viewport_size().height.as_f32();
-        let pane_style = resolve_section(&self.theme, SectionId::MainPane);
+        let pane_style = resolve(&self.theme, SectionId::MainPane);
         let half = (height / crate::pane::row_height(&pane_style) / 2.0) as usize;
         self.state.page_rows = half.max(1);
         self.pane_hover_tooltip = None;
@@ -914,8 +914,8 @@ fn pane_selection_row(_existing: Option<&Entity<ListState<PaneDelegate>>>, curso
 /// One existing list update (R-2 to R-4, D-54).
 struct ListUpdate {
     source: RowSource,
-    pane_style: ResolvedSurface,
-    drag_style: ResolvedSurface,
+    pane_style: ResolvedSection,
+    drag_style: ResolvedSection,
     focused: bool,
     pane_id: PaneId,
     selection_row: usize,

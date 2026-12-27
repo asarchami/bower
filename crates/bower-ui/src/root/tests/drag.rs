@@ -9,7 +9,7 @@ use crate::gpui_prelude::{
     WindowOptions, point, px,
 };
 use crate::pane::{DropLook, PaneDrag};
-use crate::surface::{SectionId, resolve_section};
+use crate::surface::{SectionId, resolve};
 use bower_core::{CmdCtx, Command, CommandId, Group, Outcome, PlaceKind, Registry, TaskView};
 
 fn no_mods() -> DragMods {
@@ -316,7 +316,7 @@ fn shift_drop_gives_a_move_plan_and_moves_the_file() {
     assert_eq!(root.drag_look(), Some(DropLook::Accept));
     assert_eq!(
         root.drag_colour(DropLook::Accept),
-        resolve_section(&root.theme, SectionId::MainPane).marked_bg
+        resolve(&root.theme, SectionId::MainPane).marked_bg
     );
     assert_eq!(
         root.pane_body_colour(PaneId(2)),
@@ -366,7 +366,7 @@ fn ctrl_drop_on_the_source_directory_makes_a_keep_both_duplicate() {
     assert_eq!(root.drag_look(), Some(DropLook::Duplicate));
     assert_eq!(
         root.drag_colour(DropLook::Duplicate),
-        resolve_section(&root.theme, SectionId::MainPane).accent
+        resolve(&root.theme, SectionId::MainPane).accent
     );
     assert!(root.drag_answer.as_ref().unwrap().duplicate);
     assert!(root.drag_release((30.0, 30.0), ctrl));
@@ -389,7 +389,7 @@ fn a_plain_drop_on_the_source_directory_rejects_with_no_plan() {
     assert_eq!(root.drag_look(), Some(DropLook::Reject));
     assert_eq!(
         root.drag_colour(DropLook::Reject),
-        resolve_section(&root.theme, SectionId::MainPane).danger
+        resolve(&root.theme, SectionId::MainPane).danger
     );
     assert!(!root.drag_release((30.0, 30.0), no_mods()));
     assert!(root.tasks.snapshot().is_empty());

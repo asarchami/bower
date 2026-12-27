@@ -19,7 +19,7 @@ use bower_shared::{Location, Scheme};
 use crate::gpui_prelude::ScrollDelta;
 use crate::input::edit_text;
 use crate::rename::{RenameForm, RenameRow};
-use crate::surface::{SectionId, resolve_section};
+use crate::surface::{SectionId, resolve};
 
 use super::Root;
 use super::events::ExternalEvent;
@@ -508,7 +508,7 @@ impl Root {
 
     /// Move the visible rename rows by one wheel event.
     pub(super) fn scroll_bulk_rename_wheel(&mut self, delta: ScrollDelta) -> bool {
-        let pane_style = resolve_section(&self.theme, SectionId::MainPane);
+        let pane_style = resolve(&self.theme, SectionId::MainPane);
         let steps = super::list::wheel_row_steps(delta, crate::pane::row_height(&pane_style));
         let changed = if let Some(state) = self.bulk_rename.as_mut() {
             state.scroll(steps)
