@@ -1,6 +1,6 @@
 # main-panel: tasks
 
-**Progress:** 12/12 tasks across 8 waves
+**Progress:** 12/14 tasks across 9 waves
 
 - [x] W1 2/2 [wave-1.md](waves/wave-1.md) Config schema (`ViewMode`, `DetailsColumn`, `auto_hide_single_tab`) and `.desktop`/MIME app discovery
 - [x] W2 1/1 [wave-2.md](waves/wave-2.md) Core `FocusId::Breadcrumb`, per-pane view modes/columns, wrapping `C-h`/`C-l`, `C-k`/`C-j`, and view commands
@@ -10,6 +10,7 @@
 - [x] W6 1/1 [wave-6.md](waves/wave-6.md) `Root` overlays (`ViewSettings`, `OpenWith` without `Paste`, `Properties` dialog), breadcrumb keyboard nav, and item-anchored `,,`
 - [x] W7 1/1 [wave-7.md](waves/wave-7.md) `Root` breadcrumb toolbar + tooltips, `+`/auto-hide tab bar, view-mode pointer handlers, and full verification gate
 - [x] W8 2/2 [wave-8.md](waves/wave-8.md) Verification fixes: `tab.focus` wrap sync, `Icons` click/scroll sync, `Columns` Enter & horizontal scroll, hidden-tabbar `,,` anchor, and `View settings` anchor
+- [ ] W9 0/2 [wave-9.md](waves/wave-9.md) Verification fixes: scroll-aware `,,` anchors, `Ctrl+j` path-bar exit, C-2 keyboard parity, and R-7 task-file reconciliation
 
 ## Manual checks
 
