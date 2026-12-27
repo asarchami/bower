@@ -26,8 +26,11 @@ Shared interfaces: `docs/theming/design.md` (`Approach` steps 2 and 4, `Edge cas
 | W5-T1 | `root/tests/overlays.rs` needed no edit | The file has no old surface snippets or removed helper assertions. |
 | W5-T1 | `list.rs` still builds bridge surfaces through `PaneView::new` | `PaneView` and `PaneDelegate` keep `ResolvedSurface` callers until W6 removes the bridge. |
 | W5-T1 | Did not refactor pre-existing findings in touched root files | Baseline codescan has the same rule and symbol categories. |
+| W5-T2 | `DiskPersist::theme_mode` treats a missing config file as empty text | The first toggle still creates a minimal config with `general.theme` (A-6). |
+| W5-T2 | Loaded and fallback themes both receive `config.general.theme` | Boot and error recovery must use the selected preset. |
+| W5-T2 | Did not refactor pre-existing findings in touched bower files | Baseline codescan has the same rule and symbol categories. |
 
-- [ ] W5-T2 Boot mode and atomic persistence | files: crates/bower/src/{main,lib,persist}.rs | test: cargo test -p bower | commit: feat(app): wire boot and persistence
+- [x] W5-T2 Boot mode and atomic persistence | files: crates/bower/src/{main,lib,persist}.rs | test: cargo test -p bower | commit: feat(app): wire boot and persistence
   - Why: R-7, R-8, R-9, AG-2, A-6, D-7
   - Context: Read `main.rs` (`run_desktop_window`, `load_settings`, `build_state`, `build_handles`, `AppPersist`), `lib.rs` (`PortalAdapter::load`), and `persist.rs` (`DiskPersist`).
   - Steps:

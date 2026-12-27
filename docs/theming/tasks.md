@@ -1,12 +1,12 @@
 # theming: tasks
 
-**Progress:** 7/9 tasks across 6 waves
+**Progress:** 8/9 tasks across 6 waves
 
 - [x] W1 1/1 [wave-1.md](waves/wave-1.md) Hierarchical typed `Theme` schema, Dark/Light presets, `general.theme`, and legacy-key migration errors
 - [x] W2 1/1 [wave-2.md](waves/wave-2.md) `AppState.theme_mode` and `view:toggle-theme` command
 - [x] W3 1/1 [wave-3.md](waves/wave-3.md) Complete `LayoutMetrics`, `SectionId`/`ResolvedSection` engine, contrast gates, and temporary bridge
 - [x] W4 3/3 [wave-4.md](waves/wave-4.md) Migrate standalone views, file picker, and overlays plus toggle persistence and row
-- [ ] W5 1/2 [wave-5.md](waves/wave-5.md) Migrate remaining `root/` views, sync hot reload, and wire boot and persistence
+- [x] W5 2/2 [wave-5.md](waves/wave-5.md) Migrate remaining `root/` views, sync hot reload, and wire boot and persistence
 - [ ] W6 0/1 [wave-6.md](waves/wave-6.md) Remove the bridge, update `tests/theme.rs`, and run the full gate
 
 ## Manual checks
