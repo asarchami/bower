@@ -536,103 +536,38 @@ impl SidebarView {
             .flex_1()
             .min_h(style.shape.min_height);
         for row in rows {
-            let section = self.place_kind(row.index).map(section_of);
-            let collapsed =
-                section.is_some_and(|section| self.state.collapsed_sections.contains(&section));
             if let Some((_, _, label)) = headings.iter().find(|(at, _, _)| *at == row.index) {
                 let heading =
                     Self::heading_element(&style, label, self.heading_highlight == Some(row.index));
                 scroll = scroll.child(on_heading(row.index, heading));
             }
-            if collapsed {
+            if self.row_is_collapsed(&row) {
                 continue;
             }
-            // The bar marks the cursor row (R-13) and the active pane
-            // location (R-12). Every row holds the bar width, so the text
-            // never shifts.
             let current = self.focused && row.index == self.state.cursor;
             let active = self.active_location.as_ref() == Some(&row.at);
-            let reorder = self.reorder_target == Some(row.index);
-            let missing = self.state.missing_places.contains(&row.at);
-            let marker_colour = if current || active || reorder {
-                style.border.focus_color
-            } else {
-                transparent
-            };
-            let mut line = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .w_full()
-                .min_w(style.shape.min_width)
-                .overflow_hidden()
-                .gap(style.shape.item_gap)
-                .text_color(if missing { style.hidden_fg } else { style.fg })
-                .border_l(style.border.focus_width)
-                .border_color(marker_colour)
-                .rounded(style.radius)
-                .child(self.icon_element(&style, &row))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(style.shape.min_width)
-                        .truncate()
-                        .id(("sidebar-name", row.index))
-                        .test_support()
-                        .child(row.name.clone()),
-                );
-            if reorder {
-                line = line
-                    .border_t(style.border.focus_width)
-                    .border_color(style.border.focus_color);
-            }
-            if let Some(suffix) = self.free_suffix(&style, &row) {
-                line = line.child(suffix.id(("sidebar-free", row.index)).test_support());
-            }
+            let emphasis = current || active;
+            let mut line = self.row_base(&style, &row, emphasis, transparent);
             if let Some(control) = self.eject_control(&style, &row) {
                 line = line.child(on_eject(
                     row.index,
                     control.id(("sidebar-eject", row.index)),
                 ));
             }
-            if let Some(dot) = self.remote_dot(&style, &row) {
-                line = line.child(dot.id(("sidebar-remote-dot", row.index)).test_support());
-            }
-            if let Some(dot) = self.trash_dot(&style, &row) {
-                line = line.child(dot.id(("sidebar-trash-dot", row.index)).test_support());
-            }
-            if row.remote {
-                // The badge sits inside the row, so it keeps the row hover and
-                // focus styles (R-11, R-14).
-                line = line.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(style.heading.size))
-                        .text_color(style.accent)
-                        .id(("sidebar-badge", row.index))
-                        .aria_label(SSH_BADGE)
-                        .test_support()
-                        .child(SSH_BADGE),
-                );
-            }
-            if self.highlight == Some(row.index) {
-                line = line.bg(style.marked_bg);
-            } else if current || active {
-                line = line.bg(style.active_bg);
-            } else if self.hover == Some(row.index) {
-                // A row under the pointer reads a light tint, and the cursor
-                // row keeps its own colour (D-57).
-                line = line.bg(style.hover_bg);
-            }
+            line = self.row_cues(line, &style, &row);
+            line = self.row_background(line, &style, &row, emphasis);
             scroll = scroll.child(on_row(row.index, line));
         }
         if empty {
-            // An empty sidebar keeps the Places heading as the favorite drop
-            // target (R-1, A-4).
             let heading =
                 Self::heading_element(&style, "Places", self.heading_highlight == Some(0));
             scroll = scroll.child(on_heading(0, heading));
         }
+        self.sidebar_frame(&style, scroll)
+    }
+
+    /// Wrap the scrolled rows in the sidebar surface frame.
+    fn sidebar_frame(&self, style: &ResolvedSurface, scroll: impl IntoElement) -> Div {
         Self::body_font(
             div()
                 .flex()
@@ -648,8 +583,105 @@ impl SidebarView {
                 .opacity(style.opacity)
                 .shadow(style.shadow.boxes.clone())
                 .child(scroll),
-            &style,
+            style,
         )
+    }
+
+    /// True when the row's section is collapsed (R-15).
+    fn row_is_collapsed(&self, row: &SidebarRow) -> bool {
+        self.place_kind(row.index)
+            .map(section_of)
+            .is_some_and(|section| self.state.collapsed_sections.contains(&section))
+    }
+
+    /// Build one sidebar row without its cues or highlight (R-13, R-12).
+    fn row_base(
+        &self,
+        style: &ResolvedSurface,
+        row: &SidebarRow,
+        emphasis: bool,
+        transparent: Rgba,
+    ) -> Div {
+        let reorder = self.reorder_target == Some(row.index);
+        let missing = self.state.missing_places.contains(&row.at);
+        let marker = if emphasis || reorder {
+            style.border.focus_color
+        } else {
+            transparent
+        };
+        let mut line = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .min_w(style.shape.min_width)
+            .overflow_hidden()
+            .gap(style.shape.item_gap)
+            .text_color(if missing { style.hidden_fg } else { style.fg })
+            .border_l(style.border.focus_width)
+            .border_color(marker)
+            .rounded(style.radius)
+            .child(self.icon_element(style, row))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(style.shape.min_width)
+                    .truncate()
+                    .id(("sidebar-name", row.index))
+                    .test_support()
+                    .child(row.name.clone()),
+            );
+        if reorder {
+            line = line
+                .border_t(style.border.focus_width)
+                .border_color(style.border.focus_color);
+        }
+        line
+    }
+
+    /// Append the free-space, status, and badge cues of one row (R-13, R-16,
+    /// R-17).
+    fn row_cues(&self, mut line: Div, style: &ResolvedSurface, row: &SidebarRow) -> Div {
+        if let Some(suffix) = self.free_suffix(style, row) {
+            line = line.child(suffix.id(("sidebar-free", row.index)).test_support());
+        }
+        if let Some(dot) = self.remote_dot(style, row) {
+            line = line.child(dot.id(("sidebar-remote-dot", row.index)).test_support());
+        }
+        if let Some(dot) = self.trash_dot(style, row) {
+            line = line.child(dot.id(("sidebar-trash-dot", row.index)).test_support());
+        }
+        if row.remote {
+            line = line.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(style.heading.size))
+                    .text_color(style.accent)
+                    .id(("sidebar-badge", row.index))
+                    .aria_label(SSH_BADGE)
+                    .test_support()
+                    .child(SSH_BADGE),
+            );
+        }
+        line
+    }
+
+    /// Paint the cursor, active, or hover background of one row (D-57).
+    fn row_background(
+        &self,
+        mut line: Div,
+        style: &ResolvedSurface,
+        row: &SidebarRow,
+        emphasis: bool,
+    ) -> Div {
+        if self.highlight == Some(row.index) {
+            line = line.bg(style.marked_bg);
+        } else if emphasis {
+            line = line.bg(style.active_bg);
+        } else if self.hover == Some(row.index) {
+            line = line.bg(style.hover_bg);
+        }
+        line
     }
 }
 

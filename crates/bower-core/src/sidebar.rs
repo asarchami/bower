@@ -461,7 +461,7 @@ fn reorder_section(places: &mut [Place], section: SidebarSection, keys: &[String
 
 /// The saved snapshot of the current sidebar order and collapse state
 /// (R-7, R-15, design section 7).
-pub fn persist_snapshot(state: &SidebarState) -> SidebarPersist {
+pub fn persist_snapshot(state: &SidebarState, previous: &SidebarPersist) -> SidebarPersist {
     let mut places = Vec::new();
     let mut devices = Vec::new();
     for place in &state.places {
@@ -471,6 +471,7 @@ pub fn persist_snapshot(state: &SidebarState) -> SidebarPersist {
             SidebarSection::Remote | SidebarSection::FavoriteFiles => {}
         }
     }
+    let devices = merge_device_order(&devices, &previous.devices);
     let collapsed = state
         .collapsed_sections
         .iter()
@@ -481,6 +482,31 @@ pub fn persist_snapshot(state: &SidebarState) -> SidebarPersist {
         devices,
         collapsed,
     }
+}
+
+/// Keep remembered device keys in their prior slots when a drive is unplugged.
+fn merge_device_order(current: &[String], previous: &[String]) -> Vec<String> {
+    if previous.is_empty() {
+        return current.to_vec();
+    }
+    let mut merged = previous.to_vec();
+    let slots: Vec<usize> = previous
+        .iter()
+        .enumerate()
+        .filter(|(_, key)| current.contains(key))
+        .map(|(index, _)| index)
+        .collect();
+    let known: Vec<&String> = current
+        .iter()
+        .filter(|key| previous.contains(key))
+        .collect();
+    for (slot, key) in slots.into_iter().zip(known) {
+        merged[slot] = key.clone();
+    }
+    for key in current.iter().filter(|key| !previous.contains(key)) {
+        merged.push(key.clone());
+    }
+    merged
 }
 
 /// The visible sidebar row indices with the collapsed sections hidden
@@ -509,7 +535,7 @@ fn follow_visible_cursor(state: &mut SidebarState) {
         .iter()
         .copied()
         .find(|&index| index > state.cursor)
-        .unwrap_or(*visible.last().expect("the visible list is not empty"));
+        .unwrap_or(visible.last().copied().unwrap_or(0));
 }
 
 /// Move one sidebar row inside its section (R-7, design section 7).
@@ -517,44 +543,20 @@ fn follow_visible_cursor(state: &mut SidebarState) {
 /// A missing index or a cross-section move gives `false`. The cursor follows
 /// the moved row, so a keyboard move keeps the cursor on the row.
 pub fn move_in_section(state: &mut SidebarState, from: usize, to: usize) -> bool {
-    let len = state.places.len();
-    if from >= len || to >= len {
+    let Some((section, from_kind, to_kind)) = move_targets(state, from, to) else {
         return false;
-    }
-    let section = section_of(state.places[from].kind);
-    if section_of(state.places[to].kind) != section {
-        return false;
-    }
+    };
     if from == to {
         return true;
     }
-    let cursor = if state.cursor == from {
-        Some(to)
-    } else if from < to && state.cursor > from && state.cursor <= to {
-        Some(state.cursor - 1)
-    } else if from > to && state.cursor >= to && state.cursor < from {
-        Some(state.cursor + 1)
-    } else {
-        None
-    };
+    let cursor = moved_cursor(state.cursor, from, to);
     let files = section == SidebarSection::FavoriteFiles
-        && state.places[from].kind == PlaceKind::FavoriteFile
-        && state.places[to].kind == PlaceKind::FavoriteFile;
+        && from_kind == PlaceKind::FavoriteFile
+        && to_kind == PlaceKind::FavoriteFile;
     if files {
-        let from_index = state.places[..from]
-            .iter()
-            .filter(|place| place.kind == PlaceKind::FavoriteFile)
-            .count();
-        let to_index = state.places[..to]
-            .iter()
-            .filter(|place| place.kind == PlaceKind::FavoriteFile)
-            .count();
-        if from_index >= state.favorite_files.len() || to_index >= state.favorite_files.len() {
+        if !move_file_favorite_row(state, from, to) {
             return false;
         }
-        let row = state.favorite_files.remove(from_index);
-        state.favorite_files.insert(to_index, row);
-        sync_favorite_files(state);
     } else {
         let row = state.places.remove(from);
         state.places.insert(to, row);
@@ -564,6 +566,57 @@ pub fn move_in_section(state: &mut SidebarState, from: usize, to: usize) -> bool
     }
     state.clamp_cursor();
     follow_visible_cursor(state);
+    true
+}
+
+/// The section and row kinds of one legal in-section move.
+fn move_targets(
+    state: &SidebarState,
+    from: usize,
+    to: usize,
+) -> Option<(SidebarSection, PlaceKind, PlaceKind)> {
+    let len = state.places.len();
+    if from >= len || to >= len {
+        return None;
+    }
+    let from_kind = state.places[from].kind;
+    let to_kind = state.places[to].kind;
+    if from_kind == PlaceKind::FavoriteFilesMore || to_kind == PlaceKind::FavoriteFilesMore {
+        return None;
+    }
+    let section = section_of(from_kind);
+    (section_of(to_kind) == section).then_some((section, from_kind, to_kind))
+}
+
+/// The cursor position after one in-section row move.
+fn moved_cursor(cursor: usize, from: usize, to: usize) -> Option<usize> {
+    if cursor == from {
+        Some(to)
+    } else if from < to && cursor > from && cursor <= to {
+        Some(cursor - 1)
+    } else if from > to && cursor >= to && cursor < from {
+        Some(cursor + 1)
+    } else {
+        None
+    }
+}
+
+/// Move one favorite-file row and keep the backing file list in sync.
+fn move_file_favorite_row(state: &mut SidebarState, from: usize, to: usize) -> bool {
+    let from_index = state.places[..from]
+        .iter()
+        .filter(|place| place.kind == PlaceKind::FavoriteFile)
+        .count();
+    let to_index = state.places[..to]
+        .iter()
+        .filter(|place| place.kind == PlaceKind::FavoriteFile)
+        .count();
+    if from_index >= state.favorite_files.len() || to_index >= state.favorite_files.len() {
+        return false;
+    }
+    let row = state.favorite_files.remove(from_index);
+    state.favorite_files.insert(to_index, row);
+    sync_favorite_files(state);
     true
 }
 
@@ -1657,13 +1710,77 @@ mod tests {
         };
         state.collapsed_sections.insert(SidebarSection::Remote);
         assert_eq!(
-            persist_snapshot(&state),
+            persist_snapshot(&state, &SidebarPersist::default()),
             SidebarPersist {
                 places: vec!["home".to_string(), "favorite:/work".to_string()],
                 devices: vec!["disk:/mnt/a".to_string()],
                 collapsed: vec!["remote".to_string()],
             }
         );
+    }
+
+    #[test]
+    fn persist_snapshot_keeps_unplugged_device_keys_in_their_slots() {
+        let state = SidebarState {
+            places: vec![
+                fixed_row("Home", "home", at("/home/ada")),
+                Place {
+                    name: "A".to_string(),
+                    icon: IconId::new("mount"),
+                    at: at("/mnt/a"),
+                    kind: PlaceKind::Device,
+                },
+            ],
+            ..Default::default()
+        };
+        let previous = SidebarPersist {
+            places: vec!["home".to_string()],
+            devices: vec!["disk:/mnt/a".to_string(), "disk:/mnt/usb".to_string()],
+            collapsed: Vec::new(),
+        };
+        let snapshot = persist_snapshot(&state, &previous);
+        assert_eq!(
+            snapshot.devices,
+            vec!["disk:/mnt/a".to_string(), "disk:/mnt/usb".to_string()]
+        );
+        let mut reordered = state;
+        reordered
+            .places
+            .push(fixed_row("Other", "home", at("/home/ada/other")));
+        let snapshot = persist_snapshot(&reordered, &snapshot);
+        assert_eq!(
+            snapshot.devices,
+            vec!["disk:/mnt/a".to_string(), "disk:/mnt/usb".to_string()]
+        );
+    }
+
+    #[test]
+    fn move_in_section_rejects_the_more_row() {
+        let mut state = sidebar(&[("Work", "/work")]);
+        set_favorite_files(&mut state, &file_rows(6), Path::new("/home/ada"));
+        let more = state
+            .places
+            .iter()
+            .position(|place| place.kind == PlaceKind::FavoriteFilesMore)
+            .expect("the more row exists");
+        let file = state
+            .places
+            .iter()
+            .position(|place| place.kind == PlaceKind::FavoriteFile)
+            .expect("a file favorite exists");
+        let before: Vec<String> = state
+            .places
+            .iter()
+            .map(|place| place.name.clone())
+            .collect();
+        assert!(!move_in_section(&mut state, more, file));
+        assert!(!move_in_section(&mut state, file, more));
+        let after: Vec<String> = state
+            .places
+            .iter()
+            .map(|place| place.name.clone())
+            .collect();
+        assert_eq!(before, after);
     }
 
     #[test]

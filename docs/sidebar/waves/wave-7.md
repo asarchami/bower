@@ -56,3 +56,8 @@ Shared interfaces: `docs/sidebar/design.md` (`Approach` step 4, `Mouse support`,
 | W7-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/tests/drag.rs:1408`. | Existing test or implementation style extended by this task. |
 | W7-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/tests/drag.rs:1454`. | Existing test or implementation style extended by this task. |
 | W7-T1 | Recorded `duplication.block` on `duplicate` in `crates/bower-ui/src/root/tests/drag.rs:1524`. | Existing test or implementation style extended by this task. |
+
+| Review fix | Reject `PlaceKind::FavoriteFilesMore` in core `move_in_section` and UI reorder drag start/target. | The `… N more` row is a view row, not a movable favorite file. Core and pointer tests cover it. |
+| Review fix | Merge prior `SidebarPersist.devices` keys in `persist_snapshot` into their old slots. | Unplugged device order survives reordering `Places` or collapsing a section. A core test covers the merge. |
+| Review fix | Replaced the `expect` fallback in `follow_visible_cursor` and split `move_in_section`, `sidebar_element`, and `element_with_eject` into helpers. | Keeps the new production code below the codescan complexity, length, and panic findings. |
+| Review fix | Count border focus width in `sidebar_truncated_name` and count section headings in `keyboard_menu_anchor`. | Tooltip width and row-relative menu anchors now match the drawn sidebar layout. |

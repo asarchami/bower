@@ -4,7 +4,7 @@ Depends on: W7
 Delivers: Fixes from `feature-verify` — blocks reordering `PlaceKind::FavoriteFilesMore`, preserves unplugged `Devices` order in `sidebar.toml`, removes `follow_visible_cursor` panic call, and lowers cyclomatic complexity on new sidebar functions.
 Shared interfaces: `docs/sidebar/design.md` (`Data and interfaces`, `Edge cases and errors`)
 
-- [ ] W8-T1 Guard `FavoriteFilesMore` in `move_in_section`, preserve unplugged devices in `persist_snapshot`, and clean up `sidebar.rs` findings | files: crates/bower-core/src/sidebar.rs, crates/bower-core/src/lib.rs, crates/bower-ui/src/root/commands.rs, crates/bower-ui/src/root/list.rs | test: cargo test -p bower-core sidebar && cargo test -p bower-ui persistence && cargo clippy --workspace --all-targets -- -D warnings | commit: fix(sidebar): guard FavoriteFilesMore reorder and preserve unplugged device order
+- [x] W8-T1 Guard `FavoriteFilesMore` in `move_in_section`, preserve unplugged devices in `persist_snapshot`, and clean up `sidebar.rs` findings | files: crates/bower-core/src/sidebar.rs, crates/bower-core/src/lib.rs, crates/bower-ui/src/root/commands.rs, crates/bower-ui/src/root/list.rs | test: cargo test -p bower-core sidebar && cargo test -p bower-ui persistence && cargo clippy --workspace --all-targets -- -D warnings | commit: fix(sidebar): guard FavoriteFilesMore reorder and preserve unplugged device order
   - Why: R-4, R-7, N-1, design edge cases, codescan (`panic_call`, `complexity`)
   - Context: Read `crates/bower-core/src/sidebar.rs` (`persist_snapshot` lines 463–482, `follow_visible_cursor` lines 496–514, `move_in_section` lines 519–571), `crates/bower-ui/src/root/commands.rs` (`persist_sidebar`), and `crates/bower-ui/src/root/list.rs` (`toggle_sidebar_section`, `reorder_sidebar`).
   - Steps:
@@ -16,7 +16,7 @@ Shared interfaces: `docs/sidebar/design.md` (`Data and interfaces`, `Edge cases 
   - Done when: `cargo test -p bower-core sidebar && cargo test -p bower-ui persistence && cargo clippy --workspace --all-targets -- -D warnings` pass and `codescan` reports no `panic_call` on `follow_visible_cursor` and no `complexity` finding on `move_in_section`.
   - Watch: Keep `persist_snapshot` pure (no FS I/O, `C-1`).
 
-- [ ] W8-T2 Guard `FavoriteFilesMore` in pointer reorder drag and reduce complexity of `sidebar_element` and `element_with_eject` | files: crates/bower-ui/src/root/drag.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/sidebar.rs, crates/bower-ui/src/root/tests/drag.rs | test: cargo test -p bower-ui sidebar && cargo test -p bower-ui drag && cargo test -p bower-ui --test theme && cargo clippy --workspace --all-targets -- -D warnings | commit: fix(ui): guard FavoriteFilesMore drag reorder and simplify sidebar render helpers
+- [x] W8-T2 Guard `FavoriteFilesMore` in pointer reorder drag and reduce complexity of `sidebar_element` and `element_with_eject` | files: crates/bower-ui/src/root/drag.rs, crates/bower-ui/src/root/render.rs, crates/bower-ui/src/sidebar.rs, crates/bower-ui/src/root/tests/drag.rs | test: cargo test -p bower-ui sidebar && cargo test -p bower-ui drag && cargo test -p bower-ui --test theme && cargo clippy --workspace --all-targets -- -D warnings | commit: fix(ui): guard FavoriteFilesMore drag reorder and simplify sidebar render helpers
   - Why: R-7, N-2, C-2, codescan (`complexity`, `long_function`)
   - Context: Read `crates/bower-ui/src/root/drag.rs` (`begin_sidebar_reorder` / `sidebar_reorder_row` lines 437–497), `crates/bower-ui/src/root/render.rs` (`sidebar_element` lines 667–847), and `crates/bower-ui/src/sidebar.rs` (`element_with_eject`).
   - Steps:
@@ -30,3 +30,7 @@ Shared interfaces: `docs/sidebar/design.md` (`Data and interfaces`, `Edge cases 
 
 | Task | Decision | Why |
 | --- | --- | --- |
+| W8-T1 | Rejected `PlaceKind::FavoriteFilesMore` in core `move_in_section` and UI reorder drag, and merged prior unplugged device keys in `persist_snapshot`. | Prevents more-row reorder corruption and preserves device order while unmounted. Core and pointer tests cover both. |
+| W8-T1 | Replaced the `expect` fallback in `follow_visible_cursor` and split `move_in_section` into helpers. | Removes the panic-shaped call and lowers complexity. |
+| W8-T2 | Split `sidebar_element` and `element_with_eject` into small helpers and added the more-row pointer test. | Lowers complexity and length with zero theme literal violations. |
+| W8-T2 | Counted border focus width in `sidebar_truncated_name` and section headings in `keyboard_menu_anchor`. | Aligns tooltip width and menu row anchoring with the drawn layout. |

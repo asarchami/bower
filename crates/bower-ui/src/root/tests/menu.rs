@@ -541,7 +541,16 @@ fn menu_keyboard_open_uses_the_focused_region_target_and_anchor() {
     let mut sidebar = Root::new(state, Theme::default(), handles());
     assert!(sidebar.on_key("M", true, false, false));
     assert_eq!(sidebar.menu_target, MenuTarget::SidebarFixed);
-    assert_eq!(sidebar.menu_anchor, Some((24.0, 96.0)));
+    let sidebar_style = crate::surface::resolve(&sidebar.theme, "sidebar");
+    let heading_height = sidebar_style.heading.size
+        + sidebar_style.heading.margin_top.as_f32()
+        + sidebar_style.heading.padding_top.as_f32()
+        + sidebar_style.heading.border_width.as_f32();
+    assert_eq!(
+        sidebar.menu_anchor,
+        Some((24.0, 96.0 + heading_height)),
+        "the first sidebar row sits below the Places heading"
+    );
     assert!(sidebar.on_key("Esc", false, false, false));
     assert!(!sidebar.state.menu_open);
     assert_eq!(sidebar.menu_anchor, None);

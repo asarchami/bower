@@ -616,7 +616,10 @@ fn reorder_sidebar_moves_the_row_and_persists_the_order() {
         .map(|place| place.name.as_str())
         .collect();
     assert_eq!(names, vec!["Work", "Home"]);
-    let expected = bower_core::sidebar::persist_snapshot(&root.state.sidebar);
+    let expected = bower_core::sidebar::persist_snapshot(
+        &root.state.sidebar,
+        &bower_config::SidebarPersist::default(),
+    );
     assert_eq!(root.sidebar_order, expected);
     assert_eq!(
         persist.sidebar_saves().last(),
@@ -641,7 +644,10 @@ fn toggle_sidebar_section_collapses_and_persists_the_section() {
             .contains(&bower_core::SidebarSection::Places)
     );
     assert!(root.stale);
-    let snapshot = bower_core::sidebar::persist_snapshot(&root.state.sidebar);
+    let snapshot = bower_core::sidebar::persist_snapshot(
+        &root.state.sidebar,
+        &bower_config::SidebarPersist::default(),
+    );
     assert_eq!(snapshot.collapsed, vec!["places".to_string()]);
     assert_eq!(root.sidebar_order, snapshot);
     assert_eq!(persist.sidebar_saves().last(), Some(&snapshot));
@@ -725,12 +731,17 @@ fn keyboard_menu_anchor_follows_the_visible_sidebar_row() {
     state.sidebar.cursor = 0;
     let mut root = Root::new(state, Theme::default(), handles());
     let row_height = crate::pane::row_height(&crate::surface::resolve(&root.theme, "pane"));
-    assert_eq!(root.keyboard_menu_anchor(), (24.0, 96.0));
+    let sidebar = crate::surface::resolve(&root.theme, "sidebar");
+    let heading_height = sidebar.heading.size
+        + sidebar.heading.margin_top.as_f32()
+        + sidebar.heading.padding_top.as_f32()
+        + sidebar.heading.border_width.as_f32();
+    assert_eq!(root.keyboard_menu_anchor(), (24.0, 96.0 + heading_height));
     root.state.sidebar.cursor = 2;
     assert_eq!(
         root.keyboard_menu_anchor(),
-        (24.0, 96.0 + 2.0 * row_height),
-        "the menu anchor follows row two"
+        (24.0, 96.0 + 2.0 * row_height + 3.0 * heading_height),
+        "the menu anchor follows row two and counts three headings"
     );
     root.state
         .sidebar
@@ -738,7 +749,7 @@ fn keyboard_menu_anchor_follows_the_visible_sidebar_row() {
         .insert(bower_core::SidebarSection::Devices);
     assert_eq!(
         root.keyboard_menu_anchor(),
-        (24.0, 96.0 + row_height),
+        (24.0, 96.0 + row_height + 3.0 * heading_height),
         "a collapsed row does not count in the visible row index"
     );
 }
@@ -798,7 +809,10 @@ fn sidebar_reorder_and_toggle_commands_persist_the_sidebar_snapshot() {
     assert_eq!(collapsed.collapsed, vec!["places".to_string()]);
     assert_eq!(
         collapsed,
-        bower_core::sidebar::persist_snapshot(&root.state.sidebar)
+        bower_core::sidebar::persist_snapshot(
+            &root.state.sidebar,
+            &bower_config::SidebarPersist::default()
+        )
     );
 
     root.toggle_sidebar_section(bower_core::SidebarSection::Places);
@@ -807,6 +821,9 @@ fn sidebar_reorder_and_toggle_commands_persist_the_sidebar_snapshot() {
     assert_eq!(persist.sidebar_saves().len(), saves + 1);
     assert_eq!(
         persist.sidebar_saves().last(),
-        Some(&bower_core::sidebar::persist_snapshot(&root.state.sidebar))
+        Some(&bower_core::sidebar::persist_snapshot(
+            &root.state.sidebar,
+            &bower_config::SidebarPersist::default()
+        ))
     );
 }

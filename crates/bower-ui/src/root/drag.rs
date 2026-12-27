@@ -7,8 +7,8 @@
 use std::time::{Instant, SystemTime};
 
 use bower_core::{
-    Axis, ConflictChoice, ConflictPolicy, ConflictPrompt, DragAction, Node, Pane, PlaceKind, Plan,
-    PlanKind, PlanRequest, Priority, START_PX, SidebarSection, build_plan, keep_both_name,
+    Axis, ConflictChoice, ConflictPolicy, ConflictPrompt, DragAction, Node, Pane, Place, PlaceKind,
+    Plan, PlanKind, PlanRequest, Priority, START_PX, SidebarSection, build_plan, keep_both_name,
     section_of,
 };
 use bower_fs::Storage;
@@ -395,6 +395,9 @@ impl Root {
         let Some(place) = self.state.sidebar.places.get(index) else {
             return false;
         };
+        if place.kind == PlaceKind::FavoriteFilesMore {
+            return false;
+        }
         self.sidebar_reorder = Some(SidebarReorderDrag {
             section: section_of(place.kind),
             from_index: index,
@@ -437,11 +440,9 @@ impl Root {
         self.drag_target_at = Some(at);
         let section = self.sidebar_reorder.map(|drag| drag.section);
         let same_section = section.is_some_and(|section| {
-            self.state
-                .sidebar
-                .places
-                .get(index)
-                .is_some_and(|place| section_of(place.kind) == section)
+            self.state.sidebar.places.get(index).is_some_and(|place| {
+                place.kind != PlaceKind::FavoriteFilesMore && section_of(place.kind) == section
+            })
         });
         let mut changed = self.activate_sidebar_reorder(at);
         let active = self.sidebar_reorder.is_some_and(|drag| drag.active);
@@ -514,40 +515,74 @@ impl Root {
     fn sidebar_truncated_name(&self, index: usize, window_size: (f32, f32)) -> Option<String> {
         let place = self.state.sidebar.places.get(index)?;
         let style = surface::resolve(&self.theme, "sidebar");
-        let sidebar_width = window_size.0 * self.sidebar_share;
-        let mut available = sidebar_width
-            - style.shape.padding_x.as_f32() * 2.0
-            - style.shape.icon_width.as_f32()
-            - style.shape.item_gap.as_f32();
-        if place.kind == PlaceKind::Device {
-            available -= style.shape.icon_width.as_f32() + style.shape.item_gap.as_f32();
-            if let Some(free) = self.state.sidebar.device_free.get(&place.at) {
-                let label = crate::sidebar::free_space_label(*free);
-                available -=
-                    label.chars().count() as f32 * style.heading.size * SIDEBAR_NAME_WIDTH_EM
-                        + style.shape.item_gap.as_f32();
-            }
-        }
-        if matches!(place.at.scheme, Scheme::Ssh { .. }) {
-            available -= crate::sidebar::SSH_BADGE.chars().count() as f32
-                * style.heading.size
-                * SIDEBAR_NAME_WIDTH_EM
-                + style.shape.item_gap.as_f32();
-        }
-        if place.kind == PlaceKind::Server
-            && let Scheme::Ssh { destination, .. } = &place.at.scheme
-            && self.sidebar.connected_destinations.contains(destination)
-        {
-            available -= style.shape.indicator_size.as_f32() + style.shape.indicator_gap.as_f32();
-        }
-        if place.icon.as_str() == "trash" && self.state.sidebar.trash_has_items {
-            available -= style.shape.indicator_size.as_f32() + style.shape.indicator_gap.as_f32();
-        }
+        let available = self.sidebar_available_width(place, &style, window_size);
         if available <= 0.0 {
             return Some(place.name.clone());
         }
         let width = place.name.chars().count() as f32 * style.font.size * SIDEBAR_NAME_WIDTH_EM;
         (width > available).then(|| place.name.clone())
+    }
+
+    /// The horizontal space left for one sidebar row name (R-9, AG-2).
+    fn sidebar_available_width(
+        &self,
+        place: &Place,
+        style: &ResolvedSurface,
+        window_size: (f32, f32),
+    ) -> f32 {
+        let mut available = window_size.0 * self.sidebar_share
+            - style.shape.padding_x.as_f32() * 2.0
+            - style.shape.icon_width.as_f32()
+            - style.shape.item_gap.as_f32()
+            - style.border.focus_width.as_f32();
+        let em = |text: &str, size: f32| text.chars().count() as f32 * size * SIDEBAR_NAME_WIDTH_EM;
+        if place.kind == PlaceKind::Device {
+            available -= style.shape.icon_width.as_f32() + style.shape.item_gap.as_f32();
+            if let Some(free) = self.state.sidebar.device_free.get(&place.at) {
+                available -= em(&crate::sidebar::free_space_label(*free), style.heading.size)
+                    + style.shape.item_gap.as_f32();
+            }
+        }
+        if matches!(place.at.scheme, Scheme::Ssh { .. }) {
+            available -=
+                em(crate::sidebar::SSH_BADGE, style.heading.size) + style.shape.item_gap.as_f32();
+        }
+        let connected = place.kind == PlaceKind::Server
+            && match &place.at.scheme {
+                Scheme::Ssh { destination, .. } => {
+                    self.sidebar.connected_destinations.contains(destination)
+                }
+                _ => false,
+            };
+        let trash = place.icon.as_str() == "trash" && self.state.sidebar.trash_has_items;
+        if connected || trash {
+            available -= style.shape.indicator_size.as_f32() + style.shape.indicator_gap.as_f32();
+        }
+        available
+    }
+
+    /// Update the hover row and tooltip from one sidebar hover event.
+    pub fn update_sidebar_row_hover(
+        &mut self,
+        index: usize,
+        hovered: bool,
+        mouse: (f32, f32),
+        viewport: (f32, f32),
+    ) -> bool {
+        let mut changed = false;
+        let next = hovered.then_some(index);
+        if self.sidebar.hover != next {
+            self.sidebar.hover = next;
+            changed = true;
+        }
+        if hovered {
+            if self.drag.is_none() && self.sidebar_reorder.is_none() {
+                changed |= self.update_sidebar_hover_tooltip(index, mouse, viewport);
+            }
+        } else {
+            changed |= self.clear_sidebar_hover_tooltip(index);
+        }
+        changed
     }
 
     /// Update the floating tooltip of one hovered sidebar row (R-9, AG-2).

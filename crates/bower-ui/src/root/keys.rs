@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use bower_core::{Answer, Chord, ConflictPolicy, FocusId, Group, IoJob, IoReply, IoSubmit, Mods};
+use bower_core::{
+    Answer, Chord, ConflictPolicy, FocusId, Group, IoJob, IoReply, IoSubmit, Mods, section_of,
+};
 use bower_shared::{Kind, PlatformKey, Scheme, SshSession};
 
 use crate::dispatch::Step;
@@ -448,6 +450,30 @@ impl Root {
         }
     }
 
+    /// The height of one sidebar heading row.
+    fn sidebar_heading_height(&self) -> f32 {
+        let sidebar = surface::resolve(&self.theme, "sidebar");
+        sidebar.heading.size
+            + sidebar.heading.margin_top.as_f32()
+            + sidebar.heading.padding_top.as_f32()
+            + sidebar.heading.border_width.as_f32()
+    }
+
+    /// Count the section headings from the first row through the cursor row.
+    fn sidebar_headings_through(&self, cursor: usize) -> usize {
+        let mut seen: Vec<bower_core::SidebarSection> = Vec::new();
+        for (index, place) in self.state.sidebar.places.iter().enumerate() {
+            if index > cursor {
+                break;
+            }
+            let section = section_of(place.kind);
+            if !seen.contains(&section) {
+                seen.push(section);
+            }
+        }
+        seen.len()
+    }
+
     /// A fallback menu position near the focused region (R-10, R-181, D-174).
     ///
     /// The sidebar anchor follows the cursor's visible row, clamped inside the
@@ -461,8 +487,13 @@ impl Root {
                     .position(|index| *index == self.state.sidebar.cursor)
                     .unwrap_or(0);
                 let row_height = self.sidebar_row_height();
+                let heading_height = self.sidebar_heading_height();
+                let headings = self.sidebar_headings_through(self.state.sidebar.cursor);
                 let scroll = self.sidebar.scroll_handle.offset().y.as_f32();
-                let mut y = SIDEBAR_MENU_TOP + row as f32 * row_height + scroll;
+                let mut y = SIDEBAR_MENU_TOP
+                    + row as f32 * row_height
+                    + headings as f32 * heading_height
+                    + scroll;
                 let bottom = self.sidebar.scroll_handle.bounds().bottom().as_f32();
                 let margin = crate::menu::MENU_WINDOW_MARGIN;
                 if bottom > 0.0 {

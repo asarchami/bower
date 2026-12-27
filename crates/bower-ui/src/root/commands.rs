@@ -100,7 +100,8 @@ impl Root {
     /// Save the sidebar order and collapse state, and keep the mount-refresh
     /// order in sync with the live state (R-7, R-15, D-2).
     pub(super) fn persist_sidebar(&mut self) {
-        let snapshot = bower_core::sidebar::persist_snapshot(&self.state.sidebar);
+        let snapshot =
+            bower_core::sidebar::persist_snapshot(&self.state.sidebar, &self.sidebar_order);
         self.sidebar_order = snapshot.clone();
         (self.persist).sidebar(&snapshot);
     }

@@ -1322,7 +1322,10 @@ fn a_long_sidebar_drag_reorders_its_section_and_persists(cx: &mut TestAppContext
             assert_eq!(root.sidebar.reorder_target, None);
             assert_eq!(
                 root.sidebar_order,
-                bower_core::sidebar::persist_snapshot(&root.state.sidebar)
+                bower_core::sidebar::persist_snapshot(
+                    &root.state.sidebar,
+                    &bower_config::SidebarPersist::default()
+                )
             );
             let pane = focus_pane(&root.state).expect("the tab holds a pane");
             assert_eq!(
@@ -1622,6 +1625,72 @@ fn hovering_a_truncated_sidebar_name_shows_the_floating_tooltip(cx: &mut TestApp
             assert!(root.sidebar.hover_tooltip.is_none());
         });
         assert!(window.try_find("sidebar-tooltip").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn sidebar_more_row_cannot_start_or_take_a_reorder_drag(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = sidebar_places_state(&dir);
+    let files: Vec<(String, String)> = (0..6)
+        .map(|index| {
+            (
+                format!("file{index}.txt"),
+                dir.path()
+                    .join(format!("file{index}.txt"))
+                    .display()
+                    .to_string(),
+            )
+        })
+        .collect();
+    bower_core::sidebar::set_favorite_files(&mut state.sidebar, &files, dir.path());
+    let more = state
+        .sidebar
+        .places
+        .iter()
+        .position(|place| place.kind == PlaceKind::FavoriteFilesMore)
+        .expect("the more row exists");
+    let before: Vec<String> = state
+        .sidebar
+        .places
+        .iter()
+        .map(|place| place.name.clone())
+        .collect();
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let more_point = window.find(("sidebar-row", more)).bounds().center();
+        let first_file = window.find(("sidebar-row", 2usize)).bounds().center();
+        window.pointer_down(more_point, MouseButton::Left, cx);
+        window.pointer_move(first_file, Some(MouseButton::Left), cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.sidebar_reorder.is_none(), "the more row arms no drag");
+        });
+        window.pointer_up(first_file, MouseButton::Left, cx);
+        window.render_frame(cx);
+        window.pointer_down(first_file, MouseButton::Left, cx);
+        window.pointer_move(more_point, Some(MouseButton::Left), cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                root.sidebar.reorder_target, None,
+                "the more row rejects a target"
+            );
+        });
+        window.pointer_up(more_point, MouseButton::Left, cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            let after: Vec<String> = root
+                .state
+                .sidebar
+                .places
+                .iter()
+                .map(|place| place.name.clone())
+                .collect();
+            assert_eq!(after, before);
+        });
     })
     .unwrap();
 }
