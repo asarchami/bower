@@ -383,6 +383,7 @@ impl Root {
             apps: Vec::new(),
             cursor: 0,
             loading: true,
+            hover: None,
         });
         let lookup = Arc::clone(&self.open_with_lookup);
         let slot = Arc::clone(&self.open_with_slot);
@@ -695,6 +696,7 @@ mod tests {
             }],
             cursor: 0,
             loading: false,
+            hover: None,
         });
         assert!(!root.choose_open_with_app(0));
         assert!(root.open_with.is_some());

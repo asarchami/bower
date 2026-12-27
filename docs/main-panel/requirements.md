@@ -1,6 +1,6 @@
 # main-panel: requirements
 
-**Status:** planned
+**Status:** done
 
 The main panel currently offers only a single flat list view (`LineMode`), no pane-header action buttons, an always-visible tab bar with no `+` button, a generic text prompt for `Open with` (with a stray `Paste` button), a plain-text `Properties` overlay, an unanchored pane `,,` menu, and a `Ctrl+l` override that hijacks region focus to edit the path. This feature upgrades the main panel to Dolphin/Finder-grade usability while preserving Bower's keyboard-first and mouse-parity design.
 
@@ -14,7 +14,7 @@ The main panel currently offers only a single flat list view (`LineMode`), no pa
 | R-4 | `Columns` view displays ancestor-to-current directory columns side by side; selecting a directory opens its listing in the next column, scrolling horizontally to keep the active column visible, with `h`/`l` (and click) moving across columns. |
 | R-5 | Pressing `,,` in a pane opens the context menu anchored right below the selected item across `Details`, `Icons`, and `Columns` views, matching right-click (`input:context-menu`). |
 | R-6 | `Open with` presents a real menu of installed `.desktop` applications registered for the file's MIME type (with a "Custom command…" fallback prompt that has no `Paste` button). |
-| R-7 | `Properties` opens a structured Dolphin-style dialog showing Name, Type (MIME), Location, Size (and async folder size), Permissions, Owner/Group, Symlink target, and Timestamps (Created/Modified/Accessed), with copyable fields and a Close control. |
+| R-7 | `Properties` opens a structured Dolphin-style dialog showing Name, Type (MIME), Location, Size (and async folder size), Permissions, Owner/Group, Symlink target, and Timestamps (Modified/Accessed/Changed), with copyable fields and a Close control. |
 | R-8 | Right-clicking the empty area of a pane offers Sort options and View Mode switching (`Icons`, `Details`, `Columns`) alongside existing Create/Paste/View actions. |
 | R-9 | The right side of the tab bar displays a `+` glyph button with hover tooltip that opens a new tab (`tab:new`). |
 | R-10 | A config option `general.auto_hide_single_tab` (boolean) automatically hides the tab bar when only one tab is open and shows it as soon as a second tab opens. |

@@ -4,7 +4,7 @@ Depends on: W2
 Delivers: Toolbar/view-mode/chevron icon helpers & surface sizing tokens, tab bar `+` button with hover & tooltip, `PaneEmpty` view-mode context menu rows, and Dolphin-style structured `PropertiesPanel` data/model.
 Shared interfaces: `docs/main-panel/design.md` (`Approach` steps 3–5, `Mouse support`)
 
-- [x] W3-T1 Add toolbar/view-mode icons and `pane`/`pane_header`/`tabbar`/`properties` surface tokens | files: crates/bower-ui/src/icons.rs, crates/bower-ui/src/surface.rs | test: cargo test -p bower-ui icons && cargo test -p bower-ui surface && cargo test -p bower-ui --test theme | commit: feat(ui): add toolbar/view-mode icons and main-panel surface tokens
+- [x] W3-T1 Add toolbar/view-mode icons and `pane`/`pane_header`/`tabbar`/`properties` surface tokens | files: crates/bower-ui/src/icons.rs, crates/bower-ui/src/surface.rs, crates/bower-ui/src/palette.rs | test: cargo test -p bower-ui icons && cargo test -p bower-ui surface && cargo test -p bower-ui --test theme | commit: feat(ui): add toolbar/view-mode icons and main-panel surface tokens
   - Why: R-1, R-2, R-3, R-4, R-7, R-9, N-2, A-7
   - Context: Read `crates/bower-ui/src/icons.rs`, `crates/bower-ui/src/surface.rs` (`ResolvedShape` and `builtin` for `"pane"`, `"pane_header"`, `"tabbar"`, `"properties"`), and `crates/bower-ui/tests/theme.rs`. Verified `IconName` variants: `Columns2`, `Rows2`, `Search`, `SlidersHorizontal`, `LayoutGrid`, `LayoutList`, `Columns3`, `Plus`, `ChevronUp`, `ChevronDown`, `ChevronRight`.
   - Steps:

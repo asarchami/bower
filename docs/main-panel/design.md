@@ -18,14 +18,14 @@ This feature upgrades Bower's main panel with a Dolphin-style breadcrumb toolbar
 
 1. **Config & core state (`bower-config`, `bower-core`)**:
    - Add `ViewMode { Icons, Details, Columns }` (default `Details`), `DetailsColumn { Size, Modified, Permissions, Owner, Group, Type }` (default `[Size, Modified]`), `general.view_mode`, `general.details_columns`, and `general.auto_hide_single_tab: bool` (default `false`) in `crates/bower-config/src/config.rs` and `defaults.rs`.
-   - Add `FocusId::Breadcrumb(PaneId)` in `crates/bower-core/src/focus.rs` and `BreadcrumbFocus { pane: PaneId, index: usize }` on `AppState`.
+   - Add `FocusId::Breadcrumb(PaneId)` in `crates/bower-core/src/focus.rs` and `Pane.breadcrumb_cursor` on the focused pane.
    - Add per-pane `view_mode: ViewMode`, `details_columns: Vec<DetailsColumn>`, and `columns_trail: Vec<ColumnSlice>` (cached ancestor/child directory slices for Miller `Columns` view) on `Pane` (`crates/bower-core/src/layout.rs`).
    - Add commands in `crates/bower-core/src/commands/`:
      - `view:mode-icons`, `view:mode-details`, `view:mode-columns`, `view:toggle-column` (parameterized or individual toggles), `view:toggle-auto-hide-tabs`.
      - Update `FocusLeft`/`FocusRight` (`nav_cmds.rs`) to cycle (wrap) across visible regions (`Sidebar` when not collapsed + open panes).
      - Update `FocusUp`/`FocusDown` (`nav_cmds.rs`): `Ctrl+k` from top/unsplit pane sets `FocusId::Breadcrumb(pane_id)` (selecting the last path segment); `Ctrl+j` from `FocusId::Breadcrumb(pane_id)` returns to `FocusId::Pane(pane_id)`.
 2. **MIME `.desktop` app discovery (`bower-fs`, `bower-ui`)**:
-   - Add `crates/bower-fs/src/desktop_apps.rs` (`DesktopApp { id, name, exec, mime_types }`, `apps_for_mime(mime: &str) -> Vec<DesktopApp>`, `launch_desktop_app(app: &DesktopApp, path: &Path)`): scans `$XDG_DATA_HOME/applications`, `/usr/local/share/applications`, `/usr/share/applications`, reads `mimeapps.list` (default first, then added, excluding removed) and `MimeType=` entries, expands `%f`/`%F`/`%u`/`%U`.
+   - Add `crates/bower-fs/src/desktop_apps.rs` (`DesktopApp { id, name, exec }`, `apps_for_mime(mime: &str) -> Vec<DesktopApp>`, `launch_desktop_app(app: &DesktopApp, path: &Path)`): scans `$XDG_DATA_HOME/applications`, `/usr/local/share/applications`, `/usr/share/applications`, reads `mimeapps.list` (default first, then added, excluding removed) and `MimeType=` entries, expands `%f`/`%F`/`%u`/`%U`.
    - Replace `file:open-with`'s raw text prompt with an `Overlay::OpenWith` chooser popover/dialog listing matched `DesktopApp`s + a `"Custom command…"` row (which opens `Overlay::Input` with `show_paste = false` so `Paste` never appears, `AG-1`).
 3. **Structured `Properties` dialog (`bower-ui/src/properties.rs`, `overlay.rs`)**:
    - Upgrade `PropertiesPanel` to a Dolphin-style 2-column key/value dialog (`Name`, `Type` via `detect_mime`, `Location`, `Size` / async folder size trigger for dirs, `Permissions`, `Owner`, `Group`, `Target` for symlinks, `Modified`, `Accessed`, `Changed`) with hoverable click-to-copy on `Location` and `Type`, plus a `Close` button (`Esc` / `Enter` closes).
@@ -86,7 +86,7 @@ pub fn apps_for_mime(mime: &str) -> Vec<DesktopApp>;
 | --- | --- | --- | --- | --- | --- |
 | Breadcrumb toolbar buttons (`Split V`, `Split H`, `Search`, `View settings`) | Run command / toggle View settings popover | No-op (toolbar button) | Same as left | No-op | No-op |
 | View settings popover rows | Switch view mode / toggle column / change sort / toggle hidden | No-op (menu row) | Same as left | Scroll if overflowing | No-op |
-| `Details` column header | Sort by column (toggle reverse if active) | Open column-visibility toggle menu | Same as left | No-op | No-op |
+| `Details` column header | Sort by column (toggle reverse if active) | Open View settings at the pointer (includes column toggles) | Same as left | No-op | No-op |
 | `Icons` tile | Select (`Ctrl`/`Shift` multi-select) | Select & open context menu below tile | Open file/folder | Scroll grid vertically | Start file drag (`DragUi`) |
 | `Columns` column row | Select (dir opens next column) | Select & open context menu below row | Open file | Scroll column vertically / strip horizontally | Start file drag (`DragUi`) |
 | Pane empty area | Clear selection / focus pane | Open `PaneEmpty` menu (incl. Sort & View Mode) | No-op | Scroll pane | Drop target (`PaneBody`) |
