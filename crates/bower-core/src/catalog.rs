@@ -271,30 +271,6 @@ const ROWS: &[CommandRow] = &[
         "R-3",
     ),
     row(
-        "view:mode-icons",
-        "Icons view",
-        Group::View,
-        "mgr",
-        &[],
-        "R-2",
-    ),
-    row(
-        "view:mode-details",
-        "Details view",
-        Group::View,
-        "mgr",
-        &[],
-        "R-2",
-    ),
-    row(
-        "view:mode-columns",
-        "Columns view",
-        Group::View,
-        "mgr",
-        &[],
-        "R-2",
-    ),
-    row(
         "view:toggle-column",
         "Toggle column",
         Group::View,
@@ -999,7 +975,15 @@ const ROWS: &[CommandRow] = &[
         &["o"],
         "R-48",
     ),
-    row("app:quit", "Quit", Group::App, "mgr", &["q"], "-"),
+    row(
+        "app:close",
+        "Close pane or tab",
+        Group::App,
+        "mgr",
+        &["q"],
+        "R-42",
+    ),
+    row("app:quit", "Quit", Group::App, "mgr", &["Q"], "-"),
 ];
 
 /// One command of a row that a later wave implements.

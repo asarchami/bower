@@ -248,10 +248,47 @@ fn split_then_ctrl_h_moves_the_focus() {
 }
 
 #[test]
-fn the_q_key_asks_the_app_to_quit() {
+fn the_q_key_closes_a_split_pane_before_the_tab() {
+    let mut root = root();
+    assert!(root.on_key("w", true, false, false));
+    assert!(root.on_key("p", false, false, false));
+    assert!(root.on_key("v", false, false, false));
+    assert_eq!(root.state.tabs[0].panes.len(), 2);
+    assert!(root.on_key("q", false, false, false));
+    assert_eq!(root.state.tabs[0].panes.len(), 1);
+    assert_eq!(root.state.tabs.len(), 1);
+    assert!(!root.state.quit_requested);
+}
+
+#[test]
+fn the_q_key_closes_the_tab_before_the_app() {
+    let mut root = root();
+    assert!(root.on_key("t", false, false, false));
+    assert_eq!(root.state.tabs.len(), 2);
+    assert!(root.on_key("q", false, false, false));
+    assert_eq!(root.state.tabs.len(), 1);
+    assert!(!root.state.quit_requested);
+}
+
+#[test]
+fn the_q_key_asks_the_app_to_quit_on_the_last_tab() {
     let mut root = root();
     assert!(root.on_key("q", false, false, false));
     assert!(root.state.quit_requested, "q sets the quit flag");
+}
+
+#[test]
+fn the_shift_q_key_quits_the_app_with_a_split_and_two_tabs() {
+    let mut root = root();
+    assert!(root.on_key("t", false, false, false));
+    assert!(root.on_key("w", true, false, false));
+    assert!(root.on_key("p", false, false, false));
+    assert!(root.on_key("v", false, false, false));
+    assert_eq!(root.state.tabs.len(), 2);
+    assert_eq!(root.state.tabs[1].panes.len(), 2);
+    assert!(root.on_key("Q", false, false, false));
+    assert!(root.state.quit_requested);
+    assert_eq!(root.state.tabs.len(), 2);
 }
 
 /// Open one empty-trash confirm row over `root`.

@@ -2534,7 +2534,7 @@ mod persistence_tests {
 
 #[cfg(test)]
 mod boot_config_tests {
-    use bower_config::{DetailsColumn, ViewMode};
+    use bower_config::DetailsColumn;
 
     use super::*;
 
@@ -2584,12 +2584,12 @@ mod boot_config_tests {
     }
 
     #[test]
-    fn boot_wires_auto_hide_and_view_mode_defaults() {
+    fn boot_wires_auto_hide_and_details_columns_defaults() {
         let dir = tempfile::tempdir().expect("the test directory");
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
         let home = Location::new_local(dir.path());
         let listing = storage.read_dir(&home).expect("the home listing");
-        let text = "[general]\nauto_hide_single_tab = true\nview_mode = \"icons\"\ndetails_columns = [\"permissions\"]\n";
+        let text = "[general]\nauto_hide_single_tab = true\ndetails_columns = [\"permissions\"]\n";
         let settings = test_settings(&storage, text);
         let boot = test_boot(test_paths(dir.path(), home));
         let request = BuildRequest {
@@ -2605,7 +2605,6 @@ mod boot_config_tests {
             .active_tab()
             .and_then(Tab::focused)
             .expect("the focused pane");
-        assert_eq!(pane.view_mode, ViewMode::Icons);
         assert_eq!(pane.details_columns, vec![DetailsColumn::Permissions]);
     }
 }

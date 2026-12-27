@@ -1634,6 +1634,47 @@ fn hovering_a_truncated_sidebar_name_shows_the_floating_tooltip(cx: &mut TestApp
     .unwrap();
 }
 
+#[gpui_kit::test]
+fn hovering_a_truncated_pane_row_shows_the_floating_tooltip(cx: &mut TestAppContext) {
+    let at = Location::new_local("/tmp/pane-tooltip");
+    let long = format!(
+        "{}file-name-that-truncates-across-the-details-name-column.txt",
+        "a-very-long-".repeat(16)
+    );
+    let listing = Listing {
+        at,
+        entries: Arc::from(vec![Entry::file(long.clone()), Entry::file("short.txt")]),
+        generation: 0,
+        readable: true,
+        truncated: false,
+    };
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.hover(("row", 0usize), cx);
+        view.read_with(cx, |root, _| {
+            assert_eq!(
+                root.pane_hover_tooltip
+                    .as_ref()
+                    .map(|(_, index, name, _)| (*index, name.as_str())),
+                Some((0, long.as_str()))
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("pane-name-tooltip").is_some());
+        window.hover(("row", 1usize), cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.pane_hover_tooltip.is_none());
+        });
+        assert!(window.try_find("pane-name-tooltip").is_none());
+    })
+    .unwrap();
+}
+
 #[test]
 fn hover_tooltip_stays_while_the_hovered_row_remains_visible() {
     let dir = tempfile::tempdir().unwrap();
@@ -1976,8 +2017,8 @@ fn details_column_header_click_sorts_reverses_and_right_click_opens_columns(
         window.render_frame(cx);
         window.render_frame(cx);
         view.read_with(cx, |root, _| assert_view_settings_open(root));
-        assert!(window.try_find(("view-settings-row", 3usize)).is_some());
-        window.click(("view-settings-row", 3usize), cx);
+        assert!(window.try_find(("view-settings-row", 0usize)).is_some());
+        window.click(("view-settings-row", 0usize), cx);
         window.render_frame(cx);
         view.read_with(cx, |root, _| {
             let pane = focus_pane(&root.state).expect("the pane");
@@ -1992,126 +2033,7 @@ fn details_column_header_click_sorts_reverses_and_right_click_opens_columns(
 }
 
 #[gpui_kit::test]
-fn icons_tiles_click_double_click_and_right_click(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let storage = Local::new();
-    let at = Location::new_local(dir.path());
-    let sub = at.join("sub");
-    storage.create_dir(&sub).unwrap();
-    storage.write(&at.join("file.txt"), b"data").unwrap();
-    for index in 0..64 {
-        storage
-            .write(&at.join(format!("extra-{index:02}.txt")), b"x")
-            .unwrap();
-    }
-    let listing = storage.read_dir(&at).unwrap();
-    let file_index = listing
-        .entries
-        .iter()
-        .position(|entry| entry.name_lossy() == "file.txt")
-        .expect("the file row");
-    let sub_index = listing
-        .entries
-        .iter()
-        .position(|entry| entry.name_lossy() == "sub")
-        .expect("the directory row");
-    let mut pane = Pane::new(PaneId(1), listing);
-    pane.view_mode = bower_config::ViewMode::Icons;
-    let state = AppState::new(Tab::new(TabId(1), pane));
-    let root = Root::new(state, Theme::default(), handles());
-    let (window, view) = live_window(root, cx);
-    cx.update_window(window, |_, window, cx| {
-        render_two_frames(window, cx);
-        window.render_frame(cx);
-        let cols = view.read_with(cx, |root, app| {
-            root.list
-                .as_ref()
-                .map(|list| list.read(app).delegate().grid_columns())
-                .unwrap_or(1)
-        });
-        let target = cols + 1;
-        assert!(target > cols, "the target tile sits on a second grid row");
-        assert!(window.try_find(("tile", file_index)).is_some());
-        assert!(window.try_find(("tile", target)).is_some());
-        window.click(("tile", target), cx);
-        window.render_frame(cx);
-        view.read_with(cx, |root, _| {
-            let pane = focus_pane(&root.state).expect("the pane");
-            assert_eq!(pane.cursor, target, "a tile click selects its exact entry");
-        });
-        window.right_click(("tile", sub_index), cx);
-        window.render_frame(cx);
-        view.read_with(cx, |root, _| {
-            assert_eq!(root.menu_target, MenuTarget::PaneFolder);
-            assert!(root.state.menu_open);
-        });
-        window.press("escape", cx);
-        window.render_frame(cx);
-        window.double_click(("tile", sub_index), cx);
-        window.render_frame(cx);
-        view.read_with(cx, |root, _| {
-            let pane = focus_pane(&root.state).expect("the pane");
-            assert_eq!(pane.at, sub);
-        });
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn columns_strip_scrolls_the_active_column_into_view(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let base = Location::new_local(dir.path());
-    let listing = Listing {
-        at: base.clone(),
-        entries: Arc::from(vec![Entry::file("file.txt")]),
-        generation: 0,
-        readable: true,
-        truncated: false,
-    };
-    let mut pane = Pane::new(PaneId(1), listing.clone());
-    pane.view_mode = bower_config::ViewMode::Columns;
-    pane.columns_trail = (0..10)
-        .map(|index| bower_core::ColumnSlice {
-            at: base.join(format!("d{index}")),
-            listing: listing.clone(),
-            cursor: 0,
-        })
-        .collect();
-    let state = AppState::new(Tab::new(TabId(1), pane));
-    let root = Root::new(state, Theme::default(), handles());
-    let (window, view) = live_window(root, cx);
-    cx.update_window(window, |_, window, cx| {
-        render_two_frames(window, cx);
-        let offset = view.read_with(cx, |root, app| {
-            root.list
-                .as_ref()
-                .map(|list| list.read(app).delegate().columns_scroll.offset().x.as_f32())
-                .unwrap_or(0.0)
-        });
-        assert!(
-            offset < 0.0,
-            "the active rightmost column scrolls into view, offset {offset}"
-        );
-        let cell = window.find(("columns-cell", 10usize)).bounds();
-        view.read_with(cx, |root, _| {
-            let anchor = root.keyboard_menu_anchor();
-            assert!(
-                (anchor.0 - cell.left().as_f32()).abs() < 1.0,
-                "scrolled Columns anchor x {anchor:?} matches cell left {}",
-                cell.left().as_f32()
-            );
-            assert!(
-                (anchor.1 - cell.bottom().as_f32()).abs() < 1.0,
-                "scrolled Columns anchor y {anchor:?} matches cell bottom {}",
-                cell.bottom().as_f32()
-            );
-        });
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn scrolled_details_and_icons_menu_anchors_follow_the_selected_item(cx: &mut TestAppContext) {
+fn scrolled_details_menu_anchors_follow_the_selected_item(cx: &mut TestAppContext) {
     let at = Location::new_local("/tmp/scrolled-anchor");
     let entries: Vec<Entry> = (0..300)
         .map(|index| Entry::file(format!("file-{index:03}.txt")))
@@ -2123,90 +2045,29 @@ fn scrolled_details_and_icons_menu_anchors_follow_the_selected_item(cx: &mut Tes
     let (window, view) = live_window(root, cx);
     cx.update_window(window, |_, window, cx| {
         render_two_frames(window, cx);
-        for mode in [
-            bower_config::ViewMode::Details,
-            bower_config::ViewMode::Icons,
-        ] {
-            view.update(cx, |root, cx| {
-                let pane = root
-                    .state
-                    .active_tab_mut()
-                    .and_then(Tab::focused_mut)
-                    .expect("the pane");
-                pane.view_mode = mode;
-                pane.cursor = 250;
-                root.rebuild_views(window, cx);
-            });
-            render_two_frames(window, cx);
-            window.render_frame(cx);
-            window.render_frame(cx);
-            let scrolled = view.read_with(cx, |root, app| {
-                root.list
-                    .as_ref()
-                    .map(|list| list.read(app).scroll_handle().offset().y.as_f32())
-                    .unwrap_or(0.0)
-            });
-            assert!(scrolled < 0.0, "{mode:?} selected item requires scroll");
-            let anchor = view.read_with(cx, |root, _| root.keyboard_menu_anchor());
-            match mode {
-                bower_config::ViewMode::Details => {
-                    let row = window.find(("row", 250usize)).bounds();
-                    assert!((anchor.0 - row.left().as_f32()).abs() < 1.0);
-                    assert!((anchor.1 - row.bottom().as_f32()).abs() < 1.0);
-                }
-                bower_config::ViewMode::Icons => {
-                    let tile = window.find(("tile", 250usize)).bounds();
-                    assert!((anchor.0 - tile.left().as_f32()).abs() < 1.0);
-                    assert!(
-                        (anchor.1 - tile.bottom().as_f32()).abs() < 1.0,
-                        "anchor {anchor:?} tile bottom {}",
-                        tile.bottom().as_f32()
-                    );
-                }
-                _ => {}
-            }
-        }
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn columns_ancestor_click_navigates_the_pane(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let storage = Local::new();
-    let at = Location::new_local(dir.path());
-    let alpha = at.join("alpha");
-    let beta = at.join("beta");
-    storage.create_dir(&alpha).unwrap();
-    storage.create_dir(&beta).unwrap();
-    storage.write(&alpha.join("one.txt"), b"1").unwrap();
-    let root_listing = storage.read_dir(&at).unwrap();
-    let beta_listing = storage.read_dir(&beta).unwrap();
-    let alpha_index = root_listing
-        .entries
-        .iter()
-        .position(|entry| entry.name_lossy() == "alpha")
-        .expect("the alpha row");
-    let mut pane = Pane::new(PaneId(1), beta_listing);
-    pane.view_mode = bower_config::ViewMode::Columns;
-    pane.columns_trail = vec![bower_core::ColumnSlice {
-        at: at.clone(),
-        listing: root_listing,
-        cursor: alpha_index,
-    }];
-    let state = AppState::new(Tab::new(TabId(1), pane));
-    let root = Root::new(state, Theme::default(), handles());
-    let (window, view) = live_window(root, cx);
-    cx.update_window(window, |_, window, cx| {
-        render_two_frames(window, cx);
-        let cell = ("columns-cell", alpha_index * 2);
-        assert!(window.try_find(cell).is_some());
-        window.click(cell, cx);
-        window.render_frame(cx);
-        view.read_with(cx, |root, _| {
-            let pane = focus_pane(&root.state).expect("the pane");
-            assert_eq!(pane.at, alpha);
+        view.update(cx, |root, cx| {
+            let pane = root
+                .state
+                .active_tab_mut()
+                .and_then(Tab::focused_mut)
+                .expect("the pane");
+            pane.cursor = 250;
+            root.rebuild_views(window, cx);
         });
+        render_two_frames(window, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let scrolled = view.read_with(cx, |root, app| {
+            root.list
+                .as_ref()
+                .map(|list| list.read(app).scroll_handle().offset().y.as_f32())
+                .unwrap_or(0.0)
+        });
+        assert!(scrolled < 0.0, "the selected row requires scroll");
+        let anchor = view.read_with(cx, |root, _| root.keyboard_menu_anchor());
+        let row = window.find(("row", 250usize)).bounds();
+        assert!((anchor.0 - row.left().as_f32()).abs() < 1.0);
+        assert!((anchor.1 - row.bottom().as_f32()).abs() < 1.0);
     })
     .unwrap();
 }

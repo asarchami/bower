@@ -54,13 +54,33 @@ impl Command for InputContextMenu {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+/// Close the focused pane, then the active tab, then the app.
+pub struct AppClose;
+
+impl Command for AppClose {
+    command_meta!("app:close", "Close pane or tab", Group::App, &["q"]);
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let split = cx.state.active_tab().is_some_and(|tab| tab.len() > 1);
+        if split {
+            return super::nav_cmds::PaneClose.run(cx);
+        }
+        if cx.state.tabs.len() > 1 {
+            return super::tab_cmds::TabClose.run(cx);
+        }
+        cx.state.quit_requested = true;
+        Outcome::Handled
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 /// Quit the app (R-42).
 ///
 /// The command sets a flag. The window closes on the next frame.
 pub struct AppQuit;
 
 impl Command for AppQuit {
-    command_meta!("app:quit", "Quit", Group::App, &["q"]);
+    command_meta!("app:quit", "Quit", Group::App, &["Q"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.quit_requested = true;

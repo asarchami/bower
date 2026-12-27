@@ -16,9 +16,7 @@ pub mod servers;
 pub mod sidebar;
 pub mod theme;
 
-pub use config::{
-    Config, ConfirmDelete, DetailsColumn, LineMode, SearchEngine, SortName, ViewMode,
-};
+pub use config::{Config, ConfirmDelete, DetailsColumn, LineMode, SearchEngine, SortName};
 pub use error::ConfigError;
 pub use favorites::{
     FavoriteRow, FavoritesData, favorites_text, parse_favorites, parse_rows, rows_text,

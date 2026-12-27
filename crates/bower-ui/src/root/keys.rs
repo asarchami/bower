@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use bower_config::ViewMode;
 use bower_core::{
     Answer, Axis, Chord, ConflictPolicy, FocusId, Group, IoJob, IoReply, IoSubmit, Mods, section_of,
 };
@@ -367,12 +366,9 @@ impl Root {
         state.cursor = (state.cursor as isize + delta).clamp(0, (count - 1) as isize) as usize;
     }
 
-    /// Route one key to the focused breadcrumb or pane view mode.
+    /// Route one key to the focused breadcrumb.
     fn focus_line_key(&mut self, press: &KeyPress<'_>) -> bool {
-        if self.breadcrumb_key(press) {
-            return true;
-        }
-        self.pane_view_key(press)
+        self.breadcrumb_key(press)
     }
 
     /// Route one key to the active editable path bar (R-1).
@@ -492,90 +488,6 @@ impl Root {
         }
         self.stale = true;
         true
-    }
-
-    /// Route `h`/`l`/`j`/`k` inside the active pane view mode (R-2, R-4).
-    fn pane_view_key(&mut self, press: &KeyPress<'_>) -> bool {
-        if press.ctrl || press.alt {
-            return false;
-        }
-        let FocusId::Pane(pane_id) = self.state.focus else {
-            return false;
-        };
-        let Some(pane) = self
-            .state
-            .active_tab()
-            .and_then(|tab| tab.panes.get(&pane_id))
-        else {
-            return false;
-        };
-        let mode = pane.view_mode;
-        let cursor = pane.cursor;
-        let len = pane.listing.entries.len();
-        let trail_len = pane.columns_trail.len();
-        match mode {
-            ViewMode::Icons => self.icons_view_key(pane_id, press.key, cursor, len),
-            ViewMode::Columns => self.columns_view_key(pane_id, press.key, cursor, trail_len),
-            ViewMode::Details => false,
-        }
-    }
-
-    /// Move one icon-grid cursor step (R-2, C-2).
-    fn icons_view_key(&mut self, pane_id: PaneId, key: &str, cursor: usize, len: usize) -> bool {
-        let next = match key {
-            "h" | "Left" => crate::pane::grid_step_horizontal(cursor, len, -1),
-            "l" | "Right" => crate::pane::grid_step_horizontal(cursor, len, 1),
-            "j" | "Down" => {
-                let cols = self.icons_grid_columns(pane_id);
-                crate::pane::grid_step_vertical(cursor, len, cols, 1)
-            }
-            "k" | "Up" => {
-                let cols = self.icons_grid_columns(pane_id);
-                crate::pane::grid_step_vertical(cursor, len, cols, -1)
-            }
-            _ => return false,
-        };
-        if let Some(pane) = self
-            .state
-            .active_tab_mut()
-            .and_then(|tab| tab.panes.get_mut(&pane_id))
-        {
-            pane.cursor = next;
-        }
-        self.stale = true;
-        true
-    }
-
-    /// The icon-grid column count of one pane (R-2).
-    fn icons_grid_columns(&self, pane_id: PaneId) -> usize {
-        let surface = surface::resolve(&self.theme, "pane");
-        let width = self
-            .pane_content_bounds(pane_id)
-            .map_or(0.0, |bounds| bounds.2);
-        crate::pane::grid_columns_for_surface(width, &surface)
-    }
-
-    /// Route one Miller column navigation key (R-4).
-    fn columns_view_key(
-        &mut self,
-        pane_id: PaneId,
-        key: &str,
-        cursor: usize,
-        trail_len: usize,
-    ) -> bool {
-        match key {
-            "h" | "Left" => {
-                let _ = self.navigate_column_parent(pane_id);
-                self.stale = true;
-                true
-            }
-            "l" | "Right" | "Enter" => {
-                let _ = self.activate_column_entry(pane_id, trail_len, cursor);
-                self.stale = true;
-                true
-            }
-            _ => false,
-        }
     }
 }
 
@@ -863,25 +775,9 @@ impl Root {
             return ((260.0, 112.0), None);
         };
         let surface = surface::resolve(&self.theme, "pane");
-        let grid = match pane.view_mode {
-            ViewMode::Icons => crate::pane::grid_columns_for_surface(bounds.2, &surface),
-            ViewMode::Columns => pane.columns_trail.len(),
-            ViewMode::Details => 0,
-        };
-        let (scroll_x, scroll_y) = self.pane_scroll.get(&id).copied().unwrap_or((0.0, 0.0));
-        let anchor = crate::pane::selected_item_anchor_with(
-            &surface,
-            pane.view_mode,
-            pane.cursor,
-            -scroll_y,
-            bounds,
-            grid,
-        );
-        let anchor = if pane.view_mode == ViewMode::Columns {
-            (anchor.0 + scroll_x, anchor.1)
-        } else {
-            anchor
-        };
+        let (_scroll_x, scroll_y) = self.pane_scroll.get(&id).copied().unwrap_or((0.0, 0.0));
+        let anchor =
+            crate::pane::selected_item_anchor_with(&surface, pane.cursor, -scroll_y, bounds);
         let anchor = match self.window_size_from_sidebar() {
             Some(size) => crate::menu::clamp_menu_origin(anchor, (0.0, 0.0), size),
             None => anchor,
@@ -1979,44 +1875,5 @@ mod tests {
         assert!(root.on_key("Enter", false, false, false));
         assert_eq!(root.overlay, Overlay::ViewSettings);
         assert!(root.view_settings.as_ref().is_some_and(|state| state.open));
-    }
-
-    #[test]
-    fn icons_and_columns_view_keys_move_the_cursor() {
-        let dir = tempfile::tempdir().expect("the test directory");
-        let storage = Local::new();
-        let base = Location::new_local(dir.path());
-        storage.write(&base.join("a.txt"), b"").unwrap();
-        storage.write(&base.join("b.txt"), b"").unwrap();
-        storage.write(&base.join("c.txt"), b"").unwrap();
-        let child = base.join("sub");
-        storage.create_dir(&child).unwrap();
-        storage.write(&child.join("in.txt"), b"").unwrap();
-        let mut root = test_root_over(&storage, &base);
-        pane_mut(&mut root).view_mode = ViewMode::Icons;
-        pane_mut(&mut root).cursor = 0;
-        assert!(root.on_key("l", false, false, false));
-        assert_eq!(pane(&root).cursor, 1);
-        assert!(root.on_key("h", false, false, false));
-        assert_eq!(pane(&root).cursor, 0);
-        assert!(root.on_key("j", false, false, false));
-        assert_eq!(pane(&root).cursor, 1);
-        assert!(root.on_key("k", false, false, false));
-        assert_eq!(pane(&root).cursor, 0);
-
-        pane_mut(&mut root).view_mode = ViewMode::Columns;
-        let index = pane(&root)
-            .listing
-            .entries
-            .iter()
-            .position(|entry| entry.name_lossy() == "sub")
-            .expect("the sub directory");
-        pane_mut(&mut root).cursor = index;
-        root.state.focus = FocusId::Pane(PaneId(1));
-        assert!(root.on_key("Enter", false, false, false));
-        assert_eq!(pane(&root).at, child);
-        assert!(!pane(&root).columns_trail.is_empty());
-        assert!(root.on_key("h", false, false, false));
-        assert_eq!(pane(&root).at, base);
     }
 }

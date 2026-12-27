@@ -271,7 +271,6 @@ mod tests {
             show_hidden: true,
             sort: SortKey::Size,
             reverse: true,
-            view_mode: bower_config::ViewMode::Icons,
             details_columns: vec![
                 bower_config::DetailsColumn::Size,
                 bower_config::DetailsColumn::Modified,
@@ -284,7 +283,6 @@ mod tests {
         assert!(pane.show_hidden);
         assert_eq!(pane.sort, SortKey::Size);
         assert!(pane.reverse);
-        assert_eq!(pane.view_mode, bower_config::ViewMode::Icons);
         assert_eq!(
             pane.details_columns,
             vec![

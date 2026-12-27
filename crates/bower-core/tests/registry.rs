@@ -78,9 +78,6 @@ const ADDED_IDS: &[&str] = &[
     "view:toggle-dirs-first",
     "view:toggle-natural-sort",
     "view:toggle-case-insensitive",
-    "view:mode-icons",
-    "view:mode-details",
-    "view:mode-columns",
     "view:toggle-column",
     "view:toggle-auto-hide-tabs",
     "file:bulk-rename",
@@ -88,6 +85,7 @@ const ADDED_IDS: &[&str] = &[
     "find:content",
     "sidebar:open-in-new-tab",
     "sidebar:toggle-section",
+    "app:close",
 ];
 
 /// The ids of the table in design section 9.1, in table order.

@@ -619,7 +619,7 @@ fn search_engine(engine: bower_config::SearchEngine) -> bower_fs::Engine {
 mod tests {
     use std::path::Path;
 
-    use bower_config::{DetailsColumn, Keymap, Theme, ViewMode};
+    use bower_config::{DetailsColumn, Keymap, Theme};
     use bower_core::{AppState, Pane, Tab};
     use bower_shared::{Listing, PaneId, TabId};
 
@@ -640,10 +640,9 @@ mod tests {
             .active_tab_mut()
             .and_then(Tab::focused_mut)
             .expect("the focused pane");
-        pane.view_mode = ViewMode::Icons;
         pane.details_columns = vec![DetailsColumn::Size];
         assert!(!root.state.auto_hide_single_tab);
-        let config_text = "[general]\nauto_hide_single_tab = true\nview_mode = \"columns\"\ndetails_columns = [\"type\"]\n";
+        let config_text = "[general]\nauto_hide_single_tab = true\ndetails_columns = [\"type\"]\n";
         let config = bower_config::Config::from_text(Path::new("/tmp/config.toml"), config_text)
             .expect("the test config parses");
         let keymap = Keymap::from_text(
@@ -658,7 +657,6 @@ mod tests {
         });
         assert!(root.state.auto_hide_single_tab);
         assert!(root.state.config.auto_hide_single_tab);
-        assert_eq!(root.state.config.pane_defaults.view_mode, ViewMode::Columns);
         assert_eq!(
             root.state.config.pane_defaults.details_columns,
             vec![DetailsColumn::Type]
@@ -668,7 +666,6 @@ mod tests {
             .active_tab()
             .and_then(Tab::focused)
             .expect("the focused pane");
-        assert_eq!(pane.view_mode, ViewMode::Icons);
         assert_eq!(pane.details_columns, vec![DetailsColumn::Size]);
     }
 }

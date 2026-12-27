@@ -3,7 +3,6 @@
 //! The theme holds a token name for a place and for a kind. This module turns
 //! that token into a kit icon, so a row reads at a glance (R-58, design 7).
 
-use bower_config::ViewMode;
 use bower_shared::{Entry, IconId, Kind};
 
 use crate::gpui_prelude::assets::IconName;
@@ -53,15 +52,6 @@ pub fn view_settings_icon() -> IconName {
     IconName::SlidersHorizontal
 }
 
-/// The icon of one directory view mode (R-2).
-pub fn view_mode_icon(mode: ViewMode) -> IconName {
-    match mode {
-        ViewMode::Icons => IconName::LayoutGrid,
-        ViewMode::Details => IconName::LayoutList,
-        ViewMode::Columns => IconName::Columns3,
-    }
-}
-
 /// The icon of the new tab button (R-9).
 pub fn new_tab_icon() -> IconName {
     IconName::Plus
@@ -77,11 +67,6 @@ pub fn sort_chevron_icon(reverse: bool) -> IconName {
     } else {
         IconName::ChevronUp
     }
-}
-
-/// The chevron of a folder that opens a child column (R-4).
-pub fn folder_chevron_icon() -> IconName {
-    IconName::ChevronRight
 }
 
 /// The icon of one kind, with the suffix of a file (R-58).
@@ -191,17 +176,9 @@ mod tests {
     }
 
     #[test]
-    fn a_view_mode_takes_its_icon() {
-        assert_eq!(view_mode_icon(ViewMode::Icons), IconName::LayoutGrid);
-        assert_eq!(view_mode_icon(ViewMode::Details), IconName::LayoutList);
-        assert_eq!(view_mode_icon(ViewMode::Columns), IconName::Columns3);
-    }
-
-    #[test]
-    fn sort_and_folder_chevrons_point_the_expected_way() {
+    fn sort_chevrons_point_the_expected_way() {
         assert_eq!(sort_chevron_icon(false), IconName::ChevronUp);
         assert_eq!(sort_chevron_icon(true), IconName::ChevronDown);
-        assert_eq!(folder_chevron_icon(), IconName::ChevronRight);
     }
 
     #[test]

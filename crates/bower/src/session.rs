@@ -397,7 +397,6 @@ mod tests {
             sort: bower_fs::SortKey::Size,
             reverse: true,
             sort_options: bower_fs::SortOptions::default(),
-            view_mode: bower_config::ViewMode::Columns,
             details_columns: vec![
                 bower_config::DetailsColumn::Permissions,
                 bower_config::DetailsColumn::Owner,
@@ -408,7 +407,6 @@ mod tests {
         assert!(pane.show_hidden);
         assert_eq!(pane.sort, bower_fs::SortKey::Size);
         assert!(pane.reverse);
-        assert_eq!(pane.view_mode, bower_config::ViewMode::Columns);
         assert_eq!(
             pane.details_columns,
             vec![

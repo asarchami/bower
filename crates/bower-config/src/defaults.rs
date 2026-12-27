@@ -22,7 +22,6 @@ natural_sort    = true         # file2 before file10 (R-3, A-1)
 case_insensitive = true        # compare names without letter case (R-3, A-1)
 ratio           = [0.18, 0.82] # sidebar, main; a third part joins main  (R-1)
 linemode        = "name"       # name | permissions | size | time | all  (R-35)
-view_mode       = "details"    # icons | details | columns  (R-2)
 details_columns = ["size", "modified"] # Name is always shown  (R-3)
 auto_hide_single_tab = false   # hide the tab bar with one tab  (R-10)
 follow_symlinks = false

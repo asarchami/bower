@@ -1102,7 +1102,7 @@ impl bower_core::Clipboard for MenuClipboard {
 }
 
 #[gpui_kit::test]
-fn pane_empty_right_click_pointer_opens_the_view_mode_menu(cx: &mut TestAppContext) {
+fn pane_empty_right_click_pointer_opens_the_context_menu(cx: &mut TestAppContext) {
     let root = empty_menu_root();
     let (window, view) = live_window(root, cx);
     cx.update_window(window, |_, window, cx| {
@@ -1120,15 +1120,14 @@ fn pane_empty_right_click_pointer_opens_the_view_mode_menu(cx: &mut TestAppConte
             assert_eq!(root.menu_target, MenuTarget::PaneEmpty);
             assert!(root.state.menu_open);
             let ids = row_ids(root);
-            for id in ["view:mode-icons", "view:mode-details", "view:mode-columns"] {
-                assert!(ids.contains(&id), "the empty-pane menu shows {id}");
-            }
-            entry_index(root, "view:mode-icons")
+            assert!(ids.contains(&"view:sort-name"));
+            assert!(ids.contains(&"view:split-v"));
+            entry_index(root, "view:sort-name")
         });
         move_menu_cursor_and_click(window, &view, cx, index);
         view.read_with(cx, |root, _| {
             let pane = focus_pane(&root.state).expect("the pane");
-            assert_eq!(pane.view_mode, bower_config::ViewMode::Icons);
+            assert_eq!(pane.sort, bower_fs::SortKey::Name);
         });
     })
     .unwrap();
@@ -1177,45 +1176,6 @@ fn pane_menu_properties_pointer_opens_dialog_and_copies_a_field(cx: &mut TestApp
         });
     })
     .unwrap();
-}
-
-#[gpui_kit::test]
-fn columns_enter_and_l_open_a_file_with_pane_enter(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let storage = bower_fs::Local::new();
-    let at = Location::new_local(dir.path());
-    storage.write(&at.join("note.txt"), b"hello").unwrap();
-    let listing = storage.read_dir(&at).expect("the directory listing");
-    let row = listing
-        .entries
-        .iter()
-        .position(|entry| entry.name_lossy() == "note.txt")
-        .expect("the file row");
-    let mut pane = Pane::new(PaneId(1), listing);
-    pane.view_mode = bower_config::ViewMode::Columns;
-    pane.cursor = row;
-    let state = AppState::new(Tab::new(TabId(1), pane));
-    let (window_handles, captured) = spy_handles(&["pane:enter"]);
-    let mut root = Root::new(state, Theme::default(), window_handles);
-    root.state.focus = FocusId::Pane(PaneId(1));
-    root.opener_rules = bower_config::config::Opener::default().rules;
-    assert!(root.on_key("Enter", false, false, false));
-    let spec = captured
-        .lock()
-        .expect("the spy lock")
-        .take()
-        .expect("Enter dispatches pane:enter for a file in Columns view");
-    assert!(spec.args.iter().any(|arg| arg.contains("note.txt")));
-    assert!(root.on_key("l", false, false, false));
-    let spec = captured
-        .lock()
-        .expect("the spy lock")
-        .take()
-        .expect("l dispatches pane:enter for a file in Columns view");
-    assert!(spec.args.iter().any(|arg| arg.contains("note.txt")));
-    assert!(root.on_key("Right", false, false, false));
-    assert!(captured.lock().expect("the spy lock").is_some());
-    let _ = cx;
 }
 
 #[gpui_kit::test]

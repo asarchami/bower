@@ -106,7 +106,6 @@ fn arrange_pane_listing(pane: &mut Pane, listing: Listing, select: ListingSelect
         pane.clamp_cursor();
         return;
     }
-    super::list::prepare_columns_trail(pane, &to);
     match history {
         Some(step) => move_with_history(pane, step, to, listing),
         None => pane.move_to(to, listing),

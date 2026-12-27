@@ -78,14 +78,12 @@ impl Root {
         if self.run_modal_command(id, answer) {
             return true;
         }
-        let columns_before = self.columns_snapshot();
         let servers_before = server_rows(&self.state.sidebar);
         let outcome = self.run_outcome(id, answer);
         if std::env::var_os("BOWER_KEY_LOG").is_some() {
             eprintln!("bower outcome: {outcome:?}");
         }
         let took = self.apply_outcome(id, outcome);
-        self.sync_columns_after_command(columns_before);
         self.palette_context = palette_context_of(&self.state);
         self.save_changed_servers(servers_before);
         took
@@ -536,11 +534,9 @@ impl Root {
 
     /// Finish one command whose worker resolved its target (R-8).
     pub(super) fn run_core_command(&mut self, id: bower_core::CommandId) {
-        let columns_before = self.columns_snapshot();
         let servers_before = server_rows(&self.state.sidebar);
         let outcome = self.run_core_outcome(id, None);
         let _ = self.apply_outcome(id, outcome);
-        self.sync_columns_after_command(columns_before);
         self.palette_context = palette_context_of(&self.state);
         self.save_changed_servers(servers_before);
     }

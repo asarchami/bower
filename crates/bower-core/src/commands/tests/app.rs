@@ -16,7 +16,8 @@ fn the_app_commands_hold_their_ids_and_groups() {
             "Context menu",
             &[",,", "Ctrl+Shift+M"][..],
         ),
-        ("app:quit", "Quit", &["q"][..]),
+        ("app:close", "Close pane or tab", &["q"][..]),
+        ("app:quit", "Quit", &["Q"][..]),
     ];
     assert_eq!(commands.len(), rows.len());
     for (command, (id, title, keys)) in commands.iter().zip(rows) {

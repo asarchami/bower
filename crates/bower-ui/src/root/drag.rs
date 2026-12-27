@@ -86,6 +86,9 @@ pub(super) struct SidebarReorderDrag {
 /// The approximate width of one sidebar name character in ems (R-9).
 const SIDEBAR_NAME_WIDTH_EM: f32 = 0.6;
 
+/// The approximate width of one pane row name character in ems (R-2).
+const PANE_NAME_WIDTH_EM: f32 = 0.6;
+
 /// The delay before a user-added favorite row shows its full path (R-9).
 const SIDEBAR_PATH_TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 
@@ -580,6 +583,64 @@ impl Root {
             available -= style.shape.indicator_size.as_f32() + style.shape.indicator_gap.as_f32();
         }
         available
+    }
+
+    /// Update the floating tooltip of one hovered pane row (R-2).
+    pub fn update_pane_item_hover(
+        &mut self,
+        pane_id: PaneId,
+        index: usize,
+        name: &str,
+        hovered: bool,
+        mouse: (f32, f32),
+    ) -> bool {
+        if hovered {
+            let truncated = self.pane_item_truncated(pane_id, name);
+            let next = truncated.then(|| (pane_id, index, name.to_string(), mouse));
+            if self.pane_hover_tooltip != next {
+                self.pane_hover_tooltip = next;
+                return true;
+            }
+            return false;
+        }
+        let cleared = self
+            .pane_hover_tooltip
+            .as_ref()
+            .is_some_and(|(pane, _, _, _)| *pane == pane_id);
+        if cleared {
+            self.pane_hover_tooltip = None;
+        }
+        cleared
+    }
+
+    /// True when one detail row name truncates at the available width (R-2).
+    fn pane_item_truncated(&self, pane_id: PaneId, name: &str) -> bool {
+        let style = surface::resolve(&self.theme, "pane");
+        let Some(pane) = self
+            .state
+            .active_tab()
+            .and_then(|tab| tab.panes.get(&pane_id))
+        else {
+            return false;
+        };
+        let Some(bounds) = self.pane_content_bounds(pane_id) else {
+            return false;
+        };
+        let mut available = bounds.2
+            - style.shape.padding_x.as_f32() * 2.0
+            - style.shape.icon_width.as_f32()
+            - style.shape.item_gap.as_f32()
+            - style.border.focus_width.as_f32();
+        for column in &pane.details_columns {
+            available -= crate::pane::details_column_width(*column, &style).as_f32()
+                + style.shape.item_padding_x.as_f32() * 2.0
+                + style.shape.item_gap.as_f32();
+        }
+        if available <= 0.0 {
+            return true;
+        }
+        let width = name.chars().count() as f32 * style.font.size * PANE_NAME_WIDTH_EM;
+        width > available
     }
 
     /// Update the hover row and tooltip from one sidebar hover event.

@@ -470,6 +470,8 @@ pub struct Root {
     sidebar_reorder: Option<drag::SidebarReorderDrag>,
     /// The pending full-path tooltip of one hovered favorite row (R-9).
     sidebar_tooltip_timer: Option<drag::SidebarTooltipTimer>,
+    /// The full name and pointer anchor of one truncated pane row (R-2).
+    pub(super) pane_hover_tooltip: Option<(PaneId, usize, String, (f32, f32))>,
     /// True while the spring-load frame walk is scheduled (D-178).
     drag_frame_scheduled: bool,
     /// The drop that waits for a conflict answer (R-27).
@@ -654,6 +656,7 @@ impl Root {
             drag_suppress_click: false,
             sidebar_reorder: None,
             sidebar_tooltip_timer: None,
+            pane_hover_tooltip: None,
             drag_frame_scheduled: false,
             pending_drop: None,
             frecency,

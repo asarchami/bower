@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use bower_config::{DetailsColumn, ViewMode};
+use bower_config::DetailsColumn;
 use bower_fs::{Glob, SortKey, SortOptions, sort_entries_with};
 use bower_shared::{
     BowerError, Entry, ErrorKind, Listing, Location, PaneId, Result, SshSession, TabId,
@@ -189,8 +189,6 @@ pub struct PaneDefaults {
     pub reverse: bool,
     /// The optional sort behaviours of a new pane (R-3, A-1).
     pub sort_options: SortOptions,
-    /// The directory view mode of a new pane (R-2, D-2).
-    pub view_mode: ViewMode,
     /// The enabled `Details` columns of a new pane (R-3, D-2).
     pub details_columns: Vec<DetailsColumn>,
 }
@@ -202,18 +200,9 @@ impl Default for PaneDefaults {
             sort: SortKey::Name,
             reverse: false,
             sort_options: SortOptions::default(),
-            view_mode: ViewMode::Details,
             details_columns: vec![DetailsColumn::Size, DetailsColumn::Modified],
         }
     }
-}
-
-/// One cached directory slice of the Miller `Columns` view (R-4).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ColumnSlice {
-    pub at: Location,
-    pub listing: Listing,
-    pub cursor: usize,
 }
 
 /// Map one config sort name to a pane sort key (R-6).
@@ -243,12 +232,8 @@ pub struct Pane {
     pub sort_options: SortOptions,
     pub filter: Option<Glob>,
     pub show_hidden: bool,
-    /// The directory view mode of this pane (R-2, D-2).
-    pub view_mode: ViewMode,
     /// The enabled `Details` columns of this pane (R-3, D-2).
     pub details_columns: Vec<DetailsColumn>,
-    /// The cached ancestor and child slices of the `Columns` view (R-4).
-    pub columns_trail: Vec<ColumnSlice>,
     /// The selected item of the breadcrumb line (R-12).
     pub breadcrumb_cursor: usize,
     pub history: DirHistory,
@@ -277,9 +262,7 @@ impl Pane {
             sort_options: defaults.sort_options,
             filter: None,
             show_hidden: defaults.show_hidden,
-            view_mode: defaults.view_mode,
             details_columns: defaults.details_columns,
-            columns_trail: Vec::new(),
             breadcrumb_cursor: 0,
             history: DirHistory::default(),
             back_stack: Vec::new(),
@@ -457,7 +440,6 @@ impl Tab {
         sibling.history = DirHistory::default();
         sibling.back_stack.clear();
         sibling.cursor = 0;
-        sibling.columns_trail.clear();
         sibling.breadcrumb_cursor = 0;
         self.panes.insert(new_id, sibling);
         self.root.split(self.focus, new_id, axis, ratio);
@@ -689,14 +671,12 @@ mod tests {
             sort: SortKey::Size,
             reverse: true,
             sort_options: SortOptions::default(),
-            view_mode: ViewMode::Icons,
             details_columns: vec![DetailsColumn::Size, DetailsColumn::Permissions],
         };
         let pane = Pane::with_defaults(PaneId(1), listing, defaults);
         assert!(pane.show_hidden);
         assert_eq!(pane.sort, SortKey::Size);
         assert!(pane.reverse);
-        assert_eq!(pane.view_mode, ViewMode::Icons);
         assert_eq!(
             pane.details_columns,
             vec![DetailsColumn::Size, DetailsColumn::Permissions]
@@ -731,7 +711,6 @@ mod tests {
                 natural: true,
                 case_insensitive: true,
             },
-            view_mode: ViewMode::Details,
             details_columns: vec![DetailsColumn::Size, DetailsColumn::Modified],
         };
         let pane = Pane::with_defaults(PaneId(1), listing, defaults.clone());
@@ -763,36 +742,26 @@ mod tests {
     }
 
     #[test]
-    fn a_new_pane_starts_with_the_default_view_mode_and_columns() {
+    fn a_new_pane_starts_with_the_default_details_columns() {
         let pane = pane(1);
-        assert_eq!(pane.view_mode, ViewMode::Details);
         assert_eq!(
             pane.details_columns,
             vec![DetailsColumn::Size, DetailsColumn::Modified]
         );
-        assert!(pane.columns_trail.is_empty());
         assert_eq!(pane.breadcrumb_cursor, 0);
     }
 
     #[test]
-    fn a_split_pane_inherits_the_view_mode_and_starts_with_no_trail() {
+    fn a_split_pane_inherits_the_details_columns() {
         let mut tab = tab();
         {
             let pane = tab.panes.get_mut(&PaneId(1)).expect("the first pane");
-            pane.view_mode = ViewMode::Columns;
             pane.details_columns = vec![DetailsColumn::Size];
-            pane.columns_trail = vec![ColumnSlice {
-                at: Location::new_local("/tmp"),
-                listing: Listing::empty(Location::new_local("/tmp"), 0),
-                cursor: 0,
-            }];
             pane.breadcrumb_cursor = 2;
         }
         let new_id = tab.split(Axis::Vertical, 0.5).unwrap();
         let sibling = tab.panes.get(&new_id).expect("the split pane");
-        assert_eq!(sibling.view_mode, ViewMode::Columns);
         assert_eq!(sibling.details_columns, vec![DetailsColumn::Size]);
-        assert!(sibling.columns_trail.is_empty());
         assert_eq!(sibling.breadcrumb_cursor, 0);
     }
 

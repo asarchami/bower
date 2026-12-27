@@ -561,10 +561,6 @@ pub fn ids_for_target(target: MenuTarget) -> Vec<MenuSection> {
                 ],
             },
             MenuSection {
-                title: "View Mode",
-                ids: &["view:mode-icons", "view:mode-details", "view:mode-columns"],
-            },
-            MenuSection {
                 title: "Pane",
                 ids: &[
                     "view:split-v",
@@ -1183,7 +1179,7 @@ mod tests {
             ),
             (
                 MenuTarget::PaneEmpty,
-                vec!["Create", "View", "Sort", "View Mode", "Pane", "History"],
+                vec!["Create", "View", "Sort", "Pane", "History"],
             ),
             (
                 MenuTarget::SidebarFixed,
@@ -1283,8 +1279,6 @@ mod tests {
             "view:toggle-natural-sort",
             "view:toggle-case-insensitive",
         ];
-        let view_mode: &[&'static str] =
-            &["view:mode-icons", "view:mode-details", "view:mode-columns"];
         let pane_two: &[&'static str] = &["pane:swap", "pane:close", "app:terminal", "app:shell"];
         let history: &[&'static str] = &["file:undo", "file:redo", "undo:history"];
         let sidebar_open: &[&'static str] = &["sidebar:goto", "sidebar:open-in-new-tab"];
@@ -1356,7 +1350,7 @@ mod tests {
             ),
             (
                 MenuTarget::PaneEmpty,
-                expected(&[create, view, sort, view_mode, pane_two, history]),
+                expected(&[create, view, sort, pane_two, history]),
             ),
             (MenuTarget::SidebarFixed, expected(&[sidebar_open, reorder])),
             (
@@ -1379,58 +1373,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn pane_empty_menu_offers_the_three_view_mode_rows() {
-        let sections = ids_for_target(MenuTarget::PaneEmpty);
-        let view_mode = sections
-            .iter()
-            .find(|section| section.title == "View Mode")
-            .expect("PaneEmpty holds a View Mode section");
-        assert_eq!(
-            view_mode.ids,
-            &["view:mode-icons", "view:mode-details", "view:mode-columns"][..]
-        );
-        let entries = rows_for_target(
-            &ready_registry(),
-            MenuTarget::PaneEmpty,
-            &target_context(),
-            &PaletteContext::local(),
-        );
-        let ids = entry_ids(&entries);
-        for id in ["view:mode-icons", "view:mode-details", "view:mode-columns"] {
-            assert!(ids.contains(&id), "PaneEmpty shows {id}");
-        }
-        assert_eq!(find_row(&entries, "view:mode-icons").title, "Icons view");
-        assert_eq!(
-            find_row(&entries, "view:mode-details").title,
-            "Details view"
-        );
-        assert_eq!(
-            find_row(&entries, "view:mode-columns").title,
-            "Columns view"
-        );
-    }
-
-    #[test]
-    fn pane_empty_view_mode_rows_take_the_menu_cursor() {
-        let entries = rows_for_target(
-            &ready_registry(),
-            MenuTarget::PaneEmpty,
-            &target_context(),
-            &PaletteContext::local(),
-        );
-        let index = entries
-            .iter()
-            .position(|entry| matches!(entry, MenuEntry::Row(row) if row.id == "view:mode-details"))
-            .expect("PaneEmpty shows the Details view row");
-        let mut panel = MenuPanel::new(entries);
-        panel.hover(index);
-        assert_eq!(
-            panel.selected().map(|row| row.id),
-            Some("view:mode-details")
-        );
     }
 
     #[test]

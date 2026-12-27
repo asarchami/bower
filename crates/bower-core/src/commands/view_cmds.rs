@@ -1,6 +1,6 @@
 //! Sort, filter, hidden, and line mode commands.
 
-use bower_config::{DetailsColumn, LineMode, ViewMode};
+use bower_config::{DetailsColumn, LineMode};
 use bower_fs::{Glob, SortKey, SortOptions};
 use bower_shared::{BowerError, ErrorKind};
 
@@ -230,51 +230,6 @@ impl Command for CycleLinemode {
             LineMode::All => LineMode::Name,
         };
         Outcome::Handled
-    }
-}
-
-/// Set the directory view mode of the focused pane (R-2, D-2).
-fn set_view_mode(cx: &mut CmdCtx, mode: ViewMode) -> Outcome {
-    let Some(pane) = view_pane(cx.state) else {
-        return Outcome::rejected("the pane is gone");
-    };
-    pane.view_mode = mode;
-    Outcome::Handled
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-/// Switch the focused pane to the `Icons` view (R-2).
-pub struct ViewModeIcons;
-
-impl Command for ViewModeIcons {
-    command_meta!("view:mode-icons", "Icons view", Group::View, &[]);
-
-    fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        set_view_mode(cx, ViewMode::Icons)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-/// Switch the focused pane to the `Details` view (R-2).
-pub struct ViewModeDetails;
-
-impl Command for ViewModeDetails {
-    command_meta!("view:mode-details", "Details view", Group::View, &[]);
-
-    fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        set_view_mode(cx, ViewMode::Details)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-/// Switch the focused pane to the `Columns` view (R-2).
-pub struct ViewModeColumns;
-
-impl Command for ViewModeColumns {
-    command_meta!("view:mode-columns", "Columns view", Group::View, &[]);
-
-    fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        set_view_mode(cx, ViewMode::Columns)
     }
 }
 

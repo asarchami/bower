@@ -180,7 +180,6 @@ impl RuntimeConfig {
                     natural: config.general.natural_sort,
                     case_insensitive: config.general.case_insensitive,
                 },
-                view_mode: config.general.view_mode,
                 details_columns: config.general.details_columns.clone(),
             },
             confirm_delete: config.general.confirm_delete,
@@ -677,7 +676,6 @@ mod tests {
                     natural: true,
                     case_insensitive: true,
                 },
-                view_mode: bower_config::ViewMode::Details,
                 details_columns: vec![
                     bower_config::DetailsColumn::Size,
                     bower_config::DetailsColumn::Modified,
@@ -696,7 +694,7 @@ mod tests {
 
     #[test]
     fn runtime_config_reads_the_fields_from_one_config() {
-        let text = "[general]\nshow_hidden = true\nsort = \"size\"\nreverse = true\ndirs_first = false\nnatural_sort = false\ncase_insensitive = false\nview_mode = \"columns\"\ndetails_columns = [\"permissions\", \"type\"]\nauto_hide_single_tab = true\nconfirm_delete = \"big\"\n\n[elevation]\nenabled = false\ntimeout_seconds = 7\n\n[operations]\nundo_limit = 12\nundo_max_age_days = 5\n\n[archive]\nextract_beside = false\n";
+        let text = "[general]\nshow_hidden = true\nsort = \"size\"\nreverse = true\ndirs_first = false\nnatural_sort = false\ncase_insensitive = false\ndetails_columns = [\"permissions\", \"type\"]\nauto_hide_single_tab = true\nconfirm_delete = \"big\"\n\n[elevation]\nenabled = false\ntimeout_seconds = 7\n\n[operations]\nundo_limit = 12\nundo_max_age_days = 5\n\n[archive]\nextract_beside = false\n";
         let config =
             bower_config::Config::from_text(std::path::Path::new("/tmp/config.toml"), text)
                 .expect("the config text parses");
@@ -712,7 +710,6 @@ mod tests {
                     natural: false,
                     case_insensitive: false,
                 },
-                view_mode: bower_config::ViewMode::Columns,
                 details_columns: vec![
                     bower_config::DetailsColumn::Permissions,
                     bower_config::DetailsColumn::Type,

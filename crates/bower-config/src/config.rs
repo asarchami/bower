@@ -70,19 +70,6 @@ pub enum LineMode {
     All,
 }
 
-/// The directory view mode (R-2).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ViewMode {
-    /// The responsive icon grid.
-    Icons,
-    /// The tabular details view.
-    #[default]
-    Details,
-    /// The Miller columns view.
-    Columns,
-}
-
 /// One toggleable `Details` column (R-3). Every `Details` view shows `Name`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -152,8 +139,6 @@ pub struct General {
     pub ratio: Vec<f32>,
     /// The row column mode.
     pub linemode: LineMode,
-    /// The directory view mode (R-2, A-3).
-    pub view_mode: ViewMode,
     /// The enabled `Details` columns (R-3, A-4).
     pub details_columns: Vec<DetailsColumn>,
     /// True when the tab bar hides with one tab (R-10, A-2).
@@ -180,7 +165,6 @@ impl Default for General {
             case_insensitive: true,
             ratio: default_ratio(),
             linemode: LineMode::Name,
-            view_mode: ViewMode::Details,
             details_columns: vec![DetailsColumn::Size, DetailsColumn::Modified],
             auto_hide_single_tab: false,
             follow_symlinks: false,
@@ -546,17 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn view_mode_and_details_columns_parse_all_variants() {
-        let modes = [
-            ("icons", ViewMode::Icons),
-            ("details", ViewMode::Details),
-            ("columns", ViewMode::Columns),
-        ];
-        for (text, mode) in modes {
-            let config = format!("[general]\nview_mode = \"{text}\"\n");
-            let parsed = Config::from_text(&tmp("config.toml"), &config).unwrap();
-            assert_eq!(parsed.general.view_mode, mode);
-        }
+    fn details_columns_parse_all_variants() {
         let columns = [
             ("size", DetailsColumn::Size),
             ("modified", DetailsColumn::Modified),
@@ -573,17 +547,14 @@ mod tests {
     }
 
     #[test]
-    fn view_mode_and_details_columns_reject_unknown_values() {
-        let text = "[general]\nview_mode = \"miller\"\n";
-        assert!(Config::from_text(&tmp("config.toml"), text).is_err());
+    fn details_columns_reject_unknown_values() {
         let text = "[general]\ndetails_columns = [\"name\"]\n";
         assert!(Config::from_text(&tmp("config.toml"), text).is_err());
     }
 
     #[test]
-    fn view_mode_and_details_columns_defaults_are_set() {
+    fn details_columns_defaults_are_set() {
         let config = Config::default();
-        assert_eq!(config.general.view_mode, ViewMode::Details);
         assert_eq!(
             config.general.details_columns,
             vec![DetailsColumn::Size, DetailsColumn::Modified]

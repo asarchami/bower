@@ -20,9 +20,7 @@ use crate::gpui_prelude::{
 };
 use crate::notification::{self, NotificationArea};
 use crate::pane::{
-    ColumnEntryDragHandler, ColumnEntryHandler, ColumnEntryPressHandler, ColumnEntryRightHandler,
-    DetailsColumnsHandler, DetailsHeader, DetailsSortHandler, PaneCallbacks, PaneDelegate,
-    PaneRowClick, PaneView,
+    DetailsColumnsHandler, DetailsHeader, DetailsSortHandler, PaneCallbacks, PaneDelegate, PaneView,
 };
 use crate::status::StatusView;
 use crate::surface::{self, ResolvedSurface};
@@ -792,18 +790,12 @@ impl Root {
     fn sync_pane_view(
         &self,
         list: &Entity<ListState<PaneDelegate>>,
-        viewport_width: f32,
+        _viewport_width: f32,
         cx: &mut Context<Self>,
     ) {
-        PaneView::set_viewport_width(list, viewport_width, cx);
         let bound = list.read_with(cx, |state, _| {
             let callbacks = &state.delegate().callbacks;
-            callbacks.details_sort.is_some()
-                && callbacks.details_columns.is_some()
-                && callbacks.column_entry.is_some()
-                && callbacks.column_entry_right.is_some()
-                && callbacks.column_entry_press.is_some()
-                && callbacks.column_entry_drag.is_some()
+            callbacks.details_sort.is_some() && callbacks.details_columns.is_some()
         });
         if !bound {
             let callbacks = pane_callbacks(cx.weak_entity(), list.downgrade());
@@ -828,6 +820,23 @@ impl Root {
             return Some(("tab-add-tooltip", text));
         }
         None
+    }
+
+    /// Build the floating full-name tooltip of a truncated pane row (R-2).
+    fn pane_item_tooltip_element(&self, window_size: (f32, f32)) -> Option<AnyElement> {
+        let (_, _, name, anchor) = self.pane_hover_tooltip.as_ref()?;
+        let style = surface::resolve(&self.theme, "hint");
+        let (x, y) = tooltip_origin(&style, name, *anchor, window_size);
+        let tooltip = self
+            .panel_with(&style)
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .child(name.clone())
+            .id("pane-name-tooltip")
+            .test_support()
+            .into_any_element();
+        Some(tooltip)
     }
 
     /// Build the floating tooltip of a hovered toolbar or tab button (R-1,
@@ -1341,8 +1350,7 @@ impl Root {
             let (pane_id, offset) = list.read_with(cx, |state, _| {
                 let id = state.delegate().source.pane_id;
                 let y = state.scroll_handle().offset().y.as_f32();
-                let x = state.delegate().columns_scroll.offset().x.as_f32();
-                (id, (x, y))
+                (id, (0.0, y))
             });
             self.pane_scroll.insert(pane_id, offset);
         };
@@ -1798,29 +1806,24 @@ fn attach_pane_box_scroll(
             if changed && root.needs_rebuild() {
                 root.rebuild_views(window, cx);
             }
-            let pane = root
+            let cursor = root
                 .state
                 .active_tab()
                 .and_then(|tab| tab.panes.get(&pane_id))
-                .map(|pane| (pane.view_mode, pane.cursor));
-            if let Some((mode, cursor)) = pane {
-                let cols = scroll_list.read_with(cx, |state, _| state.delegate().grid_columns());
-                let row = crate::pane::selection_row(mode, cursor, cols);
+                .map(|pane| pane.cursor);
+            if let Some(cursor) = cursor {
                 scroll_list.update(cx, |state, cx| {
-                    state.scroll_to_item(IndexPath::new(row), ScrollStrategy::Nearest, window, cx);
+                    state.scroll_to_item(
+                        IndexPath::new(cursor),
+                        ScrollStrategy::Nearest,
+                        window,
+                        cx,
+                    );
                 });
             }
             cx.notify();
         }),
     )
-}
-
-/// The active column count of one pane (R-4).
-fn active_column(root: &Root, pane_id: PaneId) -> Option<usize> {
-    root.state
-        .active_tab()
-        .and_then(|tab| tab.panes.get(&pane_id))
-        .map(|pane| pane.columns_trail.len())
 }
 
 /// The pane id of one pane list entity (R-2 to R-4).
@@ -1873,11 +1876,7 @@ fn pane_callbacks(
 ) -> PaneCallbacks {
     PaneCallbacks {
         details_sort: Some(details_sort_handler(root.clone(), list.clone())),
-        details_columns: Some(details_columns_handler(root.clone(), list.clone())),
-        column_entry: Some(column_entry_handler(root.clone(), list.clone())),
-        column_entry_right: Some(column_entry_right_handler(root.clone(), list.clone())),
-        column_entry_press: Some(column_entry_press_handler(root.clone(), list.clone())),
-        column_entry_drag: Some(column_entry_drag_handler(root, list)),
+        details_columns: Some(details_columns_handler(root, list)),
     }
 }
 
@@ -1906,115 +1905,6 @@ fn details_columns_handler(
         with_pane_root(root.clone(), list.clone(), cx, |root, pane_id, cx| {
             let _ = root.open_view_settings(pane_id, at);
             refresh_pane_views(root, window, cx);
-        });
-    })
-}
-
-/// The `Columns` entry click handler of one pane list (R-4).
-fn column_entry_handler(
-    root: WeakEntity<Root>,
-    list: WeakEntity<ListState<PaneDelegate>>,
-) -> ColumnEntryHandler {
-    Rc::new(move |column, row, action, window, cx| {
-        with_pane_root(root.clone(), list.clone(), cx, |root, pane_id, cx| {
-            if root.take_drag_suppress_click() {
-                return;
-            }
-            column_entry_click(
-                root,
-                ColumnClick {
-                    pane_id,
-                    column,
-                    row,
-                    action,
-                },
-                window,
-                cx,
-            );
-        });
-    })
-}
-
-/// One `Columns` entry left click target (R-4).
-#[derive(Clone, Copy)]
-struct ColumnClick {
-    pane_id: PaneId,
-    column: usize,
-    row: usize,
-    action: PaneRowClick,
-}
-
-/// Apply one `Columns` entry left click (R-4).
-fn column_entry_click(
-    root: &mut Root,
-    click: ColumnClick,
-    window: &mut Window,
-    cx: &mut Context<Root>,
-) {
-    let ColumnClick {
-        pane_id,
-        column,
-        row,
-        action,
-    } = click;
-    if active_column(root, pane_id) == Some(column) && action != PaneRowClick::Selection {
-        root.handle_pane_row_click(pane_id, row, action, window, cx);
-        return;
-    }
-    let _ = root.open_column_entry(pane_id, column, row);
-    refresh_pane_views(root, window, cx);
-}
-
-/// The `Columns` entry right-press handler of one pane list (R-4).
-fn column_entry_right_handler(
-    root: WeakEntity<Root>,
-    list: WeakEntity<ListState<PaneDelegate>>,
-) -> ColumnEntryRightHandler {
-    Rc::new(move |column, row, at, window, cx| {
-        with_pane_root(root.clone(), list.clone(), cx, |root, pane_id, cx| {
-            if active_column(root, pane_id) != Some(column) {
-                let _ = root.open_column_entry(pane_id, column, row);
-            }
-            let index = root
-                .state
-                .active_tab()
-                .and_then(|tab| tab.panes.get(&pane_id))
-                .map_or(row, |pane| pane.cursor);
-            root.handle_right_click_pane_row(pane_id, index, at, window, cx);
-        });
-    })
-}
-
-/// The `Columns` entry left-press handler of one pane list (R-4).
-fn column_entry_press_handler(
-    root: WeakEntity<Root>,
-    list: WeakEntity<ListState<PaneDelegate>>,
-) -> ColumnEntryPressHandler {
-    Rc::new(move |column, row, at, mods, _window, cx| {
-        with_pane_root(root.clone(), list.clone(), cx, |root, pane_id, cx| {
-            if active_column(root, pane_id) != Some(column) {
-                return;
-            }
-            root.begin_pane_drag(pane_id, row, at, mods);
-            root.sync_drag_lists(cx);
-            cx.notify();
-        });
-    })
-}
-
-/// The `Columns` entry drag-move handler of one pane list (R-4).
-fn column_entry_drag_handler(
-    root: WeakEntity<Root>,
-    list: WeakEntity<ListState<PaneDelegate>>,
-) -> ColumnEntryDragHandler {
-    Rc::new(move |column, row, at, mods, _window, cx| {
-        with_pane_root(root.clone(), list.clone(), cx, |root, pane_id, cx| {
-            if root.drag.is_none() || active_column(root, pane_id) != Some(column) {
-                return;
-            }
-            root.drag_pane_row(pane_id, row, at, mods, Instant::now());
-            root.sync_drag_lists(cx);
-            cx.notify();
         });
     })
 }
@@ -2161,6 +2051,10 @@ impl Root {
         pointer: (f32, f32),
     ) -> Div {
         let root = match self.pane_tooltip_element(window_size, pointer) {
+            Some(tooltip) => root.child(tooltip),
+            None => root,
+        };
+        let root = match self.pane_item_tooltip_element(window_size) {
             Some(tooltip) => root.child(tooltip),
             None => root,
         };

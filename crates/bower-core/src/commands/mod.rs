@@ -25,7 +25,9 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub use app_cmds::{AppPalette, AppQuit, AppShell, AppTerminal, InputContextMenu, shell_spec};
+pub use app_cmds::{
+    AppClose, AppPalette, AppQuit, AppShell, AppTerminal, InputContextMenu, shell_spec,
+};
 pub(crate) use common::{in_archive, root_mode_pane, user_can_read};
 pub use create_cmds::{
     CreateKind, FileCreateDir, FileCreateFile, FileCreateHardlink, FileCreateSymlink, FileOpenWith,
@@ -77,8 +79,8 @@ pub(crate) use undo_cmds::undo_step_with_elevated;
 pub use undo_cmds::{FileRedo, FileUndo, UndoHistory, history_walk_ids};
 pub use view_cmds::{
     CycleLinemode, SortExt, SortMtime, SortName, SortReverse, SortSize, ToggleCaseInsensitive,
-    ToggleDirsFirst, ToggleHidden, ToggleNaturalSort, ViewFilter, ViewModeColumns, ViewModeDetails,
-    ViewModeIcons, ViewToggleAutoHideTabs, ViewToggleColumn, apply_filter,
+    ToggleDirsFirst, ToggleHidden, ToggleNaturalSort, ViewFilter, ViewToggleAutoHideTabs,
+    ViewToggleColumn, apply_filter,
 };
 
 /// The app commands that wave 8 ships (design section 9.1).
@@ -91,6 +93,7 @@ pub fn app_commands() -> Vec<Box<dyn Command>> {
         Box::new(AppTerminal),
         Box::new(AppPalette),
         Box::new(InputContextMenu),
+        Box::new(AppClose),
         Box::new(AppQuit),
     ]
 }
@@ -205,9 +208,6 @@ pub fn view_commands() -> Vec<Box<dyn Command>> {
         Box::new(ToggleDirsFirst),
         Box::new(ToggleNaturalSort),
         Box::new(ToggleCaseInsensitive),
-        Box::new(ViewModeIcons),
-        Box::new(ViewModeDetails),
-        Box::new(ViewModeColumns),
         Box::new(ViewToggleColumn::default()),
         Box::new(ViewToggleAutoHideTabs),
     ]

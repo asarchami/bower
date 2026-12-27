@@ -2,7 +2,7 @@
 
 use std::time::{Instant, SystemTime};
 
-use bower_config::{DetailsColumn, Theme, ViewMode};
+use bower_config::{DetailsColumn, Theme};
 use bower_core::{ConflictPrompt, PlanKind, TaskState, TaskView, compile_query};
 use bower_fs::SortKey;
 use bower_shared::Location;
@@ -59,8 +59,6 @@ struct InputButton {
 /// One toggle action of the view-settings popover (R-2, R-3, R-13).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ViewSettingsAction {
-    /// Select one view mode.
-    Mode(ViewMode),
     /// Toggle one details column.
     Column(DetailsColumn),
     /// Select one sort key.
@@ -82,21 +80,6 @@ pub(super) struct ViewSettingsRow {
     pub(super) checked: bool,
     /// The action that Enter or a left click runs.
     pub(super) action: ViewSettingsAction,
-}
-
-/// Append the three view-mode rows (R-2).
-fn push_view_mode_rows(rows: &mut Vec<ViewSettingsRow>, pane: Option<&bower_core::Pane>) {
-    for (label, mode) in [
-        ("Icons", ViewMode::Icons),
-        ("Details", ViewMode::Details),
-        ("Columns", ViewMode::Columns),
-    ] {
-        rows.push(ViewSettingsRow {
-            label,
-            checked: pane.is_some_and(|pane| pane.view_mode == mode),
-            action: ViewSettingsAction::Mode(mode),
-        });
-    }
 }
 
 /// Append the six details-column rows (R-3).
@@ -2274,7 +2257,6 @@ impl Root {
             .active_tab()
             .and_then(|tab| tab.panes.get(&state.pane));
         let mut rows = Vec::new();
-        push_view_mode_rows(&mut rows, pane);
         push_details_column_rows(&mut rows, pane);
         push_sort_rows(&mut rows, pane);
         push_toggle_rows(&mut rows, pane);
@@ -2294,9 +2276,6 @@ impl Root {
             state.cursor = index;
         }
         match row.action {
-            ViewSettingsAction::Mode(mode) => {
-                let _ = self.toggle_view_mode(pane_id, mode);
-            }
             ViewSettingsAction::Column(column) => {
                 let _ = self.toggle_details_column(pane_id, column);
             }
@@ -3471,18 +3450,6 @@ mod w6_tests {
         root
     }
 
-    fn set_pane_mode(root: &mut Root, mode: ViewMode) {
-        let pane = focused_pane_mut(root);
-        pane.view_mode = mode;
-        if mode == ViewMode::Columns {
-            pane.columns_trail.push(bower_core::ColumnSlice {
-                at: pane.at.clone(),
-                listing: pane.listing.clone(),
-                cursor: 0,
-            });
-        }
-    }
-
     #[test]
     fn view_settings_popover_toggles_pane_options_with_keys() {
         let dir = tempfile::tempdir().expect("the test directory");
@@ -3491,11 +3458,9 @@ mod w6_tests {
         assert_eq!(root.overlay, Overlay::ViewSettings);
         assert!(root.overlay_element().is_some());
         let rows = root.view_settings_rows();
-        assert_eq!(rows.len(), 20);
-        assert_eq!(rows[0].label, "Icons");
-        assert_eq!(rows[1].label, "Details");
-        assert_eq!(rows[2].label, "Columns");
-        assert_eq!(rows[19].label, "Show hidden");
+        assert_eq!(rows.len(), 17);
+        assert_eq!(rows[0].label, "Size");
+        assert_eq!(rows[16].label, "Show hidden");
 
         assert!(root.on_key("j", false, false, false));
         assert_eq!(
@@ -3507,7 +3472,7 @@ mod w6_tests {
         assert!(root.on_key("j", false, false, false));
         assert!(root.on_key("Enter", false, false, false));
         let pane = focused_pane(&root);
-        assert_eq!(pane.view_mode, ViewMode::Columns);
+        assert!(pane.details_columns.contains(&DetailsColumn::Permissions));
         assert_eq!(root.overlay, Overlay::ViewSettings);
 
         for _ in 0..40 {
@@ -3601,7 +3566,7 @@ mod w6_tests {
             window.click(("view-settings-row", 2usize), cx);
             view.read_with(cx, |root, _| {
                 let pane = focused_pane(root);
-                assert_eq!(pane.view_mode, ViewMode::Columns);
+                assert!(pane.details_columns.contains(&DetailsColumn::Permissions));
                 assert_eq!(root.overlay, Overlay::ViewSettings);
             });
         })
@@ -3695,36 +3660,17 @@ mod w6_tests {
         assert_eq!(root.overlay, Overlay::None);
     }
 
-    fn assert_mode_menu_anchor(root: &Root, app: &App, row: Bounds<Pixels>, mode: ViewMode) {
-        let surface = crate::surface::resolve(&root.theme, "pane");
-        let row_height = crate::pane::row_height(&surface);
-        let content_top = row.top().as_f32() - 2.0 * row_height;
+    fn assert_details_menu_anchor(root: &Root, _app: &App, row: Bounds<Pixels>) {
         let left = row.left().as_f32();
+        let bottom = row.bottom().as_f32();
         let anchor = root.keyboard_menu_anchor();
-        let (expected_x, expected_y) = match mode {
-            ViewMode::Columns => (
-                left + surface.shape.miller_column_width.as_f32(),
-                content_top + 2.0 * row_height,
-            ),
-            ViewMode::Icons => {
-                let list = root.list.as_ref().expect("the pane list");
-                let width = list.read(app).delegate().viewport_width;
-                let grid = crate::pane::grid_columns_for_surface(width, &surface);
-                let (x, y) = crate::pane::tile_origin_in_pane(1, grid, 0.0, &surface);
-                (
-                    left + x,
-                    content_top + y + surface.shape.tile_height.as_f32(),
-                )
-            }
-            ViewMode::Details => (left, row.bottom().as_f32()),
-        };
         assert!(
-            (anchor.0 - expected_x).abs() < 1.0,
-            "{mode:?} anchor {anchor:?} expected x {expected_x}"
+            (anchor.0 - left).abs() < 1.0,
+            "anchor {anchor:?} expected x {left}"
         );
         assert!(
-            (anchor.1 - expected_y).abs() < 1.0,
-            "{mode:?} anchor {anchor:?} expected y {expected_y}"
+            (anchor.1 - bottom).abs() < 1.0,
+            "anchor {anchor:?} expected y {bottom}"
         );
     }
 
@@ -3751,19 +3697,8 @@ mod w6_tests {
                 assert!(anchor.1 >= row.bottom().as_f32());
                 assert!(anchor.0 <= viewport.width.as_f32());
                 assert!(anchor.1 <= viewport.height.as_f32());
-                assert_mode_menu_anchor(root, app, row, ViewMode::Details);
+                assert_details_menu_anchor(root, app, row);
             });
-            for mode in [ViewMode::Columns, ViewMode::Icons] {
-                view.update(cx, |root, cx| {
-                    set_pane_mode(root, mode);
-                    root.rebuild_views(window, cx);
-                });
-                window.render_frame(cx);
-                window.render_frame(cx);
-                view.read_with(cx, |root, app| {
-                    assert_mode_menu_anchor(root, app, row, mode);
-                });
-            }
         })
         .unwrap();
     }

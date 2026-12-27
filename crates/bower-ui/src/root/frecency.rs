@@ -810,7 +810,6 @@ impl Root {
     /// Apply one direct listing read to one path bar pane (R-1, R-4).
     fn apply_path_bar_move(&mut self, pane_id: PaneId, to: Location, listing: Listing) {
         if let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) {
-            super::list::prepare_columns_trail(pane, &to);
             pane.move_to(to, listing);
         }
         self.stale = true;
