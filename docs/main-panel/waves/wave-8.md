@@ -4,7 +4,7 @@ Depends on: W7
 Delivers: Fixes from `feature-verify` — syncs `tab.focus` on `Ctrl+h`/`Ctrl+l` wrap, fixes `Icons` tile click/cursor/scroll sync, adds `Columns` horizontal auto-scroll and `Enter`-to-open-file, fixes `,,` anchor when tab bar is auto-hidden, and anchors the `View settings` popover near its breadcrumb button.
 Shared interfaces: `docs/main-panel/design.md` (`Approach`, `Mouse support`)
 
-- [ ] W8-T1 Sync `tab.focus` when `step_region` wraps onto a pane | files: crates/bower-core/src/commands/nav_cmds.rs, crates/bower-core/src/commands/tests/nav.rs | test: cargo test -p bower-core nav | commit: fix(core): sync tab.focus when Ctrl+h/Ctrl+l wraps onto a pane
+- [x] W8-T1 Sync `tab.focus` when `step_region` wraps onto a pane | files: crates/bower-core/src/commands/nav_cmds.rs, crates/bower-core/src/commands/tests/nav.rs | test: cargo test -p bower-core nav | commit: fix(core): sync tab.focus when Ctrl+h/Ctrl+l wraps onto a pane
   - Why: R-11
   - Context: Read `crates/bower-core/src/commands/nav_cmds.rs` (`step_region`, lines 649–684). When wrapping from `Sidebar` (`Ctrl+h`) or `Breadcrumb(Pane(1))` (`Ctrl+l`) onto `FocusId::Pane(id)`, `cx.state.focus` updates but `tab.focus` stays on the previous pane, desyncing `tab.focused()`.
   - Steps:

@@ -583,6 +583,28 @@ fn a_focus_step_wraps_at_the_ends_of_the_walk() {
 }
 
 #[test]
+fn a_split_tab_wrap_syncs_the_tab_focus_to_the_wrapped_pane() {
+    let (dir, storage) = local_tree();
+    let state = split_state(dir.path(), &storage, Axis::Horizontal);
+    let mut run = TestRun::with_storage(state, storage);
+    run.state.focus = FocusId::Sidebar;
+    if let Some(tab) = run.state.active_tab_mut() {
+        tab.focus = PaneId(1);
+    }
+    assert_eq!(run.run(&FocusLeft), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(2)));
+    assert_eq!(run.state.active_tab().map(|tab| tab.focus), Some(PaneId(2)));
+
+    run.state.focus = FocusId::Sidebar;
+    if let Some(tab) = run.state.active_tab_mut() {
+        tab.focus = PaneId(2);
+    }
+    assert_eq!(run.run(&FocusRight), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(1)));
+    assert_eq!(run.state.active_tab().map(|tab| tab.focus), Some(PaneId(1)));
+}
+
+#[test]
 fn a_collapsed_sidebar_is_skipped_by_the_wrap() {
     let (dir, storage) = local_tree();
     let state = split_state(dir.path(), &storage, Axis::Horizontal);

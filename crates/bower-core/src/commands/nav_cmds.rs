@@ -663,6 +663,12 @@ fn step_region(cx: &mut CmdCtx, crossing: Crossing, forward: bool) -> Outcome {
     let Some(region) = wrapped_region(&order, focus, forward) else {
         return Outcome::rejected("the focus holds no region");
     };
+    if let FocusId::Pane(id) = region
+        && let Some(tab) = cx.state.active_tab_mut()
+        && tab.panes.contains_key(&id)
+    {
+        tab.focus = id;
+    }
     cx.state.focus = region;
     Outcome::Handled
 }
