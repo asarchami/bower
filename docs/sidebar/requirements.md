@@ -1,6 +1,6 @@
 # sidebar: requirements
 
-**Status:** planned
+**Status:** done
 
 The sidebar currently mixes unheaded built-in folders, a separate `Favorites` section with mismatched icon colours, an `SSH` label, no mounted `Devices` section, no drag-to-reorder, no open-in-new-tab action, truncated names with no hover preview, and a hard-to-reach `Ctrl+Shift+M` context-menu binding. This feature reorganizes the sidebar sections, restores live external mounts with free space and quick eject, adds persistent drag-and-drop and keyboard reordering, unifies and enlarges sidebar icons, adds status cues, collapsible sections, vertical scrolling, hover tooltips, open-in-new-tab, and binds `,,` to open the context menu.
 
