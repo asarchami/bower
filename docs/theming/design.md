@@ -83,6 +83,8 @@ pub enum ThemeMode { #[default] Dark, Light }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
+    #[serde(skip)]
+    pub mode: ThemeMode,
     pub palette: PaletteOverrides,
     pub typography: TypographyOverrides,
     pub metrics: MetricsOverrides,
@@ -103,7 +105,7 @@ pub enum SectionId {
     Overlay, OverlayMenu, OverlayInput, OverlayPanel, OverlayTooltip, OverlayNotice,
     Picker,
 }
-pub fn resolve(theme: &Theme, mode: ThemeMode, section: SectionId) -> ResolvedSection;
+pub fn resolve(theme: &Theme, section: SectionId) -> ResolvedSection;
 ```
 
 Example minimal user `theme.toml` (only overrides what the user cares about):
@@ -150,6 +152,7 @@ Hover state: `Theme` row in `ViewSettings` uses `OverlayMenu.hover_bg` and updat
 | D-3 | Separate `LayoutMetrics` struct in `bower-ui` from user-facing `Theme` in `bower-config` | Keeps `theme.toml` concise and stops view features from bloating the theme schema | Adding more `details_*_width`/`toolbar_button_size` fields to `SurfaceShape` | R-10, AG-1 |
 | D-4 | `theme.toml` is a pure override layer (`Option<T>`) over built-in Dark/Light presets | Switching Dark <-> Light works immediately even when `theme.toml` exists | Baking dark hex values into `defaults::THEME_TEXT` | R-7, A-2 |
 | D-5 | Built-in `Light` preset crafted for WCAG `>= 4.5` (soft paper `#f6f7f9` bg, `#eceef2` sidebar, `#1b1f24` fg, `#57606a` muted, `#9a6700` warm accent, `#cf222e` danger) | Crisp, low-glare daylight look that harmonizes with the existing dark palette and passes every contrast gate | Pure `#ffffff` harsh white or inverted dark hexes | R-7, N-1 |
+| D-6 | Carry `#[serde(skip)] pub mode: ThemeMode` on `Theme` (set by `load_dir` from `config.general.theme` and toggled by `view:toggle-theme`) | Zero constructor churn across all 9 UI views and file picker; `surface::resolve(theme, section)` stays 2-arg and automatically propagates Dark/Light everywhere | Threading a separate `ThemeMode` argument into every view struct and `resolve()` call | R-7, R-8, R-9 |
 
 ## Testing
 

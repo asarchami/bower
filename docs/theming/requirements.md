@@ -1,6 +1,6 @@
 # theming: requirements
 
-**Status:** draft
+**Status:** planned
 
 Bower's theming has grown into 33 flat `[surface.*]` names, 61 `SurfaceStyle` fields, a 37-field `ResolvedShape` mixing user theme tokens with hardcoded layout constants, dead legacy keys (`region.preview_bg`, `text.family`, `shape.margin_*`), 10 redundant `picker_*` surfaces (with `picker_places` dead in production), and no light theme. This feature replaces that schema with a clean, standardized, hierarchical theming system shared by both the main app and the file picker, with built-in Dark and Light presets.
 
