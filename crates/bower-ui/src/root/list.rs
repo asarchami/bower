@@ -1361,6 +1361,7 @@ impl Root {
             pane: pane_id,
             cursor: 0,
             anchor,
+            hover: None,
         });
         self.stale = true;
         self.overlay = self.derive_overlay();

@@ -417,6 +417,9 @@ impl Root {
         if !press.ctrl || press.alt || press.key != "j" {
             return false;
         }
+        if self.path_bar.active {
+            self.cancel_path_bar();
+        }
         self.state.focus = FocusId::Pane(pane_id);
         self.stale = true;
         true
@@ -865,14 +868,20 @@ impl Root {
             ViewMode::Columns => pane.columns_trail.len(),
             ViewMode::Details => 0,
         };
+        let (scroll_x, scroll_y) = self.pane_scroll.get(&id).copied().unwrap_or((0.0, 0.0));
         let anchor = crate::pane::selected_item_anchor_with(
             &surface,
             pane.view_mode,
             pane.cursor,
-            pane.scroll,
+            -scroll_y,
             bounds,
             grid,
         );
+        let anchor = if pane.view_mode == ViewMode::Columns {
+            (anchor.0 + scroll_x, anchor.1)
+        } else {
+            anchor
+        };
         let anchor = match self.window_size_from_sidebar() {
             Some(size) => crate::menu::clamp_menu_origin(anchor, (0.0, 0.0), size),
             None => anchor,
@@ -1171,11 +1180,65 @@ impl Root {
     ///
     /// `Esc` and `Enter` close the panel and clear the core flag.
     fn properties_key(&mut self, key: &str) -> Option<bool> {
-        if !matches!(key, "Esc" | "Enter") {
-            return None;
+        match key {
+            "Esc" | "Enter" => {
+                self.close_properties_panel();
+                Some(true)
+            }
+            "j" | "Down" => {
+                self.move_property_selection(1);
+                Some(true)
+            }
+            "k" | "Up" => {
+                self.move_property_selection(-1);
+                Some(true)
+            }
+            "y" => {
+                self.copy_selected_property();
+                Some(true)
+            }
+            _ => None,
         }
-        self.close_properties_panel();
-        Some(true)
+    }
+
+    /// Move the keyboard cursor over the copyable properties fields (R-7).
+    fn move_property_selection(&mut self, delta: isize) {
+        let labels: Vec<&'static str> = self
+            .properties
+            .fields
+            .iter()
+            .filter(|field| field.copyable)
+            .map(|field| field.label)
+            .collect();
+        if labels.is_empty() {
+            return;
+        }
+        let current = self
+            .input_hover
+            .and_then(|label| labels.iter().position(|item| *item == label));
+        let next = match current {
+            Some(index) => (index as isize + delta).clamp(0, (labels.len() - 1) as isize) as usize,
+            None if delta >= 0 => 0,
+            None => labels.len() - 1,
+        };
+        self.input_hover = Some(labels[next]);
+    }
+
+    /// Copy the selected properties field to the clipboard (R-7).
+    fn copy_selected_property(&mut self) {
+        let Some(label) = self.input_hover else {
+            return;
+        };
+        let Some(value) = self
+            .properties
+            .fields
+            .iter()
+            .find(|field| field.label == label && field.copyable)
+            .map(|field| field.value.clone())
+        else {
+            return;
+        };
+        let _ = self.copy_property_value(label, &value);
     }
 
     /// The key path of the open checksum panel (R-117).

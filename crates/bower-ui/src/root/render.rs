@@ -1331,6 +1331,27 @@ impl Root {
         // The kit owns the row selection of the list. The root reads it, so a
         // press on a row moves the app cursor and the focus (R-72, D-47).
         self.sync_list_selection(cx);
+        self.sync_pane_scroll_offsets(cx);
+    }
+
+    /// Store the live scroll offsets of each drawn pane list (R-5).
+    fn sync_pane_scroll_offsets(&mut self, cx: &App) {
+        self.pane_scroll.clear();
+        let mut record = |list: &Entity<ListState<PaneDelegate>>| {
+            let (pane_id, offset) = list.read_with(cx, |state, _| {
+                let id = state.delegate().source.pane_id;
+                let y = state.scroll_handle().offset().y.as_f32();
+                let x = state.delegate().columns_scroll.offset().x.as_f32();
+                (id, (x, y))
+            });
+            self.pane_scroll.insert(pane_id, offset);
+        };
+        if let Some(list) = &self.list {
+            record(list);
+        }
+        if let Some((_, list)) = &self.second {
+            record(list);
+        }
     }
 
     /// Set the list hover and active tokens from the resolved pane surface

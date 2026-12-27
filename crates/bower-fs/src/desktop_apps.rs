@@ -6,7 +6,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 use bower_shared::paths::data_home;
 use bower_shared::{BowerError, Result};
@@ -188,13 +189,15 @@ fn scan_entries(app_dirs: &[PathBuf]) -> Vec<DesktopEntry> {
         let mut files = Vec::new();
         collect_desktop_files(dir, dir, &mut files);
         for (id, path) in files {
-            if !seen.insert(id.clone()) {
+            if seen.contains(&id) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            if let Some(entry) = parse_desktop_entry(&id, &text) {
+            if let Some(entry) = parse_desktop_entry(&id, &text)
+                && seen.insert(id)
+            {
                 entries.push(entry);
             }
         }
@@ -530,13 +533,25 @@ pub fn launch_desktop_app(app: &DesktopApp, path: &Path) -> Result<()> {
             mapped.message = format!("cannot start {program}: {}", mapped.message);
             mapped
         })?;
-    let _ = std::thread::Builder::new()
+    let child = Arc::new(Mutex::new(Some(child)));
+    let reaper_child = Arc::clone(&child);
+    let spawned = std::thread::Builder::new()
         .name("bower-desktop-reaper".to_string())
-        .spawn(move || {
-            let mut child = child;
-            let _ = child.wait();
-        });
+        .spawn(move || reap_child(reaper_child));
+    if spawned.is_err() {
+        // A failed reaper start waits here instead of leaving a zombie.
+        reap_child(child);
+    }
     Ok(())
+}
+
+/// Wait for one detached child in the reaper thread (R-6).
+fn reap_child(child: Arc<Mutex<Option<Child>>>) {
+    if let Ok(mut slot) = child.lock()
+        && let Some(mut process) = slot.take()
+    {
+        let _ = process.wait();
+    }
 }
 
 #[cfg(test)]
@@ -651,6 +666,29 @@ mod tests {
             apps_for_mime_in("text/html", &[apps], &[mimeapps]),
             vec![app("browser.desktop", "Browser", "browser %u")]
         );
+    }
+
+    #[test]
+    fn a_malformed_high_precedence_file_does_not_hide_a_valid_lower_one() {
+        let high = tempfile::tempdir().unwrap();
+        let low = tempfile::tempdir().unwrap();
+        std::fs::write(
+            high.path().join("editor.desktop"),
+            "[Desktop Entry]\nName=\nExec=\n",
+        )
+        .unwrap();
+        std::fs::write(
+            low.path().join("editor.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor %f\nMimeType=text/plain;\n",
+        )
+        .unwrap();
+        let apps = apps_for_mime_in(
+            "text/plain",
+            &[high.path().to_path_buf(), low.path().to_path_buf()],
+            &[],
+        );
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].name, "Editor");
     }
 
     #[test]

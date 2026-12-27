@@ -2092,6 +2092,80 @@ fn columns_strip_scrolls_the_active_column_into_view(cx: &mut TestAppContext) {
             offset < 0.0,
             "the active rightmost column scrolls into view, offset {offset}"
         );
+        let cell = window.find(("columns-cell", 10usize)).bounds();
+        view.read_with(cx, |root, _| {
+            let anchor = root.keyboard_menu_anchor();
+            assert!(
+                (anchor.0 - cell.left().as_f32()).abs() < 1.0,
+                "scrolled Columns anchor x {anchor:?} matches cell left {}",
+                cell.left().as_f32()
+            );
+            assert!(
+                (anchor.1 - cell.bottom().as_f32()).abs() < 1.0,
+                "scrolled Columns anchor y {anchor:?} matches cell bottom {}",
+                cell.bottom().as_f32()
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn scrolled_details_and_icons_menu_anchors_follow_the_selected_item(cx: &mut TestAppContext) {
+    let at = Location::new_local("/tmp/scrolled-anchor");
+    let entries: Vec<Entry> = (0..300)
+        .map(|index| Entry::file(format!("file-{index:03}.txt")))
+        .collect();
+    let mut listing = Listing::empty(at, 0);
+    listing.entries = Arc::from(entries);
+    let state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
+    let root = Root::new(state, Theme::default(), handles());
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        render_two_frames(window, cx);
+        for mode in [
+            bower_config::ViewMode::Details,
+            bower_config::ViewMode::Icons,
+        ] {
+            view.update(cx, |root, cx| {
+                let pane = root
+                    .state
+                    .active_tab_mut()
+                    .and_then(Tab::focused_mut)
+                    .expect("the pane");
+                pane.view_mode = mode;
+                pane.cursor = 250;
+                root.rebuild_views(window, cx);
+            });
+            render_two_frames(window, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let scrolled = view.read_with(cx, |root, app| {
+                root.list
+                    .as_ref()
+                    .map(|list| list.read(app).scroll_handle().offset().y.as_f32())
+                    .unwrap_or(0.0)
+            });
+            assert!(scrolled < 0.0, "{mode:?} selected item requires scroll");
+            let anchor = view.read_with(cx, |root, _| root.keyboard_menu_anchor());
+            match mode {
+                bower_config::ViewMode::Details => {
+                    let row = window.find(("row", 250usize)).bounds();
+                    assert!((anchor.0 - row.left().as_f32()).abs() < 1.0);
+                    assert!((anchor.1 - row.bottom().as_f32()).abs() < 1.0);
+                }
+                bower_config::ViewMode::Icons => {
+                    let tile = window.find(("tile", 250usize)).bounds();
+                    assert!((anchor.0 - tile.left().as_f32()).abs() < 1.0);
+                    assert!(
+                        (anchor.1 - tile.bottom().as_f32()).abs() < 1.0,
+                        "anchor {anchor:?} tile bottom {}",
+                        tile.bottom().as_f32()
+                    );
+                }
+                _ => {}
+            }
+        }
     })
     .unwrap();
 }

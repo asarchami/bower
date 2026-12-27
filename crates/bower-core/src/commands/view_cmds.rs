@@ -10,9 +10,17 @@ use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
 use super::common::*;
 
+/// The pane for a view command, including a focused breadcrumb line (R-12).
+fn view_pane(state: &mut AppState) -> Option<&mut crate::layout::Pane> {
+    let (FocusId::Pane(id) | FocusId::Breadcrumb(id)) = state.focus else {
+        return None;
+    };
+    state.active_tab_mut()?.panes.get_mut(&id)
+}
+
 /// Sort the focused pane on one key and build its rows (R-32).
 fn set_sort(cx: &mut CmdCtx, key: SortKey) -> Outcome {
-    let Some(pane) = focused_pane(cx.state) else {
+    let Some(pane) = view_pane(cx.state) else {
         return Outcome::rejected("the pane is gone");
     };
     pane.sort = key;
@@ -76,7 +84,7 @@ impl Command for SortReverse {
     command_meta!("view:sort-reverse", "Reverse the order", Group::View, &[]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some(pane) = focused_pane(cx.state) else {
+        let Some(pane) = view_pane(cx.state) else {
             return Outcome::rejected("the pane is gone");
         };
         pane.reverse = !pane.reverse;
@@ -87,7 +95,7 @@ impl Command for SortReverse {
 
 /// Toggle one sort behaviour of the focused pane and sort again (R-3).
 fn toggle_sort_option(cx: &mut CmdCtx, flip: impl FnOnce(&mut SortOptions)) -> Outcome {
-    let Some(pane) = focused_pane(cx.state) else {
+    let Some(pane) = view_pane(cx.state) else {
         return Outcome::rejected("the pane is gone");
     };
     flip(&mut pane.sort_options);
@@ -167,7 +175,7 @@ impl Command for ViewFilter {
 /// An empty pattern drops the filter. Any other pattern parses first, so a bad
 /// pattern gives its error and leaves the pane unchanged.
 pub fn apply_filter(state: &mut AppState, pattern: &str) -> bower_shared::Result<()> {
-    let Some(pane) = focused_pane(state) else {
+    let Some(pane) = view_pane(state) else {
         return Err(BowerError::new(ErrorKind::NotFound, "the pane is gone"));
     };
     if pattern.is_empty() {
@@ -194,7 +202,7 @@ impl Command for ToggleHidden {
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some(pane) = focused_pane(cx.state) else {
+        let Some(pane) = view_pane(cx.state) else {
             if cx.state.focus == FocusId::Sidebar {
                 return Outcome::Handled;
             }
@@ -227,7 +235,7 @@ impl Command for CycleLinemode {
 
 /// Set the directory view mode of the focused pane (R-2, D-2).
 fn set_view_mode(cx: &mut CmdCtx, mode: ViewMode) -> Outcome {
-    let Some(pane) = focused_pane(cx.state) else {
+    let Some(pane) = view_pane(cx.state) else {
         return Outcome::rejected("the pane is gone");
     };
     pane.view_mode = mode;
@@ -294,7 +302,7 @@ impl Command for ViewToggleColumn {
     command_meta!("view:toggle-column", "Toggle column", Group::View, &[]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        let Some(pane) = focused_pane(cx.state) else {
+        let Some(pane) = view_pane(cx.state) else {
             return Outcome::rejected("the pane is gone");
         };
         pane.toggle_details_column(self.column);

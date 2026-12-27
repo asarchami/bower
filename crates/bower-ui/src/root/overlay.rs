@@ -124,6 +124,10 @@ fn push_sort_rows(rows: &mut Vec<ViewSettingsRow>, pane: Option<&bower_core::Pan
         ("Size", SortKey::Size),
         ("Modified", SortKey::Mtime),
         ("Extension", SortKey::Ext),
+        ("Permissions", SortKey::Permissions),
+        ("Owner", SortKey::Owner),
+        ("Group", SortKey::Group),
+        ("Type", SortKey::Type),
     ] {
         rows.push(ViewSettingsRow {
             label,
@@ -220,13 +224,16 @@ fn open_with_line(
     style: &ResolvedSurface,
     label: String,
     index: usize,
-    cursor: usize,
+    cursor_hover: (usize, Option<usize>),
 ) -> Stateful<Div> {
+    let (cursor, hover) = cursor_hover;
     let mut line = div()
         .px(style.shape.item_padding_x)
         .py(style.shape.item_padding_y)
         .child(label.clone());
-    if index == cursor {
+    if hover == Some(index) {
+        line = line.bg(style.hover_bg);
+    } else if index == cursor {
         line = line.bg(style.active_bg);
     }
     line.id(("open-with-row", index))
@@ -2312,24 +2319,27 @@ impl Root {
 
     /// Point the view-settings cursor at a hovered row.
     pub(super) fn hover_view_settings_row(&mut self, index: usize, hovered: bool) {
-        if !hovered {
-            return;
-        }
         let count = self.view_settings_rows().len();
         let Some(state) = self.view_settings.as_mut() else {
             return;
         };
-        if count > 0 {
-            state.cursor = index.min(count - 1);
+        if hovered {
+            if count > 0 {
+                let index = index.min(count - 1);
+                state.cursor = index;
+                state.hover = Some(index);
+            }
+        } else if state.hover == Some(index) {
+            state.hover = None;
         }
     }
 
     /// Draw the anchored view-settings popover (R-2, R-3, R-13).
     fn view_settings_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let Some((cursor, anchor)) = self
+        let Some((cursor, anchor, hover)) = self
             .view_settings
             .as_ref()
-            .map(|state| (state.cursor, state.anchor))
+            .map(|state| (state.cursor, state.anchor, state.hover))
         else {
             return div();
         };
@@ -2338,7 +2348,7 @@ impl Root {
         let mut column = self.panel_with(&style).min_w(style.shape.min_width);
         column = column.child(div().text_color(style.accent).child("View settings"));
         for (index, row) in rows.iter().enumerate() {
-            let line = self.view_settings_line(&style, row, index, cursor);
+            let line = self.view_settings_line(&style, row, index, (cursor, hover));
             let action = OverlayRowAction::ViewSettings(index);
             let line = attach_overlay_row_events(line, action, cx.as_deref_mut());
             column = column.child(line.test_support());
@@ -2355,8 +2365,9 @@ impl Root {
         style: &ResolvedSurface,
         row: &ViewSettingsRow,
         index: usize,
-        cursor: usize,
+        cursor_hover: (usize, Option<usize>),
     ) -> Stateful<Div> {
+        let (cursor, hover) = cursor_hover;
         let mark = if row.checked { "[x]" } else { "[ ]" };
         let mark_colour = if row.checked {
             style.accent
@@ -2366,7 +2377,9 @@ impl Root {
         let mut line = padded_row(style, div())
             .child(div().text_color(mark_colour).child(mark))
             .child(div().child(row.label));
-        if index == cursor {
+        if hover == Some(index) {
+            line = line.bg(style.hover_bg);
+        } else if index == cursor {
             line = line.bg(style.active_bg);
         }
         line.id(("view-settings-row", index))
@@ -2376,7 +2389,7 @@ impl Root {
 
     /// Draw the `Open with` desktop-app chooser (R-6).
     fn open_with_element(&self, mut cx: Option<&mut Context<Self>>) -> Div {
-        let Some((target_label, mime, loading, cursor, labels)) =
+        let Some((target_label, mime, loading, cursor, hover, labels)) =
             self.open_with.as_ref().map(|state| {
                 let target_label = state.target.file_name().map_or_else(
                     || state.target.to_string(),
@@ -2390,6 +2403,7 @@ impl Root {
                     state.mime.clone(),
                     state.loading,
                     state.cursor,
+                    state.hover,
                     labels,
                 )
             })
@@ -2400,7 +2414,7 @@ impl Root {
         let mut column = self.panel_with(&style).min_w(style.shape.min_width);
         column = column.child(self.open_with_header(&style, &target_label, &mime, loading));
         for (index, label) in labels.into_iter().enumerate() {
-            let line = open_with_line(&style, label, index, cursor);
+            let line = open_with_line(&style, label, index, (cursor, hover));
             let action = OverlayRowAction::OpenWith(index);
             let line = attach_overlay_row_events(line, action, cx.as_deref_mut());
             column = column.child(line.test_support());
@@ -2438,14 +2452,17 @@ impl Root {
 
     /// Point the `Open with` cursor at a hovered row (R-6).
     pub(super) fn hover_open_with_row(&mut self, index: usize, hovered: bool) {
-        if !hovered {
-            return;
-        }
         let Some(state) = self.open_with.as_mut() else {
             return;
         };
-        let last = state.item_count().saturating_sub(1);
-        state.cursor = index.min(last);
+        if hovered {
+            let last = state.item_count().saturating_sub(1);
+            let index = index.min(last);
+            state.cursor = index;
+            state.hover = Some(index);
+        } else if state.hover == Some(index) {
+            state.hover = None;
+        }
     }
 
     /// Choose one `Open with` row from a pointer click (R-6).
@@ -3448,6 +3465,7 @@ mod w6_tests {
             apps,
             cursor: 0,
             loading: false,
+            hover: None,
         });
         root.overlay = Overlay::OpenWith;
         root
@@ -3473,11 +3491,11 @@ mod w6_tests {
         assert_eq!(root.overlay, Overlay::ViewSettings);
         assert!(root.overlay_element().is_some());
         let rows = root.view_settings_rows();
-        assert_eq!(rows.len(), 16);
+        assert_eq!(rows.len(), 20);
         assert_eq!(rows[0].label, "Icons");
         assert_eq!(rows[1].label, "Details");
         assert_eq!(rows[2].label, "Columns");
-        assert_eq!(rows[15].label, "Show hidden");
+        assert_eq!(rows[19].label, "Show hidden");
 
         assert!(root.on_key("j", false, false, false));
         assert_eq!(
@@ -3505,6 +3523,62 @@ mod w6_tests {
         assert!(root.on_key("Esc", false, false, false));
         assert_eq!(root.overlay, Overlay::None);
         assert!(root.view_settings.is_none());
+    }
+
+    fn properties_clipboard_root(dir: &tempfile::TempDir) -> (Root, Arc<RecordingClipboard>) {
+        let mut root = temp_root(dir);
+        root.state.properties = vec![Location::new_local(dir.path().join("note.txt"))];
+        root.state.properties_open = true;
+        root.refresh_overlays();
+        let clipboard = Arc::new(RecordingClipboard {
+            copied: Mutex::new(None),
+        });
+        root.clipboard = clipboard.clone();
+        (root, clipboard)
+    }
+
+    #[test]
+    fn view_settings_keyboard_reaches_permissions_owner_group_and_type_sort() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut root = temp_root(&dir);
+        assert!(root.open_view_settings(PaneId(1), (12.0, 34.0)));
+        let rows = root.view_settings_rows();
+        let owner = rows
+            .iter()
+            .position(|row| row.action == ViewSettingsAction::Sort(SortKey::Owner))
+            .expect("the Owner sort row");
+        for _ in 0..owner {
+            assert!(root.on_key("j", false, false, false));
+        }
+        assert!(root.on_key("Enter", false, false, false));
+        assert_eq!(focused_pane(&root).sort, SortKey::Owner);
+        assert_eq!(root.overlay, Overlay::ViewSettings);
+    }
+
+    #[test]
+    fn properties_keyboard_selects_and_copies_a_field() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let (mut root, clipboard) = properties_clipboard_root(&dir);
+        let name = root
+            .properties
+            .fields
+            .iter()
+            .find(|field| field.label == "Name")
+            .map(|field| field.value.clone())
+            .expect("the Name field");
+        assert!(root.on_key("j", false, false, false));
+        assert_eq!(root.input_hover, Some("Name"));
+        assert!(root.on_key("y", false, false, false));
+        assert_eq!(
+            clipboard.copied.lock().expect("the clipboard lock").clone(),
+            Some(name)
+        );
+        assert!(root.on_key("j", false, false, false));
+        assert_eq!(root.input_hover, Some("Type"));
+        assert!(root.on_key("k", false, false, false));
+        assert_eq!(root.input_hover, Some("Name"));
+        assert!(root.on_key("Esc", false, false, false));
+        assert!(!root.state.properties_open);
     }
 
     #[gpui_kit::test]
@@ -3697,14 +3771,7 @@ mod w6_tests {
     #[gpui_kit::test]
     fn properties_dialog_copies_fields_and_closes_with_button(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().expect("the test directory");
-        let mut root = temp_root(&dir);
-        root.state.properties = vec![Location::new_local(dir.path().join("note.txt"))];
-        root.state.properties_open = true;
-        root.refresh_overlays();
-        let clipboard = Arc::new(RecordingClipboard {
-            copied: Mutex::new(None),
-        });
-        root.clipboard = clipboard.clone();
+        let (root, clipboard) = properties_clipboard_root(&dir);
         let expected = root
             .properties
             .fields

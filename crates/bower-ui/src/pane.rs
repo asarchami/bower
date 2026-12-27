@@ -1554,10 +1554,10 @@ impl PaneDelegate {
         let mut tiles = div()
             .flex()
             .flex_row()
-            .items_center()
+            .items_start()
             .gap(self.surface.shape.item_gap)
             .w_full()
-            .h_full();
+            .h(px(tile_row_height(&self.surface)));
         let list = cx.weak_entity();
         for index in start..end {
             if let Some(entry) = self.source.entry(index) {
@@ -1565,6 +1565,8 @@ impl PaneDelegate {
             }
         }
         let row = ListItem::new(("grid-row", grid_row))
+            .px(ZERO_MIN)
+            .py(ZERO_MIN)
             .w_full()
             .h(px(tile_row_height(&self.surface)))
             .text_size(px(self.surface.font.size))
@@ -1786,7 +1788,11 @@ impl PaneDelegate {
         let columns = info.len();
         let width = px(columns_strip_width(columns, &self.surface));
         let list = cx.weak_entity();
-        let mut strip = div().flex().flex_row().w(width).h_full();
+        let mut strip = div()
+            .flex()
+            .flex_row()
+            .w(width)
+            .h(px(row_height(&self.surface)));
         for (column, column_info) in info.iter().enumerate() {
             let entry = if column < self.source.columns_trail.len() {
                 let slice = &self.source.columns_trail[column];
@@ -1806,6 +1812,8 @@ impl PaneDelegate {
             }));
         }
         let base_row = ListItem::new(("columns-row", row))
+            .px(ZERO_MIN)
+            .py(ZERO_MIN)
             .w(width)
             .h(px(row_height(&self.surface)))
             .text_size(px(self.surface.font.size))

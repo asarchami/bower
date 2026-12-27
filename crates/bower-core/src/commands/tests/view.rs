@@ -311,6 +311,16 @@ fn the_toggle_column_command_flips_the_chosen_details_column() {
 }
 
 #[test]
+fn a_view_mode_command_works_from_breadcrumb_focus() {
+    use bower_config::ViewMode;
+
+    let mut run = TestRun::new(view_state());
+    run.state.focus = FocusId::Breadcrumb(PaneId(1));
+    assert_eq!(run.run(&ViewModeIcons), Outcome::Handled);
+    assert_eq!(pane_of(&run.state).view_mode, ViewMode::Icons);
+}
+
+#[test]
 fn the_toggle_auto_hide_tabs_command_flips_the_app_flag() {
     use crate::commands::ViewToggleAutoHideTabs;
 

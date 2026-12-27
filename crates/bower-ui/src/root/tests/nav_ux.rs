@@ -329,9 +329,7 @@ fn breadcrumb_relative_path_navigates(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-#[test]
-fn breadcrumb_reports_a_missing_path_and_keeps_the_bar() {
-    let dir = tempfile::tempdir().unwrap();
+fn open_breadcrumb_path_bar(dir: &tempfile::TempDir) -> (Local, Location, Root) {
     let storage = Local::new();
     let base = Location::new_local(dir.path());
     let mut root = root_at(&storage, &base, handles());
@@ -340,6 +338,13 @@ fn breadcrumb_reports_a_missing_path_and_keeps_the_bar() {
     assert_eq!(root.state.focus, FocusId::Breadcrumb(PaneId(1)));
     assert!(root.on_key("Enter", false, false, false));
     assert!(root.path_bar.active);
+    (storage, base, root)
+}
+
+#[test]
+fn breadcrumb_reports_a_missing_path_and_keeps_the_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_storage, base, mut root) = open_breadcrumb_path_bar(&dir);
     for ch in "missing".chars() {
         assert!(root.on_key(&ch.to_string(), false, false, false));
     }
@@ -349,6 +354,24 @@ fn breadcrumb_reports_a_missing_path_and_keeps_the_bar() {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].kind, NoticeKind::Error);
     assert_eq!(focus_pane(&root.state).expect("the pane").at, base);
+}
+
+#[test]
+fn ctrl_j_from_an_edited_breadcrumb_cancels_the_path_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_storage, _base, mut root) = open_breadcrumb_path_bar(&dir);
+    assert!(root.on_key("j", true, false, false));
+    assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+    assert!(!root.path_bar.active, "Ctrl+j cancels path editing");
+    assert!(root.on_key(".", false, false, false));
+    assert!(!root.path_bar.active);
+    assert!(
+        root.state
+            .active_tab()
+            .and_then(Tab::focused)
+            .unwrap()
+            .show_hidden
+    );
 }
 
 #[test]

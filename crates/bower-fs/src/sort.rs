@@ -280,6 +280,35 @@ mod tests {
     }
 
     #[test]
+    fn permissions_owner_group_and_type_sort_on_their_fields() {
+        let mut a = Entry::file("a");
+        a.perms = Some(bower_shared::Perms::new(0o600));
+        a.uid = 2;
+        a.gid = 2;
+        let mut b = Entry::file("b");
+        b.perms = Some(bower_shared::Perms::new(0o755));
+        b.uid = 1;
+        b.gid = 1;
+        let mut c = Entry::file("c");
+        c.kind = Kind::Dir;
+        c.perms = Some(bower_shared::Perms::new(0o644));
+        c.uid = 3;
+        c.gid = 3;
+        let mut entries = vec![a.clone(), b.clone(), c.clone()];
+        sort_entries(&mut entries, SortKey::Permissions, false);
+        assert_eq!(names(&entries), ["a", "c", "b"]);
+        let mut entries = vec![a.clone(), b.clone(), c.clone()];
+        sort_entries(&mut entries, SortKey::Owner, false);
+        assert_eq!(names(&entries), ["b", "a", "c"]);
+        let mut entries = vec![a.clone(), b.clone(), c.clone()];
+        sort_entries(&mut entries, SortKey::Group, false);
+        assert_eq!(names(&entries), ["b", "a", "c"]);
+        let mut entries = vec![a, b, c];
+        sort_entries(&mut entries, SortKey::Type, false);
+        assert_eq!(names(&entries), ["c", "a", "b"]);
+    }
+
+    #[test]
     fn reverse_flips_the_order() {
         let mut entries = vec![Entry::file("a"), Entry::file("b"), Entry::file("c")];
         sort_entries(&mut entries, SortKey::Name, true);

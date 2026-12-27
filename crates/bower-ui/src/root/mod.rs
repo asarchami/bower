@@ -164,6 +164,8 @@ pub struct ViewSettingsState {
     pub cursor: usize,
     /// The window pointer anchor of the popover.
     pub anchor: (f32, f32),
+    /// The row under the pointer, for the hover tint (R-13, C-2).
+    pub hover: Option<usize>,
 }
 
 /// The label of the fallback row of the `Open with` chooser (R-6).
@@ -187,6 +189,8 @@ pub struct OpenWithState {
     pub cursor: usize,
     /// True while the desktop-app lookup runs on a worker (R-6, N-1).
     pub loading: bool,
+    /// The row under the pointer, for the hover tint (R-6, C-2).
+    pub hover: Option<usize>,
 }
 
 impl OpenWithState {
@@ -492,6 +496,8 @@ pub struct Root {
     sidebar_default_share: f32,
     /// The home directory for `~` expansion (R-1).
     home: PathBuf,
+    /// The live scroll offsets of each drawn pane list (R-5).
+    pane_scroll: HashMap<PaneId, (f32, f32)>,
     /// The sidebar order and collapse state across mount refreshes (R-7,
     /// R-15, D-2).
     pub sidebar_order: bower_config::SidebarPersist,
@@ -661,6 +667,7 @@ impl Root {
             split_gutter_hover: false,
             sidebar_default_share,
             home,
+            pane_scroll: HashMap::new(),
             sidebar_order,
         };
         root.arm_prewarm(Instant::now());
