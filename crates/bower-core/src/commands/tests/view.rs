@@ -126,6 +126,14 @@ fn the_hidden_command_flips_the_pane_and_gives_every_row_back() {
 }
 
 #[test]
+fn the_hidden_command_is_a_silent_no_op_when_the_sidebar_holds_focus() {
+    let mut run = TestRun::new(view_state());
+    run.state.focus = crate::FocusId::Sidebar;
+    assert_eq!(run.run(&ToggleHidden), Outcome::Handled);
+    assert!(!pane_of(&run.state).show_hidden);
+}
+
+#[test]
 fn the_sort_toggles_flip_the_pane_sort_options() {
     use crate::commands::view_cmds::{ToggleCaseInsensitive, ToggleDirsFirst, ToggleNaturalSort};
 

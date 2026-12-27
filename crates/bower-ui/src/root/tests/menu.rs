@@ -926,6 +926,25 @@ fn open_keyboard_menu_with_commas(root: &mut Root) {
     assert!(root.on_key(",", false, false, false));
 }
 
+#[gpui_kit::test]
+fn context_menu_opens_with_two_comma_keys_in_a_live_window(cx: &mut TestAppContext) {
+    let root = root();
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press(",", cx);
+        window.press(",", cx);
+        window.render_frame(cx);
+        view.read_with(cx, |root, _| {
+            assert!(root.state.menu_open);
+            assert_eq!(root.overlay, Overlay::Menu);
+            assert!(root.notifier.is_empty());
+        });
+        assert!(window.try_find(("menu-panel", 0usize)).is_some());
+    })
+    .unwrap();
+}
+
 #[test]
 fn context_menu_reopens_after_escape_cancel() {
     let mut root = root();

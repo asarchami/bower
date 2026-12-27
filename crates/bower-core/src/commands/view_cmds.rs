@@ -4,6 +4,7 @@ use bower_config::LineMode;
 use bower_fs::{Glob, SortKey, SortOptions};
 use bower_shared::{BowerError, ErrorKind};
 
+use crate::FocusId;
 use crate::state::AppState;
 use crate::{CmdCtx, Command, CommandId, Group, Outcome};
 
@@ -194,6 +195,9 @@ impl Command for ToggleHidden {
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         let Some(pane) = focused_pane(cx.state) else {
+            if cx.state.focus == FocusId::Sidebar {
+                return Outcome::Handled;
+            }
             return Outcome::rejected("the pane is gone");
         };
         pane.show_hidden = !pane.show_hidden;
