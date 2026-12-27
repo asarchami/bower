@@ -697,7 +697,7 @@ impl PickerModel {
     /// Move the focus to one stop when the current mode shows it.
     fn set_focus(&mut self, focus: PickerFocus) {
         if self.focus_order().contains(&focus) {
-            if self.focus == PickerFocus::Path && focus != PickerFocus::Path {
+            if focus != PickerFocus::Path {
                 self.path_edit = None;
             }
             self.focus = focus;
@@ -783,16 +783,20 @@ impl PickerModel {
         }
     }
 
-    /// Apply Enter to the path entry.
+    /// Apply Enter to the path entry and leave the edit mode.
     fn enter_path(&mut self) -> Vec<PickerEffect> {
-        if let Some(text) = self.path_edit.clone()
-            && !text.is_empty()
-        {
-            self.retry = Some(PickerAction::OpenLocation(text.clone()));
-            return self.open_location(&text);
+        let Some(text) = self.path_edit.clone() else {
+            self.open_path_edit();
+            return Vec::new();
+        };
+        self.path_edit = None;
+        self.focus = PickerFocus::List;
+        if text.is_empty() {
+            self.error = Some(ERROR_PATH_EMPTY.to_string());
+            return Vec::new();
         }
-        self.open_path_edit();
-        Vec::new()
+        self.retry = Some(PickerAction::OpenLocation(text.clone()));
+        self.open_location(&text)
     }
 
     /// Apply Enter to the New Folder field.
@@ -2580,7 +2584,8 @@ mod tests {
         assert_eq!(driver.model.path_edit.as_deref(), Some("/home/ada"));
         driver.model.path_edit = Some("/missing".to_string());
         driver.apply(PickerAction::Enter);
-        assert_eq!(driver.model.focus, PickerFocus::Path);
+        assert_eq!(driver.model.focus, PickerFocus::List);
+        assert_eq!(driver.model.path_edit, None);
         assert!(driver.model.error.is_some());
         assert_eq!(driver.model.folder, home());
         // The target becomes readable, then Retry repeats the failed open.

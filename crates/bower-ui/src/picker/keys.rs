@@ -95,6 +95,9 @@ fn unmodified_action(model: &PickerModel, chord: KeyChord<'_>) -> Option<PickerA
         "Tab" if chord.shift => Some(PickerAction::FocusPrev),
         "Tab" => Some(PickerAction::FocusNext),
         "Esc" if model.menu_open => Some(PickerAction::CloseMenu),
+        "Esc" if model.path_edit.is_some() || model.focus == PickerFocus::Path => {
+            Some(PickerAction::Focus(PickerFocus::List))
+        }
         "Esc" => Some(PickerAction::Cancel),
         _ => plain_action(model, chord.key),
     }
@@ -631,12 +634,17 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_l_opens_the_path_entry_and_escape_cancels() {
+    fn ctrl_l_opens_the_path_entry_and_escape_leaves_the_edit_first() {
         let mut model = save_model();
         let effects = apply_key(&mut model, KeyChord::new("l").ctrl());
         assert!(effects.is_empty());
         assert_eq!(model.focus, PickerFocus::Path);
         assert_eq!(model.path_edit.as_deref(), Some("/work"));
+        let effects = apply_key(&mut model, KeyChord::new("Esc"));
+        assert!(effects.is_empty());
+        assert_eq!(model.focus, PickerFocus::List);
+        assert_eq!(model.path_edit, None);
+        assert!(!model.is_closed());
         let effects = apply_key(&mut model, KeyChord::new("Esc"));
         assert_eq!(
             effects,

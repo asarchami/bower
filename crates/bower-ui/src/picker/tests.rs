@@ -1330,6 +1330,51 @@ fn picker_h_and_l_navigate_folders(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn picker_path_edit_escape_and_enter_leave_the_edit_mode(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let (view, outcomes, _delivered) = new_view(
+        "path-edit",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+    );
+    let (window, entity) = open_live(view, cx);
+    settle(&entity, cx);
+    render(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.click("picker-path-empty", cx);
+        window.render_frame(cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.model.focus, PickerFocus::Path);
+            assert!(view.model.path_edit.is_some());
+        });
+        window.press("escape", cx);
+        window.render_frame(cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.model.focus, PickerFocus::List);
+            assert_eq!(view.model.path_edit, None);
+            assert!(!view.model.is_closed());
+        });
+        window.click("picker-path-empty", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        entity.read_with(cx, |view, _| {
+            assert_eq!(view.model.focus, PickerFocus::List);
+            assert_eq!(view.model.path_edit, None);
+            assert!(!view.model.is_closed());
+        });
+        window.press("escape", cx);
+    })
+    .unwrap();
+    let outcome = outcomes.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(outcome.id, "path-edit");
+    assert_eq!(outcome.outcome, PickerOutcome::Cancelled);
+}
+
+#[gpui_kit::test]
 fn picker_row_pointer_paths_cover_click_double_right_wheel_and_drop(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let storage = fixture(&dir);
