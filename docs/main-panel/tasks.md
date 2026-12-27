@@ -1,11 +1,11 @@
 # main-panel: tasks
 
-**Progress:** 6/10 tasks across 7 waves
+**Progress:** 7/10 tasks across 7 waves
 
 - [x] W1 2/2 [wave-1.md](waves/wave-1.md) Config schema (`ViewMode`, `DetailsColumn`, `auto_hide_single_tab`) and `.desktop`/MIME app discovery
 - [x] W2 1/1 [wave-2.md](waves/wave-2.md) Core `FocusId::Breadcrumb`, per-pane view modes/columns, wrapping `C-h`/`C-l`, `C-k`/`C-j`, and view commands
 - [x] W3 3/3 [wave-3.md](waves/wave-3.md) UI icons & surface tokens, tab bar `+` button, `PaneEmpty` view modes, and structured `PropertiesPanel`
-- [ ] W4 0/1 [wave-4.md](waves/wave-4.md) `PaneView` directory view modes: sortable `Details` columns, responsive virtualized `Icons` grid, and Miller `Columns`
+- [x] W4 1/1 [wave-4.md](waves/wave-4.md) `PaneView` directory view modes: sortable `Details` columns, responsive virtualized `Icons` grid, and Miller `Columns`
 - [ ] W5 0/1 [wave-5.md](waves/wave-5.md) `Root` state, config wiring, Miller column async reads, `OpenWith` discovery/launch, `Properties` metadata, and action helpers
 - [ ] W6 0/1 [wave-6.md](waves/wave-6.md) `Root` overlays (`ViewSettings`, `OpenWith` without `Paste`, `Properties` dialog), breadcrumb keyboard nav, and item-anchored `,,`
 - [ ] W7 0/1 [wave-7.md](waves/wave-7.md) `Root` breadcrumb toolbar + tooltips, `+`/auto-hide tab bar, view-mode pointer handlers, and full verification gate

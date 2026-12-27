@@ -3,28 +3,35 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use bower_config::{LineMode, Theme};
-use bower_core::{NameQuery, Pane, START_PX, match_indices};
+use bower_config::{DetailsColumn, LineMode, Theme, ViewMode};
+use bower_core::{ColumnSlice, NameQuery, Pane, START_PX, match_indices};
+use bower_fs::SortKey;
 use bower_shared::format::stamp_label;
 use bower_shared::{Entry, Kind, Location, PaneId};
 
 use crate::accessibility;
 use crate::drag_ui::DragMods;
+use crate::gpui_prelude::assets::IconName;
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::{List, ListDelegate, ListItem, ListState};
 use crate::gpui_prelude::{
-    App, AppContext, ClickEvent, Context, Empty, Entity, ExternalDragPayload, FontWeight,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Rgba,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Empty, Entity, ExternalDragPayload,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, Rgba, Role, Stateful, StatefulInteractiveElement, Styled,
+    WeakEntity, Window, div, px,
 };
 use crate::root::Root;
 use crate::surface::ResolvedSurface;
 
 /// The height of one row at the default text size, in logical pixels.
 pub const ROW_HEIGHT: f32 = 22.0;
+
+/// The number of name lines of one icon tile (R-2).
+pub const TILE_NAME_LINES: usize = 2;
 
 /// The character width of the permissions column of `LineMode::All` (R-4, A-5).
 const PERMISSION_COLUMN: usize = 9;
@@ -52,6 +59,423 @@ pub fn visible_rows(scroll: f32, height: f32, row_height: f32, len: usize) -> Ra
     let first = first.min(len);
     let last = (first + count).min(len);
     first..last
+}
+
+/// The number of columns of the responsive icon grid (R-2, N-2).
+///
+/// The count fits whole tiles and the gaps between them. A narrow viewport
+/// clamps to one column.
+pub fn icon_grid_columns(viewport_width: f32, tile_width: f32, gap: f32) -> usize {
+    if !viewport_width.is_finite() || !tile_width.is_finite() || tile_width <= 0.0 {
+        return 1;
+    }
+    let gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
+    let cols = ((viewport_width + gap) / (tile_width + gap)).floor();
+    if cols.is_finite() && cols >= 1.0 {
+        cols as usize
+    } else {
+        1
+    }
+}
+
+/// The icon grid columns from one viewport width and pane surface (R-2).
+pub fn grid_columns_for_surface(viewport_width: f32, surface: &ResolvedSurface) -> usize {
+    let padding = 2.0 * surface.shape.padding_x.as_f32();
+    icon_grid_columns(
+        viewport_width - padding,
+        surface.shape.tile_width.as_f32(),
+        surface.shape.item_gap.as_f32(),
+    )
+}
+
+/// The virtualized rows of an icon grid (R-2, N-2).
+pub fn grid_row_count(len: usize, cols: usize) -> usize {
+    if len == 0 {
+        0
+    } else {
+        len.div_ceil(cols.max(1))
+    }
+}
+
+/// Step the icon grid cursor one tile left or right (R-2, C-2).
+///
+/// The step follows the flattened row order and clamps to the item range.
+pub fn grid_step_horizontal(cursor: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let cursor = cursor.min(len - 1) as isize;
+    (cursor + delta).clamp(0, (len - 1) as isize) as usize
+}
+
+/// Step the icon grid cursor one row up or down (R-2, C-2).
+///
+/// One step moves by `cols` items and clamps to the item range.
+pub fn grid_step_vertical(cursor: usize, len: usize, cols: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let cursor = cursor.min(len - 1) as isize;
+    let step = cols.max(1) as isize;
+    (cursor + delta * step).clamp(0, (len - 1) as isize) as usize
+}
+
+/// The drawn height of one icon-grid list row (R-2, D-4).
+pub fn tile_row_height(surface: &ResolvedSurface) -> f32 {
+    surface.shape.tile_height.as_f32() + surface.shape.item_gap.as_f32()
+}
+
+/// The tile origin inside one pane, relative to the pane content origin (R-2).
+pub fn tile_origin_in_pane(
+    index: usize,
+    cols: usize,
+    scroll_offset: f32,
+    surface: &ResolvedSurface,
+) -> (f32, f32) {
+    let cols = cols.max(1);
+    let row = index / cols;
+    let col = index % cols;
+    let step_x = surface.shape.tile_width.as_f32() + surface.shape.item_gap.as_f32();
+    let step_y = tile_row_height(surface);
+    (col as f32 * step_x, row as f32 * step_y - scroll_offset)
+}
+
+/// The list row that holds one item cursor (R-2, R-4, D-4).
+pub fn selection_row(view_mode: ViewMode, cursor: usize, cols: usize) -> usize {
+    match view_mode {
+        ViewMode::Icons => cursor / cols.max(1),
+        ViewMode::Details | ViewMode::Columns => cursor,
+    }
+}
+
+/// The top-left anchor directly below the selected item (R-5).
+///
+/// `pane_bounds` is `(left, top, width, height)` in window coordinates.
+/// `scroll_offset` is the vertical scroll for `Details` and `Icons`, and the
+/// vertical scroll of the active column for `Columns`. For `Icons`, `cols`
+/// is the grid column count. For `Columns`, `cols` is the active column
+/// index. `Details` ignores `cols`.
+///
+/// The helper uses the built-in pane surface metrics. A caller with a custom
+/// theme uses [`selected_item_anchor_with`].
+pub fn selected_item_anchor(
+    view_mode: ViewMode,
+    cursor: usize,
+    scroll_offset: f32,
+    pane_bounds: (f32, f32, f32, f32),
+    cols: usize,
+) -> (f32, f32) {
+    let theme = Theme::default();
+    let surface = crate::surface::resolve(&theme, "pane");
+    selected_item_anchor_with(
+        &surface,
+        view_mode,
+        cursor,
+        scroll_offset,
+        pane_bounds,
+        cols,
+    )
+}
+
+/// The top-left anchor directly below the selected item for one surface (R-5).
+pub fn selected_item_anchor_with(
+    surface: &ResolvedSurface,
+    kind: ViewMode,
+    row: usize,
+    offset: f32,
+    area: (f32, f32, f32, f32),
+    grid: usize,
+) -> (f32, f32) {
+    let (left, top, width, _height) = area;
+    let row_height = row_height(surface);
+    match kind {
+        ViewMode::Details => (
+            left,
+            top + row_height + (row as f32 + 1.0) * row_height - offset,
+        ),
+        ViewMode::Icons => {
+            let grid = if grid == 0 {
+                grid_columns_for_surface(width, surface)
+            } else {
+                grid
+            };
+            let (x, y) = tile_origin_in_pane(row, grid, offset, surface);
+            (left + x, top + y + surface.shape.tile_height.as_f32())
+        }
+        ViewMode::Columns => (
+            left + grid as f32 * surface.shape.miller_column_width.as_f32(),
+            top + (row as f32 + 1.0) * row_height - offset,
+        ),
+    }
+}
+
+/// One `Details` column header of the pane (R-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailsHeader {
+    /// The always-visible name column (R-3).
+    Name,
+    /// One enabled `Details` column (R-3).
+    Column(DetailsColumn),
+}
+
+impl DetailsHeader {
+    /// The label text of one header (R-3).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Column(column) => details_column_label(column),
+        }
+    }
+
+    /// The fixed column width, or `None` for the flex name column (R-3).
+    pub fn width(self, surface: &ResolvedSurface) -> Option<Pixels> {
+        match self {
+            Self::Name => None,
+            Self::Column(column) => Some(details_column_width(column, surface)),
+        }
+    }
+}
+
+/// The label text of one configurable `Details` column (R-3).
+pub fn details_column_label(column: DetailsColumn) -> &'static str {
+    match column {
+        DetailsColumn::Size => "Size",
+        DetailsColumn::Modified => "Modified",
+        DetailsColumn::Permissions => "Permissions",
+        DetailsColumn::Owner => "Owner",
+        DetailsColumn::Group => "Group",
+        DetailsColumn::Type => "Type",
+    }
+}
+
+/// The aligned width of one configurable `Details` column (R-3).
+pub fn details_column_width(column: DetailsColumn, surface: &ResolvedSurface) -> Pixels {
+    match column {
+        DetailsColumn::Size => surface.shape.details_size_width,
+        DetailsColumn::Modified => surface.shape.details_modified_width,
+        DetailsColumn::Permissions => surface.shape.details_permissions_width,
+        DetailsColumn::Owner => surface.shape.details_owner_width,
+        DetailsColumn::Group => surface.shape.details_group_width,
+        DetailsColumn::Type => surface.shape.details_type_width,
+    }
+}
+
+/// The active `Details` header of one sort key (R-3).
+pub fn active_details_header(sort: SortKey) -> Option<DetailsHeader> {
+    match sort {
+        SortKey::Name => Some(DetailsHeader::Name),
+        SortKey::Size => Some(DetailsHeader::Column(DetailsColumn::Size)),
+        SortKey::Mtime => Some(DetailsHeader::Column(DetailsColumn::Modified)),
+        SortKey::Ext => None,
+    }
+}
+
+/// One drawn `Details` column header (R-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetailsHeaderCell {
+    /// The clicked header target (R-3).
+    pub target: DetailsHeader,
+    /// The header text label (R-3).
+    pub label: &'static str,
+    /// The aligned width, or `None` for the flex name header (R-3).
+    pub width: Option<Pixels>,
+    /// True when this column is the active sort column (R-3).
+    pub active: bool,
+    /// The sort chevron of the active column (R-3).
+    pub chevron: Option<IconName>,
+}
+
+/// The header cells of one `Details` pane (R-3).
+pub fn details_header_cells(rows: &RowSource, surface: &ResolvedSurface) -> Vec<DetailsHeaderCell> {
+    let active = active_details_header(rows.sort);
+    let mut cells = Vec::with_capacity(rows.details_columns.len() + 1);
+    let targets = std::iter::once(DetailsHeader::Name).chain(
+        rows.details_columns
+            .iter()
+            .copied()
+            .map(DetailsHeader::Column),
+    );
+    for target in targets {
+        let is_active = active == Some(target);
+        cells.push(DetailsHeaderCell {
+            target,
+            label: target.label(),
+            width: target.width(surface),
+            active: is_active,
+            chevron: is_active.then(|| crate::icons::sort_chevron_icon(rows.reverse)),
+        });
+    }
+    cells
+}
+
+/// The text of one aligned `Details` row cell (R-3).
+pub fn details_cell_text(rows: &RowSource, index: usize, column: DetailsColumn) -> Option<String> {
+    let entry = rows.entry(index)?;
+    let text = match column {
+        DetailsColumn::Size => rows.size_text(entry),
+        DetailsColumn::Modified => stamp_label(entry.modified),
+        DetailsColumn::Permissions => entry
+            .perms
+            .map(|perms| perms.symbols())
+            .unwrap_or_else(|| "-".to_string()),
+        DetailsColumn::Owner => entry.uid.to_string(),
+        DetailsColumn::Group => entry.gid.to_string(),
+        DetailsColumn::Type => entry.kind.label().to_string(),
+    };
+    Some(text)
+}
+
+/// One drawn `Details` row cell (R-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetailsRowCell {
+    /// The matching column target (R-3).
+    pub target: DetailsHeader,
+    /// The cell text (R-3).
+    pub text: String,
+    /// The aligned width, or `None` for the flex name cell (R-3).
+    pub width: Option<Pixels>,
+}
+
+/// The aligned cells of one `Details` row (R-3).
+pub fn details_row_cells(
+    rows: &RowSource,
+    index: usize,
+    surface: &ResolvedSurface,
+) -> Option<Vec<DetailsRowCell>> {
+    let entry = rows.entry(index)?;
+    let mut cells = Vec::with_capacity(rows.details_columns.len() + 1);
+    cells.push(DetailsRowCell {
+        target: DetailsHeader::Name,
+        text: entry.name_lossy().into_owned(),
+        width: None,
+    });
+    for column in &rows.details_columns {
+        let text = details_cell_text(rows, index, *column)?;
+        cells.push(DetailsRowCell {
+            target: DetailsHeader::Column(*column),
+            text,
+            width: Some(details_column_width(*column, surface)),
+        });
+    }
+    Some(cells)
+}
+
+/// The background colour of one `Details` header cell (R-3, C-2).
+pub fn details_header_background(surface: &ResolvedSurface, hovered: bool) -> Rgba {
+    if hovered {
+        surface.hover_bg
+    } else {
+        surface.bg
+    }
+}
+
+/// The text colour of one `Details` header cell (R-3).
+pub fn details_header_colour(surface: &ResolvedSurface, active: bool) -> Rgba {
+    if active { surface.fg } else { surface.muted_fg }
+}
+
+/// The background colour of one icon tile (R-2, C-2).
+pub fn tile_background(surface: &ResolvedSurface, base: Rgba, hovered: bool) -> Rgba {
+    if hovered && base == surface.bg {
+        surface.hover_bg
+    } else {
+        base
+    }
+}
+
+/// The background colour of one Miller column cell (R-4, C-2).
+pub fn column_cell_background(
+    surface: &ResolvedSurface,
+    active_path: bool,
+    cursor: bool,
+    hovered: bool,
+) -> Rgba {
+    if active_path {
+        surface.active_bg
+    } else if cursor {
+        surface.marked_bg
+    } else if hovered {
+        surface.hover_bg
+    } else {
+        surface.bg
+    }
+}
+
+/// One column descriptor of the Miller `Columns` strip (R-4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnsColumnInfo {
+    /// The directory of the column (R-4).
+    pub at: Location,
+    /// The selected row of the column (R-4).
+    pub cursor: usize,
+    /// The entry count of the column (R-4).
+    pub len: usize,
+    /// True for the active pane column (R-4).
+    pub active: bool,
+    /// The child name on the active path in an ancestor column (R-4).
+    pub active_child: Option<String>,
+}
+
+/// The direct child name of `child` below `parent` (R-4).
+pub fn path_child_name(parent: &Location, child: &Location) -> Option<String> {
+    if parent.scheme != child.scheme {
+        return None;
+    }
+    let relative = child.path.strip_prefix(&parent.path).ok()?;
+    relative
+        .components()
+        .next()
+        .and_then(|component| component.as_os_str().to_str())
+        .map(str::to_string)
+}
+
+/// The columns of the Miller strip: cached trail columns, then the active pane (R-4).
+pub fn columns_info(rows: &RowSource) -> Vec<ColumnsColumnInfo> {
+    let mut out = Vec::with_capacity(rows.columns_trail.len() + 1);
+    for (index, slice) in rows.columns_trail.iter().enumerate() {
+        let next_at = rows
+            .columns_trail
+            .get(index + 1)
+            .map(|next| &next.at)
+            .unwrap_or(&rows.at);
+        out.push(ColumnsColumnInfo {
+            at: slice.at.clone(),
+            cursor: slice.cursor,
+            len: slice.listing.len(),
+            active: false,
+            active_child: path_child_name(&slice.at, next_at),
+        });
+    }
+    out.push(ColumnsColumnInfo {
+        at: rows.at.clone(),
+        cursor: rows.cursor,
+        len: rows.count(),
+        active: true,
+        active_child: None,
+    });
+    out
+}
+
+/// The virtualized row count of the Miller strip (R-4, N-1).
+pub fn columns_row_count(rows: &RowSource) -> usize {
+    rows.columns_trail
+        .iter()
+        .map(|slice| slice.listing.len())
+        .max()
+        .unwrap_or(0)
+        .max(rows.count())
+}
+
+/// The full horizontal width of the Miller strip (R-4).
+pub fn columns_strip_width(columns: usize, surface: &ResolvedSurface) -> f32 {
+    surface.shape.miller_column_width.as_f32() * columns.max(1) as f32
+}
+
+/// True when one entry of an ancestor column is on the active path (R-4).
+pub fn column_entry_on_active_path(info: &ColumnsColumnInfo, entry: &Entry) -> bool {
+    info.active_child
+        .as_deref()
+        .is_some_and(|name| entry.name_lossy() == name)
 }
 
 // The size text and the short age live in `bower-shared`, so a row and the
@@ -99,6 +523,18 @@ pub struct RowSource {
     pub clip: Vec<Option<ClipFlag>>,
     /// The compiled query that marks matching name characters (R-219).
     pub highlight: Option<NameQuery>,
+    /// The directory view mode of the pane (R-2).
+    pub view_mode: ViewMode,
+    /// The enabled `Details` columns of the pane (R-3).
+    pub details_columns: Vec<DetailsColumn>,
+    /// The sort key of the pane (R-3).
+    pub sort: SortKey,
+    /// True when the pane reverses its sort order (R-3).
+    pub reverse: bool,
+    /// The cached ancestor columns of the Miller `Columns` view (R-4).
+    pub columns_trail: Vec<ColumnSlice>,
+    /// The pane that holds the rows (R-5).
+    pub pane_id: PaneId,
 }
 
 /// The inputs of one row source (R-148).
@@ -128,7 +564,18 @@ impl RowSource {
             trash_meta: HashMap::new(),
             clip: Vec::new(),
             highlight: None,
+            view_mode: input.pane.view_mode,
+            details_columns: input.pane.details_columns.clone(),
+            sort: input.pane.sort,
+            reverse: input.pane.reverse,
+            columns_trail: input.pane.columns_trail.clone(),
+            pane_id: input.pane.id,
         }
+    }
+
+    /// The column count of the Miller strip: cached ancestry plus the active pane (R-4).
+    pub fn column_count(&self) -> usize {
+        self.columns_trail.len() + 1
     }
 
     /// Build one row source from one input group (R-35, R-148).
@@ -342,6 +789,290 @@ fn native_drag_payload(
     root.update(cx, |root, _| root.external_drag_payload_for(drag))
 }
 
+/// Attach the standard row pointer paths to one stateful item element
+/// (R-175, R-176, R-185, R-190, R-198, R-199).
+fn attach_pointer_handlers(element: Stateful<Div>, pointer: &RowPointer) -> Stateful<Div> {
+    let drag_root = pointer.sink.root.clone();
+    let drag = PaneDrag {
+        pane: pointer.sink.pane,
+        at: pointer.at.clone(),
+        is_dir: pointer.is_dir,
+    };
+    let element = element
+        .on_click(row_click_handler(pointer))
+        .on_mouse_down(MouseButton::Left, row_press_handler(pointer))
+        .on_mouse_move(row_drag_move_handler(pointer))
+        .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
+        .external_drag_payload::<PaneDrag>(move |drag, _window, cx| {
+            native_drag_payload(drag_root.clone(), drag, cx)
+        });
+    element.on_mouse_down(MouseButton::Right, row_right_click_handler(pointer))
+}
+
+/// Attach the standard row pointer paths to one list item (R-175, R-176).
+fn attach_list_pointer_handlers(mut row: ListItem, pointer: &RowPointer) -> ListItem {
+    let drag_root = pointer.sink.root.clone();
+    let drag = PaneDrag {
+        pane: pointer.sink.pane,
+        at: pointer.at.clone(),
+        is_dir: pointer.is_dir,
+    };
+    row = row
+        .on_click(row_click_handler(pointer))
+        .on_mouse_down(MouseButton::Left, row_press_handler(pointer))
+        .on_mouse_enter(row_drag_move_handler(pointer))
+        .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
+        .external_drag_payload::<PaneDrag>(move |drag, _window, cx| {
+            native_drag_payload(drag_root.clone(), drag, cx)
+        });
+    row.on_mouse_down(MouseButton::Right, row_right_click_handler(pointer))
+}
+
+/// The pointer target of one pane item element (R-175, R-190, C-2).
+struct RowPointer {
+    sink: PanePointerSink,
+    list: WeakEntity<ListState<PaneDelegate>>,
+    index: usize,
+    at: Location,
+    is_dir: bool,
+}
+
+/// One pointer position in logical pixels (R-175).
+fn pointer_at(x: Pixels, y: Pixels) -> (f32, f32) {
+    (x.as_f32(), y.as_f32())
+}
+
+/// The drag modifiers and position of one pointer event (R-188, R-189).
+fn drag_args(position: Point<Pixels>, shift: bool, ctrl: bool) -> ((f32, f32), DragMods) {
+    (pointer_at(position.x, position.y), DragMods { shift, ctrl })
+}
+
+/// One pointer event with a position and modifiers (R-188, R-189).
+trait DragEvent {
+    /// The drag position and modifiers of this event (R-188, R-189).
+    fn drag_args(&self) -> ((f32, f32), DragMods);
+}
+
+impl DragEvent for MouseDownEvent {
+    fn drag_args(&self) -> ((f32, f32), DragMods) {
+        drag_args(self.position, self.modifiers.shift, self.modifiers.control)
+    }
+}
+
+impl DragEvent for MouseMoveEvent {
+    fn drag_args(&self) -> ((f32, f32), DragMods) {
+        drag_args(self.position, self.modifiers.shift, self.modifiers.control)
+    }
+}
+
+/// The click action of one pointer event (R-175, R-185, R-198, R-199).
+fn click_action(event: &ClickEvent) -> PaneRowClick {
+    let modifiers = event.modifiers();
+    row_click_action(
+        event.click_count(),
+        modifiers.control,
+        modifiers.shift,
+        click_moved_past_start(event),
+    )
+}
+
+/// The click path of one pane item pointer target (R-175, R-185).
+fn row_click_handler(
+    pointer: &RowPointer,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let sink = pointer.sink.clone();
+    let index = pointer.index;
+    move |event: &ClickEvent, window, cx| {
+        let action = click_action(event);
+        let Some(root) = sink.root.upgrade() else {
+            return;
+        };
+        let suppressed = root.update(cx, |root, cx| {
+            if root.take_drag_suppress_click() {
+                return true;
+            }
+            root.handle_pane_row_click(sink.pane, index, action, window, cx);
+            false
+        });
+        if suppressed || action == PaneRowClick::Enter {
+            cx.stop_propagation();
+        }
+    }
+}
+
+/// The left-press drag start of one pane item pointer target (R-186).
+fn row_press_handler(
+    pointer: &RowPointer,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    let sink = pointer.sink.clone();
+    let index = pointer.index;
+    move |event: &MouseDownEvent, _window, cx| {
+        let Some(root) = sink.root.upgrade() else {
+            return;
+        };
+        let (at, mods) = event.drag_args();
+        let pane = sink.pane;
+        root.update(cx, |root, cx| {
+            root.begin_pane_drag(pane, index, at, mods);
+            root.sync_drag_lists(cx);
+            cx.notify();
+        });
+    }
+}
+
+/// The drag move path of one pane item pointer target (R-187, R-191).
+fn row_drag_move_handler(
+    pointer: &RowPointer,
+) -> impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static {
+    let sink = pointer.sink.clone();
+    let index = pointer.index;
+    move |event: &MouseMoveEvent, _window, cx| {
+        let Some(root) = sink.root.upgrade() else {
+            return;
+        };
+        let (at, mods) = event.drag_args();
+        let pane = sink.pane;
+        root.update(cx, |root, cx| {
+            if root.drag.is_none() {
+                return;
+            }
+            root.drag_pane_row(pane, index, at, mods, Instant::now());
+            root.sync_drag_lists(cx);
+            cx.notify();
+        });
+    }
+}
+
+/// The right-click path of one pane item pointer target (R-176).
+fn row_right_click_handler(
+    pointer: &RowPointer,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    let sink = pointer.sink.clone();
+    let list = pointer.list.clone();
+    let index = pointer.index;
+    move |event: &MouseDownEvent, window, cx| {
+        let Some(root) = sink.root.upgrade() else {
+            return;
+        };
+        let at = pointer_at(event.position.x, event.position.y);
+        cx.stop_propagation();
+        root.update(cx, |root, cx| {
+            root.handle_right_click_pane_row(sink.pane, index, at, window, cx);
+        });
+        let _ = list.update(cx, |state, cx| {
+            state.set_right_clicked_index(None, window, cx);
+        });
+    }
+}
+
+/// The hover handler of one pane item hover flag (C-2).
+fn hover_flag_handler<T: Copy + PartialEq + 'static>(
+    list: &WeakEntity<ListState<PaneDelegate>>,
+    value: T,
+    get: fn(&PaneDelegate) -> Option<T>,
+    set: fn(&mut PaneDelegate, Option<T>),
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    let list = list.clone();
+    move |hovered, _window, cx| {
+        let hovered = *hovered;
+        let _ = list.update(cx, |state, cx| {
+            let current = get(state.delegate());
+            let next = if hovered {
+                Some(value)
+            } else if current == Some(value) {
+                None
+            } else {
+                current
+            };
+            if next != current {
+                set(state.delegate_mut(), next);
+                cx.notify();
+            }
+        });
+    }
+}
+
+/// The painted values of one icon tile (R-2, C-2).
+struct TilePaint {
+    background: Rgba,
+    border: Rgba,
+    name_colour: Rgba,
+    icon_colour: Rgba,
+    label: String,
+}
+
+/// One Miller column cell target (R-4, C-2).
+struct ColumnCellContext<'a> {
+    column: usize,
+    row: usize,
+    entry: &'a Entry,
+    info: &'a ColumnsColumnInfo,
+    list: &'a WeakEntity<ListState<PaneDelegate>>,
+}
+
+/// The painted values of one Miller column cell (R-4, C-2).
+struct ColumnCellPaint {
+    background: Rgba,
+    border: Rgba,
+    name_colour: Rgba,
+    icon_colour: Rgba,
+    label: String,
+}
+
+/// One Miller column click handler (R-4, C-2).
+fn column_click_handler(
+    handler: ColumnEntryHandler,
+    column: usize,
+    row: usize,
+    list: WeakEntity<ListState<PaneDelegate>>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |event: &ClickEvent, window, cx| {
+        let action = click_action(event);
+        cx.stop_propagation();
+        handler(column, row, action, window, cx);
+        let _ = list.update(cx, |state, cx| {
+            state.set_right_clicked_index(None, window, cx);
+        });
+    }
+}
+
+/// One Miller column left-press handler (R-4, C-2).
+fn column_press_handler(
+    handler: ColumnEntryPressHandler,
+    column: usize,
+    row: usize,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    move |event: &MouseDownEvent, window, cx| {
+        let (at, mods) = event.drag_args();
+        handler(column, row, at, mods, window, cx);
+    }
+}
+
+/// One Miller column drag move handler (R-4, C-2).
+fn column_drag_handler(
+    handler: ColumnEntryDragHandler,
+    column: usize,
+    row: usize,
+) -> impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static {
+    move |event: &MouseMoveEvent, window, cx| {
+        let (at, mods) = event.drag_args();
+        handler(column, row, at, mods, window, cx);
+    }
+}
+
+/// One Miller column right-press handler (R-4, C-2).
+fn column_right_handler(
+    handler: ColumnEntryRightHandler,
+    column: usize,
+    row: usize,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    move |event: &MouseDownEvent, window, cx| {
+        cx.stop_propagation();
+        let at = pointer_at(event.position.x, event.position.y);
+        handler(column, row, at, window, cx);
+    }
+}
+
 /// The root callback of one pane list row (R-175, R-176).
 #[derive(Clone)]
 pub struct PanePointerSink {
@@ -407,6 +1138,67 @@ pub fn click_moved_past_start(event: &ClickEvent) -> bool {
     }
 }
 
+/// The callback of one `Details` header sort press (R-3, C-2).
+pub type DetailsSortHandler = Rc<dyn Fn(DetailsHeader, &mut Window, &mut App)>;
+
+/// The callback of one `Details` header right press (R-3, C-2).
+pub type DetailsColumnsHandler = Rc<dyn Fn(DetailsHeader, (f32, f32), &mut Window, &mut App)>;
+
+/// The callback of one `Columns` entry press action (R-4, C-2).
+pub type ColumnEntryHandler = Rc<dyn Fn(usize, usize, PaneRowClick, &mut Window, &mut App)>;
+
+/// The callback of one `Columns` entry right press (R-4, C-2).
+pub type ColumnEntryRightHandler = Rc<dyn Fn(usize, usize, (f32, f32), &mut Window, &mut App)>;
+
+/// The callback of one `Columns` entry left press that can start a drag (R-4, C-2).
+pub type ColumnEntryPressHandler =
+    Rc<dyn Fn(usize, usize, (f32, f32), DragMods, &mut Window, &mut App)>;
+
+/// The callback of one pointer move over a `Columns` entry during a drag (R-4, C-2).
+pub type ColumnEntryDragHandler =
+    Rc<dyn Fn(usize, usize, (f32, f32), DragMods, &mut Window, &mut App)>;
+
+/// The pointer callbacks of one pane view (R-3, R-4, C-2).
+///
+/// The root sets the callbacks that need pane state changes. A row press that
+/// uses the kit selection still uses [`PanePointerSink`].
+#[derive(Clone, Default)]
+pub struct PaneCallbacks {
+    /// The `Details` header left press: sort or reverse by the target (R-3).
+    pub details_sort: Option<DetailsSortHandler>,
+    /// The `Details` header right press: open the column toggles (R-3).
+    pub details_columns: Option<DetailsColumnsHandler>,
+    /// The `Columns` entry left press action (R-4).
+    pub column_entry: Option<ColumnEntryHandler>,
+    /// The `Columns` entry right press (R-4).
+    pub column_entry_right: Option<ColumnEntryRightHandler>,
+    /// The `Columns` entry left press that can start a drag (R-4).
+    pub column_entry_press: Option<ColumnEntryPressHandler>,
+    /// The pointer move over a `Columns` entry during a drag (R-4).
+    pub column_entry_drag: Option<ColumnEntryDragHandler>,
+}
+
+impl PaneCallbacks {
+    /// True when two callback sets hold the same handlers (C-2).
+    pub fn same_handlers(&self, other: &Self) -> bool {
+        same_handler(&self.details_sort, &other.details_sort)
+            && same_handler(&self.details_columns, &other.details_columns)
+            && same_handler(&self.column_entry, &other.column_entry)
+            && same_handler(&self.column_entry_right, &other.column_entry_right)
+            && same_handler(&self.column_entry_press, &other.column_entry_press)
+            && same_handler(&self.column_entry_drag, &other.column_entry_drag)
+    }
+}
+
+/// True when two optional handlers hold the same allocation (C-2).
+fn same_handler<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 /// The inputs of one pane delegate (R-148).
 struct DelegateInput {
     source: RowSource,
@@ -441,6 +1233,16 @@ pub struct PaneDelegate {
     pub pointer: Option<PanePointerSink>,
     /// The row under a drag and the look of its target (R-190).
     pub drop_highlight: Option<(usize, DropLook)>,
+    /// The view-mode and column callbacks (R-3, R-4, C-2).
+    pub callbacks: PaneCallbacks,
+    /// The measured pane content width of the icon grid (R-2).
+    pub viewport_width: f32,
+    /// The `Details` header under the pointer (R-3, C-2).
+    pub hover_header: Option<DetailsHeader>,
+    /// The icon tile under the pointer (R-2, C-2).
+    pub hover_tile: Option<usize>,
+    /// The Miller column entry under the pointer (R-4, C-2).
+    pub hover_column_entry: Option<(usize, usize)>,
 }
 
 impl PaneDelegate {
@@ -456,7 +1258,22 @@ impl PaneDelegate {
             hover: None,
             pointer: None,
             drop_highlight: None,
+            callbacks: PaneCallbacks::default(),
+            viewport_width: 0.0,
+            hover_header: None,
+            hover_tile: None,
+            hover_column_entry: None,
         }
+    }
+
+    /// The grid column count of the current pane width (R-2, D-4).
+    pub fn grid_columns(&self) -> usize {
+        grid_columns_for_surface(self.viewport_width, &self.surface)
+    }
+
+    /// The icon-grid row count of the current listing (R-2, D-4).
+    pub fn grid_rows(&self) -> usize {
+        grid_row_count(self.source.count(), self.grid_columns())
     }
 
     /// The state of one row (D-57).
@@ -496,34 +1313,461 @@ impl PaneDelegate {
         }
     }
 
-    /// The inner content of one row (R-109).
+    /// The inner content of one `Details` row (R-3).
     fn row_content(&self, index: usize, entry: &Entry) -> impl IntoElement {
-        div()
+        let name_cell = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(self.surface.shape.item_gap)
+            .flex_1()
+            .overflow_hidden()
+            .text_color(self.surface.fg)
+            .child(self.row_icon(entry))
+            .child(self.row_tag(self.source.clip_at(index)))
+            .child(self.row_name(entry))
+            .child(self.row_link(entry));
+        let mut row = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(self.surface.shape.item_gap)
             .w_full()
-            .text_color(self.surface.fg)
-            .child(self.row_icon(entry))
-            .child(self.row_tag(self.source.clip_at(index)))
-            .child(self.row_name(entry))
-            .child(self.row_link(entry))
-            .child(self.row_columns(index))
+            .child(name_cell);
+        for column in &self.source.details_columns {
+            row = row.child(
+                div()
+                    .w(details_column_width(*column, &self.surface))
+                    .px(self.surface.shape.item_padding_x)
+                    .overflow_hidden()
+                    .text_color(self.surface.muted_fg)
+                    .child(details_cell_text(&self.source, index, *column).unwrap_or_default()),
+            );
+        }
+        row
+    }
+
+    /// The painted values of one icon tile (R-2, C-2).
+    fn tile_paint(&self, index: usize, entry: &Entry) -> TilePaint {
+        let state = self.row_state(index);
+        let base = if state.current && self.focused {
+            self.surface.active_bg
+        } else {
+            self.row_background(index, state)
+        };
+        let background = tile_background(&self.surface, base, self.hover_tile == Some(index));
+        let border = if state.current && self.focused {
+            self.surface.border.focus_color
+        } else {
+            background
+        };
+        let label =
+            accessibility::row_label(&self.source.label(index), state.marked, state.current);
+        TilePaint {
+            background,
+            border,
+            name_colour: self.name_colour(entry).unwrap_or(self.surface.fg),
+            icon_colour: self.entry_icon_colour(entry),
+            label,
+        }
+    }
+
+    /// The styled shell of one icon tile (R-2, C-2).
+    fn tile_shell(
+        &self,
+        index: usize,
+        entry: &Entry,
+        paint: &TilePaint,
+        list: &WeakEntity<ListState<PaneDelegate>>,
+    ) -> Stateful<Div> {
+        div()
+            .id(("tile", index))
+            .role(Role::Button)
+            .aria_label(paint.label.clone())
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .w(self.surface.shape.tile_width)
+            .h(self.surface.shape.tile_height)
+            .gap(self.surface.shape.item_gap)
+            .bg(paint.background)
+            .border(self.surface.border.focus_width)
+            .border_color(paint.border)
+            .rounded(self.surface.radius)
+            .child(
+                div()
+                    .text_color(paint.icon_colour)
+                    .text_size(px(self.surface.shape.tile_icon_size))
+                    .child(crate::icons::entry_icon(entry)),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .line_clamp(TILE_NAME_LINES)
+                    .text_color(paint.name_colour)
+                    .child(entry.name_lossy().into_owned()),
+            )
+            .on_hover(hover_flag_handler(
+                list,
+                index,
+                |delegate| delegate.hover_tile,
+                |delegate, next| delegate.hover_tile = next,
+            ))
+    }
+
+    /// One icon tile of the virtualized `Icons` grid (R-2, D-4).
+    fn tile_element(
+        &self,
+        index: usize,
+        entry: &Entry,
+        list: &WeakEntity<ListState<PaneDelegate>>,
+    ) -> impl IntoElement {
+        let paint = self.tile_paint(index, entry);
+        let mut tile = self.tile_shell(index, entry, &paint, list);
+        if let Some(sink) = &self.pointer {
+            let pointer = RowPointer {
+                sink: sink.clone(),
+                list: list.clone(),
+                index,
+                at: self.source.at.join(&entry.name),
+                is_dir: entry.kind == Kind::Dir,
+            };
+            tile = attach_pointer_handlers(tile, &pointer);
+        }
+        tile
+    }
+
+    /// Apply the pane font to one list row (R-251).
+    fn styled_list_row(&self, mut row: ListItem) -> ListItem {
+        if let Some(family) = &self.surface.font.family {
+            row = row.font_family(family.clone());
+        }
+        if let Some(weight) = self.surface.font.weight {
+            row = row.font_weight(FontWeight(weight));
+        }
+        row
+    }
+
+    /// One `Details` row of the virtualized list (R-3).
+    fn details_item(
+        &self,
+        index: usize,
+        cx: &mut Context<ListState<PaneDelegate>>,
+    ) -> Option<ListItem> {
+        let entry = self.source.entry(index)?;
+        let state = self.row_state(index);
+        let label =
+            accessibility::row_label(&self.source.label(index), state.marked, state.current);
+        let background = self.row_background(index, state);
+        let surface = &self.surface;
+        let row = ListItem::new(("row", index))
+            .accessibility_label(label)
+            .h(px(row_height(surface)))
+            .text_size(px(surface.font.size))
+            .text_color(surface.fg)
+            .bg(background)
+            .selected(state.current && self.focused)
+            .border_l(surface.border.focus_width)
+            .border_color(self.row_border(state, background))
+            .rounded(surface.radius)
+            .child(self.row_content(index, entry));
+        let row = self.styled_list_row(row);
+        let Some(sink) = self.pointer.clone() else {
+            return Some(row);
+        };
+        let pointer = RowPointer {
+            sink,
+            list: cx.weak_entity(),
+            index,
+            at: self.source.at.join(&entry.name),
+            is_dir: entry.kind == Kind::Dir,
+        };
+        Some(attach_list_pointer_handlers(row, &pointer))
+    }
+
+    /// One virtualized row of the `Icons` grid (R-2, D-4).
+    fn grid_row_item(
+        &self,
+        grid_row: usize,
+        cx: &mut Context<ListState<PaneDelegate>>,
+    ) -> Option<ListItem> {
+        let cols = self.grid_columns();
+        let start = grid_row * cols;
+        let count = self.source.count();
+        if start >= count {
+            return None;
+        }
+        let end = (start + cols).min(count);
+        let row = ListItem::new(("grid-row", grid_row))
+            .w_full()
+            .h(px(tile_row_height(&self.surface)))
+            .gap(self.surface.shape.item_gap)
+            .text_size(px(self.surface.font.size))
+            .text_color(self.surface.fg);
+        let mut row = self.styled_list_row(row);
+        let list = cx.weak_entity();
+        for index in start..end {
+            if let Some(entry) = self.source.entry(index) {
+                row = row.child(self.tile_element(index, entry, &list));
+            }
+        }
+        Some(row)
+    }
+
+    /// The row state of one Miller column cell (R-4).
+    fn column_row_state(&self, ctx: &ColumnCellContext<'_>) -> RowState {
+        if !ctx.info.active {
+            return RowState {
+                current: false,
+                marked: false,
+                clip: None,
+            };
+        }
+        RowState {
+            current: ctx.row == self.source.cursor,
+            marked: self.source.is_marked(ctx.row),
+            clip: self.source.clip_at(ctx.row),
+        }
+    }
+
+    /// The background of one active Miller column cell (R-4, C-2).
+    fn active_column_background(&self, row: usize, state: RowState, hovered: bool) -> Rgba {
+        let base = if state.current && self.focused {
+            self.surface.active_bg
+        } else {
+            self.row_background(row, state)
+        };
+        tile_background(&self.surface, base, hovered)
+    }
+
+    /// The painted values of one Miller column cell (R-4, C-2).
+    fn column_cell_paint(&self, ctx: &ColumnCellContext<'_>) -> ColumnCellPaint {
+        let active_column = ctx.info.active;
+        let state = self.column_row_state(ctx);
+        let active_path = !active_column && column_entry_on_active_path(ctx.info, ctx.entry);
+        let hovered = self.hover_column_entry == Some((ctx.column, ctx.row));
+        let background = if active_column {
+            self.active_column_background(ctx.row, state, hovered)
+        } else {
+            column_cell_background(
+                &self.surface,
+                active_path,
+                ctx.row == ctx.info.cursor,
+                hovered,
+            )
+        };
+        let focused = active_column && state.current && self.focused;
+        let label = if active_column {
+            accessibility::row_label(&self.source.label(ctx.row), state.marked, state.current)
+        } else {
+            let name = format!(
+                "{}{}",
+                ctx.entry.name_lossy(),
+                symlink_suffix(ctx.entry).unwrap_or_default()
+            );
+            accessibility::row_label(&name, false, false)
+        };
+        ColumnCellPaint {
+            background,
+            border: if focused {
+                self.surface.border.focus_color
+            } else {
+                background
+            },
+            name_colour: self.name_colour(ctx.entry).unwrap_or(self.surface.fg),
+            icon_colour: self.entry_icon_colour(ctx.entry),
+            label,
+        }
+    }
+
+    /// One entry cell element of one Miller column (R-4).
+    fn column_cell_element(
+        &self,
+        ctx: &ColumnCellContext<'_>,
+        paint: &ColumnCellPaint,
+    ) -> Stateful<Div> {
+        let index = ctx.row * self.source.column_count() + ctx.column;
+        let mut cell = div()
+            .id(("columns-cell", index))
+            .role(Role::Button)
+            .aria_label(paint.label.clone())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(self.surface.shape.item_gap)
+            .w(self.surface.shape.miller_column_width)
+            .h(px(row_height(&self.surface)))
+            .px(self.surface.shape.item_padding_x)
+            .overflow_hidden()
+            .bg(paint.background)
+            .border_l(self.surface.border.focus_width)
+            .border_color(paint.border)
+            .text_color(paint.name_colour)
+            .rounded(self.surface.radius)
+            .child(
+                div()
+                    .text_color(paint.icon_colour)
+                    .child(crate::icons::entry_icon(ctx.entry)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .child(ctx.entry.name_lossy().into_owned()),
+            )
+            .on_hover(hover_flag_handler(
+                ctx.list,
+                (ctx.column, ctx.row),
+                |delegate| delegate.hover_column_entry,
+                |delegate, next| delegate.hover_column_entry = next,
+            ));
+        if ctx.entry.kind == Kind::Dir {
+            cell = cell.child(
+                div()
+                    .text_color(self.surface.muted_fg)
+                    .child(crate::icons::folder_chevron_icon()),
+            );
+        }
+        cell
+    }
+
+    /// Attach the pointer paths of one Miller column cell (R-4, C-2).
+    fn attach_column_pointer(
+        &self,
+        cell: Stateful<Div>,
+        ctx: &ColumnCellContext<'_>,
+    ) -> Stateful<Div> {
+        let callbacks = &self.callbacks;
+        let has_callbacks = callbacks.column_entry.is_some()
+            || callbacks.column_entry_right.is_some()
+            || callbacks.column_entry_press.is_some()
+            || callbacks.column_entry_drag.is_some();
+        if has_callbacks {
+            let mut cell = self.attach_column_callbacks(cell, ctx.column, ctx.row, ctx.list);
+            if let Some(sink) = &self.pointer {
+                let drag = PaneDrag {
+                    pane: self.source.pane_id,
+                    at: ctx.info.at.join(&ctx.entry.name),
+                    is_dir: ctx.entry.kind == Kind::Dir,
+                };
+                let drag_root = sink.root.clone();
+                cell = cell.on_drag(drag, |_, _, _, cx| cx.new(|_| Empty));
+                cell = cell.external_drag_payload::<PaneDrag>(move |drag, _window, cx| {
+                    native_drag_payload(drag_root.clone(), drag, cx)
+                });
+            }
+            return cell;
+        }
+        if ctx.info.active
+            && let Some(sink) = &self.pointer
+        {
+            let pointer = RowPointer {
+                sink: sink.clone(),
+                list: ctx.list.clone(),
+                index: ctx.row,
+                at: ctx.info.at.join(&ctx.entry.name),
+                is_dir: ctx.entry.kind == Kind::Dir,
+            };
+            return attach_pointer_handlers(cell, &pointer);
+        }
+        cell
+    }
+
+    /// One entry cell of one Miller column (R-4).
+    fn column_cell(&self, ctx: ColumnCellContext<'_>) -> impl IntoElement {
+        let paint = self.column_cell_paint(&ctx);
+        let cell = self.column_cell_element(&ctx, &paint);
+        self.attach_column_pointer(cell, &ctx)
+    }
+
+    /// Attach the view-mode callbacks of one Miller column cell (R-4, C-2).
+    fn attach_column_callbacks(
+        &self,
+        cell: Stateful<Div>,
+        column: usize,
+        row: usize,
+        list: &WeakEntity<ListState<PaneDelegate>>,
+    ) -> Stateful<Div> {
+        let callbacks = self.callbacks.clone();
+        let mut cell = cell;
+        if let Some(handler) = callbacks.column_entry.clone() {
+            cell = cell.on_click(column_click_handler(handler, column, row, list.clone()));
+        }
+        if let Some(handler) = callbacks.column_entry_press.clone() {
+            cell = cell.on_mouse_down(
+                MouseButton::Left,
+                column_press_handler(handler, column, row),
+            );
+        }
+        if let Some(handler) = callbacks.column_entry_drag.clone() {
+            cell = cell.on_mouse_move(column_drag_handler(handler, column, row));
+        }
+        if let Some(handler) = callbacks.column_entry_right.clone() {
+            cell = cell.on_mouse_down(
+                MouseButton::Right,
+                column_right_handler(handler, column, row),
+            );
+        }
+        cell
+    }
+
+    /// One virtualized row of the Miller `Columns` strip (R-4, N-1).
+    fn columns_row_item(
+        &self,
+        row: usize,
+        cx: &mut Context<ListState<PaneDelegate>>,
+    ) -> Option<ListItem> {
+        if row >= columns_row_count(&self.source) {
+            return None;
+        }
+        let info = columns_info(&self.source);
+        let columns = info.len();
+        let width = px(columns_strip_width(columns, &self.surface));
+        let list = cx.weak_entity();
+        let base_row = ListItem::new(("columns-row", row))
+            .w(width)
+            .h(px(row_height(&self.surface)))
+            .text_size(px(self.surface.font.size))
+            .text_color(self.surface.fg);
+        let mut strip_row = self.styled_list_row(base_row);
+        for (column, column_info) in info.iter().enumerate() {
+            let entry = if column < self.source.columns_trail.len() {
+                let slice = &self.source.columns_trail[column];
+                slice.listing.entries.get(row)
+            } else {
+                self.source.entries.get(row)
+            };
+            let Some(entry) = entry else {
+                continue;
+            };
+            strip_row = strip_row.child(self.column_cell(ColumnCellContext {
+                column,
+                row,
+                entry,
+                info: column_info,
+                list: &list,
+            }));
+        }
+        Some(strip_row)
+    }
+
+    /// The resolved icon colour of one entry (R-2, R-4).
+    fn entry_icon_colour(&self, entry: &Entry) -> Rgba {
+        let icon = bower_shared::icon::kind_icon(entry).to_string();
+        self.surface
+            .icon
+            .get(&icon)
+            .copied()
+            .unwrap_or(self.surface.fg)
     }
 
     /// The icon cell of one row.
     fn row_icon(&self, entry: &Entry) -> impl IntoElement {
-        let icon = bower_shared::icon::kind_icon(entry).to_string();
-        let colour = self
-            .surface
-            .icon
-            .get(&icon)
-            .copied()
-            .unwrap_or(self.surface.fg);
         div()
             .w(self.surface.shape.icon_width)
-            .text_color(colour)
+            .text_color(self.entry_icon_colour(entry))
             .child(crate::icons::entry_icon(entry))
     }
 
@@ -605,14 +1849,6 @@ impl PaneDelegate {
         }
         cell
     }
-
-    /// The extra column cell of one row.
-    fn row_columns(&self, index: usize) -> impl IntoElement {
-        match self.source.columns(index) {
-            Some(columns) => div().text_color(self.surface.muted_fg).child(columns),
-            None => div(),
-        }
-    }
 }
 
 /// The cut or copy tag text of one row (R-109).
@@ -628,7 +1864,11 @@ impl ListDelegate for PaneDelegate {
     type Item = ListItem;
 
     fn items_count(&self, _section: usize, _cx: &App) -> usize {
-        self.source.count()
+        match self.source.view_mode {
+            ViewMode::Details => self.source.count(),
+            ViewMode::Icons => self.grid_rows(),
+            ViewMode::Columns => columns_row_count(&self.source),
+        }
     }
 
     fn render_item(
@@ -637,132 +1877,11 @@ impl ListDelegate for PaneDelegate {
         _window: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
-        let index = ix.row;
-        let entry = self.source.entry(index)?;
-        // The app cursor names the current row. The kit selection is separate,
-        // because an unfocused pane holds no kit selection (D-57).
-        let state = self.row_state(index);
-        let label =
-            accessibility::row_label(&self.source.label(index), state.marked, state.current);
-        let surface = &self.surface;
-        // One element holds the row, so the kit hover, the cursor tint, and the
-        // surface meet at the same edge (D-57).
-        // The kit paints the selected row from `list_active`, and the root
-        // sets that token to the cursor tint. The row paints the other states
-        // itself, so two layers never stack (D-57).
-        let background = self.row_background(index, state);
-        let mut row = ListItem::new(("row", index))
-            .accessibility_label(label)
-            .h(px(row_height(surface)))
-            .text_size(px(surface.font.size))
-            .text_color(surface.fg)
-            .bg(background)
-            .selected(state.current && self.focused)
-            .border_l(surface.border.focus_width)
-            .border_color(self.row_border(state, background))
-            .rounded(surface.radius)
-            .child(self.row_content(index, entry));
-        if let Some(family) = &surface.font.family {
-            row = row.font_family(family.clone());
+        match self.source.view_mode {
+            ViewMode::Details => self.details_item(ix.row, cx),
+            ViewMode::Icons => self.grid_row_item(ix.row, cx),
+            ViewMode::Columns => self.columns_row_item(ix.row, cx),
         }
-        if let Some(weight) = surface.font.weight {
-            row = row.font_weight(FontWeight(weight));
-        }
-        if let Some(sink) = self.pointer.clone() {
-            let click_sink = sink.clone();
-            row = row.on_click(move |event: &ClickEvent, window, cx| {
-                let modifiers = event.modifiers();
-                let action = row_click_action(
-                    event.click_count(),
-                    modifiers.control,
-                    modifiers.shift,
-                    click_moved_past_start(event),
-                );
-                let Some(root) = click_sink.root.upgrade() else {
-                    return;
-                };
-                let suppressed = root.update(cx, |root, cx| {
-                    if root.take_drag_suppress_click() {
-                        return true;
-                    }
-                    root.handle_pane_row_click(click_sink.pane, index, action, window, cx);
-                    false
-                });
-                if suppressed || action == PaneRowClick::Enter {
-                    cx.stop_propagation();
-                }
-            });
-            let left_sink = sink.clone();
-            row = row.on_mouse_down(
-                MouseButton::Left,
-                move |event: &MouseDownEvent, _window, cx| {
-                    let Some(root) = left_sink.root.upgrade() else {
-                        return;
-                    };
-                    let at = (event.position.x.as_f32(), event.position.y.as_f32());
-                    let mods = DragMods {
-                        shift: event.modifiers.shift,
-                        ctrl: event.modifiers.control,
-                    };
-                    let pane = left_sink.pane;
-                    root.update(cx, |root, cx| {
-                        root.begin_pane_drag(pane, index, at, mods);
-                        root.sync_drag_lists(cx);
-                        cx.notify();
-                    });
-                },
-            );
-            let move_sink = sink.clone();
-            row = row.on_mouse_enter(move |event: &MouseMoveEvent, _window, cx| {
-                let Some(root) = move_sink.root.upgrade() else {
-                    return;
-                };
-                let at = (event.position.x.as_f32(), event.position.y.as_f32());
-                let mods = DragMods {
-                    shift: event.modifiers.shift,
-                    ctrl: event.modifiers.control,
-                };
-                let pane = move_sink.pane;
-                root.update(cx, |root, cx| {
-                    if root.drag.is_none() {
-                        return;
-                    }
-                    root.drag_pane_row(pane, index, at, mods, Instant::now());
-                    root.sync_drag_lists(cx);
-                    cx.notify();
-                });
-            });
-            let drag_root = sink.root.clone();
-            let drag = PaneDrag {
-                pane: sink.pane,
-                at: self.source.at.join(&entry.name),
-                is_dir: entry.kind == Kind::Dir,
-            };
-            row = row
-                .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
-                .external_drag_payload::<PaneDrag>(move |drag, _window, cx| {
-                    native_drag_payload(drag_root.clone(), drag, cx)
-                });
-            let right_sink = sink;
-            let list = cx.weak_entity();
-            row = row.on_mouse_down(
-                MouseButton::Right,
-                move |event: &MouseDownEvent, window, cx| {
-                    let Some(root) = right_sink.root.upgrade() else {
-                        return;
-                    };
-                    let at = (event.position.x.as_f32(), event.position.y.as_f32());
-                    cx.stop_propagation();
-                    root.update(cx, |root, cx| {
-                        root.handle_right_click_pane_row(right_sink.pane, index, at, window, cx);
-                    });
-                    let _ = list.update(cx, |state, cx| {
-                        state.set_right_clicked_index(None, window, cx);
-                    });
-                },
-            );
-        }
-        Some(row)
     }
 
     fn set_selected_index(
@@ -868,6 +1987,241 @@ impl PaneView {
     pub fn element(state: &Entity<ListState<PaneDelegate>>) -> impl IntoElement {
         List::new(state)
     }
+
+    /// The list element with its `Details` header and `Columns` scroll strip.
+    ///
+    /// The root renderer calls this form so the sticky header sits above the
+    /// virtualized list and the Miller strip scrolls horizontally (R-2, R-3,
+    /// R-4).
+    pub fn element_in<C: AppContext>(
+        state: &Entity<ListState<PaneDelegate>>,
+        cx: &C,
+    ) -> AnyElement {
+        let snapshot = pane_view_snapshot(state, cx);
+        let list = List::new(state);
+        match snapshot.view_mode {
+            ViewMode::Details => {
+                let header = details_header_element(&DetailsHeaderContext {
+                    state,
+                    cells: &snapshot.cells,
+                    hover: snapshot.hover,
+                    surface: &snapshot.surface,
+                    callbacks: &snapshot.callbacks,
+                });
+                pane_column_element(Some(header), list)
+            }
+            ViewMode::Icons => pane_column_element(None, list),
+            ViewMode::Columns => {
+                let columns = state.read_with(cx, |list, _| list.delegate().source.column_count());
+                columns_strip_element(list, columns, &snapshot.surface)
+            }
+        }
+    }
+
+    /// Set the pointer callbacks of one pane list only when they change (C-2).
+    pub fn bind<C: AppContext>(
+        state: &Entity<ListState<PaneDelegate>>,
+        callbacks: PaneCallbacks,
+        cx: &mut C,
+    ) -> bool {
+        let same = state.read_with(cx, |list, _| {
+            list.delegate().callbacks.same_handlers(&callbacks)
+        });
+        if same {
+            return false;
+        }
+        state.update(cx, |list, _cx| {
+            list.delegate_mut().callbacks = callbacks;
+        });
+        true
+    }
+
+    /// Set the measured pane content width used by the `Icons` grid (R-2).
+    pub fn set_viewport_width<C: AppContext>(
+        state: &Entity<ListState<PaneDelegate>>,
+        width: f32,
+        cx: &mut C,
+    ) -> bool {
+        let width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+        let same = state.read_with(cx, |list, _| {
+            (list.delegate().viewport_width - width).abs() < f32::EPSILON
+        });
+        if same {
+            return false;
+        }
+        state.update(cx, |list, cx| {
+            list.delegate_mut().viewport_width = width;
+            cx.notify();
+        });
+        true
+    }
+
+    /// The top-left anchor directly below the selected item (R-5).
+    pub fn selected_item_anchor(
+        mode: ViewMode,
+        item: usize,
+        scroll: f32,
+        bounds: (f32, f32, f32, f32),
+        grid_cols: usize,
+    ) -> (f32, f32) {
+        selected_item_anchor(mode, item, scroll, bounds, grid_cols)
+    }
+}
+
+/// The read values of one pane element draw (R-2 to R-4).
+struct PaneElementSnapshot {
+    view_mode: ViewMode,
+    cells: Vec<DetailsHeaderCell>,
+    hover: Option<DetailsHeader>,
+    surface: ResolvedSurface,
+    callbacks: PaneCallbacks,
+}
+
+/// Read the element values of one pane list (R-2 to R-4).
+fn pane_view_snapshot<C: AppContext>(
+    state: &Entity<ListState<PaneDelegate>>,
+    cx: &C,
+) -> PaneElementSnapshot {
+    state.read_with(cx, |list, _| {
+        let delegate = list.delegate();
+        PaneElementSnapshot {
+            view_mode: delegate.source.view_mode,
+            cells: details_header_cells(&delegate.source, &delegate.surface),
+            hover: delegate.hover_header,
+            surface: delegate.surface.clone(),
+            callbacks: delegate.callbacks.clone(),
+        }
+    })
+}
+
+/// One pane list column, with an optional sticky header (R-3).
+fn pane_column_element(header: Option<Div>, list: impl IntoElement) -> AnyElement {
+    let mut column = div().flex().flex_col().size_full();
+    if let Some(header) = header {
+        column = column.child(header);
+    }
+    column
+        .child(div().flex_1().overflow_hidden().child(list))
+        .into_any_element()
+}
+
+/// The horizontally scrollable Miller columns strip element (R-4).
+fn columns_strip_element(
+    list: impl IntoElement,
+    columns: usize,
+    surface: &ResolvedSurface,
+) -> AnyElement {
+    let width = px(columns_strip_width(columns, surface));
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .child(
+            div()
+                .id("pane-columns-scroll")
+                .flex_1()
+                .w_full()
+                .overflow_x_scroll()
+                .child(div().w(width).h_full().child(list)),
+        )
+        .into_any_element()
+}
+
+/// The sticky `Details` column header row (R-3, C-2).
+struct DetailsHeaderContext<'a> {
+    state: &'a Entity<ListState<PaneDelegate>>,
+    cells: &'a [DetailsHeaderCell],
+    hover: Option<DetailsHeader>,
+    surface: &'a ResolvedSurface,
+    callbacks: &'a PaneCallbacks,
+}
+
+/// The sticky `Details` column header row (R-3, C-2).
+fn details_header_element(ctx: &DetailsHeaderContext<'_>) -> Div {
+    let surface = ctx.surface;
+    let mut bar = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .h(px(row_height(surface)))
+        .bg(surface.bg)
+        .border_b(surface.border.width)
+        .border_color(surface.border.color);
+    for (index, cell) in ctx.cells.iter().enumerate() {
+        bar = bar.child(details_header_cell(ctx, index, cell));
+    }
+    bar
+}
+
+/// The styled shell of one `Details` column header cell (R-3, C-2).
+fn details_header_cell_shell(
+    ctx: &DetailsHeaderContext<'_>,
+    index: usize,
+    cell: &DetailsHeaderCell,
+) -> Stateful<Div> {
+    let surface = ctx.surface;
+    let hovered = ctx.hover == Some(cell.target);
+    let mut item = div()
+        .id(("details-header", index))
+        .role(Role::Button)
+        .aria_label(cell.label)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(surface.shape.item_gap)
+        .h(px(row_height(surface)))
+        .px(surface.shape.item_padding_x)
+        .overflow_hidden()
+        .bg(details_header_background(surface, hovered))
+        .text_color(details_header_colour(surface, cell.active))
+        .child(div().truncate().child(cell.label));
+    if cell.target == DetailsHeader::Name {
+        item = item.flex_1();
+    } else if let Some(width) = cell.width {
+        item = item.w(width);
+    }
+    if let Some(icon) = cell.chevron {
+        item = item.child(div().text_color(surface.accent).child(icon));
+    }
+    item
+}
+
+/// One `Details` column header cell with its pointer callbacks (R-3, C-2).
+fn details_header_cell(
+    ctx: &DetailsHeaderContext<'_>,
+    index: usize,
+    cell: &DetailsHeaderCell,
+) -> Stateful<Div> {
+    let target = cell.target;
+    let mut item = details_header_cell_shell(ctx, index, cell);
+    item = item.on_hover(hover_flag_handler(
+        &ctx.state.downgrade(),
+        target,
+        |delegate| delegate.hover_header,
+        |delegate, next| delegate.hover_header = next,
+    ));
+    if let Some(handler) = ctx.callbacks.details_sort.clone() {
+        item = item.on_click(move |_event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            handler(target, window, cx);
+        });
+    }
+    if let Some(handler) = ctx.callbacks.details_columns.clone() {
+        item = item.on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                let at = pointer_at(event.position.x, event.position.y);
+                handler(target, at, window, cx);
+            },
+        );
+    }
+    item
 }
 
 #[cfg(test)]
@@ -908,12 +2262,7 @@ mod tests {
         entry
     }
 
-    fn source(count: usize, linemode: LineMode) -> RowSource {
-        let at = Location::new_local("/tmp");
-        let entries: Vec<Entry> = (0..count)
-            .map(|i| entry(&format!("file{i:06}.txt"), i as u64))
-            .collect();
-        let _ = Listing::empty(at.clone(), 0);
+    fn rows_of(entries: Vec<Entry>, linemode: LineMode, at: Location) -> RowSource {
         RowSource {
             entries: Arc::from(entries),
             linemode,
@@ -924,21 +2273,36 @@ mod tests {
             trash_meta: HashMap::new(),
             clip: Vec::new(),
             highlight: None,
+            view_mode: ViewMode::Details,
+            details_columns: Vec::new(),
+            sort: SortKey::Name,
+            reverse: false,
+            columns_trail: Vec::new(),
+            pane_id: PaneId(1),
         }
     }
 
+    fn source(count: usize, linemode: LineMode) -> RowSource {
+        let at = Location::new_local("/tmp");
+        let entries: Vec<Entry> = (0..count)
+            .map(|i| entry(&format!("file{i:06}.txt"), i as u64))
+            .collect();
+        let _ = Listing::empty(at.clone(), 0);
+        rows_of(entries, linemode, at)
+    }
+
     fn source_of(entries: Vec<Entry>, linemode: LineMode) -> RowSource {
-        RowSource {
-            entries: Arc::from(entries),
-            linemode,
-            cursor: 0,
-            marked: Vec::new(),
-            sizes: HashMap::new(),
-            at: Location::new_local("/tmp"),
-            trash_meta: HashMap::new(),
-            clip: Vec::new(),
-            highlight: None,
-        }
+        rows_of(entries, linemode, Location::new_local("/tmp"))
+    }
+
+    fn stamped_entry(name: &str, size: u64, mode: u32) -> Entry {
+        let stamp =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_709_210_096);
+        let mut item = Entry::file(name);
+        item.size = size;
+        item.perms = Some(bower_shared::Perms::new(mode));
+        item.modified = Some(stamp);
+        item
     }
 
     #[test]
@@ -1394,17 +2758,13 @@ mod tests {
 
     #[test]
     fn the_all_columns_align_permissions_size_and_modified() {
-        let at_millis =
-            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_709_210_096);
-        let mut alpha = Entry::file("alpha.txt");
-        alpha.size = 1536;
-        alpha.perms = Some(bower_shared::Perms::new(0o644));
-        alpha.modified = Some(at_millis);
-        let mut beta = Entry::file("beta.txt");
-        beta.size = 512;
-        beta.perms = Some(bower_shared::Perms::new(0o755));
-        beta.modified = Some(at_millis);
-        let rows = source_of(vec![alpha, beta], LineMode::All);
+        let rows = source_of(
+            vec![
+                stamped_entry("alpha.txt", 1536, 0o644),
+                stamped_entry("beta.txt", 512, 0o755),
+            ],
+            LineMode::All,
+        );
         let first = rows.columns(0).expect("the all columns show");
         let second = rows.columns(1).expect("the all columns show");
         assert_eq!(
@@ -1459,5 +2819,365 @@ mod tests {
             Some("deleted 2024-02-29 12:34")
         );
         assert_eq!(trash_meta_label(None, None), None);
+    }
+
+    fn details_source() -> RowSource {
+        let mut alpha = stamped_entry("alpha.txt", 1536, 0o644);
+        alpha.uid = 1000;
+        alpha.gid = 100;
+        let mut beta = stamped_entry("beta.txt", 512, 0o755);
+        beta.kind = Kind::Dir;
+        let mut rows = source_of(vec![alpha, beta], LineMode::Name);
+        rows.details_columns = vec![
+            DetailsColumn::Size,
+            DetailsColumn::Modified,
+            DetailsColumn::Permissions,
+            DetailsColumn::Owner,
+            DetailsColumn::Group,
+            DetailsColumn::Type,
+        ];
+        rows
+    }
+
+    struct ColumnsFixture {
+        rows: RowSource,
+        root: Location,
+        sub: Location,
+        deep: Location,
+        sub_entry: Entry,
+        other: Entry,
+        deep_entry: Entry,
+        sibling: Entry,
+    }
+
+    fn columns_fixture() -> ColumnsFixture {
+        let root = Location::new_local("/tmp/root");
+        let sub = root.join("sub");
+        let deep = sub.join("deep");
+        let mut sub_entry = Entry::file("sub");
+        sub_entry.kind = Kind::Dir;
+        let other = Entry::file("other.txt");
+        let mut deep_entry = Entry::file("deep");
+        deep_entry.kind = Kind::Dir;
+        let sibling = Entry::file("sibling.txt");
+        let mut rows = source_of(vec![Entry::file("file.txt")], LineMode::Name);
+        rows.at = deep.clone();
+        rows.columns_trail = vec![
+            ColumnSlice {
+                at: root.clone(),
+                listing: Listing {
+                    at: root.clone(),
+                    entries: Arc::from(vec![sub_entry.clone(), other.clone()]),
+                    generation: 0,
+                    readable: true,
+                    truncated: false,
+                },
+                cursor: 0,
+            },
+            ColumnSlice {
+                at: sub.clone(),
+                listing: Listing {
+                    at: sub.clone(),
+                    entries: Arc::from(vec![deep_entry.clone(), sibling.clone()]),
+                    generation: 0,
+                    readable: true,
+                    truncated: false,
+                },
+                cursor: 0,
+            },
+        ];
+        ColumnsFixture {
+            rows,
+            root,
+            sub,
+            deep,
+            sub_entry,
+            other,
+            deep_entry,
+            sibling,
+        }
+    }
+
+    #[test]
+    fn icon_grid_columns_fits_whole_tiles_and_clamps_to_one() {
+        assert_eq!(icon_grid_columns(300.0, 96.0, 6.0), 3);
+        assert_eq!(icon_grid_columns(294.0, 96.0, 6.0), 2);
+        assert_eq!(icon_grid_columns(96.0, 96.0, 6.0), 1);
+        assert_eq!(icon_grid_columns(20.0, 96.0, 6.0), 1);
+        assert_eq!(icon_grid_columns(0.0, 96.0, 6.0), 1);
+        assert_eq!(icon_grid_columns(-50.0, 96.0, 6.0), 1);
+        assert_eq!(icon_grid_columns(300.0, 0.0, 6.0), 1);
+        let theme = shipped();
+        let style = surface::resolve(&theme, "pane");
+        assert_eq!(grid_columns_for_surface(300.0, &style), 3);
+        assert_eq!(grid_columns_for_surface(40.0, &style), 1);
+        assert_eq!(grid_row_count(10, 4), 3);
+        assert_eq!(grid_row_count(0, 4), 0);
+        assert_eq!(grid_row_count(5, 0), 5);
+    }
+
+    #[test]
+    fn grid_steps_move_by_column_and_clamp() {
+        assert_eq!(grid_step_horizontal(0, 10, 1), 1);
+        assert_eq!(grid_step_horizontal(9, 10, 1), 9);
+        assert_eq!(grid_step_horizontal(0, 10, -1), 0);
+        assert_eq!(grid_step_horizontal(0, 0, 1), 0);
+        assert_eq!(grid_step_vertical(2, 10, 4, 1), 6);
+        assert_eq!(grid_step_vertical(5, 10, 4, -1), 1);
+        assert_eq!(grid_step_vertical(8, 10, 4, 1), 9);
+        assert_eq!(grid_step_vertical(1, 10, 4, -1), 0);
+        assert_eq!(grid_step_vertical(1, 0, 4, 1), 0);
+        assert_eq!(grid_step_vertical(3, 10, 0, 1), 4);
+        assert_eq!(selection_row(ViewMode::Details, 7, 4), 7);
+        assert_eq!(selection_row(ViewMode::Icons, 7, 4), 1);
+        assert_eq!(selection_row(ViewMode::Columns, 7, 4), 7);
+    }
+
+    #[test]
+    fn tile_geometry_and_selected_anchor_follow_the_view_mode() {
+        let theme = shipped();
+        let style = surface::resolve(&theme, "pane");
+        let row = row_height(&style);
+        assert_eq!(tile_row_height(&style), 94.0);
+        assert_eq!(tile_origin_in_pane(6, 4, 10.0, &style), (204.0, 84.0));
+        let bounds = (100.0, 50.0, 800.0, 600.0);
+        let details = selected_item_anchor_with(&style, ViewMode::Details, 2, 10.0, bounds, 0);
+        assert_eq!(details, (100.0, 40.0 + 4.0 * row));
+        let icons = selected_item_anchor_with(&style, ViewMode::Icons, 6, 10.0, bounds, 4);
+        assert_eq!(icons, (304.0, 50.0 + 84.0 + 88.0));
+        let auto_cols = selected_item_anchor_with(&style, ViewMode::Icons, 14, 10.0, bounds, 0);
+        let seven_cols = selected_item_anchor_with(&style, ViewMode::Icons, 14, 10.0, bounds, 7);
+        let eight_cols = selected_item_anchor_with(&style, ViewMode::Icons, 14, 10.0, bounds, 8);
+        assert_eq!(auto_cols, seven_cols);
+        assert_ne!(auto_cols, eight_cols);
+        let columns = selected_item_anchor_with(&style, ViewMode::Columns, 2, 5.0, bounds, 1);
+        assert_eq!(columns, (340.0, 45.0 + 3.0 * row));
+        let default_style = surface::resolve(&Theme::default(), "pane");
+        assert_eq!(
+            selected_item_anchor(ViewMode::Icons, 1, 0.0, bounds, 3),
+            selected_item_anchor_with(&default_style, ViewMode::Icons, 1, 0.0, bounds, 3)
+        );
+        assert_eq!(
+            PaneView::selected_item_anchor(ViewMode::Details, 2, 10.0, bounds, 0),
+            details
+        );
+    }
+
+    #[test]
+    fn details_headers_show_enabled_columns_and_widths() {
+        let theme = shipped();
+        let style = surface::resolve(&theme, "pane");
+        let rows = details_source();
+        let cells = details_header_cells(&rows, &style);
+        assert_eq!(cells.len(), 7);
+        let labels: Vec<&str> = cells.iter().map(|cell| cell.label).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Name",
+                "Size",
+                "Modified",
+                "Permissions",
+                "Owner",
+                "Group",
+                "Type"
+            ]
+        );
+        assert_eq!(cells[0].target, DetailsHeader::Name);
+        assert_eq!(cells[0].width, None);
+        assert!(cells[0].active);
+        assert_eq!(cells[1].width, Some(style.shape.details_size_width));
+        assert!(!cells[1].active);
+        assert_eq!(cells[1].chevron, None);
+        let mut narrow = rows;
+        narrow.details_columns = vec![DetailsColumn::Size];
+        let cells = details_header_cells(&narrow, &style);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[1].label, "Size");
+    }
+
+    #[test]
+    fn details_headers_show_sort_chevrons() {
+        let theme = shipped();
+        let style = surface::resolve(&theme, "pane");
+        let mut rows = details_source();
+        let cells = details_header_cells(&rows, &style);
+        assert_eq!(
+            cells[0].chevron,
+            Some(crate::icons::sort_chevron_icon(false))
+        );
+        rows.reverse = true;
+        let cells = details_header_cells(&rows, &style);
+        assert_eq!(
+            cells[0].chevron,
+            Some(crate::icons::sort_chevron_icon(true))
+        );
+        rows.sort = SortKey::Mtime;
+        let cells = details_header_cells(&rows, &style);
+        assert!(!cells[0].active);
+        assert!(cells[2].active);
+        assert_eq!(
+            cells[2].target,
+            DetailsHeader::Column(DetailsColumn::Modified)
+        );
+        assert_eq!(
+            cells[2].chevron,
+            Some(crate::icons::sort_chevron_icon(true))
+        );
+        rows.sort = SortKey::Ext;
+        assert!(
+            details_header_cells(&rows, &style)
+                .iter()
+                .all(|cell| !cell.active)
+        );
+    }
+
+    #[test]
+    fn details_row_cells_align_values_and_widths() {
+        let theme = shipped();
+        let style = surface::resolve(&theme, "pane");
+        let rows = details_source();
+        let cells = details_row_cells(&rows, 0, &style).expect("the first row holds cells");
+        assert_eq!(cells.len(), 7);
+        assert_eq!(cells[0].target, DetailsHeader::Name);
+        assert_eq!(cells[0].text, "alpha.txt");
+        assert_eq!(cells[0].width, None);
+        assert_eq!(cells[1].text, "1.5 KiB");
+        assert_eq!(
+            cells[1].width,
+            Some(details_column_width(DetailsColumn::Size, &style))
+        );
+        assert_eq!(cells[2].text, "2024-02-29 12:34");
+        assert_eq!(cells[3].text, "rw-r--r--");
+        assert_eq!(cells[4].text, "1000");
+        assert_eq!(cells[5].text, "100");
+        assert_eq!(cells[6].text, "file");
+        assert_eq!(cells[6].width, Some(style.shape.details_type_width));
+        let dir = details_row_cells(&rows, 1, &style).expect("the second row holds cells");
+        assert_eq!(dir[6].text, "directory");
+        assert_eq!(details_row_cells(&rows, 9, &style), None);
+        assert_eq!(
+            details_cell_text(&rows, 0, DetailsColumn::Owner).as_deref(),
+            Some("1000")
+        );
+        assert_eq!(
+            details_cell_text(&rows, 0, DetailsColumn::Permissions).as_deref(),
+            Some("rw-r--r--")
+        );
+    }
+
+    #[test]
+    fn columns_strip_lists_ancestors() {
+        let theme = shipped();
+        let style = surface::resolve(&theme, "pane");
+        let fixture = columns_fixture();
+        let info = columns_info(&fixture.rows);
+        assert_eq!(info.len(), 3);
+        assert_eq!(info[0].at, fixture.root);
+        assert_eq!(info[0].active_child.as_deref(), Some("sub"));
+        assert_eq!(info[1].at, fixture.sub);
+        assert_eq!(info[1].active_child.as_deref(), Some("deep"));
+        assert!(info[2].active);
+        assert_eq!(info[2].len, 1);
+        assert_eq!(info[2].active_child, None);
+        assert_eq!(columns_row_count(&fixture.rows), 2);
+        assert_eq!(columns_strip_width(3, &style), 720.0);
+        assert_eq!(fixture.rows.column_count(), 3);
+    }
+
+    #[test]
+    fn columns_strip_marks_the_active_path() {
+        let fixture = columns_fixture();
+        let info = columns_info(&fixture.rows);
+        assert!(column_entry_on_active_path(&info[0], &fixture.sub_entry));
+        assert!(!column_entry_on_active_path(&info[0], &fixture.other));
+        assert!(column_entry_on_active_path(&info[1], &fixture.deep_entry));
+        assert!(!column_entry_on_active_path(&info[1], &fixture.sibling));
+        assert_eq!(
+            path_child_name(&fixture.root, &fixture.deep).as_deref(),
+            Some("sub")
+        );
+        assert_eq!(path_child_name(&fixture.root, &fixture.root), None);
+        assert_eq!(path_child_name(&fixture.sub, &fixture.root), None);
+    }
+
+    #[test]
+    fn hover_states_use_the_theme_hover_tint() {
+        let theme = shipped();
+        let style = surface::resolve(&theme, "pane");
+        assert_eq!(details_header_background(&style, false), style.bg);
+        assert_eq!(details_header_background(&style, true), style.hover_bg);
+        assert_eq!(details_header_colour(&style, true), style.fg);
+        assert_eq!(details_header_colour(&style, false), style.muted_fg);
+        assert_eq!(tile_background(&style, style.bg, true), style.hover_bg);
+        assert_eq!(
+            tile_background(&style, style.marked_bg, true),
+            style.marked_bg
+        );
+        assert_eq!(
+            column_cell_background(&style, true, true, true),
+            style.active_bg
+        );
+        assert_eq!(
+            column_cell_background(&style, false, true, true),
+            style.marked_bg
+        );
+        assert_eq!(
+            column_cell_background(&style, false, false, true),
+            style.hover_bg
+        );
+        assert_eq!(
+            column_cell_background(&style, false, false, false),
+            style.bg
+        );
+    }
+
+    #[test]
+    fn the_icon_grid_stays_virtualized_by_rows() {
+        let theme = shipped();
+        let surface_style = surface::resolve(&theme, "pane");
+        let mut rows = source(10, LineMode::Name);
+        rows.view_mode = ViewMode::Icons;
+        let mut delegate = PaneDelegate::new(DelegateInput {
+            source: rows,
+            surface: surface_style.clone(),
+            drag: surface::resolve(&theme, "drag"),
+            focused: true,
+        });
+        delegate.viewport_width = 300.0;
+        assert_eq!(delegate.grid_columns(), 3);
+        assert_eq!(delegate.grid_rows(), 4);
+        assert!(delegate.grid_rows() < delegate.source.count());
+        let mut rows = source(10, LineMode::Name);
+        rows.view_mode = ViewMode::Icons;
+        delegate.source = rows;
+        delegate.viewport_width = 40.0;
+        assert_eq!(delegate.grid_columns(), 1);
+        assert_eq!(delegate.grid_rows(), 10);
+    }
+
+    #[test]
+    fn pane_callbacks_compare_handler_identity() {
+        let a = PaneCallbacks::default();
+        let b = PaneCallbacks::default();
+        assert!(a.same_handlers(&b));
+        let handler: DetailsSortHandler = Rc::new(|_, _, _| {});
+        let one = PaneCallbacks {
+            details_sort: Some(handler.clone()),
+            ..Default::default()
+        };
+        let mut two = PaneCallbacks {
+            details_sort: Some(handler),
+            ..Default::default()
+        };
+        assert!(one.same_handlers(&two));
+        two.details_sort = Some(Rc::new(|_, _, _| {}));
+        assert!(!one.same_handlers(&two));
+        let click: ColumnEntryHandler = Rc::new(|_, _, _, _, _| {});
+        let one = PaneCallbacks {
+            column_entry: Some(click),
+            ..one
+        };
+        assert!(!one.same_handlers(&PaneCallbacks::default()));
     }
 }

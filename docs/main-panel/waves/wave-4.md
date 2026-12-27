@@ -4,7 +4,7 @@ Depends on: W3
 Delivers: Full `Details` (sticky clickable sortable column headers + configurable columns), `Icons` (virtualized responsive grid with larger icons above names and 2D cursor math), and `Columns` (horizontal scrollable Miller columns strip) inside `PaneView`.
 Shared interfaces: `docs/main-panel/design.md` (`Approach` step 5, `Mouse support`)
 
-- [ ] W4-T1 Implement `Details` sortable headers, virtualized responsive `Icons` grid, and Miller `Columns` view in `PaneView` | files: crates/bower-ui/src/pane.rs | test: cargo test -p bower-ui pane && cargo test -p bower-ui --test theme | commit: feat(ui): implement Icons grid, sortable Details columns, and Miller Columns view
+- [x] W4-T1 Implement `Details` sortable headers, virtualized responsive `Icons` grid, and Miller `Columns` view in `PaneView` | files: crates/bower-ui/src/pane.rs | test: cargo test -p bower-ui pane && cargo test -p bower-ui --test theme | commit: feat(ui): implement Icons grid, sortable Details columns, and Miller Columns view
   - Why: R-2, R-3, R-4, N-1, N-2, C-2, D-4
   - Context: Read `crates/bower-ui/src/pane.rs` (`RowSource`, `PaneDelegate`, `PaneView` L808–870), `crates/bower-ui/src/surface.rs` (tokens from W3-T1), and `docs/main-panel/design.md` (`Approach` step 5, `Mouse support`).
   - Steps:
@@ -20,3 +20,10 @@ Shared interfaces: `docs/main-panel/design.md` (`Approach` step 5, `Mouse suppor
     5. Add unit tests for `icon_grid_columns` (including narrow width clamping to 1), 2D grid navigation, `Details` column rendering + header sort indicators, `Columns` strip rendering, and `selected_item_anchor`.
   - Done when: `cargo test -p bower-ui pane && cargo test -p bower-ui --test theme` pass with zero literal-style violations.
   - Watch: Keep all tile/column sizes in `surface.rs` (`tests/theme.rs`). Ensure `Icons` view stays virtualized (`D-4`).
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W4-T1 | Kept the 5-parameter `selected_item_anchor(view_mode, cursor, scroll_offset, pane_bounds, cols)` and its `_with` surface variant / `PaneView` method | Wave 4 and wave 6 contracts name these geometry helpers; codescan parameter-count findings on these three signatures stay accepted |
+| W4-T1 | Split helper logic into internal context structs (`RowPointer`, `DetailsHeaderContext`, `ColumnCellContext`, `PaneElementSnapshot`) | Removes parameter-count, complexity, length, and duplication findings without changing the public view API |
