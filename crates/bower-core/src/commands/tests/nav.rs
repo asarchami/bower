@@ -541,17 +541,17 @@ fn a_pane_swap_on_one_pane_is_rejected() {
 }
 
 #[test]
-fn a_focus_step_crosses_the_split_and_rejects_the_other_axis() {
+fn a_focus_step_crosses_the_split_and_ctrl_k_focuses_the_breadcrumb() {
     let (dir, storage) = local_tree();
     let mut run = local_run(dir.path(), storage);
     assert_eq!(run.run(&SplitV), Outcome::Handled);
     assert_eq!(run.state.focus, FocusId::Pane(PaneId(2)));
     assert_eq!(run.run(&FocusLeft), Outcome::Handled);
     assert_eq!(run.state.focus, FocusId::Pane(PaneId(1)));
-    assert_eq!(
-        run.run(&FocusUp),
-        Outcome::rejected("the focus holds no second pane in that direction")
-    );
+    assert_eq!(run.run(&FocusUp), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Breadcrumb(PaneId(1)));
+    assert_eq!(run.run(&FocusDown), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(1)));
     assert_eq!(run.run(&FocusNext), Outcome::Handled);
     assert_eq!(run.state.focus, FocusId::Pane(PaneId(2)));
 }
@@ -569,40 +569,115 @@ fn a_focus_step_walks_the_regions() {
 }
 
 #[test]
-fn a_focus_step_stops_at_the_ends_of_the_walk() {
+fn a_focus_step_wraps_at_the_ends_of_the_walk() {
     let (dir, storage) = local_tree();
     let mut run = local_run(dir.path(), storage);
 
     run.state.focus = FocusId::Sidebar;
-    assert_eq!(
-        run.run(&FocusLeft),
-        Outcome::rejected("the focus holds no region in that direction")
-    );
-    assert_eq!(run.state.focus, FocusId::Sidebar);
+    assert_eq!(run.run(&FocusLeft), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(1)));
 
     run.state.focus = FocusId::Pane(PaneId(1));
+    assert_eq!(run.run(&FocusRight), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Sidebar);
+}
+
+#[test]
+fn a_collapsed_sidebar_is_skipped_by_the_wrap() {
+    let (dir, storage) = local_tree();
+    let state = split_state(dir.path(), &storage, Axis::Horizontal);
+    let mut run = TestRun::with_storage(state, storage);
+    run.state.sidebar.collapsed = true;
     assert_eq!(
-        run.run(&FocusRight),
-        Outcome::rejected("the focus holds no region in that direction")
+        run.state.focus_order(),
+        vec![FocusId::Pane(PaneId(1)), FocusId::Pane(PaneId(2))]
     );
+
+    run.state.focus = FocusId::Pane(PaneId(1));
+    assert_eq!(run.run(&FocusRight), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(2)));
+    assert_eq!(run.run(&FocusRight), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(1)));
+    assert_eq!(run.run(&FocusLeft), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(2)));
+}
+
+#[test]
+fn a_collapsed_sidebar_leaves_one_pane_wrapping_on_itself() {
+    let (dir, storage) = local_tree();
+    let mut run = local_run(dir.path(), storage);
+    run.state.sidebar.collapsed = true;
+    run.state.focus = FocusId::Pane(PaneId(1));
+    assert_eq!(run.run(&FocusRight), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(1)));
+    assert_eq!(run.run(&FocusLeft), Outcome::Handled);
     assert_eq!(run.state.focus, FocusId::Pane(PaneId(1)));
 }
 
 #[test]
-fn a_side_by_side_split_leaves_the_left_pane_to_the_sidebar() {
+fn a_side_by_side_split_wraps_through_the_sidebar() {
     let (dir, storage) = local_tree();
     let state = split_state(dir.path(), &storage, Axis::Horizontal);
     let mut run = TestRun::with_storage(state, storage);
 
     assert_eq!(run.run(&FocusLeft), Outcome::Handled);
     assert_eq!(run.state.focus, FocusId::Sidebar);
+    assert_eq!(run.run(&FocusLeft), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(2)));
 
     run.state.focus = FocusId::Pane(PaneId(2));
-    assert_eq!(
-        run.run(&FocusRight),
-        Outcome::rejected("the focus holds no region in that direction")
-    );
+    assert_eq!(run.run(&FocusRight), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Sidebar);
+}
+
+#[test]
+fn a_breadcrumb_step_starts_at_its_pane() {
+    let (dir, storage) = local_tree();
+    let state = split_state(dir.path(), &storage, Axis::Horizontal);
+    let mut run = TestRun::with_storage(state, storage);
+
+    run.state.focus = FocusId::Breadcrumb(PaneId(1));
+    assert_eq!(run.run(&FocusRight), Outcome::Handled);
     assert_eq!(run.state.focus, FocusId::Pane(PaneId(2)));
+    assert_eq!(run.run(&FocusLeft), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(1)));
+
+    run.state.focus = FocusId::Breadcrumb(PaneId(1));
+    assert_eq!(run.run(&FocusLeft), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Sidebar);
+
+    run.state.focus = FocusId::Breadcrumb(PaneId(2));
+    assert_eq!(run.run(&FocusRight), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Sidebar);
+}
+
+fn assert_breadcrumb_round_trip(run: &mut TestRun) {
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(1)));
+    assert_eq!(run.run(&FocusUp), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Breadcrumb(PaneId(1)));
+    assert_eq!(run.run(&FocusDown), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(1)));
+}
+
+#[test]
+fn ctrl_k_and_ctrl_j_move_between_the_pane_and_its_breadcrumb() {
+    let (dir, storage) = local_tree();
+    let mut run = local_run(dir.path(), storage);
+    assert_breadcrumb_round_trip(&mut run);
+}
+
+#[test]
+fn ctrl_k_moves_from_the_bottom_pane_to_the_top_pane_first() {
+    let (dir, storage) = local_tree();
+    let state = split_state(dir.path(), &storage, Axis::Vertical);
+    let mut run = TestRun::with_storage(state, storage);
+
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(1)));
+    assert_eq!(run.run(&FocusDown), Outcome::Handled);
+    assert_eq!(run.state.focus, FocusId::Pane(PaneId(2)));
+
+    assert_eq!(run.run(&FocusUp), Outcome::Handled);
+    assert_breadcrumb_round_trip(&mut run);
 }
 
 #[test]

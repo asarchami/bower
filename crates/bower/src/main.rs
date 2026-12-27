@@ -777,7 +777,7 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
     } = boot;
     let config = settings.config.clone();
     let runtime = RuntimeConfig::from_config(&config);
-    let pane_defaults = runtime.pane_defaults;
+    let pane_defaults = runtime.pane_defaults.clone();
     let dirs = user_dirs();
     let folders = build_fixed_folders(&paths, &dirs);
     let handles = build_handles(
@@ -802,20 +802,28 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
     let mut state = match restored {
         Some(session) => {
             let exists_path = |path: &Path| path.is_dir();
-            let mut state =
-                session::to_state_with_defaults(&session, exists_path, &paths.home, pane_defaults);
+            let mut state = session::to_state_with_defaults(
+                &session,
+                exists_path,
+                &paths.home,
+                pane_defaults.clone(),
+            );
             hydrate_restored(&mut state, storage);
             if cli_path {
                 replace_first_tab_with_defaults(
                     &mut state,
                     listing,
                     cli_cursor.as_deref(),
-                    pane_defaults,
+                    pane_defaults.clone(),
                 );
             }
             state
         }
-        None => AppState::new(cli_tab(listing, cli_cursor.as_deref(), pane_defaults)),
+        None => AppState::new(cli_tab(
+            listing,
+            cli_cursor.as_deref(),
+            pane_defaults.clone(),
+        )),
     };
     append_extra_tabs(&mut state, extra_tabs, storage, pane_defaults);
     state.sidebar = sidebar;
@@ -984,7 +992,7 @@ fn append_extra_tabs(
                 Listing::unreadable(dir.clone(), 0)
             }
         };
-        append_cli_tab(state, listing, cursor.as_deref(), defaults);
+        append_cli_tab(state, listing, cursor.as_deref(), defaults.clone());
     }
 }
 

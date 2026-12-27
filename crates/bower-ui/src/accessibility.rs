@@ -86,7 +86,7 @@ pub fn focus_stops(state: &AppState) -> Vec<String> {
         .map(|id| {
             let mut stop = match id {
                 FocusId::Sidebar => REGION_SIDEBAR.to_string(),
-                FocusId::Pane(pane) => pane_name(pane),
+                FocusId::Pane(pane) | FocusId::Breadcrumb(pane) => pane_name(pane),
             };
             if id == state.focus {
                 add_state(&mut stop, "focused");

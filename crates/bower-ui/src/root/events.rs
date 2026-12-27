@@ -228,7 +228,7 @@ impl Root {
     fn push_tab(&mut self, listing: Listing, cursor: Option<&OsStr>) {
         let tab_id = next_tab_id(&self.state);
         let pane_id = next_pane_id(&self.state);
-        let defaults = self.state.config.pane_defaults;
+        let defaults = self.state.config.pane_defaults.clone();
         let mut pane = Pane::with_defaults(pane_id, listing, defaults);
         pane.cursor = cursor_of_name(&pane.listing, cursor);
         let focus = pane.id;

@@ -1,6 +1,6 @@
 //! Sort, filter, hidden, and line mode commands.
 
-use bower_config::LineMode;
+use bower_config::{DetailsColumn, LineMode, ViewMode};
 use bower_fs::{Glob, SortKey, SortOptions};
 use bower_shared::{BowerError, ErrorKind};
 
@@ -221,6 +221,101 @@ impl Command for CycleLinemode {
             LineMode::Time => LineMode::All,
             LineMode::All => LineMode::Name,
         };
+        Outcome::Handled
+    }
+}
+
+/// Set the directory view mode of the focused pane (R-2, D-2).
+fn set_view_mode(cx: &mut CmdCtx, mode: ViewMode) -> Outcome {
+    let Some(pane) = focused_pane(cx.state) else {
+        return Outcome::rejected("the pane is gone");
+    };
+    pane.view_mode = mode;
+    Outcome::Handled
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Switch the focused pane to the `Icons` view (R-2).
+pub struct ViewModeIcons;
+
+impl Command for ViewModeIcons {
+    command_meta!("view:mode-icons", "Icons view", Group::View, &[]);
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        set_view_mode(cx, ViewMode::Icons)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Switch the focused pane to the `Details` view (R-2).
+pub struct ViewModeDetails;
+
+impl Command for ViewModeDetails {
+    command_meta!("view:mode-details", "Details view", Group::View, &[]);
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        set_view_mode(cx, ViewMode::Details)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Switch the focused pane to the `Columns` view (R-2).
+pub struct ViewModeColumns;
+
+impl Command for ViewModeColumns {
+    command_meta!("view:mode-columns", "Columns view", Group::View, &[]);
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        set_view_mode(cx, ViewMode::Columns)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Toggle one `Details` column of the focused pane (R-3, D-2).
+pub struct ViewToggleColumn {
+    /// The column to show or hide.
+    pub column: DetailsColumn,
+}
+
+impl ViewToggleColumn {
+    /// One toggle for the given column.
+    pub fn new(column: DetailsColumn) -> Self {
+        Self { column }
+    }
+}
+
+impl Default for ViewToggleColumn {
+    fn default() -> Self {
+        Self::new(DetailsColumn::Size)
+    }
+}
+
+impl Command for ViewToggleColumn {
+    command_meta!("view:toggle-column", "Toggle column", Group::View, &[]);
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        let Some(pane) = focused_pane(cx.state) else {
+            return Outcome::rejected("the pane is gone");
+        };
+        pane.toggle_details_column(self.column);
+        Outcome::Handled
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Toggle the single-tab bar hide option (R-10).
+pub struct ViewToggleAutoHideTabs;
+
+impl Command for ViewToggleAutoHideTabs {
+    command_meta!(
+        "view:toggle-auto-hide-tabs",
+        "Auto-hide single tab",
+        Group::View,
+        &[]
+    );
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        cx.state.auto_hide_single_tab = !cx.state.auto_hide_single_tab;
         Outcome::Handled
     }
 }

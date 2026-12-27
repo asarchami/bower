@@ -644,7 +644,8 @@ fn step_focus(cx: &mut CmdCtx, crossing: Crossing, forward: bool) -> Outcome {
 /// Move the focus across the split and then across the regions (R-13, D-46).
 ///
 /// A pane crosses its split first. When the split answers false, the walk of
-/// `AppState::focus_order` moves one region, and the walk wraps at each end.
+/// `AppState::focus_order` moves one region, and the walk wraps at each end
+/// (A-5). A breadcrumb focus starts its step at the pane that owns it.
 fn step_region(cx: &mut CmdCtx, crossing: Crossing, forward: bool) -> Outcome {
     let focus = cx.state.focus;
     if let Some(tab) = cx.state.active_tab_mut()
@@ -658,25 +659,38 @@ fn step_region(cx: &mut CmdCtx, crossing: Crossing, forward: bool) -> Outcome {
             return Outcome::Handled;
         }
     }
-    // A direction stops at the edge of the window. Only `focus:next` wraps
-    // (R-13).
     let order = cx.state.focus_order();
-    let Some(index) = cx.state.focus_index() else {
+    let Some(region) = wrapped_region(&order, focus, forward) else {
         return Outcome::rejected("the focus holds no region");
     };
-    let next = if forward {
-        index + 1
-    } else {
-        match index.checked_sub(1) {
-            Some(at) => at,
-            None => return Outcome::rejected("the focus holds no region in that direction"),
-        }
-    };
-    let Some(region) = order.get(next) else {
-        return Outcome::rejected("the focus holds no region in that direction");
-    };
-    cx.state.focus = *region;
+    cx.state.focus = region;
     Outcome::Handled
+}
+
+/// The region one wrapped horizontal step reaches from `focus`.
+fn wrapped_region(order: &[FocusId], focus: FocusId, forward: bool) -> Option<FocusId> {
+    if order.is_empty() {
+        return None;
+    }
+    let anchor = region_anchor(order, focus);
+    let len = order.len();
+    let next = match (anchor, forward) {
+        (Some(index), true) => (index + 1) % len,
+        (Some(index), false) => (index + len - 1) % len,
+        (None, true) => 0,
+        (None, false) => len - 1,
+    };
+    order.get(next).copied()
+}
+
+/// The index in `order` that a horizontal step starts from.
+fn region_anchor(order: &[FocusId], focus: FocusId) -> Option<usize> {
+    match focus {
+        FocusId::Sidebar => order.iter().position(|region| *region == FocusId::Sidebar),
+        FocusId::Pane(id) | FocusId::Breadcrumb(id) => {
+            order.iter().position(|region| *region == FocusId::Pane(id))
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -713,23 +727,58 @@ impl Command for FocusRight {
     }
 }
 
+/// Focus one pane or its breadcrumb line (R-12, A-6).
+fn set_pane_focus(cx: &mut CmdCtx, id: PaneId, breadcrumb: bool) -> Outcome {
+    let Some(tab) = cx.state.active_tab_mut() else {
+        return Outcome::rejected("the pane is gone");
+    };
+    let pane = if tab.panes.contains_key(&id) {
+        id
+    } else {
+        tab.focus
+    };
+    tab.focus = pane;
+    cx.state.focus = if breadcrumb {
+        FocusId::Breadcrumb(pane)
+    } else {
+        FocusId::Pane(pane)
+    };
+    Outcome::Handled
+}
+
 #[derive(Clone, Copy, Debug, Default)]
-/// Move the focus to the pane above (R-13).
+/// Focus the pane above or the breadcrumb line (R-12, R-13, A-6).
+///
+/// A bottom split pane moves to the top pane first. A top or unsplit pane
+/// focuses its breadcrumb line.
 pub struct FocusUp;
 
 impl Command for FocusUp {
     command_meta!("focus:up", "Focus up", Group::View, &["Ctrl+w k", "Ctrl+k"]);
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if cx.state.focus == FocusId::Sidebar {
-            return step_sidebar_section(cx, -1);
+        match cx.state.focus {
+            FocusId::Sidebar => step_sidebar_section(cx, -1),
+            FocusId::Breadcrumb(_) => Outcome::Handled,
+            FocusId::Pane(id) => {
+                if let Some(tab) = cx.state.active_tab_mut()
+                    && tab.panes.contains_key(&id)
+                {
+                    tab.focus = id;
+                    if tab.focus_step(Crossing::UpDown, false) {
+                        let focus = tab.focus;
+                        cx.state.focus = FocusId::Pane(focus);
+                        return Outcome::Handled;
+                    }
+                }
+                set_pane_focus(cx, id, true)
+            }
         }
-        step_focus(cx, Crossing::UpDown, false)
     }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-/// Move the focus to the pane below (R-13).
+/// Move the focus to the pane below or out of the breadcrumb line (R-12, R-13).
 pub struct FocusDown;
 
 impl Command for FocusDown {
@@ -741,10 +790,11 @@ impl Command for FocusDown {
     );
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
-        if cx.state.focus == FocusId::Sidebar {
-            return step_sidebar_section(cx, 1);
+        match cx.state.focus {
+            FocusId::Sidebar => step_sidebar_section(cx, 1),
+            FocusId::Breadcrumb(id) => set_pane_focus(cx, id, false),
+            FocusId::Pane(_) => step_focus(cx, Crossing::UpDown, true),
         }
-        step_focus(cx, Crossing::UpDown, true)
     }
 }
 

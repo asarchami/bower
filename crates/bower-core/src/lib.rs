@@ -44,8 +44,9 @@ pub use commands::{
     PaneHistoryBack, PaneHistoryForward, PaneParent, PasteCopy, PasteMove, SelectClear,
     SelectToggle, SelectVisual, SortExt, SortMtime, SortName, SortReverse, SortSize, SplitH,
     SplitV, TabClose, TabNew, TabNext, TabPrev, TabRename, TabSelect, TabSwap, TaskCancel,
-    TaskList, ToggleHidden, ViewFilter, app_commands, apply_filter, file_commands, search_commands,
-    shell_spec, sidebar_commands, tab_commands, task_commands, view_commands,
+    TaskList, ToggleHidden, ViewFilter, ViewModeColumns, ViewModeDetails, ViewModeIcons,
+    ViewToggleAutoHideTabs, ViewToggleColumn, app_commands, apply_filter, file_commands,
+    search_commands, shell_spec, sidebar_commands, tab_commands, task_commands, view_commands,
 };
 pub use drag::{
     DragAction, DragCancel, DragOrigin, DragSession, DropZone, START_PX, plan_of, zone_for,
@@ -57,7 +58,7 @@ pub use history::DirHistory;
 pub use i18n::Bundle;
 pub use io::{InlineSubmit, IoJob, IoReply, IoSubmit};
 pub use keymap::{Bindings, KeymapError, Section, build as build_keymap};
-pub use layout::{Axis, Crossing, Node, Pane, PaneDefaults, Tab, sort_key_from};
+pub use layout::{Axis, ColumnSlice, Crossing, Node, Pane, PaneDefaults, Tab, sort_key_from};
 pub use notifier::{Notice, NoticeKind, Notifier};
 pub use opener::{OpenAction, resolve};
 pub use picker::{

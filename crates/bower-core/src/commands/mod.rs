@@ -77,7 +77,8 @@ pub(crate) use undo_cmds::undo_step_with_elevated;
 pub use undo_cmds::{FileRedo, FileUndo, UndoHistory, history_walk_ids};
 pub use view_cmds::{
     CycleLinemode, SortExt, SortMtime, SortName, SortReverse, SortSize, ToggleCaseInsensitive,
-    ToggleDirsFirst, ToggleHidden, ToggleNaturalSort, ViewFilter, apply_filter,
+    ToggleDirsFirst, ToggleHidden, ToggleNaturalSort, ViewFilter, ViewModeColumns, ViewModeDetails,
+    ViewModeIcons, ViewToggleAutoHideTabs, ViewToggleColumn, apply_filter,
 };
 
 /// The app commands that wave 8 ships (design section 9.1).
@@ -204,6 +205,11 @@ pub fn view_commands() -> Vec<Box<dyn Command>> {
         Box::new(ToggleDirsFirst),
         Box::new(ToggleNaturalSort),
         Box::new(ToggleCaseInsensitive),
+        Box::new(ViewModeIcons),
+        Box::new(ViewModeDetails),
+        Box::new(ViewModeColumns),
+        Box::new(ViewToggleColumn::default()),
+        Box::new(ViewToggleAutoHideTabs),
     ]
 }
 

@@ -118,7 +118,12 @@ fn events_open_paths_inherits_pane_defaults(cx: &mut TestAppContext) {
         show_hidden: true,
         sort: bower_fs::SortKey::Size,
         reverse: true,
-        sort_options: bower_fs::SortOptions::default(),
+        view_mode: bower_config::ViewMode::Icons,
+        details_columns: vec![
+            bower_config::DetailsColumn::Size,
+            bower_config::DetailsColumn::Modified,
+        ],
+        ..bower_core::PaneDefaults::default()
     };
     let (window, view) = live_window(root, cx);
     checked!(cx.update_window(window, |_, window, cx| {

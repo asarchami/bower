@@ -36,7 +36,7 @@ fn next_pane_id(state: &AppState) -> PaneId {
 pub fn duplicate(state: &mut AppState, id: TabId) -> Option<usize> {
     let source = state.active_tab()?.focused()?.at.clone();
     let pane_id = next_pane_id(state);
-    let defaults = state.config.pane_defaults;
+    let defaults = state.config.pane_defaults.clone();
     let pane = Pane::with_defaults(pane_id, Listing::empty(source.clone(), 0), defaults);
     let mut tab = Tab::new(id, pane);
     let bound = bind_in_tab(&mut tab, &mut state.next_ssh_session, &source);
@@ -76,7 +76,7 @@ fn sync_focus_to_active_tab(state: &mut AppState) {
         return;
     };
     let valid = match state.focus {
-        FocusId::Pane(id) => tab.panes.contains_key(&id),
+        FocusId::Pane(id) | FocusId::Breadcrumb(id) => tab.panes.contains_key(&id),
         FocusId::Sidebar => true,
     };
     if !valid {
@@ -271,13 +271,28 @@ mod tests {
             show_hidden: true,
             sort: SortKey::Size,
             reverse: true,
-            sort_options: bower_fs::SortOptions::default(),
+            view_mode: bower_config::ViewMode::Icons,
+            details_columns: vec![
+                bower_config::DetailsColumn::Size,
+                bower_config::DetailsColumn::Modified,
+                bower_config::DetailsColumn::Permissions,
+            ],
+            ..PaneDefaults::default()
         };
         let index = duplicate(&mut state, TabId(2)).expect("one new tab");
         let pane = state.tabs[index].focused().expect("the new pane");
         assert!(pane.show_hidden);
         assert_eq!(pane.sort, SortKey::Size);
         assert!(pane.reverse);
+        assert_eq!(pane.view_mode, bower_config::ViewMode::Icons);
+        assert_eq!(
+            pane.details_columns,
+            vec![
+                bower_config::DetailsColumn::Size,
+                bower_config::DetailsColumn::Modified,
+                bower_config::DetailsColumn::Permissions,
+            ]
+        );
     }
 
     #[test]

@@ -19,7 +19,7 @@ fn a_filter_runs_with_the_answered_pattern() {
 }
 
 #[test]
-fn the_view_list_holds_eleven_commands() {
+fn the_view_list_holds_sixteen_commands() {
     let commands = view_commands();
     let rows = [
         ("view:sort-name", "Sort by name"),
@@ -33,6 +33,11 @@ fn the_view_list_holds_eleven_commands() {
         ("view:toggle-dirs-first", "Directories first"),
         ("view:toggle-natural-sort", "Natural sort"),
         ("view:toggle-case-insensitive", "Case-insensitive sort"),
+        ("view:mode-icons", "Icons view"),
+        ("view:mode-details", "Details view"),
+        ("view:mode-columns", "Columns view"),
+        ("view:toggle-column", "Toggle column"),
+        ("view:toggle-auto-hide-tabs", "Auto-hide single tab"),
     ];
     assert_eq!(commands.len(), rows.len());
     for (command, (id, title)) in commands.iter().zip(rows) {
@@ -233,4 +238,86 @@ fn a_bad_pattern_gives_an_error_and_keeps_the_rows() {
     assert_eq!(error.kind, ErrorKind::Parse);
     assert!(pane_of(&state).filter.is_none());
     assert_eq!(rows_of(&state), ["a.txt", "b.rs"]);
+}
+
+#[test]
+fn the_view_mode_commands_switch_one_pane_only() {
+    use bower_config::ViewMode;
+
+    let mut tab = view_state().active_tab().expect("the tab").clone();
+    let second = tab.split(Axis::Horizontal, 0.5).expect("one split");
+    let mut state = AppState::new(tab);
+    state.focus = FocusId::Pane(PaneId(1));
+
+    let mode_of = |state: &AppState, id: PaneId| {
+        state
+            .active_tab()
+            .and_then(|tab| tab.panes.get(&id))
+            .map(|pane| pane.view_mode)
+    };
+    let mut run = TestRun::new(state);
+    assert_eq!(run.run(&ViewModeIcons), Outcome::Handled);
+    assert_eq!(mode_of(&run.state, PaneId(1)), Some(ViewMode::Icons));
+    assert_eq!(mode_of(&run.state, second), Some(ViewMode::Details));
+
+    run.state.focus = FocusId::Pane(second);
+    assert_eq!(run.run(&ViewModeColumns), Outcome::Handled);
+    assert_eq!(mode_of(&run.state, second), Some(ViewMode::Columns));
+    assert_eq!(mode_of(&run.state, PaneId(1)), Some(ViewMode::Icons));
+
+    run.state.focus = FocusId::Pane(PaneId(1));
+    assert_eq!(run.run(&ViewModeDetails), Outcome::Handled);
+    assert_eq!(pane_of(&run.state).view_mode, ViewMode::Details);
+}
+
+#[test]
+fn the_toggle_column_command_flips_the_chosen_details_column() {
+    use crate::commands::view_cmds::ViewToggleColumn;
+    use bower_config::DetailsColumn;
+
+    let mut run = TestRun::new(view_state());
+    assert_eq!(
+        pane_of(&run.state).details_columns,
+        vec![DetailsColumn::Size, DetailsColumn::Modified]
+    );
+
+    assert_eq!(
+        run.run(&ViewToggleColumn::new(DetailsColumn::Permissions)),
+        Outcome::Handled
+    );
+    assert_eq!(
+        pane_of(&run.state).details_columns,
+        vec![
+            DetailsColumn::Size,
+            DetailsColumn::Modified,
+            DetailsColumn::Permissions
+        ]
+    );
+
+    assert_eq!(run.run(&ViewToggleColumn::default()), Outcome::Handled);
+    assert_eq!(
+        pane_of(&run.state).details_columns,
+        vec![DetailsColumn::Modified, DetailsColumn::Permissions]
+    );
+
+    assert_eq!(
+        run.run(&ViewToggleColumn::new(DetailsColumn::Permissions)),
+        Outcome::Handled
+    );
+    assert_eq!(
+        pane_of(&run.state).details_columns,
+        vec![DetailsColumn::Modified]
+    );
+}
+
+#[test]
+fn the_toggle_auto_hide_tabs_command_flips_the_app_flag() {
+    use crate::commands::ViewToggleAutoHideTabs;
+
+    let mut run = TestRun::new(view_state());
+    assert!(!run.state.auto_hide_single_tab);
+    assert_eq!(run.run(&ViewToggleAutoHideTabs), Outcome::Handled);
+    assert!(run.state.auto_hide_single_tab);
+    assert_eq!(run.run(&ViewToggleAutoHideTabs), Outcome::Handled);
+    assert!(!run.state.auto_hide_single_tab);
 }

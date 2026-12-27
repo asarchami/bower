@@ -157,6 +157,8 @@ pub struct RuntimeConfig {
     pub undo_limit: usize,
     /// The largest age of an undo record in days.
     pub undo_max_age_days: u64,
+    /// True when the tab bar hides with one tab (R-10, A-2).
+    pub auto_hide_single_tab: bool,
 }
 
 impl Default for RuntimeConfig {
@@ -178,6 +180,8 @@ impl RuntimeConfig {
                     natural: config.general.natural_sort,
                     case_insensitive: config.general.case_insensitive,
                 },
+                view_mode: config.general.view_mode,
+                details_columns: config.general.details_columns.clone(),
             },
             confirm_delete: config.general.confirm_delete,
             elevation_enabled: config.elevation.enabled,
@@ -185,6 +189,7 @@ impl RuntimeConfig {
             extract_beside: config.archive.extract_beside,
             undo_limit: config.operations.undo_limit,
             undo_max_age_days: config.operations.undo_max_age_days,
+            auto_hide_single_tab: config.general.auto_hide_single_tab,
         }
     }
 }
@@ -288,6 +293,8 @@ pub struct AppState {
     pub favorite_files_cursor: usize,
     /// The columns of every pane row (R-35).
     pub linemode: bower_config::LineMode,
+    /// True when the tab bar hides with one tab (R-10, A-2).
+    pub auto_hide_single_tab: bool,
     /// The live config values of the core (R-6).
     pub config: RuntimeConfig,
     /// The disk space of the visible pane file systems (R-4).
@@ -360,6 +367,7 @@ impl Default for AppState {
             favorite_files_open: false,
             favorite_files_cursor: 0,
             linemode: bower_config::LineMode::default(),
+            auto_hide_single_tab: false,
             config: RuntimeConfig::default(),
             disk_space: HashMap::new(),
             page_rows: PAGE_ROWS,
@@ -423,8 +431,13 @@ impl AppState {
     }
 
     /// The regions in walk order: the sidebar and each pane (D-32).
+    ///
+    /// A collapsed sidebar is not a stop of the walk (A-5).
     pub fn focus_order(&self) -> Vec<FocusId> {
-        let mut order = vec![FocusId::Sidebar];
+        let mut order = Vec::new();
+        if !self.sidebar.collapsed {
+            order.push(FocusId::Sidebar);
+        }
         if let Some(tab) = self.active_tab() {
             for pane in tab.root.leaves() {
                 order.push(FocusId::Pane(pane));
@@ -664,6 +677,11 @@ mod tests {
                     natural: true,
                     case_insensitive: true,
                 },
+                view_mode: bower_config::ViewMode::Details,
+                details_columns: vec![
+                    bower_config::DetailsColumn::Size,
+                    bower_config::DetailsColumn::Modified,
+                ],
             }
         );
         assert_eq!(defaults.confirm_delete, bower_config::ConfirmDelete::Always);
@@ -672,11 +690,13 @@ mod tests {
         assert!(defaults.extract_beside);
         assert_eq!(defaults.undo_limit, 100);
         assert_eq!(defaults.undo_max_age_days, 30);
+        assert!(!defaults.auto_hide_single_tab);
+        assert!(!AppState::default().auto_hide_single_tab);
     }
 
     #[test]
     fn runtime_config_reads_the_fields_from_one_config() {
-        let text = "[general]\nshow_hidden = true\nsort = \"size\"\nreverse = true\ndirs_first = false\nnatural_sort = false\ncase_insensitive = false\nconfirm_delete = \"big\"\n\n[elevation]\nenabled = false\ntimeout_seconds = 7\n\n[operations]\nundo_limit = 12\nundo_max_age_days = 5\n\n[archive]\nextract_beside = false\n";
+        let text = "[general]\nshow_hidden = true\nsort = \"size\"\nreverse = true\ndirs_first = false\nnatural_sort = false\ncase_insensitive = false\nview_mode = \"columns\"\ndetails_columns = [\"permissions\", \"type\"]\nauto_hide_single_tab = true\nconfirm_delete = \"big\"\n\n[elevation]\nenabled = false\ntimeout_seconds = 7\n\n[operations]\nundo_limit = 12\nundo_max_age_days = 5\n\n[archive]\nextract_beside = false\n";
         let config =
             bower_config::Config::from_text(std::path::Path::new("/tmp/config.toml"), text)
                 .expect("the config text parses");
@@ -692,6 +712,11 @@ mod tests {
                     natural: false,
                     case_insensitive: false,
                 },
+                view_mode: bower_config::ViewMode::Columns,
+                details_columns: vec![
+                    bower_config::DetailsColumn::Permissions,
+                    bower_config::DetailsColumn::Type,
+                ],
             }
         );
         assert_eq!(runtime.confirm_delete, bower_config::ConfirmDelete::Big);
@@ -700,6 +725,7 @@ mod tests {
         assert!(!runtime.extract_beside);
         assert_eq!(runtime.undo_limit, 12);
         assert_eq!(runtime.undo_max_age_days, 5);
+        assert!(runtime.auto_hide_single_tab);
     }
 
     #[test]
@@ -727,6 +753,23 @@ mod tests {
         assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
         assert!(state.focus_next());
         assert_eq!(state.focus, FocusId::Sidebar);
+        assert!(state.focus_prev());
+        assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
+    }
+
+    #[test]
+    fn a_collapsed_sidebar_leaves_the_walk() {
+        let mut tab = tab();
+        tab.split(Axis::Horizontal, 0.5).unwrap();
+        let mut state = AppState::new(tab);
+        state.sidebar.collapsed = true;
+        assert_eq!(
+            state.focus_order(),
+            vec![FocusId::Pane(PaneId(1)), FocusId::Pane(PaneId(2))]
+        );
+        state.focus = FocusId::Pane(PaneId(2));
+        assert!(state.focus_next());
+        assert_eq!(state.focus, FocusId::Pane(PaneId(1)));
         assert!(state.focus_prev());
         assert_eq!(state.focus, FocusId::Pane(PaneId(2)));
     }

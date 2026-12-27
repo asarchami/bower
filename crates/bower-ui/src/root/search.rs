@@ -1317,7 +1317,7 @@ impl Root {
                         .unwrap_or(0)
                         + 1,
                 );
-                let defaults = self.state.config.pane_defaults;
+                let defaults = self.state.config.pane_defaults.clone();
                 let mut new_pane = Pane::with_defaults(new_id, listing, defaults);
                 new_pane.at = parent;
                 new_pane.cursor = cursor_in(&new_pane.listing.entries);
@@ -1339,7 +1339,7 @@ impl Root {
                     self.stale = true;
                     return;
                 };
-                let defaults = self.state.config.pane_defaults;
+                let defaults = self.state.config.pane_defaults.clone();
                 self.state.active = tab_index;
                 let Some(tab) = self.state.tabs.get_mut(tab_index) else {
                     self.notify_error("the search pane is gone");

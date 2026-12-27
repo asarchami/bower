@@ -421,7 +421,7 @@ impl Root {
             FocusId::Sidebar => {
                 menu::target_of_place(&self.state.sidebar, self.state.sidebar.cursor)
             }
-            FocusId::Pane(id) => {
+            FocusId::Pane(id) | FocusId::Breadcrumb(id) => {
                 let entry = self
                     .state
                     .active_tab()
@@ -526,7 +526,7 @@ impl Root {
                 let width = measured.then(|| bounds.size.width.as_f32());
                 ((left, y.max(margin)), width)
             }
-            FocusId::Pane(_) => ((260.0, 112.0), None),
+            FocusId::Pane(_) | FocusId::Breadcrumb(_) => ((260.0, 112.0), None),
         }
     }
 

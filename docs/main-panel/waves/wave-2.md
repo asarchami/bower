@@ -4,7 +4,7 @@ Depends on: W1
 Delivers: `FocusId::Breadcrumb(PaneId)`, per-pane `view_mode`/`details_columns`/`columns_trail`/`breadcrumb_cursor`, `auto_hide_single_tab` runtime config, wrapping `C-h`/`C-l`, `C-k`/`C-j` breadcrumb focus, new view-mode/column/tab-hide commands, and compile-preserving workspace updates for `FocusId` and `PaneDefaults`.
 Shared interfaces: `docs/main-panel/design.md` (`Data and interfaces`)
 
-- [ ] W2-T1 Add `FocusId::Breadcrumb`, per-pane view modes/columns, wrapping region focus, and view commands | files: crates/bower-core/src/focus.rs, crates/bower-core/src/layout.rs, crates/bower-core/src/state.rs, crates/bower-core/src/tabs.rs, crates/bower-core/src/lib.rs, crates/bower-core/src/commands/nav_cmds.rs, crates/bower-core/src/commands/view_cmds.rs, crates/bower-core/src/commands/mod.rs, crates/bower-core/src/catalog.rs, crates/bower-core/tests/registry.rs, crates/bower-core/src/commands/tests/view.rs, crates/bower-ui/src/accessibility.rs, crates/bower-ui/src/root/keys.rs, crates/bower-ui/src/root/tests/events.rs, crates/bower/src/session.rs | test: cargo check --workspace && cargo test -p bower-core | commit: feat(core): add Breadcrumb focus, per-pane view modes, wrapping C-h/C-l, and view commands
+- [x] W2-T1 Add `FocusId::Breadcrumb`, per-pane view modes/columns, wrapping region focus, and view commands | files: crates/bower-core/src/focus.rs, crates/bower-core/src/layout.rs, crates/bower-core/src/state.rs, crates/bower-core/src/tabs.rs, crates/bower-core/src/lib.rs, crates/bower-core/src/commands/nav_cmds.rs, crates/bower-core/src/commands/view_cmds.rs, crates/bower-core/src/commands/mod.rs, crates/bower-core/src/catalog.rs, crates/bower-core/tests/registry.rs, crates/bower-core/src/commands/tests/view.rs, crates/bower-ui/src/accessibility.rs, crates/bower-ui/src/root/keys.rs, crates/bower-ui/src/root/tests/events.rs, crates/bower/src/session.rs | test: cargo check --workspace && cargo test -p bower-core | commit: feat(core): add Breadcrumb focus, per-pane view modes, wrapping C-h/C-l, and view commands
   - Why: R-2, R-3, R-4, R-10, R-11, R-12, R-13, A-5, A-6, D-1, D-2
   - Context: Read `crates/bower-core/src/focus.rs`, `layout.rs` (`PaneDefaults` L182–203, `Pane` L216–270, `Tab::split` L369–393), `state.rs` (`RuntimeConfig` L145–190, `AppState` L263–341), `commands/nav_cmds.rs` (L616–755), `commands/view_cmds.rs`, `commands/tests/view.rs` (L22–49), and `tests/registry.rs` (`ADDED_IDS` L36–84).
   - Steps:
@@ -19,3 +19,10 @@ Shared interfaces: `docs/main-panel/design.md` (`Data and interfaces`)
     6. Add unit tests for wrapping `C-h`/`C-l` (including collapsed sidebar), `C-k`/`C-j` breadcrumb focus, per-pane view modes, and `details_columns` toggles.
   - Done when: `cargo check --workspace && cargo test -p bower-core` pass.
   - Watch: `tests/registry.rs` checks exact parity with `docs/initial/design.md` + `ADDED_IDS`; `commands/tests/view.rs` checks exact `view_commands()` count and `default_keys()`.
+
+## Decisions made during implementation
+
+| Task | Decision | Why |
+| --- | --- | --- |
+| W2-T1 | Kept one `view:toggle-column` command that defaults to the `Size` column, plus `Pane::toggle_details_column` | Registry parity expects one catalog id; the view settings popover calls the pane helper for each column |
+| W2-T1 | Recorded pre-existing codescan findings in touched files: `tabs.rs` `duplicate` panic-shaped call, `root/search.rs` `apply_open_reply` length/params, `main.rs` `build_state` length | These functions changed only to clone `PaneDefaults`; the findings exist on the base commit and stay outside this task |
