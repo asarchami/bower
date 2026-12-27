@@ -118,9 +118,8 @@ impl Root {
             .unwrap_or_default();
         self.sidebar.highlight = None;
         self.sidebar.heading_highlight = None;
-        self.sidebar.hover = None;
         self.sidebar.reorder_target = None;
-        self.sidebar.hover_tooltip = None;
+        self.prune_sidebar_hover();
         if cursor_changed {
             self.sidebar.scroll_to_cursor();
         }

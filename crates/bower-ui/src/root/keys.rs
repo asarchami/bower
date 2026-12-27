@@ -1278,6 +1278,7 @@ fn apply_step(root: &mut Root, step: Step, key_digit: Option<u32>) -> bool {
             // (R-181, D-174).
             if id.as_str() == "input:context-menu" {
                 root.open_keyboard_menu();
+                return true;
             }
             if root.run_nav_ux_command(id, None) {
                 return true;

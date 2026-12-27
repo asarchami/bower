@@ -1593,17 +1593,22 @@ fn clicking_the_device_eject_button_unmounts_and_shift_click_ejects(cx: &mut Tes
     .unwrap();
 }
 
+/// Add one long-named favorite folder row to a sidebar test state.
+fn push_long_favorite(state: &mut AppState, dir: &tempfile::TempDir, long: &str) {
+    state.sidebar.places.push(bower_core::Place {
+        name: long.to_string(),
+        icon: IconId::new("dir"),
+        at: Location::new_local(dir.path()).join(long),
+        kind: PlaceKind::Favorite,
+    });
+}
+
 #[gpui_kit::test]
 fn hovering_a_truncated_sidebar_name_shows_the_floating_tooltip(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let mut state = sidebar_places_state(&dir);
     let long = format!("{}folder-name", "very-long-sidebar-".repeat(4));
-    state.sidebar.places.push(bower_core::Place {
-        name: long.clone(),
-        icon: IconId::new("dir"),
-        at: Location::new_local(dir.path()).join(&long),
-        kind: PlaceKind::Favorite,
-    });
+    push_long_favorite(&mut state, &dir, &long);
     let root = Root::new(state, Theme::default(), handles());
     let (window, view) = live_window(root, cx);
     cx.update_window(window, |_, window, cx| {
@@ -1627,6 +1632,67 @@ fn hovering_a_truncated_sidebar_name_shows_the_floating_tooltip(cx: &mut TestApp
         assert!(window.try_find("sidebar-tooltip").is_none());
     })
     .unwrap();
+}
+
+#[test]
+fn hover_tooltip_stays_while_the_hovered_row_remains_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = sidebar_places_state(&dir);
+    let long = format!("{}folder-name", "very-long-sidebar-".repeat(4));
+    push_long_favorite(&mut state, &dir, &long);
+    let mut root = Root::new(state, Theme::default(), handles());
+    let now = Instant::now();
+    assert!(root.update_sidebar_row_hover(2, true, (10.0, 20.0), (800.0, 600.0)));
+    root.update_sidebar_hover_tooltip_at(2, (10.0, 20.0), (800.0, 600.0), now);
+    let before = root.sidebar.hover_tooltip.clone();
+    assert_eq!(
+        before
+            .as_ref()
+            .map(|(index, text, _)| (*index, text.as_str())),
+        Some((2, long.as_str()))
+    );
+    root.sync_sidebar_view(true);
+    assert_eq!(root.sidebar.hover_tooltip, before);
+    assert_eq!(root.sidebar.hover, Some(2));
+}
+
+#[test]
+fn a_user_favorite_shows_its_full_path_after_a_hover_delay() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = sidebar_places_state(&dir);
+    let file = Location::new_local(dir.path()).join("notes.txt");
+    state.sidebar.places.push(bower_core::Place {
+        name: "notes.txt".to_string(),
+        icon: IconId::new("file"),
+        at: file.clone(),
+        kind: PlaceKind::FavoriteFile,
+    });
+    let mut root = Root::new(state, Theme::default(), handles());
+    let now = Instant::now();
+    root.update_sidebar_row_hover(1, true, (10.0, 20.0), (800.0, 600.0));
+    let folder_path = Location::new_local(dir.path()).join("sub");
+    assert!(root.sidebar.hover_tooltip.is_none());
+    assert!(!root.tick_sidebar_tooltip(now));
+    assert!(root.tick_sidebar_tooltip(Instant::now() + Duration::from_secs(2)));
+    let folder_text = folder_path.to_string();
+    assert_eq!(
+        root.sidebar
+            .hover_tooltip
+            .as_ref()
+            .map(|(row, text, _)| (*row, text.as_str())),
+        Some((1, folder_text.as_str()))
+    );
+    root.update_sidebar_row_hover(2, true, (12.0, 22.0), (800.0, 600.0));
+    assert!(root.sidebar.hover_tooltip.is_none());
+    assert!(root.tick_sidebar_tooltip(Instant::now() + Duration::from_secs(2)));
+    let file_text = file.to_string();
+    assert_eq!(
+        root.sidebar
+            .hover_tooltip
+            .as_ref()
+            .map(|(row, text, _)| (*row, text.as_str())),
+        Some((2, file_text.as_str()))
+    );
 }
 
 #[gpui_kit::test]

@@ -2394,6 +2394,7 @@ mod persistence_tests {
                 "Gone",
                 "B",
                 "A",
+                "root",
                 "box",
                 "notes.txt",
                 "lost.txt"
@@ -2403,8 +2404,9 @@ mod persistence_tests {
         assert_eq!(sidebar.places[6].icon, IconId::new("music"));
         assert_eq!(sidebar.places[10].kind, PlaceKind::Device);
         assert_eq!(sidebar.places[11].kind, PlaceKind::Device);
-        assert_eq!(sidebar.places[12].kind, PlaceKind::Server);
-        assert_eq!(sidebar.places[13].kind, PlaceKind::FavoriteFile);
+        assert_eq!(sidebar.places[12].kind, PlaceKind::Device);
+        assert_eq!(sidebar.places[13].kind, PlaceKind::Server);
+        assert_eq!(sidebar.places[14].kind, PlaceKind::FavoriteFile);
         assert_eq!(
             sidebar.device_free.get(&Location::new_local("/mnt/a")),
             Some(&1024)
@@ -2413,7 +2415,7 @@ mod persistence_tests {
             sidebar.device_free.get(&Location::new_local("/mnt/b")),
             Some(&2048)
         );
-        assert!(!sidebar.device_free.contains_key(&Location::new_local("/")));
+        assert_eq!(sidebar.device_free.get(&Location::new_local("/")), Some(&1));
         assert!(sidebar.missing_places.contains(&Location::new_local(&gone)));
         assert!(sidebar.missing_places.contains(&Location::new_local(&lost)));
         assert!(!sidebar.missing_places.contains(&Location::new_local(&work)));

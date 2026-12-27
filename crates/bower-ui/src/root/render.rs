@@ -21,7 +21,7 @@ use crate::status::StatusView;
 use crate::surface;
 
 use super::Root;
-use super::drag::{RESIZE_GUTTER_WIDTH, ResizeTarget, walk_drag};
+use super::drag::{RESIZE_GUTTER_WIDTH, ResizeTarget, walk_drag, walk_sidebar_tooltip};
 use super::events::walk_mount_refresh;
 use super::frecency::{PATH_BAR_KEY_CONTEXT, PathBarComplete};
 use super::keys::{KeyPress, key_of_event, walk_hint};
@@ -1277,6 +1277,16 @@ impl Root {
             self.drag_frame_scheduled = true;
             let entity = cx.entity();
             window.on_next_frame(move |window, cx| walk_drag(entity, window, cx));
+        }
+        // A user favorite waits for the path tooltip delay (R-9).
+        self.schedule_sidebar_tooltip_frame(window, cx);
+    }
+
+    /// Schedule one frame for the delayed favorite path tooltip (R-9).
+    fn schedule_sidebar_tooltip_frame(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_tooltip_walking() {
+            let entity = cx.entity();
+            window.on_next_frame(move |window, cx| walk_sidebar_tooltip(entity, window, cx));
         }
     }
 

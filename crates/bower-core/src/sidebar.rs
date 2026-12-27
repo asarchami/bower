@@ -182,25 +182,20 @@ pub fn mount_places(mounts: &[Mount]) -> Vec<Place> {
         .collect()
 }
 
-/// True when one mount path belongs to the system rather than a device row
+/// True when one mount path is the root disk or an external device mount
 /// (R-4, D-3).
-fn system_mount_path(path: &Path) -> bool {
-    const EXACT: [&str; 11] = [
-        "/", "/boot", "/home", "/var", "/usr", "/nix", "/opt", "/srv", "/tmp", "/etc", "/efi",
-    ];
-    const PREFIXES: [&str; 2] = ["/boot", "/snap"];
-    EXACT.iter().any(|at| path == Path::new(at))
-        || PREFIXES
-            .iter()
-            .any(|prefix| path.starts_with(Path::new(prefix)))
+fn device_mount_path(path: &Path) -> bool {
+    path == Path::new("/")
+        || path.starts_with(Path::new("/media"))
+        || path.starts_with(Path::new("/run/media"))
+        || path.starts_with(Path::new("/mnt"))
 }
 
-/// Drop the system mounts and keep the external device mounts in order
-/// (R-4, D-3).
+/// Keep the root disk and external device mounts in order (R-4, D-3).
 pub fn filter_device_mounts(mounts: &[Mount]) -> Vec<Mount> {
     mounts
         .iter()
-        .filter(|mount| !system_mount_path(&mount.at.path))
+        .filter(|mount| device_mount_path(&mount.at.path))
         .cloned()
         .collect()
 }
@@ -999,13 +994,15 @@ mod tests {
     }
 
     #[test]
-    fn filter_device_mounts_drops_system_paths_and_keeps_devices_in_order() {
+    fn filter_device_mounts_keeps_the_root_and_removes_system_paths() {
         let mounts = vec![
             mount("root", "/"),
             mount("boot", "/boot"),
             mount("efi-boot", "/boot/efi"),
             mount("home", "/home"),
             mount("var", "/var"),
+            mount("var-log", "/var/log"),
+            mount("var-cache", "/var/cache"),
             mount("usr", "/usr"),
             mount("nix", "/nix"),
             mount("opt", "/opt"),
@@ -1014,13 +1011,17 @@ mod tests {
             mount("etc", "/etc"),
             mount("snap", "/snap/core/1"),
             mount("efi", "/efi"),
+            mount("proc", "/proc"),
+            mount("sys", "/sys"),
+            mount("dev", "/dev"),
+            mount("run-user", "/run/user/1000"),
             mount("usb", "/media/ada/usb"),
             mount("data", "/mnt/data"),
             mount("run-usb", "/run/media/ada/disk"),
         ];
         let kept = filter_device_mounts(&mounts);
         let names: Vec<&str> = kept.iter().map(|mount| mount.name.as_str()).collect();
-        assert_eq!(names, vec!["usb", "data", "run-usb"]);
+        assert_eq!(names, vec!["root", "usb", "data", "run-usb"]);
     }
 
     #[test]
@@ -1112,22 +1113,25 @@ mod tests {
                 "Music",
                 "B",
                 "A",
+                "root",
                 "notes.txt"
             ]
         );
+        assert_eq!(state.device_free.get(&at("/")), Some(&1));
         assert_eq!(state.places[8].kind, PlaceKind::Device);
         assert_eq!(state.places[9].kind, PlaceKind::Device);
-        assert_eq!(state.places[10].kind, PlaceKind::FavoriteFile);
+        assert_eq!(state.places[10].kind, PlaceKind::Device);
+        assert_eq!(state.places[11].kind, PlaceKind::FavoriteFile);
         assert_eq!(state.device_free.get(&at("/mnt/a")), Some(&1024));
         assert!(!state.device_free.contains_key(&at("/mnt/b")));
-        assert!(!state.device_free.contains_key(&at("/")));
+        assert_eq!(state.device_free.get(&at("/")), Some(&1));
         assert!(state.collapsed_sections.contains(&SidebarSection::Remote));
         assert!(
             state
                 .collapsed_sections
                 .contains(&SidebarSection::FavoriteFiles)
         );
-        assert_eq!(visible_indices(&state), (0..10).collect::<Vec<_>>());
+        assert_eq!(visible_indices(&state), (0..11).collect::<Vec<_>>());
     }
 
     #[test]

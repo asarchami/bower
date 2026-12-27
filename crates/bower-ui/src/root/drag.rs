@@ -4,7 +4,7 @@
 //! The module holds the `Root` drag helpers. It reads and writes the state and
 //! calls the storage and task seams, so it makes no file system call (N-35).
 
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use bower_core::{
     Axis, ConflictChoice, ConflictPolicy, ConflictPrompt, DragAction, Node, Pane, Place, PlaceKind,
@@ -85,6 +85,21 @@ pub(super) struct SidebarReorderDrag {
 
 /// The approximate width of one sidebar name character in ems (R-9).
 const SIDEBAR_NAME_WIDTH_EM: f32 = 0.6;
+
+/// The delay before a user-added favorite row shows its full path (R-9).
+const SIDEBAR_PATH_TOOLTIP_DELAY: Duration = Duration::from_millis(600);
+
+/// The displayed sidebar tooltip: row index, text, and pointer anchor (R-9).
+type SidebarTooltip = (usize, String, (f32, f32));
+
+/// The pending full-path tooltip of one hovered favorite row (R-9).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SidebarTooltipTimer {
+    index: usize,
+    path: String,
+    anchor: (f32, f32),
+    due: Instant,
+}
 
 /// The sources and target of one external copy drop.
 struct ExternalCopy {
@@ -408,7 +423,7 @@ impl Root {
         self.drag_target_at = None;
         self.drag_suppress_click = false;
         self.sidebar.reorder_target = None;
-        self.sidebar.hover_tooltip = None;
+        self.clear_sidebar_tooltip();
         true
     }
 
@@ -427,7 +442,7 @@ impl Root {
         if let Some(drag) = self.sidebar_reorder.as_mut() {
             drag.active = true;
         }
-        self.sidebar.hover_tooltip = None;
+        self.clear_sidebar_tooltip();
         true
     }
 
@@ -476,19 +491,20 @@ impl Root {
         if self.sidebar.reorder_target.take().is_some() {
             changed = true;
         }
-        self.sidebar.hover_tooltip = None;
+        if self.sidebar.hover_tooltip.take().is_some()
+            || self.sidebar_tooltip_timer.take().is_some()
+        {
+            changed = true;
+        }
         changed
     }
 
-    /// Complete or cancel one sidebar reorder drag on mouse up (R-7, C-2).
+    /// Complete one sidebar reorder drag on mouse up (R-7, C-2).
     pub fn sidebar_reorder_release(&mut self) -> bool {
         let Some(drag) = self.sidebar_reorder.take() else {
             return false;
         };
-        self.drag_target_at = None;
-        self.sidebar.reorder_target = None;
-        self.sidebar.hover_tooltip = None;
-        self.drag_suppress_click = drag.active;
+        self.settle_sidebar_reorder(drag);
         if drag.active
             && let Some(to) = drag.target_index
             && to != drag.from_index
@@ -503,12 +519,17 @@ impl Root {
         let Some(drag) = self.sidebar_reorder.take() else {
             return false;
         };
-        self.drag_target_at = None;
-        self.sidebar.reorder_target = None;
-        self.sidebar.hover_tooltip = None;
-        self.drag_suppress_click = drag.active;
+        self.settle_sidebar_reorder(drag);
         self.stale = true;
         true
+    }
+
+    /// Clear the shared state of a finished sidebar reorder drag (R-7).
+    fn settle_sidebar_reorder(&mut self, drag: SidebarReorderDrag) {
+        self.drag_target_at = None;
+        self.sidebar.reorder_target = None;
+        self.clear_sidebar_tooltip();
+        self.drag_suppress_click = drag.active;
     }
 
     /// The full name of one sidebar row when its drawn name truncates (R-9).
@@ -592,30 +613,162 @@ impl Root {
         anchor: (f32, f32),
         window_size: (f32, f32),
     ) -> bool {
+        self.update_sidebar_hover_tooltip_at(index, anchor, window_size, Instant::now())
+    }
+
+    /// Update the floating tooltip at one given time (R-9, AG-2).
+    pub fn update_sidebar_hover_tooltip_at(
+        &mut self,
+        index: usize,
+        anchor: (f32, f32),
+        window_size: (f32, f32),
+        now: Instant,
+    ) -> bool {
         if self.drag.is_some() || self.sidebar_reorder.is_some() {
-            return self.sidebar.hover_tooltip.take().is_some();
+            let changed =
+                self.sidebar.hover_tooltip.is_some() || self.sidebar_tooltip_timer.is_some();
+            self.clear_sidebar_tooltip();
+            return changed;
         }
-        let next = self
-            .sidebar_truncated_name(index, window_size)
-            .map(|name| (index, name, anchor));
-        let changed = self.sidebar.hover_tooltip != next;
-        self.sidebar.hover_tooltip = next;
+        if self.sidebar.state.places.get(index).is_none() {
+            let changed =
+                self.sidebar.hover_tooltip.is_some() || self.sidebar_tooltip_timer.is_some();
+            self.clear_sidebar_tooltip();
+            return changed;
+        }
+        let (next_tooltip, next_timer) = self.next_sidebar_tooltip(index, anchor, window_size, now);
+        let changed =
+            self.sidebar.hover_tooltip != next_tooltip || self.sidebar_tooltip_timer != next_timer;
+        self.sidebar.hover_tooltip = next_tooltip;
+        self.sidebar_tooltip_timer = next_timer;
         changed
+    }
+
+    /// The tooltip content and pending path timer of one hovered row (R-9).
+    fn next_sidebar_tooltip(
+        &self,
+        index: usize,
+        anchor: (f32, f32),
+        window_size: (f32, f32),
+        now: Instant,
+    ) -> (Option<SidebarTooltip>, Option<SidebarTooltipTimer>) {
+        let name = self.sidebar_truncated_name(index, window_size);
+        let path = self.sidebar_path_tooltip_text(index);
+        let path_shown = self
+            .sidebar
+            .hover_tooltip
+            .as_ref()
+            .is_some_and(|(row, text, _)| *row == index && path.as_deref() == Some(text.as_str()));
+        let mut tooltip = name.map(|name| (index, name, anchor));
+        let mut timer = None;
+        let Some(path) = path else {
+            return (tooltip, timer);
+        };
+        if path_shown {
+            return (Some((index, path, anchor)), timer);
+        }
+        let due = self
+            .sidebar_tooltip_timer
+            .as_ref()
+            .filter(|timer| timer.index == index && timer.path == path)
+            .map(|timer| timer.due)
+            .unwrap_or(now + SIDEBAR_PATH_TOOLTIP_DELAY);
+        if now >= due {
+            tooltip = Some((index, path, anchor));
+        } else {
+            timer = Some(SidebarTooltipTimer {
+                index,
+                path,
+                anchor,
+                due,
+            });
+        }
+        (tooltip, timer)
     }
 
     /// Clear the floating tooltip when its hovered row leaves (R-9).
     pub fn clear_sidebar_hover_tooltip(&mut self, index: usize) -> bool {
+        let cleared_tooltip = self
+            .sidebar
+            .hover_tooltip
+            .as_ref()
+            .is_some_and(|(row, _, _)| *row == index);
+        let cleared_timer = self
+            .sidebar_tooltip_timer
+            .as_ref()
+            .is_some_and(|timer| timer.index == index);
+        if cleared_tooltip {
+            self.sidebar.hover_tooltip = None;
+        }
+        if cleared_timer {
+            self.sidebar_tooltip_timer = None;
+        }
+        cleared_tooltip || cleared_timer
+    }
+
+    /// Clear the hover tooltip and its pending timer.
+    fn clear_sidebar_tooltip(&mut self) {
+        self.sidebar.hover_tooltip = None;
+        self.sidebar_tooltip_timer = None;
+    }
+
+    /// The full path text of one user-added favorite row (R-9).
+    fn sidebar_path_tooltip_text(&self, index: usize) -> Option<String> {
+        let place = self.state.sidebar.places.get(index)?;
+        matches!(place.kind, PlaceKind::Favorite | PlaceKind::FavoriteFile)
+            .then(|| place.at.to_string())
+    }
+
+    /// Drop hover tooltip state that points at a hidden or removed row (R-9).
+    pub(super) fn prune_sidebar_hover(&mut self) {
+        let visible = bower_core::sidebar::visible_indices(&self.state.sidebar);
+        if self
+            .sidebar
+            .hover
+            .is_some_and(|index| !visible.contains(&index))
+        {
+            self.sidebar.hover = None;
+        }
         if self
             .sidebar
             .hover_tooltip
             .as_ref()
-            .is_some_and(|(row, _, _)| *row == index)
+            .is_some_and(|(index, _, _)| !visible.contains(index))
         {
             self.sidebar.hover_tooltip = None;
-            true
-        } else {
-            false
         }
+        if self
+            .sidebar_tooltip_timer
+            .as_ref()
+            .is_some_and(|timer| !visible.contains(&timer.index))
+        {
+            self.sidebar_tooltip_timer = None;
+        }
+    }
+
+    /// True while the delayed path tooltip still waits for its frame (R-9).
+    pub(super) fn sidebar_tooltip_walking(&self) -> bool {
+        self.sidebar_tooltip_timer.is_some()
+    }
+
+    /// Show the full-path tooltip once its delay ends (R-9).
+    pub(super) fn tick_sidebar_tooltip(&mut self, now: Instant) -> bool {
+        let Some(timer) = self.sidebar_tooltip_timer.as_ref() else {
+            return false;
+        };
+        if now < timer.due {
+            return false;
+        }
+        let Some(timer) = self.sidebar_tooltip_timer.take() else {
+            return false;
+        };
+        if self.sidebar.hover != Some(timer.index) {
+            return false;
+        }
+        let next = (timer.index, timer.path, timer.anchor);
+        let changed = self.sidebar.hover_tooltip.as_ref() != Some(&next);
+        self.sidebar.hover_tooltip = Some(next);
+        changed
     }
 }
 
@@ -686,7 +839,7 @@ impl Root {
         self.drag_suppress_click = false;
         self.drag_frame_scheduled = false;
         self.sidebar.drag_leave();
-        self.sidebar.hover_tooltip = None;
+        self.clear_sidebar_tooltip();
         true
     }
 
@@ -946,7 +1099,7 @@ impl Root {
         self.drag_target = target;
         self.drag_answer = answer;
         self.sidebar.drag_leave();
-        self.sidebar.hover_tooltip = None;
+        self.clear_sidebar_tooltip();
         if let Some(index) = sidebar_index {
             self.sidebar.drag_over(index);
         }
@@ -1649,6 +1802,21 @@ pub(super) fn walk_drag(entity: Entity<Root>, window: &mut Window, cx: &mut App)
             root.drag_frame_scheduled = true;
         });
         window.on_next_frame(move |window, cx| walk_drag(entity, window, cx));
+    }
+}
+
+/// Walk one frame of the delayed favorite path tooltip (R-9).
+pub(super) fn walk_sidebar_tooltip(entity: Entity<Root>, window: &mut Window, cx: &mut App) {
+    let changed = entity.update(cx, |root, cx| {
+        let changed = root.tick_sidebar_tooltip(Instant::now());
+        if changed {
+            cx.notify();
+        }
+        changed
+    });
+    let _ = changed;
+    if entity.read(cx).sidebar_tooltip_walking() {
+        window.on_next_frame(move |window, cx| walk_sidebar_tooltip(entity, window, cx));
     }
 }
 

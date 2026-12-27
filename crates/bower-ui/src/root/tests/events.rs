@@ -310,8 +310,7 @@ fn events_mounts_changed_updates_mounts_and_keeps_favorite_files(cx: &mut TestAp
     let dir = checked!(tempfile::tempdir());
     let storage = bower_fs::Local::new();
     let home = Location::new_local(dir.path());
-    let usb = home.join("usb");
-    checked!(storage.create_dir(&usb));
+    let usb = Location::new_local("/mnt/bower-test-usb");
     let listing = checked!(storage.read_dir(&home));
     let mut state = AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing)));
     state.sidebar.places = vec![bower_core::Place {
@@ -538,8 +537,7 @@ fn events_mount_refresh_updates_devices_missing_favorites_and_trash(cx: &mut Tes
     let dir = checked!(tempfile::tempdir());
     let storage = bower_fs::Local::new();
     let home = Location::new_local(dir.path());
-    let usb = home.join("usb");
-    checked!(storage.create_dir(&usb));
+    let usb = Location::new_local("/mnt/bower-test-usb");
     let trash = home.join("Trash").join("files");
     checked!(storage.create_dir(&home.join("Trash")));
     checked!(storage.create_dir(&trash));

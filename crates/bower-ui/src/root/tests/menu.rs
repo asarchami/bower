@@ -919,3 +919,67 @@ fn pane_menu_open_with_pointer_sets_the_request_and_closes_the_prompt(cx: &mut T
         ]
     );
 }
+
+/// Press the double-comma context-menu chord.
+fn open_keyboard_menu_with_commas(root: &mut Root) {
+    assert!(root.on_key(",", false, false, false));
+    assert!(root.on_key(",", false, false, false));
+}
+
+#[test]
+fn context_menu_reopens_after_escape_cancel() {
+    let mut root = root();
+    open_keyboard_menu_with_commas(&mut root);
+    assert!(root.state.menu_open);
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(!root.state.menu_open);
+    assert!(root.notifier.is_empty());
+    open_keyboard_menu_with_commas(&mut root);
+    assert!(root.state.menu_open);
+    assert_eq!(root.overlay, Overlay::Menu);
+    assert!(root.notifier.is_empty());
+}
+
+#[gpui_kit::test]
+fn context_menu_reopens_after_outside_click_cancel(cx: &mut TestAppContext) {
+    let mut root = root();
+    open_keyboard_menu_with_commas(&mut root);
+    let (window, view) = live_window(root, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        click_at(window, point(px(4.0), px(4.0)), cx);
+        view.update(cx, |root, cx| {
+            assert!(!root.state.menu_open);
+            assert!(root.notifier.is_empty());
+            open_keyboard_menu_with_commas(root);
+            assert!(root.state.menu_open);
+            assert_eq!(root.overlay, Overlay::Menu);
+            assert!(root.notifier.is_empty());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("menu-panel", 0usize)).is_some());
+    })
+    .unwrap();
+}
+
+#[test]
+fn context_menu_reopens_after_canceling_a_menu_action() {
+    let mut root = empty_menu_root();
+    root.open_menu(MenuTarget::PaneEmpty, (20.0, 20.0));
+    root.refresh_overlays();
+    let index = entry_index(&root, "file:create-dir");
+    root.state.menu_cursor = index;
+    root.refresh_overlays();
+    assert!(root.on_key("Enter", false, false, false));
+    assert!(root.input.is_some());
+    assert!(root.on_key("Esc", false, false, false));
+    assert!(root.input.is_none());
+    assert!(root.notifier.is_empty());
+    open_keyboard_menu_with_commas(&mut root);
+    assert!(root.state.menu_open);
+    assert_eq!(root.overlay, Overlay::Menu);
+    assert!(root.notifier.is_empty());
+}

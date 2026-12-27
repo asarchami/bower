@@ -20,7 +20,7 @@ This feature restructures the sidebar into four collapsible, scrollable sections
 1. **Core state, XDG folders, mount filtering, and section state (`bower-core`, `bower-config`)**:
    - Add `PlaceKind::Device` and `SidebarSection` (`Places`, `Devices`, `Remote`, `FavoriteFiles`) to `crates/bower-core/src/state.rs`. Keep `Place { name, icon, at, kind }` unchanged and store runtime metadata on `SidebarState` (`device_free: HashMap<Location, u64>`, `missing_places: HashSet<Location>`, `trash_has_items: bool`, `collapsed_sections: BTreeSet<SidebarSection>`) so existing `Place` struct literals across all crates remain valid (D-7).
    - Add `videos` (`VIDEOS`) and `music` (`MUSIC`) to `FixedFolders` and `USER_FOLDERS` in `crates/bower-core/src/sidebar.rs`.
-   - Add `filter_device_mounts(mounts: &[Mount]) -> Vec<Mount>` in `crates/bower-core/src/sidebar.rs` (drops system paths `/`, `/boot`, `/boot/*`, `/home`, `/var`, `/usr`, `/nix`, `/opt`, `/srv`, `/tmp`, `/etc`, `/snap/*`, `/efi`).
+   - Add `filter_device_mounts(mounts: &[Mount]) -> Vec<Mount>` in `crates/bower-core/src/sidebar.rs` (keeps `/` and mounts under `/media`, `/run/media`, `/mnt`; drops other system paths such as `/var`, `/var/log`, `/var/cache`, `/proc`, `/sys`, `/dev`, `/run/user`).
    - Merge `PlaceKind::Fixed` and `PlaceKind::Favorite` into `SidebarSection::Places` (rank 0), `PlaceKind::Device` into `Devices` (rank 1), `PlaceKind::Server` into `Remote` (rank 2), `PlaceKind::FavoriteFile | PlaceKind::FavoriteFilesMore` into `FavoriteFiles` (rank 3). Update `add_favorite` to insert at the end of `Places` (before `Device`/`Server`/`FavoriteFile`), and `ssh_cmds::remember_server` to insert at the end of `Remote` (before `FavoriteFile`).
    - Add `crates/bower-config/src/sidebar.rs` with `SidebarPersist { places: Vec<String>, devices: Vec<String>, collapsed: Vec<String> }` for `$XDG_DATA_HOME/bower/sidebar.toml`.
    - Add `move_in_section`, `toggle_section`, and `apply_order` in `crates/bower-core/src/sidebar.rs`. Extend `load_into` to take `mounts: &[Mount]` and `order: &SidebarPersist`.
@@ -108,7 +108,7 @@ pub fn toggle_section(state: &mut SidebarState, section: SidebarSection) -> bool
 | Sidebar `Favorite files` row | Select & open parent at file (`sidebar:goto`) | Select & open context menu (`SidebarFile`: Open, Open in new tab, Rename, Move up/down, Remove) | Same as left | Scroll sidebar | Drag > 4px to reorder within `Favorite files` |
 | Any sidebar row (Middle) | — (Middle-click opens in new tab via `sidebar:open-in-new-tab`) | — | — | — | — |
 | Section heading (`Places`, `Devices`, `Remote`, `Favorite files`) | Collapse / expand section (`sidebar:toggle-section`) | No-op (section toggle, not a file target) | Same as left | Scroll sidebar | `Places` heading accepts folder drop from pane to add favorite |
-| Hover tooltip | Non-interactive floating overlay | Non-interactive | Non-interactive | Pass-through | Hidden while dragging |
+| Hover tooltip | Non-interactive floating overlay; shows full name for a truncated row and full path for a user-added favorite after 600 ms | Non-interactive | Non-interactive | Pass-through | Hidden while dragging |
 
 Hover states: every clickable row, section heading, and `Devices` eject button uses `style.hover_bg`; truncated rows show the floating full-name tooltip; reorder drag highlights the target insertion edge with `style.border.focus_color`.
 
@@ -117,14 +117,14 @@ Hover states: every clickable row, section heading, and `Devices` eject button u
 | Case | Behaviour | Serves |
 | --- | --- | --- |
 | `~/Videos` or `~/Music` missing on disk | Silently omitted from `Places`; appears on next refresh if created | R-2 |
-| No external mounts present | `Devices` heading and rows stay hidden | R-4 |
+| No root or external mounts present | `Devices` heading and rows stay hidden | R-4 |
 | Mount unplugged while in `sidebar.toml` | Row disappears; its key stays in `sidebar.toml` so it returns to its slot when remounted | R-4, R-7 |
 | Corrupt or missing `sidebar.toml` | Missing uses default order/expanded; malformed logs a notice and falls back to defaults | N-1 |
 | Keyboard cursor inside a section that gets collapsed | Cursor moves to the next visible row (or stays clamped when all sections collapse) | R-15 |
 | Dragging across section boundaries or clicking < 4px | Cross-section drops are ignored; < 4px movement acts as normal click | R-7, C-2 |
 | Pressing `,` then `l`/`M`/`U`/`X` vs `,,` | Existing `,x` chords work unchanged; only `,,` opens context menu | R-10, AG-1 |
 | Opening a missing local favorite in a new tab | Shows standard error notice and does not leave a broken empty tab | R-11, R-17 |
-| Long name near bottom/right edge | Tooltip clamps inside window bounds (`clamp_menu_origin`) with zero sidebar reflow | R-9, AG-2 |
+| Long name or favorite path near bottom/right edge | Tooltip clamps inside window bounds (`clamp_menu_origin`) with zero sidebar reflow. The full-name tooltip stays while the pointer stays over the row. A user-added favorite path appears after a 600 ms hover delay. | R-9, AG-2 |
 
 ## Decisions
 

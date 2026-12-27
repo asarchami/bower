@@ -11,12 +11,12 @@ The sidebar currently mixes unheaded built-in folders, a separate `Favorites` se
 | R-1 | The top sidebar section is titled `Places` and merges built-in user folders (`Home`, `Desktop`, `Downloads`, `Documents`, `Pictures`, `Videos`, `Music`, `Trash`) with user-added folder favorites. |
 | R-2 | `Places` includes `~/Videos` (`XDG_VIDEOS_DIR`) and `~/Music` (`XDG_MUSIC_DIR`) when present on disk, dropping missing folders like the other built-in places. |
 | R-3 | User-added directories in `Places` can be renamed and removed; built-in places remain non-removable. |
-| R-4 | A `Devices` section lists mounted external/user disks and hides completely when none are mounted; mount changes update it live via the existing UDisks2 watcher. |
+| R-4 | A `Devices` section lists the root disk `/` and mounted external/user disks (`/run/media`, `/media`, `/mnt`), hides when none are mounted, and updates live via the existing UDisks2 watcher. System mounts such as `/var/log`, `/var/cache`, `/proc`, `/sys`, and `/run/user` stay hidden. |
 | R-5 | The `SSH` section is renamed to `Remote`. |
 | R-6 | Section headings (`Places`, `Devices`, `Remote`, `Favorite files`) render as plain text with no leading glyph. |
 | R-7 | Dragging a sidebar item within its section—or pressing `J`/`K`—reorders it; the new order persists across sessions for `Places`, `Devices`, `Remote`, and `Favorite files`. |
 | R-8 | All sidebar row icons render in one uniform colour and at a slightly larger glyph size than before. |
-| R-9 | Hovering a sidebar row whose name is truncated displays the full name in a floating tooltip without shifting or resizing the sidebar layout. |
+| R-9 | Hovering a truncated sidebar row displays its full name in a floating tooltip without shifting or resizing the sidebar layout. The tooltip stays visible while the pointer remains over the row. Hovering a user-added `Places` folder or `Favorite files` row shows its full path after a short delay. |
 | R-10 | Pressing `,,` opens the context menu for the currently selected item (in the sidebar, panes, and future focus surfaces), invoking the same `input:context-menu` command as right-click. |
 | R-11 | Any sidebar item (`Places`, `Devices`, `Remote`, `Favorite files`) can be opened in a new tab via `sidebar:open-in-new-tab` (`t` / `Ctrl+Enter`), middle-click, or the context menu. |
 | R-12 | The sidebar highlights the row matching the active pane's current directory even when focus is outside the sidebar. |
@@ -54,7 +54,7 @@ The sidebar currently mixes unheaded built-in folders, a separate `Favorites` se
 | ID | Question | Answer |
 | --- | --- | --- |
 | Q-1 | Handle theming cleanup now or as a separate feature? | Separate feature: apply only sidebar icon color/size fixes now and record sidebar theming notes in `design.md`. |
-| Q-2 | Which mounted disks belong under `Devices`? | External & user mounts only (`/run/media`, `/media`, `/mnt`, and non-system partitions; excludes `/`, `/boot`, `/home`) so `Devices` hides when none are mounted. |
+| Q-2 | Which mounted disks belong under `Devices`? | The root disk `/` plus external & user mounts under `/run/media`, `/media`, and `/mnt`. Other system mounts stay hidden. |
 
 ## Decisions made for you
 

@@ -374,6 +374,8 @@ pub struct Root {
     drag_suppress_click: bool,
     /// The armed or active sidebar row reorder drag (R-7, C-2).
     sidebar_reorder: Option<drag::SidebarReorderDrag>,
+    /// The pending full-path tooltip of one hovered favorite row (R-9).
+    sidebar_tooltip_timer: Option<drag::SidebarTooltipTimer>,
     /// True while the spring-load frame walk is scheduled (D-178).
     drag_frame_scheduled: bool,
     /// The drop that waits for a conflict answer (R-27).
@@ -543,6 +545,7 @@ impl Root {
             drag_restore: Vec::new(),
             drag_suppress_click: false,
             sidebar_reorder: None,
+            sidebar_tooltip_timer: None,
             drag_frame_scheduled: false,
             pending_drop: None,
             frecency,
