@@ -1,6 +1,6 @@
 # theming: requirements
 
-**Status:** done
+**Status:** planned
 
 Bower theming uses 33 flat `[surface.*]` names and 61 `SurfaceStyle` fields. A 37-field `ResolvedShape` mixes user tokens with layout constants. Dead legacy keys are `region.preview_bg`, `text.family`, and `shape.margin_*`. Ten redundant `picker_*` surfaces exist, and `picker_places` is dead in production. Bower also has no light theme.
 
