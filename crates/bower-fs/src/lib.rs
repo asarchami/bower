@@ -8,6 +8,7 @@
 pub mod archive;
 pub mod checksum;
 pub mod copy_stream;
+pub mod desktop_apps;
 pub mod device;
 pub mod elevated;
 pub mod filter;
@@ -29,6 +30,9 @@ pub mod wire;
 pub use archive::{ArchiveFormat, ArchiveStorage, compress, extract, format_of, list};
 pub use checksum::sha256_stream;
 pub use copy_stream::{CHUNK, copy_chunked, move_chunked};
+pub use desktop_apps::{
+    DesktopApp, apps_for_mime, apps_for_mime_in, expand_exec, launch_desktop_app,
+};
 pub use device::{eject, mount, unmount};
 pub use elevated::{
     ELEVATED_ARG, ElevatedOp, ElevatedStorage, Reply, Request, WireEntry, decode, encode,

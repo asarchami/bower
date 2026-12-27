@@ -15,7 +15,7 @@ Shared interfaces: `docs/main-panel/design.md` (`Data and interfaces`)
   - Done when: `cargo test -p bower-config` passes.
   - Watch: `General` uses `#[serde(default, deny_unknown_fields)]`, and `config.rs:503` asserts `Config::from_text(..., defaults::CONFIG_TEXT) == Config::default()`.
 
-- [ ] W1-T2 Add XDG `.desktop` and `mimeapps.list` app discovery and launcher in `bower-fs` | files: crates/bower-fs/src/desktop_apps.rs, crates/bower-fs/src/lib.rs | test: cargo test -p bower-fs desktop_apps | commit: feat(fs): add XDG desktop application discovery and launcher for MIME types
+- [x] W1-T2 Add XDG `.desktop` and `mimeapps.list` app discovery and launcher in `bower-fs` | files: crates/bower-fs/src/desktop_apps.rs, crates/bower-fs/src/lib.rs | test: cargo test -p bower-fs desktop_apps | commit: feat(fs): add XDG desktop application discovery and launcher for MIME types
   - Why: R-6, N-1, C-1, D-3
   - Context: Read `crates/bower-fs/src/mime.rs` (`detect_mime`) and `docs/main-panel/design.md` (`Approach` step 2, `Data and interfaces`).
   - Steps:
