@@ -1,11 +1,15 @@
 //! Selection sync, list rebuild, pane list, and view rebuild.
 
+use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Instant;
 
-use bower_config::{LineMode, Theme};
-use bower_core::{AppState, CommandId, FocusId, NameQuery, Pane, PlaceKind, SidebarSection};
-use bower_shared::{Entry, Kind, Location, PaneId, Scheme};
+use bower_config::{DetailsColumn, LineMode, Theme, ViewMode};
+use bower_core::{
+    AppState, ColumnSlice, CommandId, FocusId, NameQuery, Pane, PlaceKind, SidebarSection,
+};
+use bower_fs::SortKey;
+use bower_shared::{Entry, Kind, Listing, Location, PaneId, Scheme};
 
 use crate::gpui_prelude::component::IndexPath;
 use crate::gpui_prelude::component::list::ListState;
@@ -15,10 +19,12 @@ use crate::pane::{PaneDelegate, PanePointerSink, PaneRowClick, PaneView};
 use crate::surface;
 use crate::tabbar::{TabBar, chips};
 
-use super::Root;
 use super::model::{
-    focus_pane, focus_pane_mut, other_leaf, palette_context_of, revision_of, row_count, row_source,
+    focus_pane, focus_pane_mut, other_leaf, palette_context_of, pane_mut_by_id, revision_of,
+    row_count, row_source,
 };
+use super::preview::lock_value;
+use super::{PropertyMetadata, Root, ViewSettingsState};
 
 impl Root {
     /// The left press on one sidebar row (R-8, R-173, D-168).
@@ -616,6 +622,7 @@ impl Root {
             return;
         };
         let id = pane.id;
+        prepare_columns_trail(pane, &to);
         pane.move_to(to, listing);
         self.state.focus = FocusId::Pane(id);
         self.sidebar.focused = false;
@@ -665,6 +672,7 @@ impl Root {
             return;
         };
         let id = pane.id;
+        prepare_columns_trail(pane, &parent);
         pane.move_to(parent, listing);
         if let Some(index) = name.and_then(|name| {
             pane.listing
@@ -902,6 +910,8 @@ impl Root {
         // The palette reads the place of the focused pane on this frame (N-23).
         self.palette_context = palette_context_of(&self.state);
         self.refresh_overlays();
+        self.ensure_property_metadata();
+        self.apply_property_mime_to_panel();
         let focused = self.state.focus == FocusId::Sidebar && self.window_active;
         self.sync_sidebar_view(focused);
         self.tabbar = TabBar::new(
@@ -921,4 +931,821 @@ struct PaneListSpec<'a> {
     focused: bool,
     theme: &'a Theme,
     highlight: Option<NameQuery>,
+}
+
+/// One snapshot of the focused pane before a command run (R-4).
+pub(super) struct ColumnsSnapshot {
+    pane: PaneId,
+    at: Location,
+    listing: Listing,
+    cursor: usize,
+    trail: Vec<ColumnSlice>,
+}
+
+/// True when `ancestor` is a strict ancestor of `target` in one scheme.
+fn is_strict_ancestor(ancestor: &Location, target: &Location) -> bool {
+    ancestor.scheme == target.scheme
+        && ancestor.path != target.path
+        && target.path.starts_with(&ancestor.path)
+}
+
+/// The current column of one Miller trail calculation (R-4).
+struct CurrentColumn<'a> {
+    at: &'a Location,
+    listing: &'a Listing,
+    cursor: usize,
+}
+
+/// Build the Miller trail from one cached trail and one current column (R-4).
+fn columns_trail_after(
+    trail: &[ColumnSlice],
+    current: CurrentColumn<'_>,
+    target: &Location,
+) -> Vec<ColumnSlice> {
+    let mut out: Vec<ColumnSlice> = trail
+        .iter()
+        .filter(|slice| is_strict_ancestor(&slice.at, target))
+        .cloned()
+        .collect();
+    if is_strict_ancestor(current.at, target) {
+        out.push(ColumnSlice {
+            at: current.at.clone(),
+            listing: current.listing.clone(),
+            cursor: current.cursor,
+        });
+    }
+    out
+}
+
+/// Build the Miller trail for one navigation from `pane` to `target` (R-4).
+pub(super) fn columns_trail_for(pane: &Pane, target: &Location) -> Vec<ColumnSlice> {
+    columns_trail_after(
+        &pane.columns_trail,
+        CurrentColumn {
+            at: &pane.at,
+            listing: &pane.listing,
+            cursor: pane.cursor,
+        },
+        target,
+    )
+}
+
+/// Put the cursor on one named entry of one pane (R-4).
+pub(super) fn select_pane_name(pane: &mut Pane, name: Option<&std::ffi::OsStr>) {
+    let Some(name) = name else {
+        return;
+    };
+    let Some(index) = pane
+        .listing
+        .entries
+        .iter()
+        .position(|entry| entry.name.as_os_str() == name)
+    else {
+        return;
+    };
+    pane.cursor = index;
+}
+
+/// Update one pane trail before a direct directory move (R-4).
+pub(super) fn prepare_columns_trail(pane: &mut Pane, target: &Location) {
+    if pane.view_mode == ViewMode::Columns && pane.at != *target {
+        pane.columns_trail = columns_trail_for(pane, target);
+    }
+}
+
+/// One pane by its id across every tab.
+fn pane_ref(state: &AppState, id: PaneId) -> Option<&Pane> {
+    state
+        .tabs
+        .iter()
+        .flat_map(|tab| tab.panes.values())
+        .find(|pane| pane.id == id)
+}
+
+/// The cached entry kind of one property item (R-7).
+fn property_entry_kind(state: &AppState, at: &Location) -> Option<Kind> {
+    state
+        .tabs
+        .iter()
+        .flat_map(|tab| tab.panes.values())
+        .find_map(|pane| {
+            pane.full
+                .iter()
+                .chain(pane.listing.entries.iter())
+                .find(|entry| pane.listing.at.join(&entry.name) == *at)
+                .map(|entry| entry.kind)
+        })
+}
+
+/// Detect the MIME type of one property item (R-7, N-1).
+fn detect_property_mime(at: &Location) -> Option<(Location, String)> {
+    bower_fs::mime::detect_mime(&at.path, false).map(|mime| (at.clone(), mime))
+}
+
+/// Compute the folder size of one property item (R-7, N-1).
+fn property_folder_size(storage: &dyn bower_fs::Storage, at: &Location) -> Option<(Location, u64)> {
+    bower_fs::folder_size(storage, at)
+        .ok()
+        .map(|size| (at.clone(), size))
+}
+
+impl Root {
+    /// Focus one pane and keep `Tab::focus` in sync (R-4, C-1).
+    pub(super) fn focus_pane_synced(&mut self, pane_id: PaneId) -> bool {
+        let Some(tab) = self.state.active_tab_mut() else {
+            return false;
+        };
+        if !tab.panes.contains_key(&pane_id) {
+            return false;
+        }
+        tab.focus = pane_id;
+        self.state.focus = FocusId::Pane(pane_id);
+        self.sidebar.focused = false;
+        true
+    }
+
+    /// Update the Miller trail of one pane as if it moves to `target` (R-4).
+    pub fn sync_columns_trail(&mut self, pane_id: PaneId, target: &Location) -> bool {
+        let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
+            return false;
+        };
+        if pane.view_mode != ViewMode::Columns {
+            return false;
+        }
+        let trail = columns_trail_for(pane, target);
+        if pane.columns_trail == trail {
+            return false;
+        }
+        pane.columns_trail = trail;
+        self.stale = true;
+        true
+    }
+
+    /// Snapshot the focused pane before a command run (R-4).
+    pub(super) fn columns_snapshot(&self) -> Option<ColumnsSnapshot> {
+        let pane = focus_pane(&self.state)?;
+        if pane.view_mode != ViewMode::Columns {
+            return None;
+        }
+        Some(ColumnsSnapshot {
+            pane: pane.id,
+            at: pane.at.clone(),
+            listing: pane.listing.clone(),
+            cursor: pane.cursor,
+            trail: pane.columns_trail.clone(),
+        })
+    }
+
+    /// Update the Miller trail after a command moved the focused pane (R-4).
+    pub(super) fn sync_columns_after_command(&mut self, before: Option<ColumnsSnapshot>) -> bool {
+        let Some(before) = before else {
+            return false;
+        };
+        let Some(pane) = pane_mut_by_id(&mut self.state, before.pane) else {
+            return false;
+        };
+        if pane.view_mode != ViewMode::Columns || pane.at == before.at {
+            return false;
+        }
+        let trail = columns_trail_after(
+            &before.trail,
+            CurrentColumn {
+                at: &before.at,
+                listing: &before.listing,
+                cursor: before.cursor,
+            },
+            &pane.at,
+        );
+        if pane.columns_trail == trail {
+            return false;
+        }
+        pane.columns_trail = trail;
+        self.stale = true;
+        true
+    }
+
+    /// Move one pane to one location through the background read path or the
+    /// storage seam (R-4, R-8).
+    fn navigate_pane_to(
+        &mut self,
+        pane_id: PaneId,
+        to: Location,
+        select_name: Option<OsString>,
+    ) -> bool {
+        if pane_ref(&self.state, pane_id).is_none() || !self.focus_pane_synced(pane_id) {
+            self.notify_error("the pane is gone");
+            return false;
+        }
+        if self.start_pane_navigation(pane_id, to.clone(), select_name.clone()) {
+            return true;
+        }
+        if matches!(to.scheme, Scheme::Ssh { .. }) {
+            return self.submit_remote_open(&to, select_name);
+        }
+        let listing = match self.storage.read_dir(&to) {
+            Ok(listing) => listing,
+            Err(error) => {
+                self.notify_error(error.to_string());
+                return false;
+            }
+        };
+        let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
+            return false;
+        };
+        prepare_columns_trail(pane, &to);
+        pane.move_to(to, listing);
+        select_pane_name(pane, select_name.as_deref());
+        self.stale = true;
+        self.record_frecency_visits();
+        true
+    }
+
+    /// Open one row of one Miller column (R-4).
+    pub fn open_column_entry(&mut self, pane_id: PaneId, column: usize, row: usize) -> bool {
+        let Some(pane) = pane_ref(&self.state, pane_id) else {
+            return false;
+        };
+        let trail_len = pane.columns_trail.len();
+        if column > trail_len {
+            return false;
+        }
+        if column == trail_len {
+            let Some(entry) = pane.listing.entries.get(row).cloned() else {
+                return false;
+            };
+            if entry.kind == Kind::Dir {
+                if !self.focus_pane_synced(pane_id) {
+                    return false;
+                }
+                self.click_row_in(pane_id, row);
+                return self.run_command(CommandId("pane:enter"), None);
+            }
+            self.click_row_in(pane_id, row);
+            return true;
+        }
+        let slice = pane.columns_trail[column].clone();
+        let Some(entry) = slice.listing.entries.get(row).cloned() else {
+            return false;
+        };
+        match entry.kind {
+            Kind::Dir => {
+                let target = slice.at.join(&entry.name);
+                self.navigate_pane_to(pane_id, target, None)
+            }
+            _ => self.navigate_pane_to(pane_id, slice.at, Some(entry.name)),
+        }
+    }
+
+    /// Move one Miller pane to its parent column and select the child column
+    /// (R-4).
+    pub fn navigate_column_parent(&mut self, pane_id: PaneId) -> bool {
+        let Some(pane) = pane_ref(&self.state, pane_id) else {
+            return false;
+        };
+        let Some(parent) = pane.at.parent() else {
+            return false;
+        };
+        let select = pane.at.file_name().map(|name| name.to_os_string());
+        self.navigate_pane_to(pane_id, parent, select)
+    }
+}
+
+impl Root {
+    /// Open the view-settings popover for one pane (R-2, R-3, R-13).
+    pub fn open_view_settings(&mut self, pane_id: PaneId, anchor: (f32, f32)) -> bool {
+        if pane_ref(&self.state, pane_id).is_none() {
+            return false;
+        }
+        self.clear_overlays();
+        self.view_settings = Some(ViewSettingsState {
+            open: true,
+            pane: pane_id,
+            cursor: 0,
+            anchor,
+        });
+        self.stale = true;
+        self.overlay = self.derive_overlay();
+        true
+    }
+
+    /// Close the view-settings popover (R-2, R-3, R-13).
+    pub fn close_view_settings(&mut self) -> bool {
+        let was_open = self.view_settings.take().is_some_and(|state| state.open);
+        if was_open {
+            self.stale = true;
+            self.overlay = self.derive_overlay();
+        }
+        was_open
+    }
+
+    /// Switch one pane to a view mode (R-2).
+    pub fn toggle_view_mode(&mut self, pane_id: PaneId, mode: ViewMode) -> bool {
+        let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
+            return false;
+        };
+        if pane.view_mode == mode {
+            return false;
+        }
+        pane.view_mode = mode;
+        pane.columns_trail.clear();
+        self.stale = true;
+        true
+    }
+
+    /// Toggle one `Details` column and answer its new enabled state (R-3).
+    pub fn toggle_details_column(&mut self, pane_id: PaneId, column: DetailsColumn) -> bool {
+        let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
+            return false;
+        };
+        let enabled = pane.toggle_details_column(column);
+        self.stale = true;
+        enabled
+    }
+
+    /// Set one sort key, or reverse the sort when the key is active (R-13).
+    pub fn toggle_sort_key(&mut self, pane_id: PaneId, key: SortKey) -> bool {
+        let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
+            return false;
+        };
+        if pane.sort == key {
+            pane.reverse = !pane.reverse;
+        } else {
+            pane.sort = key;
+        }
+        pane.resort();
+        self.stale = true;
+        true
+    }
+
+    /// Flip the sort direction of one pane (R-13).
+    pub fn toggle_sort_reverse(&mut self, pane_id: PaneId) -> bool {
+        let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
+            return false;
+        };
+        pane.reverse = !pane.reverse;
+        pane.resort();
+        self.stale = true;
+        true
+    }
+
+    /// Flip the directories-first sort of one pane (R-13).
+    pub fn toggle_dirs_first(&mut self, pane_id: PaneId) -> bool {
+        let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
+            return false;
+        };
+        pane.sort_options.dirs_first = !pane.sort_options.dirs_first;
+        pane.resort();
+        self.stale = true;
+        true
+    }
+
+    /// Flip the hidden-file filter of one pane (R-13).
+    pub fn toggle_show_hidden(&mut self, pane_id: PaneId) -> bool {
+        let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
+            return false;
+        };
+        pane.show_hidden = !pane.show_hidden;
+        pane.resort();
+        self.stale = true;
+        true
+    }
+}
+
+impl Root {
+    /// The detected MIME type of one properties item (R-7).
+    pub fn property_mime_for(&self, at: &Location) -> Option<&str> {
+        self.property_mime.get(at).map(String::as_str)
+    }
+
+    /// Start the MIME and folder-size workers for the open properties panel
+    /// (R-7, N-1).
+    pub fn ensure_property_metadata(&mut self) {
+        if !self.state.properties_open || self.property_meta_pending {
+            return;
+        }
+        let (mime_targets, size_targets) = self.property_metadata_targets();
+        if mime_targets.is_empty() && size_targets.is_empty() {
+            return;
+        }
+        self.start_property_metadata_worker(mime_targets, size_targets);
+    }
+
+    /// The property items that still need MIME or folder-size metadata (R-7).
+    fn property_metadata_targets(&self) -> (Vec<Location>, Vec<Location>) {
+        let mut mimes = Vec::new();
+        let mut sizes = Vec::new();
+        for at in &self.state.properties {
+            let kind = property_entry_kind(&self.state, at);
+            let is_dir = kind == Some(Kind::Dir);
+            if !is_dir && !self.property_mime.contains_key(at) {
+                mimes.push(at.clone());
+            }
+            if is_dir
+                && matches!(at.scheme, Scheme::Local)
+                && !self.state.dir_sizes.contains_key(at)
+            {
+                sizes.push(at.clone());
+            }
+        }
+        (mimes, sizes)
+    }
+
+    /// Spawn the one properties metadata worker (R-7, N-1).
+    fn start_property_metadata_worker(
+        &mut self,
+        mime_targets: Vec<Location>,
+        size_targets: Vec<Location>,
+    ) {
+        self.property_meta_generation = self.property_meta_generation.wrapping_add(1);
+        let generation = self.property_meta_generation;
+        let slot = Arc::clone(&self.property_meta_slot);
+        let storage = Arc::clone(&self.storage);
+        *lock_value(&self.property_meta_slot) = None;
+        self.property_meta_pending = true;
+        let built = std::thread::Builder::new()
+            .name("bower-property-meta".to_string())
+            .spawn(move || {
+                let mimes = mime_targets
+                    .iter()
+                    .filter_map(detect_property_mime)
+                    .collect();
+                let sizes = size_targets
+                    .iter()
+                    .filter_map(|at| property_folder_size(storage.as_ref(), at))
+                    .collect();
+                *lock_value(&slot) = Some(PropertyMetadata {
+                    generation,
+                    mimes,
+                    sizes,
+                });
+            });
+        if let Err(error) = built {
+            self.property_meta_pending = false;
+            self.notify_error(format!("the property lookup starts no worker: {error}"));
+        }
+    }
+
+    /// Apply the one finished properties metadata reply (R-7, N-1).
+    pub fn poll_property_metadata(&mut self) -> bool {
+        let Some(done) = lock_value(&self.property_meta_slot).take() else {
+            return false;
+        };
+        if done.generation != self.property_meta_generation {
+            return false;
+        }
+        self.property_meta_pending = false;
+        let mut changed = false;
+        for (at, mime) in done.mimes {
+            if self.property_mime.insert(at, mime).is_none() {
+                changed = true;
+            }
+        }
+        for (at, size) in done.sizes {
+            self.state.dir_sizes.insert(at, size);
+            changed = true;
+        }
+        if changed {
+            if self.state.properties_open {
+                self.refresh_properties_panel();
+                self.apply_property_mime_to_panel();
+            }
+            self.stale = true;
+        }
+        changed
+    }
+
+    /// Copy one properties field value through the clipboard seam (R-7).
+    pub fn copy_property_value(&mut self, label: &str, value: &str) -> bool {
+        match self.clipboard.copy(value) {
+            Ok(Some(())) => true,
+            Ok(None) => {
+                self.notify_error(format!(
+                    "cannot copy {label}: the desktop holds no wl-copy program"
+                ));
+                false
+            }
+            Err(error) => {
+                self.notify_error(format!("cannot copy {label}: {error}"));
+                false
+            }
+        }
+    }
+
+    /// Apply the cached MIME type to the open properties panel (R-7).
+    pub(super) fn apply_property_mime_to_panel(&mut self) {
+        if self.state.properties.len() != 1 {
+            return;
+        }
+        let at = self.state.properties[0].clone();
+        let Some(mime) = self.property_mime.get(&at).cloned() else {
+            return;
+        };
+        for field in &mut self.properties.fields {
+            if field.label == "Type" {
+                field.value = mime.clone();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use bower_core::{AppState, CommandId, Pane, Tab};
+    use bower_fs::{Local, Storage};
+    use bower_shared::TabId;
+
+    use crate::root::{test_root_over, wait_until};
+
+    use super::*;
+
+    fn open_pane_mut(root: &mut Root) -> &mut Pane {
+        root.state
+            .active_tab_mut()
+            .and_then(Tab::focused_mut)
+            .expect("the focused pane")
+    }
+
+    fn focus_name(root: &mut Root, name: &str) {
+        let index = focus_pane(&root.state)
+            .expect("the pane")
+            .listing
+            .entries
+            .iter()
+            .position(|entry| entry.name_lossy() == name)
+            .expect("the named row");
+        open_pane_mut(root).cursor = index;
+    }
+
+    fn enter_named(root: &mut Root, name: &str) {
+        focus_name(root, name);
+        assert!(root.run_command(CommandId("pane:enter"), None));
+    }
+
+    fn refresh_property_metadata(root: &mut Root) {
+        root.refresh_overlays();
+        root.ensure_property_metadata();
+        assert!(root.property_meta_pending);
+        assert!(wait_until(|| {
+            root.poll_property_metadata();
+            !root.property_meta_pending
+        }));
+    }
+
+    struct ColumnsFixture {
+        _dir: tempfile::TempDir,
+        storage: Local,
+        base: Location,
+        a: Location,
+        b: Location,
+        other: Location,
+    }
+
+    fn columns_fixture() -> ColumnsFixture {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Local::new();
+        let base = Location::new_local(dir.path());
+        let a = base.join("a");
+        let b = a.join("b");
+        let other = base.join("other");
+        storage.create_dir(&a).unwrap();
+        storage.create_dir(&b).unwrap();
+        storage.create_dir(&other).unwrap();
+        storage.write(&b.join("leaf.txt"), b"x").unwrap();
+        storage.write(&other.join("note.txt"), b"y").unwrap();
+        ColumnsFixture {
+            _dir: dir,
+            storage,
+            base,
+            a,
+            b,
+            other,
+        }
+    }
+
+    #[test]
+    fn view_settings_state_opens_and_closes() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Local::new();
+        let at = Location::new_local(dir.path());
+        let mut root = test_root_over(&storage, &at);
+        assert!(root.open_view_settings(PaneId(1), (12.0, 34.0)));
+        let state = root.view_settings.as_ref().expect("the popover");
+        assert!(state.open);
+        assert_eq!(state.pane, PaneId(1));
+        assert_eq!(state.cursor, 0);
+        assert_eq!(state.anchor, (12.0, 34.0));
+        assert!(root.close_view_settings());
+        assert!(root.view_settings.is_none());
+        assert!(!root.close_view_settings());
+    }
+
+    #[test]
+    fn view_settings_toggles_change_one_pane_and_resort_it() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Local::new();
+        let at = Location::new_local(dir.path());
+        storage.write(&at.join("alpha.txt"), b"a").unwrap();
+        storage.write(&at.join(".hidden"), b"hh").unwrap();
+        storage.create_dir(&at.join("sub")).unwrap();
+        let mut root = test_root_over(&storage, &at);
+        assert!(root.toggle_view_mode(PaneId(1), ViewMode::Icons));
+        assert_eq!(open_pane_mut(&mut root).view_mode, ViewMode::Icons);
+        assert!(!root.toggle_view_mode(PaneId(1), ViewMode::Icons));
+        assert!(root.toggle_details_column(PaneId(1), DetailsColumn::Permissions));
+        assert_eq!(
+            open_pane_mut(&mut root).details_columns,
+            vec![
+                DetailsColumn::Size,
+                DetailsColumn::Modified,
+                DetailsColumn::Permissions,
+            ]
+        );
+        assert!(!root.toggle_details_column(PaneId(1), DetailsColumn::Permissions));
+        assert_eq!(
+            open_pane_mut(&mut root).details_columns,
+            vec![DetailsColumn::Size, DetailsColumn::Modified]
+        );
+        assert!(root.toggle_sort_key(PaneId(1), SortKey::Size));
+        assert_eq!(open_pane_mut(&mut root).sort, SortKey::Size);
+        assert!(!open_pane_mut(&mut root).reverse);
+        assert!(root.toggle_sort_key(PaneId(1), SortKey::Size));
+        assert!(open_pane_mut(&mut root).reverse);
+        assert!(root.toggle_sort_reverse(PaneId(1)));
+        assert!(!open_pane_mut(&mut root).reverse);
+        assert!(root.toggle_dirs_first(PaneId(1)));
+        assert!(open_pane_mut(&mut root).sort_options.dirs_first);
+        assert!(root.toggle_show_hidden(PaneId(1)));
+        let pane = open_pane_mut(&mut root);
+        assert!(pane.show_hidden);
+        assert!(
+            pane.listing
+                .entries
+                .iter()
+                .any(|entry| entry.name_lossy() == ".hidden")
+        );
+    }
+
+    #[test]
+    fn columns_trail_tracks_enter_and_parent() {
+        let fixture = columns_fixture();
+        let mut root = test_root_over(&fixture.storage, &fixture.base);
+        open_pane_mut(&mut root).view_mode = ViewMode::Columns;
+        enter_named(&mut root, "a");
+        let pane = open_pane_mut(&mut root);
+        assert_eq!(pane.at, fixture.a);
+        assert_eq!(pane.columns_trail.len(), 1);
+        assert_eq!(pane.columns_trail[0].at, fixture.base);
+        enter_named(&mut root, "b");
+        let pane = open_pane_mut(&mut root);
+        assert_eq!(pane.at, fixture.b);
+        let trail: Vec<Location> = pane
+            .columns_trail
+            .iter()
+            .map(|slice| slice.at.clone())
+            .collect();
+        assert_eq!(trail, vec![fixture.base.clone(), fixture.a.clone()]);
+        assert!(root.navigate_column_parent(PaneId(1)));
+        let pane = open_pane_mut(&mut root);
+        assert_eq!(pane.at, fixture.a);
+        assert_eq!(
+            pane.current().map(|entry| entry.name_lossy().into_owned()),
+            Some("b".to_string())
+        );
+        assert_eq!(pane.columns_trail.len(), 1);
+        assert_eq!(pane.columns_trail[0].at, fixture.base);
+    }
+
+    #[test]
+    fn columns_trail_truncates_on_ancestor_click() {
+        let fixture = columns_fixture();
+        let mut root = test_root_over(&fixture.storage, &fixture.base);
+        open_pane_mut(&mut root).view_mode = ViewMode::Columns;
+        enter_named(&mut root, "a");
+        enter_named(&mut root, "b");
+        let other_row = focus_pane(&root.state).expect("the pane").columns_trail[0]
+            .listing
+            .entries
+            .iter()
+            .position(|entry| entry.name_lossy() == "other")
+            .expect("the other row in the base column");
+        assert!(root.open_column_entry(PaneId(1), 0, other_row));
+        let pane = open_pane_mut(&mut root);
+        assert_eq!(pane.at, fixture.other);
+        assert_eq!(pane.columns_trail.len(), 1);
+        assert_eq!(pane.columns_trail[0].at, fixture.base);
+        let note_row = pane
+            .listing
+            .entries
+            .iter()
+            .position(|entry| entry.name_lossy() == "note.txt")
+            .expect("the note row");
+        let active_column = pane.columns_trail.len();
+        assert!(root.open_column_entry(PaneId(1), active_column, note_row));
+        let pane = open_pane_mut(&mut root);
+        assert_eq!(pane.at, fixture.other);
+        assert_eq!(
+            pane.current().map(|entry| entry.name_lossy().into_owned()),
+            Some("note.txt".to_string())
+        );
+        let deeper = fixture.other.join("deeper");
+        assert!(root.sync_columns_trail(PaneId(1), &deeper));
+        let pane = open_pane_mut(&mut root);
+        assert_eq!(pane.columns_trail.len(), 2);
+        assert_eq!(pane.columns_trail[1].at, fixture.other);
+    }
+
+    #[test]
+    fn columns_trail_updates_after_an_async_pane_enter() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Local::new();
+        let base = Location::new_local(dir.path());
+        let sub = base.join("sub");
+        storage.create_dir(&sub).unwrap();
+        let listing = storage.read_dir(&base).expect("the directory reads");
+        let mut handles = crate::root::test_handles();
+        handles.async_local_reads = true;
+        let mut root = Root::new(
+            AppState::new(Tab::new(TabId(1), Pane::new(PaneId(1), listing))),
+            Theme::default(),
+            handles,
+        );
+        open_pane_mut(&mut root).view_mode = ViewMode::Columns;
+        enter_named(&mut root, "sub");
+        assert!(wait_until(|| {
+            root.poll_root_mode();
+            focus_pane(&root.state).is_some_and(|pane| pane.at == sub)
+        }));
+        let pane = focus_pane(&root.state).expect("the pane");
+        assert_eq!(pane.columns_trail.len(), 1);
+        assert_eq!(pane.columns_trail[0].at, base);
+    }
+
+    #[test]
+    fn properties_metadata_fills_mime_and_async_folder_size() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Local::new();
+        let base = Location::new_local(dir.path());
+        let sample = base.join("sample.rs");
+        let sub = base.join("sub");
+        storage.write(&sample, b"fn main() {}\n").unwrap();
+        storage.create_dir(&sub).unwrap();
+        storage.write(&sub.join("a.bin"), b"12345").unwrap();
+        let mut root = test_root_over(&storage, &base);
+        root.state.properties = vec![sample.clone()];
+        root.state.properties_open = true;
+        refresh_property_metadata(&mut root);
+        assert_eq!(root.property_mime_for(&sample), Some("text/rust"));
+        let type_field = root
+            .properties
+            .fields
+            .iter()
+            .find(|field| field.label == "Type")
+            .expect("the Type field");
+        assert_eq!(type_field.value, "text/rust");
+        root.state.properties = vec![sub.clone()];
+        refresh_property_metadata(&mut root);
+        assert_eq!(root.state.dir_sizes.get(&sub), Some(&5));
+        let size_field = root
+            .properties
+            .fields
+            .iter()
+            .find(|field| field.label == "Size")
+            .expect("the Size field");
+        assert_eq!(size_field.value, "5 B");
+    }
+
+    struct RecordingClipboard {
+        copied: Mutex<Option<String>>,
+    }
+
+    impl bower_core::Clipboard for RecordingClipboard {
+        fn copy(&self, text: &str) -> bower_shared::Result<Option<()>> {
+            *lock_value(&self.copied) = Some(text.to_string());
+            Ok(Some(()))
+        }
+
+        fn paste(&self) -> bower_shared::Result<Option<String>> {
+            Ok(lock_value(&self.copied).clone())
+        }
+    }
+
+    #[test]
+    fn copy_property_value_uses_the_clipboard_seam() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = Local::new();
+        let at = Location::new_local(dir.path());
+        let mut root = test_root_over(&storage, &at);
+        let clipboard = Arc::new(RecordingClipboard {
+            copied: Mutex::new(None),
+        });
+        root.clipboard = clipboard.clone();
+        assert!(root.copy_property_value("Type", "text/rust"));
+        assert_eq!(
+            lock_value(&clipboard.copied).clone(),
+            Some("text/rust".to_string())
+        );
+        assert_eq!(root.notifier.snapshot().len(), 0);
+    }
 }

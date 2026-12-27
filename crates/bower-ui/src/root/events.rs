@@ -324,6 +324,7 @@ impl Root {
         self.sidebar_share = config.general.ratio.first().copied().unwrap_or(0.18);
         self.sidebar_default_share = self.sidebar_share;
         self.state.linemode = config.general.linemode;
+        self.state.auto_hide_single_tab = config.general.auto_hide_single_tab;
         self.state.config = bower_core::RuntimeConfig::from_config(&config);
         self.opener_rules = config.opener.rules;
         self.terminal_template = config.terminal.command;
@@ -611,5 +612,63 @@ fn search_engine(engine: bower_config::SearchEngine) -> bower_fs::Engine {
         bower_config::SearchEngine::Fd => bower_fs::Engine::Fd,
         bower_config::SearchEngine::Rg => bower_fs::Engine::Rg,
         bower_config::SearchEngine::Walk => bower_fs::Engine::Walk,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use bower_config::{DetailsColumn, Keymap, Theme, ViewMode};
+    use bower_core::{AppState, Pane, Tab};
+    use bower_shared::{Listing, PaneId, TabId};
+
+    use crate::root::test_root;
+
+    use super::*;
+
+    #[test]
+    fn config_reload_updates_auto_hide_without_overwriting_pane_modes() {
+        let at = Location::new_local("/tmp/one");
+        let state = AppState::new(Tab::new(
+            TabId(1),
+            Pane::new(PaneId(1), Listing::empty(at, 0)),
+        ));
+        let mut root = test_root(state);
+        let pane = root
+            .state
+            .active_tab_mut()
+            .and_then(Tab::focused_mut)
+            .expect("the focused pane");
+        pane.view_mode = ViewMode::Icons;
+        pane.details_columns = vec![DetailsColumn::Size];
+        assert!(!root.state.auto_hide_single_tab);
+        let config_text = "[general]\nauto_hide_single_tab = true\nview_mode = \"columns\"\ndetails_columns = [\"type\"]\n";
+        let config = bower_config::Config::from_text(Path::new("/tmp/config.toml"), config_text)
+            .expect("the test config parses");
+        let keymap = Keymap::from_text(
+            Path::new("/tmp/keymap.toml"),
+            bower_config::defaults::KEYMAP_TEXT,
+        )
+        .expect("the test keymap parses");
+        root.apply_config_reload(bower_config::Loaded {
+            config,
+            keymap,
+            theme: Theme::default(),
+        });
+        assert!(root.state.auto_hide_single_tab);
+        assert!(root.state.config.auto_hide_single_tab);
+        assert_eq!(root.state.config.pane_defaults.view_mode, ViewMode::Columns);
+        assert_eq!(
+            root.state.config.pane_defaults.details_columns,
+            vec![DetailsColumn::Type]
+        );
+        let pane = root
+            .state
+            .active_tab()
+            .and_then(Tab::focused)
+            .expect("the focused pane");
+        assert_eq!(pane.view_mode, ViewMode::Icons);
+        assert_eq!(pane.details_columns, vec![DetailsColumn::Size]);
     }
 }

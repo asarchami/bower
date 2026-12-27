@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use bower_core::{Answer, CommandId, FocusId, Outcome, Pane, TaskId, TaskState};
+use bower_core::{Answer, CommandId, Outcome, Pane, TaskId, TaskState};
 use bower_fs::{DiskSpace, ElevatedRouter, Storage};
 use bower_shared::{Entry, Kind, Listing, Location, PaneId, Scheme};
 
@@ -82,6 +82,38 @@ pub(super) struct RootRead {
     trash_meta: Option<TrashMeta>,
 }
 
+/// The move or refresh target of one pane listing read (R-8).
+struct ListingSelect {
+    refresh: bool,
+    to: Location,
+    history: Option<RootHistory>,
+    name: Option<OsString>,
+}
+
+/// Apply one listing to one pane and keep the Miller trail (R-4, R-8).
+fn arrange_pane_listing(pane: &mut Pane, listing: Listing, select: ListingSelect) {
+    let ListingSelect {
+        refresh,
+        to,
+        history,
+        name,
+    } = select;
+    if refresh {
+        pane.full = Arc::clone(&listing.entries);
+        pane.listing = listing;
+        pane.resort();
+        super::list::select_pane_name(pane, name.as_deref());
+        pane.clamp_cursor();
+        return;
+    }
+    super::list::prepare_columns_trail(pane, &to);
+    match history {
+        Some(step) => move_with_history(pane, step, to, listing),
+        None => pane.move_to(to, listing),
+    }
+    super::list::select_pane_name(pane, name.as_deref());
+}
+
 /// One successful local listing for a pane (R-8, R-104).
 struct LocalListing {
     pane: PaneId,
@@ -125,9 +157,14 @@ impl Root {
         }
     }
 
-    /// True while a probe or a local read waits on a worker (N-16, R-8).
+    /// True while a probe, a local read, a desktop-app lookup, or a property
+    /// metadata worker waits (N-16, R-8, R-6, R-7).
     pub(super) fn background_pending(&self) -> bool {
-        self.probe_pending || self.read_pending || self.io_pending
+        self.probe_pending
+            || self.read_pending
+            || self.io_pending
+            || self.open_with_pending
+            || self.property_meta_pending
     }
 
     /// Send one `Probe` request on a worker (R-103, D-112, N-16).
@@ -315,6 +352,8 @@ impl Root {
             self.apply_root_read(done);
             self.start_pending_read();
         }
+        self.poll_open_with();
+        self.poll_property_metadata();
         self.poll_ssh_io();
         self.prompt_retry_row();
         self.overlay = self.derive_overlay();
@@ -381,35 +420,13 @@ impl Root {
         let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) else {
             return;
         };
-        if refresh {
-            pane.full = Arc::clone(&listing.entries);
-            pane.listing = listing;
-            pane.resort();
-            if let Some(name) = select_name.as_ref()
-                && let Some(index) = pane
-                    .listing
-                    .entries
-                    .iter()
-                    .position(|entry| entry.name.as_os_str() == name.as_os_str())
-            {
-                pane.cursor = index;
-            }
-            pane.clamp_cursor();
-        } else {
-            match history {
-                Some(step) => move_with_history(pane, step, to, listing),
-                None => pane.move_to(to, listing),
-            }
-            if let Some(name) = select_name.as_ref()
-                && let Some(index) = pane
-                    .listing
-                    .entries
-                    .iter()
-                    .position(|entry| entry.name.as_os_str() == name.as_os_str())
-            {
-                pane.cursor = index;
-            }
-        }
+        let select = ListingSelect {
+            refresh,
+            to,
+            history,
+            name: select_name,
+        };
+        arrange_pane_listing(pane, listing, select);
         if let Some(meta) = trash_meta {
             self.state.trash_meta = meta;
         }
@@ -419,8 +436,7 @@ impl Root {
             self.state.disk_space.remove(&pane_id);
         }
         if !refresh {
-            self.state.focus = FocusId::Pane(pane_id);
-            self.sidebar.focused = false;
+            self.focus_pane_synced(pane_id);
         }
         self.sync_pane_watchers();
         self.stale = true;
@@ -433,8 +449,7 @@ impl Root {
         }
         match fallback {
             EntryFallback::Enter => {
-                self.state.focus = FocusId::Pane(pane_id);
-                self.sidebar.focused = false;
+                self.focus_pane_synced(pane_id);
                 self.run_core_command(CommandId("pane:enter"));
             }
             EntryFallback::Preview => self.preview_resolved_file(pane_id, &at),
@@ -540,6 +555,24 @@ impl Root {
             return false;
         }
         let pane_id = pane.id;
+        self.start_navigation(pane_id, to, None, select_name);
+        true
+    }
+
+    /// Start one navigation read for one pane without a focus change (R-4,
+    /// R-8).
+    pub(super) fn start_pane_navigation(
+        &mut self,
+        pane_id: PaneId,
+        to: Location,
+        select_name: Option<OsString>,
+    ) -> bool {
+        let Some(pane) = pane_by_id(&self.state, pane_id) else {
+            return false;
+        };
+        if !self.intercepts(pane, &to) {
+            return false;
+        }
         self.start_navigation(pane_id, to, None, select_name);
         true
     }

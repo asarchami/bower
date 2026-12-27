@@ -828,6 +828,7 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
     append_extra_tabs(&mut state, extra_tabs, storage, pane_defaults);
     state.sidebar = sidebar;
     state.linemode = config.general.linemode;
+    state.auto_hide_single_tab = config.general.auto_hide_single_tab;
     state.config = runtime;
     if let Some(pane) = state.active_tab().and_then(Tab::focused)
         && let Some(space) = storage.disk_space(&pane.at).ok().flatten()
@@ -2528,5 +2529,83 @@ mod persistence_tests {
                 if destination == "ada@box" && session == bower_shared::UNBOUND
         ));
         assert_eq!(sidebar.places[3].kind, PlaceKind::Favorite);
+    }
+}
+
+#[cfg(test)]
+mod boot_config_tests {
+    use bower_config::{DetailsColumn, ViewMode};
+
+    use super::*;
+
+    fn test_settings(storage: &Arc<dyn Storage>, text: &str) -> Settings {
+        let config =
+            Config::from_text(Path::new("/tmp/config.toml"), text).expect("the test config parses");
+        let keymap = Keymap::from_text(Path::new("/tmp/keymap.toml"), defaults::KEYMAP_TEXT)
+            .expect("the test keymap parses");
+        let registry = full_registry();
+        let bindings = build_keymap(&keymap, &registry, &config.general.leader)
+            .expect("the test keymap builds");
+        Settings {
+            theme: Theme::default(),
+            config,
+            keymap,
+            registry,
+            bindings,
+            tasks: TaskEngine::new(1, Arc::clone(storage)),
+        }
+    }
+
+    fn test_paths(dir: &Path, home: Location) -> BootPaths {
+        BootPaths {
+            home,
+            data_home: dir.join("data"),
+            session_path: dir.join("session.toml"),
+            favorites_path: dir.join("favorites.toml"),
+            servers_path: dir.join("servers.toml"),
+            frecency_path: dir.join("frecency.toml"),
+            sidebar_path: dir.join("sidebar.toml"),
+        }
+    }
+
+    fn test_boot(paths: BootPaths) -> Boot {
+        Boot {
+            paths,
+            restored: None,
+            favorite_rows: favorites::FavoriteRows::default(),
+            server_rows: Vec::new(),
+            frecency_rows: Vec::new(),
+            sidebar_order: SidebarPersist::default(),
+            mounts: Vec::new(),
+            cli_path: false,
+            cli_cursor: None,
+            extra_tabs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn boot_wires_auto_hide_and_view_mode_defaults() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage: Arc<dyn Storage> = Arc::new(Local::new());
+        let home = Location::new_local(dir.path());
+        let listing = storage.read_dir(&home).expect("the home listing");
+        let text = "[general]\nauto_hide_single_tab = true\nview_mode = \"icons\"\ndetails_columns = [\"permissions\"]\n";
+        let settings = test_settings(&storage, text);
+        let boot = test_boot(test_paths(dir.path(), home));
+        let request = BuildRequest {
+            listing,
+            settings,
+            boot,
+            events: None,
+        };
+        let (state, _handles) = build_state(&storage, request);
+        assert!(state.auto_hide_single_tab);
+        assert!(state.config.auto_hide_single_tab);
+        let pane = state
+            .active_tab()
+            .and_then(Tab::focused)
+            .expect("the focused pane");
+        assert_eq!(pane.view_mode, ViewMode::Icons);
+        assert_eq!(pane.details_columns, vec![DetailsColumn::Permissions]);
     }
 }

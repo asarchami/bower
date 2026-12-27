@@ -7,14 +7,14 @@ use bower_core::{
     Answer, CmdCtx, ConflictChoice, ConflictPolicy, Notice, NoticeKind, Outcome, PlaceKind,
     ProcessSpec, SpawnMode,
 };
-use bower_shared::Scheme;
+use bower_shared::{Location, Scheme};
 
 use crate::dispatch;
 
-use super::Root;
 use super::model::palette_context_of;
-use super::preview::PreviewChild;
+use super::preview::{PreviewChild, lock_value};
 use super::root_mode::RETRY_COMMAND;
+use super::{CUSTOM_COMMAND_PROMPT, OpenWithReply, OpenWithState, Root};
 
 /// The saved server rows of the sidebar, in row order (R-4, A-5).
 fn server_rows(sidebar: &bower_core::SidebarState) -> Vec<ServerRow> {
@@ -75,12 +75,14 @@ impl Root {
         if self.run_modal_command(id, answer) {
             return true;
         }
+        let columns_before = self.columns_snapshot();
         let servers_before = server_rows(&self.state.sidebar);
         let outcome = self.run_outcome(id, answer);
         if std::env::var_os("BOWER_KEY_LOG").is_some() {
             eprintln!("bower outcome: {outcome:?}");
         }
         let took = self.apply_outcome(id, outcome);
+        self.sync_columns_after_command(columns_before);
         self.palette_context = palette_context_of(&self.state);
         self.save_changed_servers(servers_before);
         took
@@ -221,6 +223,21 @@ impl Root {
                 let _ = self.open_bulk_rename();
                 true
             }
+            "file:open-with-custom" => {
+                let Some(answer) = answer else {
+                    return true;
+                };
+                let text = answer.text.trim().to_string();
+                if text.is_empty() {
+                    self.notify_error("the command is empty");
+                    return true;
+                }
+                let id = bower_core::CommandId("file:open-with");
+                let answer = Answer::new("Open with", text);
+                let outcome = self.run_core_outcome(id, Some(&answer));
+                let _ = self.apply_outcome(id, outcome);
+                true
+            }
             _ => false,
         }
     }
@@ -332,6 +349,131 @@ impl Root {
 }
 
 impl Root {
+    /// Open the `Open with` chooser for one file and start the lookup off the
+    /// UI thread (R-6, N-1).
+    pub fn open_open_with(&mut self, target: Location) -> bool {
+        self.clear_overlays();
+        self.open_with_generation = self.open_with_generation.wrapping_add(1);
+        let generation = self.open_with_generation;
+        *lock_value(&self.open_with_slot) = None;
+        self.open_with_pending = true;
+        self.open_with = Some(OpenWithState {
+            open: true,
+            target: target.clone(),
+            mime: String::new(),
+            apps: Vec::new(),
+            cursor: 0,
+            loading: true,
+        });
+        let lookup = Arc::clone(&self.open_with_lookup);
+        let slot = Arc::clone(&self.open_with_slot);
+        let path = target.path.clone();
+        let built = std::thread::Builder::new()
+            .name("bower-open-with".to_string())
+            .spawn(move || {
+                let mime = bower_fs::mime::detect_mime(&path, false).unwrap_or_default();
+                let apps = if mime.is_empty() {
+                    Vec::new()
+                } else {
+                    lookup(&mime)
+                };
+                *lock_value(&slot) = Some(OpenWithReply {
+                    generation,
+                    mime,
+                    apps,
+                });
+            });
+        if let Err(error) = built {
+            self.open_with_pending = false;
+            if let Some(state) = self.open_with.as_mut() {
+                state.loading = false;
+            }
+            self.notify_error(format!("the open-with lookup starts no worker: {error}"));
+        }
+        self.stale = true;
+        self.overlay = self.derive_overlay();
+        true
+    }
+
+    /// Close the `Open with` chooser and drop a running lookup (R-6).
+    pub fn close_open_with(&mut self) -> bool {
+        self.open_with_generation = self.open_with_generation.wrapping_add(1);
+        self.open_with_pending = false;
+        *lock_value(&self.open_with_slot) = None;
+        let was_open = self.open_with.take().is_some_and(|state| state.open);
+        if was_open {
+            self.stale = true;
+            self.overlay = self.derive_overlay();
+        }
+        was_open
+    }
+
+    /// Apply the one finished desktop-app lookup (R-6, N-1).
+    pub fn poll_open_with(&mut self) -> bool {
+        let Some(done) = lock_value(&self.open_with_slot).take() else {
+            return false;
+        };
+        if done.generation != self.open_with_generation {
+            return false;
+        }
+        self.open_with_pending = false;
+        let Some(state) = self.open_with.as_mut() else {
+            return false;
+        };
+        state.mime = done.mime;
+        state.apps = done.apps;
+        state.loading = false;
+        state.cursor = state.cursor.min(state.apps.len());
+        self.stale = true;
+        true
+    }
+
+    /// Launch one matched desktop application for the chooser target (R-6).
+    pub fn choose_open_with_app(&mut self, index: usize) -> bool {
+        let Some(state) = self.open_with.clone() else {
+            return false;
+        };
+        let Some(app) = state.apps.get(index).cloned() else {
+            return false;
+        };
+        if !matches!(&state.target.scheme, Scheme::Local) {
+            self.notify_error("Open with supports a local file");
+            return false;
+        }
+        match bower_fs::desktop_apps::launch_desktop_app(&app, &state.target.path) {
+            Ok(()) => {
+                self.open_with = None;
+                self.open_with_pending = false;
+                self.open_with_generation = self.open_with_generation.wrapping_add(1);
+                self.stale = true;
+                self.overlay = self.derive_overlay();
+                true
+            }
+            Err(error) => {
+                self.notify_error(format!("the app starts no child: {}: {error}", app.name));
+                false
+            }
+        }
+    }
+
+    /// Close the chooser and open the custom command input row (R-6, D-5).
+    pub fn choose_open_with_custom(&mut self) -> bool {
+        if self.open_with.is_none() {
+            return false;
+        }
+        self.close_open_with();
+        self.input = Some(bower_core::InputSpec::new(CUSTOM_COMMAND_PROMPT));
+        self.input_text.clear();
+        self.input_cursor = 0;
+        self.input_hover = None;
+        self.input_origin = Some(bower_core::CommandId("file:open-with-custom"));
+        self.overlay = self.derive_overlay();
+        self.stale = true;
+        true
+    }
+}
+
+impl Root {
     /// Run one command and answer its outcome, with no view change (R-70).
     fn run_outcome(&mut self, id: bower_core::CommandId, answer: Option<&Answer>) -> Outcome {
         if id == RETRY_COMMAND {
@@ -374,9 +516,11 @@ impl Root {
 
     /// Finish one command whose worker resolved its target (R-8).
     pub(super) fn run_core_command(&mut self, id: bower_core::CommandId) {
+        let columns_before = self.columns_snapshot();
         let servers_before = server_rows(&self.state.sidebar);
         let outcome = self.run_core_outcome(id, None);
         let _ = self.apply_outcome(id, outcome);
+        self.sync_columns_after_command(columns_before);
         self.palette_context = palette_context_of(&self.state);
         self.save_changed_servers(servers_before);
     }
@@ -407,5 +551,149 @@ impl Root {
         self.apply_outcome(id, outcome);
         self.save_changed_servers(servers_before);
         took_effect
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use bower_core::{AppState, CommandId, NoticeKind, Pane, Tab};
+    use bower_fs::Storage;
+    use bower_fs::desktop_apps::DesktopApp;
+    use bower_shared::{Location, PaneId, TabId};
+
+    use crate::root::{
+        CUSTOM_COMMAND_LABEL, CUSTOM_COMMAND_PROMPT, Overlay, test_root, wait_until,
+    };
+
+    use super::*;
+
+    fn root_over(dir: &Path) -> Root {
+        let storage = bower_fs::Local::new();
+        let at = Location::new_local(dir);
+        let listing = storage.read_dir(&at).expect("the directory reads");
+        test_root(AppState::new(Tab::new(
+            TabId(1),
+            Pane::new(PaneId(1), listing),
+        )))
+    }
+
+    fn sample_file(dir: &tempfile::TempDir) -> Location {
+        let storage = bower_fs::Local::new();
+        let file = Location::new_local(dir.path().join("note.txt"));
+        storage.write(&file, b"hello").expect("the test file");
+        file
+    }
+
+    fn wait_for_open_with(root: &mut Root) {
+        assert!(wait_until(|| {
+            root.poll_open_with();
+            root.open_with.as_ref().is_some_and(|state| !state.loading)
+        }));
+    }
+
+    fn open_without_apps(root: &mut Root, file: Location) {
+        root.open_with_lookup = Arc::new(|_| Vec::new());
+        assert!(root.open_open_with(file));
+        wait_for_open_with(root);
+    }
+
+    #[test]
+    fn open_with_lookup_runs_off_thread_and_lists_desktop_apps() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let file = sample_file(&dir);
+        let mut root = root_over(dir.path());
+        let expected = DesktopApp {
+            id: "test-editor.desktop".to_string(),
+            name: "Test Editor".to_string(),
+            exec: "true %f".to_string(),
+        };
+        let answer = expected.clone();
+        root.open_with_lookup = Arc::new(move |mime| {
+            if mime == "text/plain" {
+                vec![answer.clone()]
+            } else {
+                Vec::new()
+            }
+        });
+        assert!(root.open_open_with(file.clone()));
+        let state = root.open_with.as_ref().expect("the chooser");
+        assert!(state.open);
+        assert!(state.loading);
+        assert_eq!(state.target, file);
+        assert!(state.apps.is_empty());
+        wait_for_open_with(&mut root);
+        let state = root.open_with.as_ref().expect("the chooser");
+        assert_eq!(state.mime, "text/plain");
+        assert_eq!(state.apps, vec![expected]);
+        assert_eq!(state.custom_row(), 1);
+        assert_eq!(state.item_count(), 2);
+        assert_eq!(CUSTOM_COMMAND_LABEL, "Custom command…");
+    }
+
+    #[test]
+    fn open_with_without_matching_apps_keeps_the_custom_fallback() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let file = sample_file(&dir);
+        let mut root = root_over(dir.path());
+        open_without_apps(&mut root, file);
+        let state = root.open_with.as_ref().expect("the chooser");
+        assert!(state.apps.is_empty());
+        assert_eq!(state.custom_row(), 0);
+        assert_eq!(state.item_count(), 1);
+    }
+
+    #[test]
+    fn open_with_custom_command_opens_the_input_prompt() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let file = sample_file(&dir);
+        let mut root = root_over(dir.path());
+        open_without_apps(&mut root, file);
+        assert!(root.choose_open_with_custom());
+        assert!(root.open_with.is_none());
+        assert_eq!(root.overlay, Overlay::Input);
+        let spec = root.input.as_ref().expect("the input row");
+        assert_eq!(spec.prompt, CUSTOM_COMMAND_PROMPT);
+        assert_eq!(spec.prompt, "Custom command");
+        assert_eq!(root.input_origin, Some(CommandId("file:open-with-custom")));
+    }
+
+    #[test]
+    fn choose_open_with_app_reports_a_launch_failure_and_keeps_the_chooser() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let file = sample_file(&dir);
+        let mut root = root_over(dir.path());
+        root.open_with = Some(OpenWithState {
+            open: true,
+            target: file,
+            mime: "text/plain".to_string(),
+            apps: vec![DesktopApp {
+                id: "missing.desktop".to_string(),
+                name: "Missing App".to_string(),
+                exec: "/nonexistent-bower-test-app %f".to_string(),
+            }],
+            cursor: 0,
+            loading: false,
+        });
+        assert!(!root.choose_open_with_app(0));
+        assert!(root.open_with.is_some());
+        let notices = root.notifier.snapshot();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Error);
+    }
+
+    #[test]
+    fn close_open_with_clears_the_chooser_and_drops_the_reply() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let file = sample_file(&dir);
+        let mut root = root_over(dir.path());
+        root.open_with_lookup = Arc::new(|_| Vec::new());
+        assert!(root.open_open_with(file));
+        assert!(root.close_open_with());
+        assert!(root.open_with.is_none());
+        assert!(!root.open_with_pending);
+        assert!(!root.poll_open_with());
     }
 }

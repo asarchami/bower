@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bower_core::{AppState, CommandId, FocusId, FrecencyRow, FrecencyStore, Pane};
 use bower_fs::Storage;
-use bower_shared::{Location, PaneId, Scheme};
+use bower_shared::{Listing, Location, PaneId, Scheme};
 
 use crate::gpui_prelude::{App, Global, KeyBinding, ScrollDelta};
 use crate::input::edit_text;
@@ -575,6 +575,11 @@ impl Root {
         }
         let text = pane.at.path.to_string_lossy().into_owned();
         self.clear_overlays();
+        if let Some(tab) = self.state.active_tab_mut()
+            && tab.panes.contains_key(&pane_id)
+        {
+            tab.focus = pane_id;
+        }
         self.state.focus = FocusId::Pane(pane_id);
         self.sidebar.focused = false;
         self.path_bar.active = true;
@@ -766,37 +771,99 @@ impl Root {
 
     /// Move one pane to a local target through the storage seam (R-1).
     fn navigate_pane(&mut self, pane_id: PaneId, to: Location) -> bool {
-        let Some(pane) = pane_of(&self.state, pane_id) else {
+        if pane_of(&self.state, pane_id).is_none() {
             self.notify_error("the pane is gone");
             return false;
-        };
-        let pane_root = pane.root;
-        let local_or_archive = matches!(to.scheme, Scheme::Local | Scheme::Archive { .. });
-        self.state.focus = FocusId::Pane(pane_id);
-        self.sidebar.focused = false;
-        if matches!(to.scheme, Scheme::Local)
-            && (pane_root || self.async_local_reads)
-            && self.start_local_navigation(to.clone(), None)
-        {
-            return true;
         }
-        if !local_or_archive || !matches!(to.scheme, Scheme::Local) {
+        self.focus_path_bar_pane(pane_id);
+        if !matches!(to.scheme, Scheme::Local) {
             self.notify_error("the path bar supports a local folder");
             return false;
         }
+        if self.start_pane_navigation(pane_id, to.clone(), None) {
+            return true;
+        }
         match self.storage.read_dir(&to) {
             Ok(listing) => {
-                if let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) {
-                    pane.move_to(to, listing);
-                }
-                self.stale = true;
-                self.record_frecency_visits();
+                self.apply_path_bar_move(pane_id, to, listing);
                 true
             }
             Err(error) => {
                 self.notify_error(error.to_string());
                 false
             }
+        }
+    }
+
+    /// Focus one pane for a path bar move and keep the tab focus in sync
+    /// (R-1).
+    fn focus_path_bar_pane(&mut self, pane_id: PaneId) {
+        if let Some(tab) = self.state.active_tab_mut()
+            && tab.panes.contains_key(&pane_id)
+        {
+            tab.focus = pane_id;
+        }
+        self.state.focus = FocusId::Pane(pane_id);
+        self.sidebar.focused = false;
+    }
+
+    /// Apply one direct listing read to one path bar pane (R-1, R-4).
+    fn apply_path_bar_move(&mut self, pane_id: PaneId, to: Location, listing: Listing) {
+        if let Some(pane) = pane_mut_by_id(&mut self.state, pane_id) {
+            super::list::prepare_columns_trail(pane, &to);
+            pane.move_to(to, listing);
+        }
+        self.stale = true;
+        self.record_frecency_visits();
+    }
+
+    /// The breadcrumb item count: every segment plus four toolbar actions
+    /// (R-1, R-12).
+    pub fn breadcrumb_item_count(&self, pane_id: PaneId) -> usize {
+        let segments = self.breadcrumb_segments(pane_id);
+        if segments.is_empty() {
+            return 0;
+        }
+        segments.len() + 4
+    }
+
+    /// Activate one breadcrumb segment or toolbar action (R-1, R-12).
+    ///
+    /// A parent segment navigates and returns the focus to the pane. The last
+    /// segment opens the path bar. The four trailing indices run Split V,
+    /// Split H, find here, and View settings.
+    pub fn activate_breadcrumb_item(&mut self, pane_id: PaneId, index: usize) -> bool {
+        let segments = self.breadcrumb_segments(pane_id);
+        if segments.is_empty() {
+            return false;
+        }
+        let segment_count = segments.len();
+        if index < segment_count {
+            if index == segment_count - 1 {
+                let local = pane_of(&self.state, pane_id)
+                    .is_some_and(|pane| matches!(pane.at.scheme, Scheme::Local));
+                self.enter_path_bar(Some(pane_id));
+                return local;
+            }
+            return self.click_breadcrumb_segment(pane_id, index);
+        }
+        self.sync_breadcrumb_tab_focus(pane_id);
+        match index - segment_count {
+            0 => self.run_command(CommandId("view:split-v"), None),
+            1 => self.run_command(CommandId("view:split-h"), None),
+            2 => self.run_command(CommandId("find:current"), None),
+            3 => self.open_view_settings(pane_id, (0.0, 0.0)),
+            _ => false,
+        }
+    }
+
+    /// Keep the tab focus on one breadcrumb pane before a toolbar command
+    /// (R-12).
+    fn sync_breadcrumb_tab_focus(&mut self, pane_id: PaneId) {
+        if let Some(tab) = self.state.active_tab_mut()
+            && tab.panes.contains_key(&pane_id)
+        {
+            tab.focus = pane_id;
         }
     }
 
@@ -986,5 +1053,85 @@ impl Root {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bower_core::{Pane, Tab};
+    use bower_fs::Storage;
+
+    use crate::root::test_root_over;
+
+    use super::*;
+
+    fn focused_pane(root: &Root) -> &Pane {
+        root.state
+            .active_tab()
+            .and_then(Tab::focused)
+            .expect("the focused pane")
+    }
+
+    #[test]
+    fn breadcrumb_activation_navigates_parents_and_opens_the_path_bar() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = bower_fs::Local::new();
+        let base = Location::new_local(dir.path());
+        let alpha = base.join("alpha");
+        let beta = alpha.join("beta");
+        storage.create_dir(&alpha).unwrap();
+        storage.create_dir(&beta).unwrap();
+        let mut root = test_root_over(&storage, &beta);
+        root.state.focus = FocusId::Breadcrumb(PaneId(1));
+        let segments = root.breadcrumb_segments(PaneId(1));
+        assert_eq!(root.breadcrumb_item_count(PaneId(1)), segments.len() + 4);
+        let alpha_index = segments
+            .iter()
+            .position(|segment| segment.label == "alpha")
+            .expect("the alpha segment");
+        assert!(root.activate_breadcrumb_item(PaneId(1), alpha_index));
+        assert_eq!(focused_pane(&root).at, alpha);
+        assert_eq!(root.state.focus, FocusId::Pane(PaneId(1)));
+        assert_eq!(
+            root.state.active_tab().map(|tab| tab.focus),
+            Some(PaneId(1))
+        );
+        let segments = root.breadcrumb_segments(PaneId(1));
+        let last = segments.len() - 1;
+        assert!(root.activate_breadcrumb_item(PaneId(1), last));
+        assert!(root.path_bar.active);
+        assert_eq!(root.path_bar.pane, Some(PaneId(1)));
+        assert_eq!(root.path_bar.text, alpha.path.to_string_lossy());
+    }
+
+    #[test]
+    fn breadcrumb_trailing_items_run_the_toolbar_actions() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let storage = bower_fs::Local::new();
+        let base = Location::new_local(dir.path());
+        let alpha = base.join("alpha");
+        storage.create_dir(&alpha).unwrap();
+        let mut view_root = test_root_over(&storage, &alpha);
+        let segments = view_root.breadcrumb_segments(PaneId(1));
+        assert!(view_root.activate_breadcrumb_item(PaneId(1), segments.len() + 3));
+        let state = view_root.view_settings.as_ref().expect("the popover");
+        assert!(state.open);
+        assert_eq!(state.pane, PaneId(1));
+        let mut find_root = test_root_over(&storage, &alpha);
+        let segments = find_root.breadcrumb_segments(PaneId(1));
+        assert!(find_root.activate_breadcrumb_item(PaneId(1), segments.len() + 2));
+        assert!(find_root.search.is_some());
+        for offset in [0, 1] {
+            let mut split_root = test_root_over(&storage, &alpha);
+            let segments = split_root.breadcrumb_segments(PaneId(1));
+            assert!(split_root.activate_breadcrumb_item(PaneId(1), segments.len() + offset));
+            assert_eq!(
+                split_root.state.active_tab().map(|tab| tab.panes.len()),
+                Some(2)
+            );
+        }
+        let mut extra_root = test_root_over(&storage, &alpha);
+        let segments = extra_root.breadcrumb_segments(PaneId(1));
+        assert!(!extra_root.activate_breadcrumb_item(PaneId(1), segments.len() + 4));
     }
 }

@@ -40,6 +40,7 @@ use bower_config::{ServerRow, Theme};
 use bower_core::command::PaletteContext;
 use bower_core::frecency::FrecencyRow;
 use bower_core::{AppState, FixedFolders, FocusId, Notifier, TaskEngine, TaskId};
+use bower_fs::desktop_apps::DesktopApp;
 use bower_fs::{ElevatedStorage, Storage, WatcherHandle};
 use bower_shared::{Location, PaneId, SshSession, TabId};
 
@@ -150,6 +151,71 @@ pub struct WindowHandles {
     /// The sidebar order and collapse state across mount refreshes (R-7,
     /// R-15, D-2).
     pub sidebar_order: bower_config::SidebarPersist,
+}
+
+/// The open view-settings popover of one pane (R-2, R-3, R-13).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewSettingsState {
+    /// True while the popover draws.
+    pub open: bool,
+    /// The pane that the popover changes.
+    pub pane: PaneId,
+    /// The row under the popover cursor.
+    pub cursor: usize,
+    /// The window pointer anchor of the popover.
+    pub anchor: (f32, f32),
+}
+
+/// The label of the fallback row of the `Open with` chooser (R-6).
+pub const CUSTOM_COMMAND_LABEL: &str = "Custom command…";
+
+/// The prompt of the custom command input row (R-6).
+pub const CUSTOM_COMMAND_PROMPT: &str = "Custom command";
+
+/// The open `Open with` chooser of one entry (R-6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenWithState {
+    /// True while the chooser draws.
+    pub open: bool,
+    /// The file location that the chooser opens.
+    pub target: Location,
+    /// The MIME type of the target, or an empty text while it loads.
+    pub mime: String,
+    /// The desktop applications that match the MIME type.
+    pub apps: Vec<DesktopApp>,
+    /// The row under the chooser cursor.
+    pub cursor: usize,
+    /// True while the desktop-app lookup runs on a worker (R-6, N-1).
+    pub loading: bool,
+}
+
+impl OpenWithState {
+    /// The row index of the `Custom command…` fallback (R-6).
+    pub fn custom_row(&self) -> usize {
+        self.apps.len()
+    }
+
+    /// The number of chooser rows, including the fallback row (R-6).
+    pub fn item_count(&self) -> usize {
+        self.apps.len() + 1
+    }
+}
+
+/// The desktop-app lookup that runs off the UI thread (R-6, N-1).
+type AppLookup = dyn Fn(&str) -> Vec<DesktopApp> + Send + Sync;
+
+/// The finished desktop-app lookup reply (R-6, N-1).
+pub(super) struct OpenWithReply {
+    generation: u64,
+    mime: String,
+    apps: Vec<DesktopApp>,
+}
+
+/// The finished properties metadata reply (R-7, N-1).
+pub(super) struct PropertyMetadata {
+    generation: u64,
+    mimes: Vec<(Location, String)>,
+    sizes: Vec<(Location, u64)>,
 }
 
 /// The view tree of one window (design section 1).
@@ -346,6 +412,26 @@ pub struct Root {
     /// The owner and group ids that a session lookup already requested for
     /// the properties view (R-12, D-9).
     property_requested: HashMap<SshSession, (HashSet<u32>, HashSet<u32>)>,
+    /// The open view-settings popover of one pane (R-2, R-3, R-13).
+    pub view_settings: Option<ViewSettingsState>,
+    /// The open `Open with` chooser of one entry (R-6).
+    pub open_with: Option<OpenWithState>,
+    /// The result slot of the one running desktop-app lookup (R-6, N-1).
+    open_with_slot: Arc<Mutex<Option<OpenWithReply>>>,
+    /// The generation of the last desktop-app lookup, so a stale reply drops.
+    open_with_generation: u64,
+    /// True while the desktop-app lookup runs on its worker (R-6, N-1).
+    open_with_pending: bool,
+    /// The desktop-app lookup that `open_open_with` runs on its worker (R-6).
+    open_with_lookup: Arc<AppLookup>,
+    /// The cached MIME type of each properties item (R-7).
+    property_mime: HashMap<Location, String>,
+    /// The result slot of the one running properties metadata worker (R-7, N-1).
+    property_meta_slot: Arc<Mutex<Option<PropertyMetadata>>>,
+    /// The generation of the last properties metadata request.
+    property_meta_generation: u64,
+    /// True while the properties metadata worker runs (R-7, N-1).
+    property_meta_pending: bool,
     /// The input button under the pointer (R-70).
     input_hover: Option<&'static str>,
     /// The Retry button under the pointer (R-15).
@@ -535,6 +621,16 @@ impl Root {
             io_select: None,
             property_names: HashMap::new(),
             property_requested: HashMap::new(),
+            view_settings: None,
+            open_with: None,
+            open_with_slot: Arc::new(Mutex::new(None)),
+            open_with_generation: 0,
+            open_with_pending: false,
+            open_with_lookup: Arc::new(bower_fs::desktop_apps::apps_for_mime),
+            property_mime: HashMap::new(),
+            property_meta_slot: Arc::new(Mutex::new(None)),
+            property_meta_generation: 0,
+            property_meta_pending: false,
             input_hover: None,
             pane_retry_hover: None,
             mark_anchor: None,
@@ -615,4 +711,91 @@ impl Drop for Root {
         self.save_session();
         remove_current_preview_runtime(self.storage.as_ref());
     }
+}
+
+#[cfg(test)]
+/// The handles of one test window over the local storage.
+pub(super) fn test_handles() -> WindowHandles {
+    let storage: Arc<dyn Storage> = Arc::new(bower_fs::Local::new());
+    let task_storage = Arc::clone(&storage);
+    let registry = bower_core::full_registry();
+    let bindings = bower_core::build_keymap(&bower_config::Keymap::default(), &registry, "\\")
+        .expect("the empty keymap builds");
+    let preview = bower_core::PreviewRules::default();
+    let fixed_folders = bower_core::FixedFolders::default();
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    WindowHandles {
+        storage,
+        tasks: TaskEngine::new(1, task_storage),
+        dispatcher: Dispatcher::new(bindings, registry),
+        notifier: Notifier::new(),
+        persist: Arc::new(NoopTestPersist),
+        session_restore: true,
+        shell_template: String::new(),
+        terminal_template: String::new(),
+        opener_rules: Vec::new(),
+        preview,
+        favorite_prompt_dir: false,
+        favorite_prompt_file: false,
+        hint_delay: 300,
+        search_max_depth: 8,
+        search_engine: bower_fs::Engine::Auto,
+        search_prewarm: true,
+        search_prewarm_root: false,
+        events: None,
+        sidebar_share: 0.18,
+        fixed_folders,
+        async_local_reads: false,
+        frecency_rows: Vec::new(),
+        home,
+        sidebar_order: bower_config::SidebarPersist::default(),
+    }
+}
+
+#[cfg(test)]
+/// Poll one condition for up to two seconds.
+pub(super) fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+    for _ in 0..200 {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    done()
+}
+
+#[cfg(test)]
+/// One persistence hook that writes nothing.
+struct NoopTestPersist;
+
+#[cfg(test)]
+impl Persist for NoopTestPersist {
+    fn session(&self, _state: &AppState) {}
+
+    fn favorites(&self, _folders: &[(String, String)], _files: &[(String, String)]) {}
+
+    fn servers(&self, _rows: &[ServerRow]) {}
+
+    fn frecency(&self, _rows: &[FrecencyRow]) {}
+
+    fn sidebar(&self, _data: &bower_config::SidebarPersist) {}
+}
+
+#[cfg(test)]
+/// Build one root over the given app state.
+pub(super) fn test_root(state: AppState) -> Root {
+    Root::new(state, Theme::default(), test_handles())
+}
+
+#[cfg(test)]
+/// Build one root over the local listing of `at`.
+pub(super) fn test_root_over(storage: &bower_fs::Local, at: &Location) -> Root {
+    let listing = storage.read_dir(at).expect("the directory reads");
+    test_root(AppState::new(bower_core::Tab::new(
+        bower_shared::TabId(1),
+        bower_core::Pane::new(PaneId(1), listing),
+    )))
 }
