@@ -664,7 +664,9 @@ mod tests {
         // The file favorite add row joins the file group (R-161). The two
         // find rows join the palette in Navigate (R-216, D-201). The Add SSH
         // server row joins the file group (R-1). `drag:cancel` joins the file
-        // group in ux-ergonomics wave 2 (R-13).
+        // group in ux-ergonomics wave 2 (R-13). The three main-panel view
+        // mode rows join the view group, and the column and auto-hide rows
+        // are hidden navigation rows or visible as designed.
         let add_favorites: Vec<&str> = palette
             .rows
             .iter()
@@ -672,7 +674,7 @@ mod tests {
             .map(|row| row.id)
             .collect();
         assert_eq!(add_favorites, vec!["file:favorite-add"]);
-        assert_eq!(palette.rows.len(), 92);
+        assert_eq!(palette.rows.len(), 97);
     }
 
     #[test]
