@@ -27,8 +27,11 @@ Shared interfaces: `docs/theming/design.md` (`Approach` step 4, `Mouse support`,
 | W4-T1 | Kept temporary `PaneStyle` and `NoticeStyle` traits for remaining root callers | W5 owns `root/list.rs` and `root/render.rs`. The traits keep the workspace compiling until then. |
 | W4-T1 | Kept flat pane style fields for `PaneView` and `PaneDelegate` callers | Root caller migration belongs to W5. Pane drawing uses `ResolvedSection` and `LayoutMetrics`. |
 | W4-T1 | Did not refactor pre-existing long functions and duplication blocks in migrated views | Baseline codescan has the same rule and symbol categories. These findings are existing debt, not new defects. |
+| W4-T2 | Mapped the picker context menu to `OverlayMenu` | R-9 and AG-2 require picker parity with the main app menu section. |
+| W4-T2 | Used `cargo test -p bower-ui --lib picker` as the task proof | `tests/theme.rs` is a stale integration test owned by W6 and does not compile before W6. |
+| W4-T2 | Did not refactor pre-existing long functions and duplication blocks in picker files | Baseline codescan has the same rule categories. These findings are existing debt. |
 
-- [ ] W4-T2 Unify picker on shared sections | files: crates/bower-ui/src/picker/{view,run,tests}.rs | test: cargo test -p bower-ui picker | commit: feat(picker): share main theme sections
+- [x] W4-T2 Unify picker on shared sections | files: crates/bower-ui/src/picker/{view,run,tests}.rs | test: cargo test -p bower-ui picker | commit: feat(picker): share main theme sections
   - Why: R-1, R-3, R-6, R-7, R-9, AG-2, D-2
   - Context: Read `picker/view.rs` (`PickerSurfaces::resolve`, `editing_path_row`, `places_column`, `tooltip_layer`), `picker/run.rs`, and the design section mapping.
   - Steps:

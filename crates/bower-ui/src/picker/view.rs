@@ -17,7 +17,6 @@ use bower_fs::Storage;
 use bower_shared::Kind;
 use bower_shared::format::{size_label, stamp_label};
 
-use crate::colour::token;
 use crate::gpui_prelude::assets::IconName;
 use crate::gpui_prelude::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Global, InteractiveElement,
@@ -52,6 +51,7 @@ pub fn install_key_bindings(cx: &mut App) {
         KeyBinding::new("shift-tab", PickerFocusPrev, Some(PICKER_KEY_CONTEXT)),
     ]);
 }
+use crate::layout_metrics::{LayoutMetrics, LayoutRole};
 use crate::picker::actions::execute_effect;
 use crate::picker::keys::{KeyChord, PickerTarget, PointerGesture, key_action, pointer_action};
 use crate::picker::model::{
@@ -62,36 +62,36 @@ use crate::picker::model::{
 };
 use crate::picker::run::{PickerOutcomeMessage, PickerRunConfig};
 use crate::sidebar::SidebarView;
-use crate::surface::{self, ResolvedSurface};
+use crate::surface::{ResolvedSection, SectionId, resolve_section};
 
 /// The minimum number of rows that a picker list or places column draws (D-4).
 const MIN_VISIBLE_ROWS: usize = 4;
 
-/// The height of one list row in the dynamic row calculation.
-const LIST_ROW_HEIGHT: f32 = 30.0;
+/// The fixed picker row and chrome metrics do not depend on the text size.
+fn picker_fixed_metrics() -> LayoutMetrics {
+    LayoutMetrics::for_text_size(0.0)
+}
 
-/// The height of one place row in the dynamic row calculation.
-const PLACE_ROW_HEIGHT: f32 = 30.0;
-
-/// The vertical space that the list leaves to the path, filter, and dialog bars.
-const LIST_CHROME_HEIGHT: f32 = 132.0;
-
-/// The vertical space that the places column leaves to the path and dialog bars.
-const PLACE_CHROME_HEIGHT: f32 = 100.0;
+/// The layout metrics for one picker section at its resolved text size.
+fn section_metrics(style: &ResolvedSection) -> LayoutMetrics {
+    LayoutMetrics::for_text_size(style.font.size)
+}
 
 /// The approximate width of one picker name character in ems.
 const PICKER_NAME_WIDTH_EM: f32 = 0.6;
 
 /// The visible list rows for one viewport height (R-12, D-4, AG-2).
 pub fn visible_list_rows(viewport_height: f32) -> usize {
-    let usable = (viewport_height - LIST_CHROME_HEIGHT).max(0.0);
-    ((usable / LIST_ROW_HEIGHT).floor() as usize).max(MIN_VISIBLE_ROWS)
+    let metrics = picker_fixed_metrics();
+    let usable = (viewport_height - metrics.picker_list_chrome_height.as_f32()).max(0.0);
+    ((usable / metrics.picker_list_row_height.as_f32()).floor() as usize).max(MIN_VISIBLE_ROWS)
 }
 
 /// The visible place rows for one viewport height (R-12, D-4, AG-2).
 pub fn visible_place_rows(viewport_height: f32) -> usize {
-    let usable = (viewport_height - PLACE_CHROME_HEIGHT).max(0.0);
-    ((usable / PLACE_ROW_HEIGHT).floor() as usize).max(MIN_VISIBLE_ROWS)
+    let metrics = picker_fixed_metrics();
+    let usable = (viewport_height - metrics.picker_place_chrome_height.as_f32()).max(0.0);
+    ((usable / metrics.picker_place_row_height.as_f32()).floor() as usize).max(MIN_VISIBLE_ROWS)
 }
 
 /// The zero minimum size that lets a flex row shrink below its content.
@@ -220,49 +220,54 @@ impl PickerIo {
     }
 }
 
-/// The ten picker surfaces resolved one time per frame (D-254, D-255, A-131).
+/// The picker surfaces resolved one time per frame (R-9, AG-2).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PickerSurfaces {
-    pub(crate) window: ResolvedSurface,
-    pub(crate) path: ResolvedSurface,
-    pub(crate) places: ResolvedSurface,
-    pub(crate) entries: ResolvedSurface,
-    pub(crate) filter: ResolvedSurface,
-    pub(crate) choices: ResolvedSurface,
-    pub(crate) save: ResolvedSurface,
-    pub(crate) new_folder: ResolvedSurface,
-    pub(crate) dialog: ResolvedSurface,
-    pub(crate) messages: ResolvedSurface,
-    pub(crate) transparent: Rgba,
+    pub(crate) window: ResolvedSection,
+    pub(crate) path: ResolvedSection,
+    pub(crate) path_field: ResolvedSection,
+    pub(crate) places: ResolvedSection,
+    pub(crate) entries: ResolvedSection,
+    pub(crate) filter: ResolvedSection,
+    pub(crate) choices: ResolvedSection,
+    pub(crate) save: ResolvedSection,
+    pub(crate) new_folder: ResolvedSection,
+    pub(crate) dialog: ResolvedSection,
+    pub(crate) messages: ResolvedSection,
+    pub(crate) tooltip: ResolvedSection,
+    pub(crate) menu: ResolvedSection,
 }
 
 impl PickerSurfaces {
-    /// Resolve each picker surface from the theme one time.
+    /// Resolve the shared main sections and the `Picker` overrides one time.
     fn resolve(theme: &Theme) -> Self {
         Self {
-            window: surface::resolve(theme, "picker_window"),
-            path: surface::resolve(theme, "picker_path"),
-            places: surface::resolve(theme, "picker_places"),
-            entries: surface::resolve(theme, "picker_entries"),
-            filter: surface::resolve(theme, "picker_filter"),
-            choices: surface::resolve(theme, "picker_choices"),
-            save: surface::resolve(theme, "picker_save"),
-            new_folder: surface::resolve(theme, "picker_new_folder"),
-            dialog: surface::resolve(theme, "picker_dialog"),
-            messages: surface::resolve(theme, "picker_messages"),
-            transparent: token(theme, "palette", "transparent"),
+            window: resolve_section(theme, SectionId::Window),
+            path: resolve_section(theme, SectionId::MainHeader),
+            path_field: resolve_section(theme, SectionId::OverlayInput),
+            places: resolve_section(theme, SectionId::Sidebar),
+            entries: resolve_section(theme, SectionId::MainPane),
+            filter: resolve_section(theme, SectionId::Picker),
+            choices: resolve_section(theme, SectionId::Picker),
+            save: resolve_section(theme, SectionId::Picker),
+            new_folder: resolve_section(theme, SectionId::Picker),
+            dialog: resolve_section(theme, SectionId::Picker),
+            messages: resolve_section(theme, SectionId::OverlayNotice),
+            tooltip: resolve_section(theme, SectionId::OverlayTooltip),
+            menu: resolve_section(theme, SectionId::OverlayMenu),
         }
     }
 
     /// The surface style that owns one hovered element.
-    fn for_hover(&self, surface: &PickerHover) -> &ResolvedSurface {
+    fn for_hover(&self, surface: &PickerHover) -> &ResolvedSection {
         match surface {
             PickerHover::Place(_) => &self.places,
             PickerHover::Breadcrumb(_) | PickerHover::Path => &self.path,
             PickerHover::Row(_) | PickerHover::ListEmpty => &self.entries,
             PickerHover::Filter | PickerHover::FilterOption(_) => &self.filter,
             PickerHover::QuickFilterField | PickerHover::QuickFilterClear => &self.filter,
-            PickerHover::SortHeader(_) | PickerHover::MenuRow(_) => &self.entries,
+            PickerHover::SortHeader(_) => &self.entries,
+            PickerHover::MenuRow(_) => &self.menu,
             PickerHover::Choice(_) | PickerHover::ChoiceOption { .. } => &self.choices,
             PickerHover::SaveName => &self.save,
             PickerHover::NewFolderField | PickerHover::NewFolderButton => &self.new_folder,
@@ -447,7 +452,7 @@ impl PickerView {
         let _ = self.clipboard.copy(&path.to_string());
     }
 
-    /// Resolve all ten picker surfaces again after a theme change.
+    /// Resolve the picker surfaces again after a theme change.
     pub(crate) fn refresh_surfaces(&mut self) {
         self.surfaces = PickerSurfaces::resolve(&self.theme);
     }
@@ -495,11 +500,11 @@ impl PickerView {
     }
 
     /// The left bar colour of one row for its own surface.
-    fn marker_fill_for(&self, style: &ResolvedSurface, active: bool) -> Rgba {
+    fn marker_fill_for(&self, style: &ResolvedSection, active: bool) -> Rgba {
         if active {
             style.border.focus_color
         } else {
-            self.surfaces.transparent
+            style.clear
         }
     }
 
@@ -568,24 +573,30 @@ impl PickerView {
         match surface {
             PickerHover::Row(_) => {
                 let entries = &self.surfaces.entries;
-                let body = window_width * (1.0 - self.surfaces.places.shape.width_share);
-                let content = body - self.surfaces.window.shape.padding_x.as_f32() * 2.0;
-                let row_width = (content - entries.shape.item_padding_x.as_f32() * 2.0).max(0.0);
+                let places = &self.surfaces.places;
+                let window = &self.surfaces.window;
+                let places_role = section_metrics(places).picker_places();
+                let window_role = section_metrics(window).picker_window();
+                let entries_role = section_metrics(entries).picker_entries();
+                let body = window_width * (1.0 - places_role.width_share);
+                let content = body - window_role.padding_x.as_f32() * 2.0;
+                let row_width = (content - entries_role.item_padding_x.as_f32() * 2.0).max(0.0);
                 let available = row_width
-                    - entries.shape.icon_width.as_f32()
-                    - entries.shape.item_gap.as_f32() * 3.0
-                    - entries.shape.details_size_width.as_f32()
-                    - entries.shape.details_modified_width.as_f32();
+                    - entries_role.icon_width.as_f32()
+                    - entries_role.item_gap.as_f32() * 3.0
+                    - entries_role.details_size_width.as_f32()
+                    - entries_role.details_modified_width.as_f32();
                 let width = name.chars().count() as f32 * entries.font.size * PICKER_NAME_WIDTH_EM;
                 available <= 0.0 || width > available
             }
             PickerHover::Place(_) => {
                 let places = &self.surfaces.places;
-                let column_width = window_width * places.shape.width_share;
+                let places_role = section_metrics(places).picker_places();
+                let column_width = window_width * places_role.width_share;
                 let available = column_width
-                    - places.shape.padding_x.as_f32() * 2.0
-                    - places.shape.icon_width.as_f32()
-                    - places.shape.item_gap.as_f32();
+                    - places_role.padding_x.as_f32() * 2.0
+                    - places_role.icon_width.as_f32()
+                    - places_role.item_gap.as_f32();
                 let width = name.chars().count() as f32 * places.font.size * PICKER_NAME_WIDTH_EM;
                 available <= 0.0 || width > available
             }
@@ -941,21 +952,12 @@ impl PickerView {
     }
 
     /// The border colour of one focus stop for its surface.
-    fn focus_border(&self, style: &ResolvedSurface, focus: PickerFocus) -> Rgba {
+    fn focus_border(&self, style: &ResolvedSection, focus: PickerFocus) -> Rgba {
         if self.model.focus == focus {
             style.border.focus_color
         } else {
             style.border.color
         }
-    }
-
-    /// The icon colour of one icon class for its surface.
-    fn icon_colour(&self, style: &ResolvedSurface, class: &str) -> Rgba {
-        style
-            .icon
-            .get(class)
-            .copied()
-            .unwrap_or_else(|| token(&self.theme, "icon", class))
     }
 
     /// The visible accept button label.
@@ -1003,15 +1005,16 @@ impl PickerView {
         }
         let segments = self.model.breadcrumb();
         let style = &self.surfaces.path;
+        let role = section_metrics(style).picker_path();
         let mut bar = with_shadow(
             with_font(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(style.shape.gap)
-                    .px(style.shape.padding_x)
-                    .py(style.shape.padding_y)
+                    .gap(role.gap)
+                    .px(role.padding_x)
+                    .py(role.padding_y)
                     .border_b(style.border.width)
                     .border_color(style.border.color)
                     .text_color(style.fg)
@@ -1024,8 +1027,8 @@ impl PickerView {
             if index > 0 {
                 bar = bar.child(
                     div()
-                        .px(style.shape.item_padding_x)
-                        .text_color(style.muted_fg)
+                        .px(role.item_padding_x)
+                        .text_color(style.muted)
                         .child("›"),
                 );
             }
@@ -1047,16 +1050,17 @@ impl PickerView {
     /// Draw the path bar while the location field is active.
     fn editing_path_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let bar_style = &self.surfaces.path;
-        let field_style = surface::resolve(&self.theme, "input_field");
+        let role = section_metrics(bar_style).picker_path();
+        let field_style = &self.surfaces.path_field;
         let mut bar = with_shadow(
             with_font(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(bar_style.shape.item_gap)
-                    .px(bar_style.shape.padding_x)
-                    .py(bar_style.shape.padding_y)
+                    .gap(role.item_gap)
+                    .px(role.padding_x)
+                    .py(role.padding_y)
                     .bg(bar_style.bg)
                     .rounded(bar_style.radius)
                     .text_color(bar_style.fg)
@@ -1065,7 +1069,7 @@ impl PickerView {
             ),
             bar_style,
         );
-        bar = bar.child(self.path_field(&field_style, cx));
+        bar = bar.child(self.path_field(field_style, cx));
         bar.into_any_element()
     }
 
@@ -1081,12 +1085,13 @@ impl PickerView {
         };
         let surface = PickerHover::Breadcrumb(index);
         let style = &self.surfaces.path;
+        let role = section_metrics(style).picker_path();
         let control = div()
             .flex()
             .flex_row()
             .items_center()
-            .px(style.shape.item_padding_x)
-            .py(style.shape.item_padding_y)
+            .px(role.item_padding_x)
+            .py(role.item_padding_y)
             .text_color(style.fg)
             .child(segment.name.clone())
             .id(("picker-breadcrumb", index))
@@ -1097,20 +1102,21 @@ impl PickerView {
     }
 
     /// Draw the location entry field (R-234, R-235).
-    fn path_field(&self, style: &ResolvedSurface, cx: &mut Context<Self>) -> AnyElement {
+    fn path_field(&self, style: &ResolvedSection, cx: &mut Context<Self>) -> AnyElement {
         let text = match &self.model.path_edit {
             Some(text) => text.clone(),
             None => self.model.folder.to_string(),
         };
+        let role = section_metrics(style).input_field();
         let mut field = with_font(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .flex_1()
-                .min_h(style.shape.min_height)
-                .px(style.shape.padding_x)
-                .py(style.shape.padding_y)
+                .min_h(role.min_height)
+                .px(role.padding_x)
+                .py(role.padding_y)
                 .bg(style.bg)
                 .border(style.border.width)
                 .rounded(style.radius)
@@ -1147,6 +1153,7 @@ impl PickerView {
             .unwrap_or_else(|| REGION_ERROR.to_string());
         let text = format!("{}: {}", self.bundle.message("picker-error"), reason);
         let style = &self.surfaces.messages;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerMessages);
         let row = with_shadow(
             with_font(
                 div()
@@ -1154,9 +1161,9 @@ impl PickerView {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(style.shape.gap)
-                    .px(style.shape.padding_x)
-                    .py(style.shape.padding_y)
+                    .gap(role.gap)
+                    .px(role.padding_x)
+                    .py(role.padding_y)
                     .bg(style.bg)
                     .border_b(style.border.width)
                     .border_color(style.border.color)
@@ -1189,15 +1196,16 @@ impl PickerView {
             .unwrap_or_else(|| REGION_OVERWRITE.to_string());
         let text = format!("{} {}", self.bundle.message("picker-overwrite"), at);
         let style = &self.surfaces.messages;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerMessages);
         let row = with_shadow(
             with_font(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(style.shape.gap)
-                    .px(style.shape.item_padding_x)
-                    .py(style.shape.item_padding_y)
+                    .gap(role.gap)
+                    .px(role.item_padding_x)
+                    .py(role.item_padding_y)
                     .bg(style.bg)
                     .border(style.border.width)
                     .rounded(style.radius)
@@ -1224,6 +1232,7 @@ impl PickerView {
     /// Draw the places column with the main sidebar view (R-234, R-239).
     fn places_column(&self, first: usize, cx: &mut Context<Self>) -> AnyElement {
         let style = &self.surfaces.places;
+        let role = section_metrics(style).picker_places();
         let state = SidebarState {
             places: self.model.places.clone(),
             cursor: self.model.place_cursor,
@@ -1284,8 +1293,8 @@ impl PickerView {
         let column = div()
             .flex()
             .flex_col()
-            .w(relative(style.shape.width_share))
-            .min_w(style.shape.min_width)
+            .w(relative(role.width_share))
+            .min_w(role.min_width)
             .h_full()
             .child(sidebar_element)
             .id("picker-places")
@@ -1313,6 +1322,7 @@ impl PickerView {
             None => self.bundle.message("picker-all-files"),
         };
         let style = &self.surfaces.filter;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerFilter);
         let combo = with_shadow(
             with_font(
                 div()
@@ -1320,9 +1330,9 @@ impl PickerView {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(style.shape.gap)
-                    .px(style.shape.padding_x)
-                    .py(style.shape.padding_y)
+                    .gap(role.gap)
+                    .px(role.padding_x)
+                    .py(role.padding_y)
                     .bg(style.bg)
                     .border(style.border.width)
                     .rounded(style.radius)
@@ -1345,7 +1355,7 @@ impl PickerView {
             self.control(PickerTarget::Filter, PickerHover::Filter),
             cx,
         );
-        let mut section = with_font(div().flex().flex_col().gap(style.shape.item_gap), style);
+        let mut section = with_font(div().flex().flex_col().gap(role.item_gap), style);
         section = section.child(combo.test_support());
         if self.filter_open {
             section = section.child(self.filter_options(cx));
@@ -1356,11 +1366,12 @@ impl PickerView {
     /// Draw the open filter option list.
     fn filter_options(&self, cx: &mut Context<Self>) -> AnyElement {
         let style = &self.surfaces.filter;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerFilter);
         let mut column = with_font(
             div()
                 .flex()
                 .flex_col()
-                .gap(style.shape.option_gap)
+                .gap(role.option_gap)
                 .bg(style.bg)
                 .text_color(style.fg)
                 .opacity(style.opacity),
@@ -1374,9 +1385,9 @@ impl PickerView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(style.shape.item_gap)
-                    .px(style.shape.option_padding_x)
-                    .py(style.shape.option_padding_y)
+                    .gap(role.item_gap)
+                    .px(role.option_padding_x)
+                    .py(role.option_padding_y)
                     .rounded(style.radius)
                     .child(filter.name.clone()),
                 style,
@@ -1416,17 +1427,18 @@ impl PickerView {
             return div().into_any_element();
         }
         let style = &self.surfaces.filter;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerFilter);
         let field_surface = PickerHover::QuickFilterField;
         let mut field = with_font(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(style.shape.gap)
+                .gap(role.gap)
                 .flex_1()
                 .min_w(ZERO_MIN)
-                .px(style.shape.control_padding_x)
-                .py(style.shape.padding_y)
+                .px(role.control_padding_x)
+                .py(role.padding_y)
                 .bg(style.bg)
                 .border(style.border.width)
                 .rounded(style.radius)
@@ -1455,9 +1467,9 @@ impl PickerView {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(style.shape.gap)
-                .px(style.shape.padding_x)
-                .py(style.shape.padding_y)
+                .gap(role.gap)
+                .px(role.padding_x)
+                .py(role.padding_y)
                 .bg(style.bg)
                 .text_color(style.fg)
                 .opacity(style.opacity)
@@ -1468,8 +1480,8 @@ impl PickerView {
         let clear_surface = PickerHover::QuickFilterClear;
         let mut clear = with_font(
             div()
-                .px(style.shape.option_padding_x)
-                .py(style.shape.option_padding_y)
+                .px(role.option_padding_x)
+                .py(role.option_padding_y)
                 .border(style.border.width)
                 .rounded(style.radius)
                 .border_color(style.border.color)
@@ -1503,22 +1515,23 @@ impl PickerView {
     /// Draw the clickable list column headers (R-11).
     fn sort_headers_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let style = &self.surfaces.entries;
+        let role = section_metrics(style).picker_entries();
         let row = with_font(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(style.shape.item_gap)
+                .gap(role.item_gap)
                 .w_full()
-                .h(style.shape.row_height)
-                .px(style.shape.item_padding_x)
+                .h(role.row_height)
+                .px(role.item_padding_x)
                 .border_b(style.border.width)
                 .border_color(style.border.color)
                 .text_color(style.fg)
                 .opacity(style.opacity),
             style,
         )
-        .child(div().flex_shrink_0().w(style.shape.icon_width))
+        .child(div().flex_shrink_0().w(role.icon_width))
         .child(self.sort_header_button(PickerSortKey::Name, cx))
         .child(self.sort_header_button(PickerSortKey::Size, cx))
         .child(self.sort_header_button(PickerSortKey::Modified, cx));
@@ -1532,6 +1545,7 @@ impl PickerView {
     /// Draw one clickable sort header with its direction indicator (R-11).
     fn sort_header_button(&self, key: PickerSortKey, cx: &mut Context<Self>) -> AnyElement {
         let style = &self.surfaces.entries;
+        let role = section_metrics(style).picker_entries();
         let active = self.model.sort_key == key;
         let title = sort_key_title(key);
         let label = title.to_string();
@@ -1542,11 +1556,11 @@ impl PickerView {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(style.shape.item_gap)
+                .gap(role.item_gap)
                 .min_w(ZERO_MIN)
-                .h(style.shape.row_height)
+                .h(role.row_height)
                 .rounded(style.radius)
-                .text_color(if active { style.fg } else { style.muted_fg })
+                .text_color(if active { style.fg } else { style.muted })
                 .opacity(style.opacity)
                 .child(div().truncate().child(label.clone())),
             style,
@@ -1560,8 +1574,8 @@ impl PickerView {
         }
         header = match key {
             PickerSortKey::Name => header.flex_1(),
-            PickerSortKey::Size => header.flex_shrink_0().w(style.shape.details_size_width),
-            PickerSortKey::Modified => header.flex_shrink_0().w(style.shape.details_modified_width),
+            PickerSortKey::Size => header.flex_shrink_0().w(role.details_size_width),
+            PickerSortKey::Modified => header.flex_shrink_0().w(role.details_modified_width),
         };
         let header = header
             .id(("picker-sort-header", sort_key_index(key)))
@@ -1585,15 +1599,16 @@ impl PickerView {
         if !self.model.menu_open {
             return div().into_any_element();
         }
-        let style = &self.surfaces.entries;
+        let style = &self.surfaces.menu;
+        let role = section_metrics(style).menu();
         let mut panel = with_shadow(
             with_font(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(style.shape.gap)
-                    .px(style.shape.padding_x)
-                    .py(style.shape.padding_y)
+                    .gap(role.gap)
+                    .px(role.padding_x)
+                    .py(role.padding_y)
                     .bg(style.bg)
                     .border(style.border.width)
                     .rounded(style.radius)
@@ -1612,9 +1627,9 @@ impl PickerView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(style.shape.item_gap)
-                    .px(style.shape.item_padding_x)
-                    .py(style.shape.item_padding_y)
+                    .gap(role.item_gap)
+                    .px(role.item_padding_x)
+                    .py(role.item_padding_y)
                     .rounded(style.radius)
                     .child(label),
                 style,
@@ -1636,7 +1651,7 @@ impl PickerView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .test_support();
         let anchored_menu = anchored()
-            .position(point(style.shape.padding_x, style.shape.padding_y))
+            .position(point(role.padding_x, role.padding_y))
             .child(panel);
         div()
             .id("picker-menu-backdrop")
@@ -1699,12 +1714,9 @@ impl PickerView {
         let current = self.model.cursor == index;
         let active = current && self.model.focus == PickerFocus::List;
         let style = &self.surfaces.entries;
-        let name_colour = if entry.hidden {
-            style.hidden_fg
-        } else {
-            style.fg
-        };
-        let icon_colour = self.icon_colour(style, entry_icon_token(entry));
+        let role = section_metrics(style).picker_entries();
+        let name_colour = if entry.hidden { style.hidden } else { style.fg };
+        let icon_colour = style.icons.colour_for(entry_icon_token(entry));
         let target = PickerTarget::Row { index };
         let surface = PickerHover::Row(index);
         let mut row = with_font(
@@ -1712,11 +1724,11 @@ impl PickerView {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(style.shape.item_gap)
+                .gap(role.item_gap)
                 .w_full()
-                .h(style.shape.row_height)
-                .px(style.shape.item_padding_x)
-                .py(style.shape.item_padding_y)
+                .h(role.row_height)
+                .px(role.item_padding_x)
+                .py(role.item_padding_y)
                 .text_color(name_colour)
                 .border_l(style.border.focus_width)
                 .rounded(style.radius)
@@ -1724,7 +1736,7 @@ impl PickerView {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .w(style.shape.icon_width)
+                        .w(role.icon_width)
                         .text_color(icon_colour)
                         .child(entry_icon(entry)),
                 )
@@ -1738,7 +1750,7 @@ impl PickerView {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .w(style.shape.details_size_width)
+                        .w(role.details_size_width)
                         .truncate()
                         .child(
                             div()
@@ -1752,7 +1764,7 @@ impl PickerView {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .w(style.shape.details_modified_width)
+                        .w(role.details_modified_width)
                         .truncate()
                         .child(
                             div()
@@ -1790,14 +1802,15 @@ impl PickerView {
             String::new()
         };
         let style = &self.surfaces.entries;
+        let role = section_metrics(style).picker_entries();
         let empty = with_font(
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_h(style.shape.min_height)
-                .px(style.shape.padding_x)
-                .py(style.shape.padding_y)
+                .min_h(role.min_height)
+                .px(role.padding_x)
+                .py(role.padding_y)
                 .bg(style.bg)
                 .text_color(style.fg)
                 .opacity(style.opacity)
@@ -1816,12 +1829,13 @@ impl PickerView {
             return div().into_any_element();
         }
         let style = &self.surfaces.choices;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerChoices);
         let mut section = with_shadow(
             with_font(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(style.shape.item_gap)
+                    .gap(role.item_gap)
                     .bg(style.bg)
                     .border(style.border.width)
                     .rounded(style.radius)
@@ -1830,7 +1844,7 @@ impl PickerView {
                     .opacity(style.opacity)
                     .child(
                         div()
-                            .px(style.shape.padding_x)
+                            .px(role.padding_x)
                             .child(self.bundle.message("picker-choices")),
                     ),
                 style,
@@ -1858,15 +1872,16 @@ impl PickerView {
         let target = PickerTarget::Choice { index };
         let surface = PickerHover::Choice(index);
         let style = &self.surfaces.choices;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerChoices);
         let mut control = with_font(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(style.shape.gap)
-                .px(style.shape.padding_x)
-                .py(style.shape.padding_y)
+                .gap(role.gap)
+                .px(role.padding_x)
+                .py(role.padding_y)
                 .border(style.border.width)
                 .rounded(style.radius)
                 .border_color(style.border.color)
@@ -1911,11 +1926,12 @@ impl PickerView {
         };
         let options = choice.options().to_vec();
         let style = &self.surfaces.choices;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerChoices);
         let mut column = with_font(
             div()
                 .flex()
                 .flex_col()
-                .gap(style.shape.option_gap)
+                .gap(role.option_gap)
                 .bg(style.bg)
                 .text_color(style.fg)
                 .opacity(style.opacity),
@@ -1931,8 +1947,8 @@ impl PickerView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .px(style.shape.option_padding_x)
-                    .py(style.shape.option_padding_y)
+                    .px(role.option_padding_x)
+                    .py(role.option_padding_y)
                     .rounded(style.radius)
                     .child(label.clone()),
                 style,
@@ -1972,13 +1988,14 @@ impl PickerView {
             return div().into_any_element();
         }
         let style = &self.surfaces.save;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerSave);
         let mut field = with_font(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .px(style.shape.control_padding_x)
-                .py(style.shape.control_padding_y)
+                .px(role.control_padding_x)
+                .py(role.control_padding_y)
                 .border(style.border.width)
                 .rounded(style.radius)
                 .border_color(self.focus_border(style, PickerFocus::SaveName))
@@ -2006,9 +2023,9 @@ impl PickerView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(style.shape.gap)
-                    .px(style.shape.padding_x)
-                    .py(style.shape.padding_y)
+                    .gap(role.gap)
+                    .px(role.padding_x)
+                    .py(role.padding_y)
                     .bg(style.bg)
                     .text_color(style.fg)
                     .opacity(style.opacity)
@@ -2031,15 +2048,16 @@ impl PickerView {
             return div().into_any_element();
         }
         let style = &self.surfaces.new_folder;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerNewFolder);
         let mut row = with_shadow(
             with_font(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(style.shape.gap)
-                    .px(style.shape.padding_x)
-                    .py(style.shape.padding_y)
+                    .gap(role.gap)
+                    .px(role.padding_x)
+                    .py(role.padding_y)
                     .bg(style.bg)
                     .text_color(style.fg)
                     .opacity(style.opacity),
@@ -2052,8 +2070,8 @@ impl PickerView {
         }
         let button = with_font(
             div()
-                .px(style.shape.button_padding_x)
-                .py(style.shape.button_padding_y)
+                .px(role.button_padding_x)
+                .py(role.button_padding_y)
                 .border(style.border.width)
                 .rounded(style.radius)
                 .border_color(self.focus_border(style, PickerFocus::NewFolder))
@@ -2077,14 +2095,15 @@ impl PickerView {
     /// Draw the New Folder text field.
     fn new_folder_field(&self, text: String, cx: &mut Context<Self>) -> AnyElement {
         let style = &self.surfaces.new_folder;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerNewFolder);
         let mut field = with_font(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .flex_1()
-                .px(style.shape.control_padding_x)
-                .py(style.shape.control_padding_y)
+                .px(role.control_padding_x)
+                .py(role.control_padding_y)
                 .border(style.border.width)
                 .rounded(style.radius)
                 .border_color(self.focus_border(style, PickerFocus::NewFolder))
@@ -2112,6 +2131,7 @@ impl PickerView {
     /// Draw the main column beside the places.
     fn main_column(&self, cx: &mut Context<Self>) -> AnyElement {
         let style = &self.surfaces.window;
+        let role = section_metrics(style).picker_window();
         div()
             .flex()
             .flex_col()
@@ -2125,9 +2145,9 @@ impl PickerView {
                     .flex_col()
                     .flex_1()
                     .min_h(ZERO_MIN)
-                    .gap(style.shape.gap)
-                    .px(style.shape.padding_x)
-                    .py(style.shape.padding_y)
+                    .gap(role.gap)
+                    .px(role.padding_x)
+                    .py(role.padding_y)
                     .child(self.filter_section(cx))
                     .child(self.quick_filter_section(cx))
                     .child(self.list_section(cx))
@@ -2141,22 +2161,25 @@ impl PickerView {
 
     /// The clamped top-left origin of one hover tooltip.
     fn tooltip_origin(
-        &self,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
         name: &str,
         anchor: (f32, f32),
         window_size: (f32, f32),
     ) -> (f32, f32) {
-        let padding_x = style.shape.padding_x.as_f32();
-        let padding_y = style.shape.padding_y.as_f32();
-        let width = name.chars().count() as f32 * style.font.size + padding_x + padding_x;
-        let height = style.font.size + padding_y + padding_y;
-        let at = (anchor.0, anchor.1 + style.shape.tooltip_gap.as_f32());
+        let role = section_metrics(style).tooltip();
+        let font_size = style.font.size;
+        let pad_x = role.padding_x.as_f32();
+        let pad_y = role.padding_y.as_f32();
+        let width = name.chars().count() as f32 * font_size + 2.0 * pad_x;
+        let height = font_size + 2.0 * pad_y;
+        let gap = section_metrics(style).tooltip_gap().as_f32();
+        let at = (anchor.0, anchor.1 + gap);
         crate::menu::clamp_menu_origin(at, (width, height), window_size)
     }
 
     /// The floating panel of one hover tooltip.
-    fn tooltip_panel(&self, style: &ResolvedSurface, name: &str) -> Div {
+    fn tooltip_panel(style: &ResolvedSection, name: &str) -> Div {
+        let role = section_metrics(style).tooltip();
         let text = div()
             .id("picker-tooltip")
             .test_support()
@@ -2166,9 +2189,9 @@ impl PickerView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(style.shape.gap)
-                    .px(style.shape.padding_x)
-                    .py(style.shape.padding_y)
+                    .gap(role.gap)
+                    .px(role.padding_x)
+                    .py(role.padding_y)
                     .bg(style.bg)
                     .border(style.border.width)
                     .border_color(style.border.color)
@@ -2187,13 +2210,13 @@ impl PickerView {
         let Some((_, name, anchor)) = self.hover_tooltip.as_ref() else {
             return div().into_any_element();
         };
-        let style = surface::resolve(&self.theme, "hint");
+        let style = &self.surfaces.tooltip;
         let size = window.viewport_size();
         let window_size = (size.width.as_f32(), size.height.as_f32());
-        let origin = self.tooltip_origin(&style, name, *anchor, window_size);
+        let origin = Self::tooltip_origin(style, name, *anchor, window_size);
         let anchored_tooltip = anchored()
             .position(point(px(origin.0), px(origin.1)))
-            .child(self.tooltip_panel(&style, name));
+            .child(Self::tooltip_panel(style, name));
         div()
             .absolute()
             .top(ZERO_MIN)
@@ -2219,10 +2242,11 @@ impl PickerView {
     /// Draw the Cancel and Accept buttons (R-229, R-235).
     fn dialog_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let style = &self.surfaces.dialog;
+        let role = section_metrics(style).picker_bar(LayoutRole::PickerDialog);
         let cancel = with_font(
             div()
-                .px(style.shape.button_padding_x)
-                .py(style.shape.button_padding_y)
+                .px(role.button_padding_x)
+                .py(role.button_padding_y)
                 .border(style.border.width)
                 .rounded(style.radius)
                 .border_color(self.focus_border(style, PickerFocus::Cancel))
@@ -2244,8 +2268,8 @@ impl PickerView {
 
         let accept = with_font(
             div()
-                .px(style.shape.button_padding_x)
-                .py(style.shape.button_padding_y)
+                .px(role.button_padding_x)
+                .py(role.button_padding_y)
                 .border(style.border.width)
                 .rounded(style.radius)
                 .border_color(self.focus_border(style, PickerFocus::Accept))
@@ -2272,9 +2296,9 @@ impl PickerView {
                     .flex_row()
                     .items_center()
                     .justify_end()
-                    .gap(style.shape.gap)
-                    .px(style.shape.padding_x)
-                    .py(style.shape.padding_y)
+                    .gap(role.gap)
+                    .px(role.padding_x)
+                    .py(role.padding_y)
                     .bg(style.bg)
                     .border_t(style.border.width)
                     .border_color(style.border.color)
@@ -2290,8 +2314,8 @@ impl PickerView {
     }
 }
 
-/// Apply the body font size, family, and weight of one surface.
-fn with_font(mut element: Div, style: &ResolvedSurface) -> Div {
+/// Apply the body font size, family, and weight of one section.
+fn with_font(mut element: Div, style: &ResolvedSection) -> Div {
     element = element.text_size(px(style.font.size));
     if let Some(family) = &style.font.family {
         element = element.font_family(family.clone());
@@ -2302,8 +2326,8 @@ fn with_font(mut element: Div, style: &ResolvedSurface) -> Div {
     element
 }
 
-/// Apply the shadow of one surface when the resolved shadow draws a box.
-fn with_shadow(mut element: Div, style: &ResolvedSurface) -> Div {
+/// Apply the shadow of one section when the resolved shadow draws a box.
+fn with_shadow(mut element: Div, style: &ResolvedSection) -> Div {
     if !style.shadow.boxes.is_empty() {
         element = element.shadow(style.shadow.boxes.clone());
     }
@@ -2311,7 +2335,7 @@ fn with_shadow(mut element: Div, style: &ResolvedSurface) -> Div {
 }
 
 /// The visible caret box of one focused text field.
-fn caret_mark(style: &ResolvedSurface) -> Div {
+fn caret_mark(style: &ResolvedSection) -> Div {
     div()
         .w(style.caret.width)
         .h(style.caret.height)
@@ -2459,19 +2483,15 @@ impl Render for PickerView {
     }
 }
 
-/// The theme icon token of one picker entry.
+/// The theme icon class of one picker entry.
 fn entry_icon_token(entry: &PickerEntry) -> &'static str {
     if entry.kind == Kind::Symlink && entry.link_to.is_none() {
         return "broken";
     }
     match entry.kind {
         Kind::Dir => "dir",
-        Kind::File => "file",
         Kind::Symlink => "symlink",
-        Kind::Fifo => "fifo",
-        Kind::Socket => "socket",
-        Kind::Char => "char",
-        Kind::Block => "block",
+        Kind::File | Kind::Fifo | Kind::Socket | Kind::Char | Kind::Block => "file",
     }
 }
 
