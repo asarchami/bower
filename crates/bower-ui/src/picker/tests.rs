@@ -239,7 +239,9 @@ fn picker_fluent_ids_resolve_and_keep_existing_ids() {
     for id in [
         "picker-title",
         "picker-files",
-        "picker-favorites",
+        "picker-places",
+        "picker-devices",
+        "picker-remote",
         "picker-favorite-files",
         "picker-path",
         "picker-filter",
@@ -518,10 +520,11 @@ fn picker_surfaces_keep_the_built_in_default_look() {
     assert_eq!(surfaces.places.shape.padding_x, px(8.0));
     assert_eq!(surfaces.places.shape.padding_y, px(6.0));
     assert_eq!(surfaces.places.shape.gap, px(2.0));
-    assert_eq!(surfaces.places.shape.item_padding_x, px(8.0));
-    assert_eq!(surfaces.places.shape.item_padding_y, px(2.0));
+    assert_eq!(surfaces.places.shape.item_padding_x, px(0.0));
+    assert_eq!(surfaces.places.shape.item_padding_y, px(0.0));
     assert_eq!(surfaces.places.shape.item_gap, px(6.0));
-    assert_eq!(surfaces.places.shape.icon_width, px(16.0));
+    assert_eq!(surfaces.places.shape.icon_width, px(18.0));
+    assert_eq!(surfaces.places.shape.icon_size, 15.0);
     assert!((surfaces.places.shape.width_share - 0.18).abs() < 0.001);
     assert_eq!(surfaces.places.shape.min_width, px(120.0));
     assert_eq!(surfaces.places.heading.size, 11.0);
@@ -1117,12 +1120,15 @@ shadow.blur = 6.0
 }
 
 #[gpui_kit::test]
-fn picker_places_show_favorites_headings_and_file_favorites(cx: &mut TestAppContext) {
+fn picker_places_use_the_bower_sidebar_headings(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let storage = fixture(&dir);
     let at = Location::new_local(dir.path());
     let mut work = place("Work", "/tmp");
     work.kind = PlaceKind::Favorite;
+    let mut usb = place("USB", "/media/usb");
+    usb.kind = PlaceKind::Device;
+    usb.icon = IconId::new("mount");
     let mut notes = place("notes.txt", "/home/ada/notes.txt");
     notes.kind = PlaceKind::FavoriteFile;
     notes.icon = IconId::new("file");
@@ -1130,22 +1136,26 @@ fn picker_places_show_favorites_headings_and_file_favorites(cx: &mut TestAppCont
         "favorites",
         save_request(&at),
         storage,
-        vec![place("Home", &at.to_string()), work, notes],
+        vec![place("Home", &at.to_string()), work, usb, notes],
     );
     let (window, entity) = open_live(view, cx);
     settle(&entity, cx);
     render(window, cx);
     cx.update_window(window, |_, window, _| {
         assert_eq!(
-            window.find(("picker-place-heading", 1usize)).label(),
-            Some("★ Favorites")
+            window.find(("picker-place-heading", 0usize)).label(),
+            Some("Places")
         );
         assert_eq!(
             window.find(("picker-place-heading", 2usize)).label(),
-            Some("★ Favorite files")
+            Some("Devices")
         );
         assert_eq!(
-            window.find(("picker-place", 2usize)).label(),
+            window.find(("picker-place-heading", 3usize)).label(),
+            Some("Favorite files")
+        );
+        assert_eq!(
+            window.find(("picker-place", 3usize)).label(),
             Some("notes.txt")
         );
     })
@@ -1901,17 +1911,16 @@ fn picker_context_menu_opens_and_dispatches_rows(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("picker-menu").is_some());
         assert_eq!(
-            window.find(("picker-menu-row", 3usize)).label(),
-            Some("Toggle Preview")
+            window.find(("picker-menu-row", 2usize)).label(),
+            Some("Copy Path")
         );
-        window.hover(("picker-menu-row", 3usize), cx);
+        window.hover(("picker-menu-row", 2usize), cx);
         entity.read_with(cx, |view, _| {
-            assert_eq!(view.hover, Some(PickerHover::MenuRow(3)));
-            assert!(view.hover_fill(&PickerHover::MenuRow(3)).is_some());
+            assert_eq!(view.hover, Some(PickerHover::MenuRow(2)));
+            assert!(view.hover_fill(&PickerHover::MenuRow(2)).is_some());
         });
-        window.click(("picker-menu-row", 3usize), cx);
+        window.click("picker-menu-backdrop", cx);
         entity.read_with(cx, |view, _| {
-            assert!(view.model.preview_open);
             assert!(!view.model.menu_open);
         });
     })
@@ -1919,7 +1928,6 @@ fn picker_context_menu_opens_and_dispatches_rows(cx: &mut TestAppContext) {
     settle(&entity, cx);
     render(window, cx);
     cx.update_window(window, |_, window, cx| {
-        assert!(window.try_find("picker-preview").is_some());
         window.right_click(("picker-row", 1usize), cx);
         window.render_frame(cx);
         window.click(("picker-menu-row", 2usize), cx);
@@ -1938,65 +1946,54 @@ fn picker_context_menu_opens_and_dispatches_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn picker_preview_panel_loads_text_and_toggles(cx: &mut TestAppContext) {
+fn picker_long_names_truncate_and_show_full_name_tooltips(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let storage = fixture(&dir);
     let at = Location::new_local(dir.path());
-    storage
-        .write(&at.join("notes.txt"), b"hello preview text")
-        .unwrap();
+    let long_name = format!("{}notes.txt", "a-very-long-picker-file-name-".repeat(7));
+    storage.write(&at.join(&long_name), b"x").unwrap();
+    let long_place = format!("{} folder", "a-very-long-place-name-".repeat(12));
     let (view, _outcomes, _delivered) = new_view(
-        "preview",
+        "tooltip",
         open_request(&at, false, false),
         storage,
-        vec![place("Home", &at.to_string())],
+        vec![place("Home", &at.to_string()), place(&long_place, "/tmp")],
     );
     let (window, entity) = open_live(view, cx);
     settle(&entity, cx);
     render(window, cx);
-    let notes_index = entity.read_with(cx, |view, _| {
+    let row_index = entity.read_with(cx, |view, _| {
         view.model
             .entries
             .iter()
-            .position(|entry| entry.display_name() == "notes.txt")
-            .expect("the notes row")
+            .position(|entry| entry.display_name() == long_name)
+            .expect("the long row")
     });
     cx.update_window(window, |_, window, cx| {
-        window.click(("picker-row", notes_index), cx);
-        window.hover("picker-preview-toggle", cx);
+        window.hover(("picker-row", row_index), cx);
         entity.read_with(cx, |view, _| {
-            assert_eq!(view.hover, Some(PickerHover::PreviewToggle));
-            assert!(view.hover_fill(&PickerHover::PreviewToggle).is_some());
-        });
-        window.click("picker-preview-toggle", cx);
-        entity.read_with(cx, |view, _| assert!(view.model.preview_open));
-    })
-    .unwrap();
-    settle(&entity, cx);
-    render(window, cx);
-    cx.update_window(window, |_, window, cx| {
-        assert!(window.try_find("picker-preview").is_some());
-        let label = window
-            .find("picker-preview-text")
-            .label()
-            .unwrap_or_default()
-            .to_string();
-        assert!(label.contains("notes.txt"), "the preview names the entry");
-        assert!(
-            label.contains("hello preview text"),
-            "the preview shows text"
-        );
-        assert!(
-            label.contains(&size_label(18)),
-            "the preview shows the size"
-        );
-        window.click("picker-preview-toggle", cx);
-        entity.read_with(cx, |view, _| {
-            assert!(!view.model.preview_open);
-            assert!(view.model.preview_text.is_none());
+            let tooltip = view.hover_tooltip.as_ref();
+            assert_eq!(
+                tooltip.map(|(_, name, _)| name.as_str()),
+                Some(long_name.as_str())
+            );
         });
         window.render_frame(cx);
-        assert!(window.try_find("picker-preview").is_none());
+        assert!(window.try_find("picker-tooltip").is_some());
+        window.hover(("picker-row", 0usize), cx);
+        window.render_frame(cx);
+        entity.read_with(cx, |view, _| assert!(view.hover_tooltip.is_none()));
+        assert!(window.try_find("picker-tooltip").is_none());
+        window.hover(("picker-place", 1usize), cx);
+        entity.read_with(cx, |view, _| {
+            let tooltip = view.hover_tooltip.as_ref();
+            assert_eq!(
+                tooltip.map(|(_, name, _)| name.as_str()),
+                Some(long_place.as_str())
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("picker-tooltip").is_some());
     })
     .unwrap();
 }

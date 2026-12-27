@@ -232,8 +232,6 @@ pub enum PickerTarget {
     QuickFilterField,
     /// One row of the context menu.
     MenuRow(usize),
-    /// The preview toggle control.
-    PreviewToggle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,7 +305,6 @@ fn left_navigation(
         PickerTarget::SortHeader(key) => Some(PickerAction::SetSort(*key)),
         PickerTarget::QuickFilterField => Some(PickerAction::OpenQuickFilter),
         PickerTarget::MenuRow(index) => menu_row_action(model, *index),
-        PickerTarget::PreviewToggle => Some(PickerAction::TogglePreview),
         _ => None,
     }
 }
@@ -361,22 +358,19 @@ fn right_action(model: &PickerModel, target: &PickerTarget) -> Option<PickerActi
 
 /// Map one context menu row to its action.
 ///
-/// The rows are Open, New Folder when the mode allows it, Copy Path, and
-/// Toggle Preview.
+/// The rows are Open, New Folder when the mode allows it, and Copy Path.
 fn menu_row_action(model: &PickerModel, index: usize) -> Option<PickerAction> {
     if model.allows_new_folder() {
         match index {
             0 => Some(PickerAction::Enter),
             1 => Some(PickerAction::OpenNewFolder),
             2 => Some(PickerAction::CopyFocusedPath),
-            3 => Some(PickerAction::TogglePreview),
             _ => None,
         }
     } else {
         match index {
             0 => Some(PickerAction::Enter),
             1 => Some(PickerAction::CopyFocusedPath),
-            2 => Some(PickerAction::TogglePreview),
             _ => None,
         }
     }
@@ -1003,7 +997,7 @@ mod tests {
     }
 
     #[test]
-    fn sort_quick_filter_menu_and_preview_pointer_paths_map() {
+    fn sort_quick_filter_and_menu_pointer_paths_map() {
         let left = PointerGesture::Left {
             ctrl: false,
             shift: false,
@@ -1022,10 +1016,6 @@ mod tests {
             Some(PickerAction::OpenQuickFilter)
         );
         assert_eq!(
-            pointer_action(&model, &PickerTarget::PreviewToggle, &left),
-            Some(PickerAction::TogglePreview)
-        );
-        assert_eq!(
             pointer_action(&model, &PickerTarget::MenuRow(0), &left),
             Some(PickerAction::Enter)
         );
@@ -1039,10 +1029,6 @@ mod tests {
         );
         assert_eq!(
             pointer_action(&model, &PickerTarget::MenuRow(3), &left),
-            Some(PickerAction::TogglePreview)
-        );
-        assert_eq!(
-            pointer_action(&model, &PickerTarget::MenuRow(4), &left),
             None
         );
         let file_open = with_entries(PickerModel::new(
@@ -1059,10 +1045,6 @@ mod tests {
         );
         assert_eq!(
             pointer_action(&file_open, &PickerTarget::MenuRow(2), &left),
-            Some(PickerAction::TogglePreview)
-        );
-        assert_eq!(
-            pointer_action(&file_open, &PickerTarget::MenuRow(3), &left),
             None
         );
         let dir_open = with_entries(open_model());
@@ -1078,7 +1060,6 @@ mod tests {
             PickerTarget::SortHeader(PickerSortKey::Name),
             PickerTarget::QuickFilterField,
             PickerTarget::MenuRow(0),
-            PickerTarget::PreviewToggle,
         ] {
             assert_eq!(
                 pointer_action(&model, &target, &PointerGesture::Right),

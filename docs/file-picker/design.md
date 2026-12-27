@@ -95,10 +95,13 @@ protocol and toolkit findings.
 9. **Picker view.** `view.rs` draws the path bar, places, list, filter,
    choices, save name, New Folder, Cancel, Accept, overwrite row, and error
    line. It uses theme tokens, Fluent ids, stable ids, hover, accessible
-   labels, and focus stops. The places column matches Bower sidebar glyphs
-   and adds `★ Favorites` and `★ Favorite files` headings. There is no
-   internal title row and no Close button. The window close event sends Cancel
-   (R-229, R-234 to R-236, R-239, R-240, N-46, C-46, D-230, D-239, D-240).
+   labels, and focus stops. The places column matches the Bower sidebar
+   surface, glyph icons, row layout, and section headings (`Places`,
+   `Devices`, `Remote`, and `Favorite files` when the section holds rows).
+   Long place and entry names use end ellipsis with a floating full-name
+   tooltip. There is no Preview button, preview panel, internal title row, or
+   Close button. The window close event sends Cancel (R-229, R-234 to R-236,
+   R-239 to R-241, N-46, C-46, D-230, D-239, D-240).
 
 10. **Storage flow.** The UI receives `Arc<dyn Storage>` and a places list
     from `bower-portal`. `bower-portal` reads places with `xdg-user-dir`,
@@ -338,7 +341,7 @@ AG-37). A manual check on Hyprland covers the hover look and window close.
 | `Esc` | Cancel the request |
 | `Ctrl+L` | Open the location entry |
 | `Ctrl+H` | Move the focus to the places column |
-| `Ctrl+J`, `Ctrl+K` | Move the places cursor between locations, Favorites, and Favorite files |
+| `Ctrl+J`, `Ctrl+K` | Move the places cursor between Places, Devices, Remote, and Favorite files |
 | `.` | Toggle hidden files |
 | `Ctrl+Shift+N` | Open New Folder in save modes |
 
@@ -405,7 +408,7 @@ picker adds no global keymap rows because it is a separate modal service
 | D-236 | Show path and validation errors on one error line and keep the dialog open. | A bad path or failed read must allow a retry without a new portal request. | Close the dialog on an error. | R-234, R-237, AG-33 |
 | D-237 | Put `current_folder` on `PickerRequest` for every mode. | `Open` and `SaveFiles` need the R-238 start folder, and their `PickerMode` variants hold no folder field. | Drop the option or widen every mode variant. | R-238 |
 | D-238 | Use explicit GPUI quit mode and quit when the request channel closes. | The portal process must serve later requests after the last picker window closes. | Rely on D-Bus activation for every request. | R-228, N-46 |
-| D-239 | Render picker places with Bower sidebar glyphs, headings, and `favorite_file_places`. | The picker left column should match the familiar Bower sidebar and include file favorites. | Show a flat text list with folder favorites only. | R-239, A-112 |
+| D-239 | Reuse the Bower sidebar surface metrics, glyphs, row layout, and section headings for picker places. Long names use ellipsis and a full-name tooltip. | The picker left column must match the familiar Bower sidebar and remain readable with long names. | Show a separate flat text list with custom headings. | R-239, R-241, A-112 |
 | D-240 | Remove the picker internal title row and Close button. Keep the request title as the compositor window title. | The title row repeats the window title and the Close button conflicts with Cancel and window close. | Keep the request title and a duplicate Close control. | R-240, R-229 |
 
 ## Testing

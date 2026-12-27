@@ -22,13 +22,14 @@ user files that select it.
 | R-231 | The install helper documents and can opt in toolkit routing: GTK and Qt environment variables in `environment.d`, and the Firefox file-picker preference in its profile, with a ready `user.js` and backup. It keeps a backup and a rollback path for every change. |
 | R-232 | A diagnostic command reports the active portal configuration path, the selected install files, the active FileChooser backend, the frontend FileChooser version, the backend service state, and the relevant session variables. It prints the commands for a live D-Bus trace. |
 | R-233 | The install helper can opt in Bower as the default `inode/directory` handler. It edits `mimeapps.list` with a backup, keeps the existing `org.freedesktop.FileManager1` service, and prints the reversal command. |
-| R-234 | The picker has a places column, back, forward, and up actions, a breadcrumb, and an editable location entry that accepts `~` and absolute paths. It lists directories first by name, toggles hidden files with default off, and adds a New Folder action in save modes. It shows empty, unreadable, and error states. |
-| R-235 | Selection supports one or many files and folders with Ctrl click, Shift range, `Space`, and `Ctrl+A`. Keys cover arrows, Home, End, PageUp, PageDown, Tab focus, Enter, double click, Esc, `Ctrl+L`, `Ctrl+H`, `Ctrl+J`, `Ctrl+K`, `.`, and `Ctrl+Shift+N`. `Ctrl+H` focuses the places column. In the places column, `Ctrl+J` and `Ctrl+K` move between locations, Favorites, and Favorite files. Filters hide non-matching files and keep directories. The location entry accepts a path outside the filter. Choices are a combo box or a boolean check box. |
+| R-234 | The picker has a places column, back, forward, and up actions, a breadcrumb, and an editable location entry that accepts `~` and absolute paths. It lists directories first by name, toggles hidden files with default off, and adds a New Folder action in save modes. It shows empty, unreadable, and error states. It has no Preview button or preview panel. |
+| R-235 | Selection supports one or many files and folders with Ctrl click, Shift range, `Space`, and `Ctrl+A`. Keys cover arrows, Home, End, PageUp, PageDown, Tab focus, Enter, double click, Esc, `Ctrl+L`, `Ctrl+H`, `Ctrl+J`, `Ctrl+K`, `.`, and `Ctrl+Shift+N`. `Ctrl+H` focuses the places column. In the places column, `Ctrl+J` and `Ctrl+K` move between Places, Devices, Remote, and Favorite files. Filters hide non-matching files and keep directories. The location entry accepts a path outside the filter. Choices are a combo box or a boolean check box. |
 | R-236 | Each clickable picker row and control has a hover state. Each pointer path calls the same action as its key path. The picker has screen-reader roles, names, states, and focus order. Its text uses Fluent message ids and its colours use theme tokens. |
 | R-237 | The backend accepts calls only from the owner of `org.freedesktop.portal.Desktop`. It ignores unknown options. It validates and caps strings, lists, paths, choices, and file names. Bad input returns response `2` and opens no window. |
 | R-238 | The start folder uses a valid `current_file` parent, then `current_folder`, then home. The `SaveFile` name uses `current_file`, then `current_name`, then stays empty until valid. The first filter starts from a matching `current_filter`. Each choice with an empty initial value starts from its first option, or `false` for a boolean. |
-| R-239 | The picker places column matches the Bower sidebar: each row has its glyph icon, folder favorites sit under a `★ Favorites` heading, and file favorites sit under a `★ Favorite files` heading. |
+| R-239 | The picker places column matches the Bower sidebar: it uses the same place surface style, kit glyph icons, row layout, and section headings (`Places`, `Devices` when devices exist, `Remote` when saved servers exist, and `Favorite files` when file favorites exist). Folder favorites sit under `Places`. |
 | R-240 | The picker window has no internal title row and no Close button. The location bar starts the content, and `Esc`, Cancel, and window close still cancel the request. |
+| R-241 | A picker place name or entry name that exceeds its column ends with an ellipsis. Hovering a truncated name shows a floating tooltip with the full name. |
 
 ## Quality attributes
 
@@ -45,7 +46,7 @@ user files that select it.
 | NG-45 | Forced replacement of toolkit dialogs in applications that never call the portal. |
 | NG-46 | Windows and macOS file dialogs. |
 | NG-47 | Remote KIO or GVFS locations in the first release. |
-| NG-48 | Rich previews or thumbnails inside the picker. |
+| NG-48 | Any preview button, preview panel, rich preview, or thumbnail inside the picker. |
 | NG-49 | Replacement of the `org.freedesktop.portal.Desktop` frontend. |
 | NG-50 | Recent files and last-folder memory in the first release. |
 | NG-51 | Rename, delete, trash, move, copy, drag and drop, and recursive search inside the picker. |

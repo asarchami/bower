@@ -132,8 +132,7 @@ impl PickerModel {
             | PickerAction::OpenQuickFilter
             | PickerAction::CloseQuickFilter
             | PickerAction::SetQuickFilter(_)
-            | PickerAction::SetSort(_)
-            | PickerAction::TogglePreview => self.apply_view(action),
+            | PickerAction::SetSort(_) => self.apply_view(action),
             PickerAction::ToggleMark
             | PickerAction::MarkRange
             | PickerAction::SelectAll
@@ -169,7 +168,7 @@ impl PickerModel {
         Vec::new()
     }
 
-    /// Apply one visibility, filter, sort, or preview action.
+    /// Apply one visibility, filter, or sort action.
     fn apply_view(&mut self, action: PickerAction) -> Vec<PickerEffect> {
         match action {
             PickerAction::ToggleHidden => self.toggle_hidden(),
@@ -179,7 +178,6 @@ impl PickerModel {
             PickerAction::CloseQuickFilter => self.close_quick_filter(),
             PickerAction::SetQuickFilter(text) => self.set_quick_filter(text),
             PickerAction::SetSort(key) => self.set_sort(key),
-            PickerAction::TogglePreview => self.toggle_preview(),
             _ => {}
         }
         Vec::new()
@@ -536,13 +534,6 @@ impl PickerModel {
         self.error = None;
         self.retry = None;
         self.rebuild_entries();
-    }
-
-    /// Toggle the preview panel and clear its stale text.
-    fn toggle_preview(&mut self) {
-        self.preview_open = !self.preview_open;
-        self.preview_text = None;
-        self.close_menu();
     }
 
     /// Close the row context menu.
@@ -2321,7 +2312,7 @@ mod tests {
     }
 
     #[test]
-    fn row_menu_and_preview_actions_update_the_state() {
+    fn row_menu_actions_update_the_state() {
         let (model, storage) = open_model();
         let mut driver = Driver::new(model, storage);
         driver.start();
@@ -2336,15 +2327,8 @@ mod tests {
         driver.apply(PickerAction::OpenRowMenu { index: 99 });
         assert!(!driver.model.menu_open);
         driver.apply(PickerAction::OpenRowMenu { index: 0 });
-        driver.model.preview_text = Some("old".to_string());
-        driver.apply(PickerAction::TogglePreview);
-        assert!(driver.model.preview_open);
-        assert!(driver.model.preview_text.is_none());
+        driver.apply(PickerAction::CopyFocusedPath);
         assert!(!driver.model.menu_open);
-        driver.model.preview_text = Some("old".to_string());
-        driver.apply(PickerAction::TogglePreview);
-        assert!(!driver.model.preview_open);
-        assert!(driver.model.preview_text.is_none());
         driver.apply(PickerAction::OpenRowMenu { index: 0 });
         driver.model.menu_cursor = 2;
         driver.apply(PickerAction::CopyFocusedPath);

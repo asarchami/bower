@@ -226,7 +226,7 @@ pub fn resolve(theme: &Theme, name: &str) -> ResolvedSurface {
         {
             *colour = style.muted_fg;
         }
-    } else {
+    } else if name != "picker_places" {
         style.shape.icon_size = style.font.size;
     }
     let has_shadow_field = over.is_some_and(shadow_override_set);
@@ -452,16 +452,15 @@ fn builtin(theme: &Theme, name: &str) -> ResolvedSurface {
         }
         "picker_places" => {
             style.bg = token(theme, "region", "sidebar_bg");
-            style.radius = colour::radius(theme, "row");
+            style.shape = panel_shape();
             style.shape.width_share = 0.18;
             style.shape.min_width = px(120.0);
-            style.shape.padding_x = px(8.0);
-            style.shape.padding_y = px(6.0);
-            style.shape.gap = px(2.0);
-            style.shape.item_padding_x = px(8.0);
-            style.shape.item_padding_y = px(2.0);
             style.shape.item_gap = px(6.0);
-            style.shape.icon_width = px(16.0);
+            style.shape.icon_width = px(18.0);
+            style.shape.icon_size = 15.0;
+            style.shape.tooltip_gap = px(4.0);
+            style.icon.insert("sidebar".to_string(), style.muted_fg);
+            style.radius = colour::radius(theme, "row");
         }
         "picker_entries" => {
             style.font.size = theme.text.size;
@@ -1107,10 +1106,11 @@ mod tests {
         assert_eq!(picker_places.shape.padding_x, px(8.0));
         assert_eq!(picker_places.shape.padding_y, px(6.0));
         assert_eq!(picker_places.shape.gap, px(2.0));
-        assert_eq!(picker_places.shape.item_padding_x, px(8.0));
-        assert_eq!(picker_places.shape.item_padding_y, px(2.0));
+        assert_eq!(picker_places.shape.item_padding_x, px(0.0));
+        assert_eq!(picker_places.shape.item_padding_y, px(0.0));
         assert_eq!(picker_places.shape.item_gap, px(6.0));
-        assert_eq!(picker_places.shape.icon_width, px(16.0));
+        assert_eq!(picker_places.shape.icon_width, px(18.0));
+        assert_eq!(picker_places.shape.icon_size, 15.0);
         assert_eq!(picker_places.font.size, 12.0);
         assert_eq!(picker_places.heading.size, 11.0);
         assert_eq!(picker_places.radius, px(0.0));

@@ -176,8 +176,6 @@ pub enum PickerAction {
     },
     /// Close the context menu.
     CloseMenu,
-    /// Toggle the preview panel.
-    TogglePreview,
     /// Copy the path of the focused row or folder.
     CopyFocusedPath,
 }
@@ -423,10 +421,6 @@ pub struct PickerModel {
     pub menu_open: bool,
     /// The cursor row of the context menu.
     pub menu_cursor: usize,
-    /// True while the preview panel is open.
-    pub preview_open: bool,
-    /// The preview text of the focused entry.
-    pub preview_text: Option<String>,
     pub places: Vec<Place>,
     pub error: Option<String>,
     pub overwrite: Option<Location>,
@@ -517,8 +511,6 @@ impl PickerModel {
             quick_filter_open: false,
             menu_open: false,
             menu_cursor: 0,
-            preview_open: false,
-            preview_text: None,
             places,
             error: start.error,
             overwrite: None,

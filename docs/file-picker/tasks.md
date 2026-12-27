@@ -19,6 +19,8 @@ parallel. The last wave wires the binary, script helpers, and README.
   - Done: the path bar starts the content and no Close button remains.
 - [x] W5-T3 Keep the portal service alive and active | files: crates/bower-ui/src/picker/run.rs, scripts/install-file-picker.sh, crates/bower/tests/portal_install.rs, README.md | test: `cargo test -p bower-ui picker && cargo test -p bower portal_install` | commit: `fix(ui): keep portal picker process alive between requests`
   - Done: explicit quit mode and installer unit enable and start.
+- [x] W6-T1 Remove the picker preview controls, align the places sidebar with Bower, and add long-name tooltips | files: crates/bower-ui/src/picker/model.rs, crates/bower-ui/src/picker/actions.rs, crates/bower-ui/src/picker/keys.rs, crates/bower-ui/src/picker/view.rs, crates/bower-ui/src/picker/tests.rs, crates/bower-ui/src/surface.rs, assets/i18n/en-US/bower.ftl, docs/file-picker/requirements.md, docs/file-picker/design.md, docs/file-picker/tasks.md | test: `cargo test -p bower-ui picker && cargo test -p bower-ui --test theme` | commit: `fix(ui): align picker sidebar and add name tooltips`
+  - Done: no preview button or panel; picker places use Bower sidebar style and headings; long entry and place names use ellipsis and full-name tooltips.
 
 ## Manual checks
 

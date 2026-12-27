@@ -31,9 +31,13 @@ picker-title = File picker
 
 picker-files = Files
 
-picker-favorites = ★ Favorites
+picker-places = Places
 
-picker-favorite-files = ★ Favorite files
+picker-devices = Devices
+
+picker-remote = Remote
+
+picker-favorite-files = Favorite files
 
 picker-path = Path
 
