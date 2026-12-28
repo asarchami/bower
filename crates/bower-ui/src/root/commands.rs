@@ -191,6 +191,7 @@ impl Root {
         }
         let mode = self.state.theme_mode;
         self.theme.mode = mode;
+        self.hover_token_set = false;
         if let Err(error) = (self.persist).theme_mode(mode) {
             self.notify_error(error);
         }
@@ -768,6 +769,20 @@ mod tests {
         let dir = tempfile::tempdir().expect("the test directory");
         let root = toggled_light_root(dir.path(), Ok(()));
         assert!(root.notifier.snapshot().is_empty());
+    }
+
+    #[test]
+    fn view_toggle_theme_resets_the_hover_tokens() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let mut root = root_over(dir.path());
+        root.persist = Arc::new(RecordingPersist {
+            modes: Mutex::new(Vec::new()),
+            result: Ok(()),
+        });
+        root.hover_token_set = true;
+        assert!(root.run_command(CommandId("view:toggle-theme"), None));
+        assert!(!root.hover_token_set);
+        assert_eq!(root.theme.mode, ThemeMode::Light);
     }
 
     #[test]

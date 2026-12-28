@@ -565,12 +565,12 @@ impl Root {
         if place.kind == PlaceKind::Device {
             available -= role.icon_width.as_f32() + role.item_gap.as_f32();
             if let Some(free) = self.state.sidebar.device_free.get(&place.at) {
-                available -= em(&crate::sidebar::free_space_label(*free), style.heading_size)
+                available -= em(&crate::sidebar::free_space_label(*free), style.small_size)
                     + role.item_gap.as_f32();
             }
         }
         if matches!(place.at.scheme, Scheme::Ssh { .. }) {
-            available -= em(crate::sidebar::SSH_BADGE, style.heading_size) + role.item_gap.as_f32();
+            available -= em(crate::sidebar::SSH_BADGE, style.small_size) + role.item_gap.as_f32();
         }
         let connected = place.kind == PlaceKind::Server
             && match &place.at.scheme {

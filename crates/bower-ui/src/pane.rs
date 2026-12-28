@@ -1093,14 +1093,10 @@ impl PaneDelegate {
     }
 
     /// The icon cell of one row.
-    fn row_icon(
-        &self,
-        style: &ResolvedSection,
-        role: &RoleMetrics,
-        entry: &Entry,
-    ) -> impl IntoElement {
+    fn row_icon(&self, style: &ResolvedSection, role: &RoleMetrics, entry: &Entry) -> Div {
         div()
             .w(role.icon_width)
+            .text_size(px(style.icon_size))
             .text_color(self.entry_icon_colour(style, entry))
             .child(crate::icons::entry_icon(entry))
     }
@@ -1690,6 +1686,27 @@ mod tests {
         assert_eq!(role.item_gap, px(6.0));
         assert_eq!(role.icon_width, px(14.0));
         assert_eq!(row_height(&style), 26.0);
+    }
+
+    #[test]
+    fn pane_entry_icons_follow_icons_size_and_pane_icon_size_overrides() {
+        let mut theme = inline("[icons]\nsize = 16.0\n");
+        let style = resolve(&theme, SectionId::MainPane);
+        let role = LayoutMetrics::for_text_size(style.font.size).pane();
+        let mut dir = entry("src", 0);
+        dir.kind = Kind::Dir;
+        let delegate = delegate_of(&theme);
+        let mut icon = delegate.row_icon(&style, &role, &dir);
+        assert_eq!(style.icon_size, 16.0);
+        assert_eq!(icon.style().text.font_size, Some(px(16.0).into()));
+
+        theme = inline("[icons]\nsize = 16.0\n\n[main.pane]\nicon_size = 19.0\n");
+        let style = resolve(&theme, SectionId::MainPane);
+        let role = LayoutMetrics::for_text_size(style.font.size).pane();
+        let delegate = delegate_of(&theme);
+        let mut icon = delegate.row_icon(&style, &role, &dir);
+        assert_eq!(style.icon_size, 19.0);
+        assert_eq!(icon.style().text.font_size, Some(px(19.0).into()));
     }
 
     #[test]

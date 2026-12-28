@@ -2209,7 +2209,7 @@ impl Root {
                     let context: &mut Context<Self> = context;
                     line = line.child(
                         div()
-                            .text_size(px(style.heading_size))
+                            .text_size(px(style.small_size))
                             .text_color(cancel_colour)
                             .child(accessibility::CANCEL_ACTION)
                             .id(("task-cancel", index))
@@ -2226,7 +2226,7 @@ impl Root {
                 } else {
                     line = line.child(
                         div()
-                            .text_size(px(style.heading_size))
+                            .text_size(px(style.small_size))
                             .text_color(cancel_colour)
                             .child(accessibility::CANCEL_ACTION),
                     );

@@ -51,7 +51,7 @@ pub fn install_key_bindings(cx: &mut App) {
         KeyBinding::new("shift-tab", PickerFocusPrev, Some(PICKER_KEY_CONTEXT)),
     ]);
 }
-use crate::layout_metrics::{LayoutMetrics, LayoutRole};
+use crate::layout_metrics::{LayoutMetrics, LayoutRole, RoleMetrics};
 use crate::picker::actions::execute_effect;
 use crate::picker::keys::{KeyChord, PickerTarget, PointerGesture, key_action, pointer_action};
 use crate::picker::model::{
@@ -1718,7 +1718,6 @@ impl PickerView {
         let style = &self.surfaces.entries;
         let role = section_metrics(style).picker_entries();
         let name_colour = if entry.hidden { style.hidden } else { style.fg };
-        let icon_colour = style.icons.colour_for(entry_icon_token(entry));
         let target = PickerTarget::Row { index };
         let surface = PickerHover::Row(index);
         let mut row = with_font(
@@ -1735,13 +1734,7 @@ impl PickerView {
                 .border_l(style.border.focus_width)
                 .rounded(style.radius)
                 .border_color(self.marker_fill_for(style, active))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(role.icon_width)
-                        .text_color(icon_colour)
-                        .child(entry_icon(entry)),
-                )
+                .child(entry_icon_cell(style, &role, entry))
                 .child(
                     div()
                         .flex_1()
@@ -2510,6 +2503,17 @@ pub(crate) fn entry_icon(entry: &PickerEntry) -> IconName {
     }
 }
 
+/// The icon cell of one picker entry row (R-5).
+fn entry_icon_cell(style: &ResolvedSection, role: &RoleMetrics, entry: &PickerEntry) -> Div {
+    let icon_colour = style.icons.colour_for(entry_icon_token(entry));
+    div()
+        .flex_shrink_0()
+        .w(role.icon_width)
+        .text_size(px(style.icon_size))
+        .text_color(icon_colour)
+        .child(entry_icon(entry))
+}
+
 /// The visible title of one sort key (R-11).
 fn sort_key_title(key: PickerSortKey) -> &'static str {
     match key {
@@ -2586,4 +2590,50 @@ fn wheel_rows(delta: ScrollDelta) -> i32 {
         ScrollDelta::Pixels(point) => (point.y.as_f32() / 20.0).round(),
     };
     -(rows as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use bower_config::Theme;
+    use bower_shared::Location;
+
+    use super::*;
+    use crate::surface::{SectionId, resolve};
+
+    fn entry(name: &str) -> PickerEntry {
+        PickerEntry {
+            at: Location::new_local(format!("/tmp/{name}")),
+            name: name.into(),
+            kind: Kind::Dir,
+            hidden: false,
+            link_to: None,
+            size: 0,
+            modified: None,
+        }
+    }
+
+    fn theme_with(text: &str) -> Theme {
+        Theme::from_text(Path::new("/tmp/theme-picker-icon.toml"), text)
+            .expect("the picker icon theme parses")
+    }
+
+    #[test]
+    fn picker_entry_icons_follow_icons_size_and_pane_icon_size_overrides() {
+        let mut theme = theme_with("[icons]\nsize = 16.0\n");
+        let style = resolve(&theme, SectionId::MainPane);
+        let role = LayoutMetrics::for_text_size(style.font.size).picker_entries();
+        let dir = entry("src");
+        let mut icon = entry_icon_cell(&style, &role, &dir);
+        assert_eq!(style.icon_size, 16.0);
+        assert_eq!(icon.style().text.font_size, Some(px(16.0).into()));
+
+        theme = theme_with("[icons]\nsize = 16.0\n\n[main.pane]\nicon_size = 19.0\n");
+        let style = resolve(&theme, SectionId::MainPane);
+        let role = LayoutMetrics::for_text_size(style.font.size).picker_entries();
+        let mut icon = entry_icon_cell(&style, &role, &dir);
+        assert_eq!(style.icon_size, 19.0);
+        assert_eq!(icon.style().text.font_size, Some(px(19.0).into()));
+    }
 }
