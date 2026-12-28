@@ -12,8 +12,9 @@ use bower_shared::format::{size_label, stamp_label};
 use bower_shared::{Kind, Location};
 
 use crate::gpui_prelude::{Div, FontWeight, ParentElement, Styled, div, px};
+use crate::layout_metrics::LayoutMetrics;
 use crate::pane::trash_meta_label;
-use crate::surface;
+use crate::surface::{SectionId, resolve};
 
 /// The text of a field that the entry does not hold (R-135).
 pub const UNKNOWN: &str = "-";
@@ -207,15 +208,17 @@ impl StatusView {
     /// The height argument stays in the shell call shape. The resolved status
     /// surface sets the row height and the visual style.
     pub fn element(&self, theme: &Theme, _height: f32) -> Div {
-        let style = surface::resolve(theme, "status");
+        let style = resolve(theme, SectionId::MainStatus);
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.status();
         let mut bar = div()
             .flex()
             .flex_row()
             .flex_shrink_0()
-            .h(style.shape.height)
+            .h(role.height)
             .w_full()
             .items_center()
-            .px(style.shape.padding_x)
+            .px(role.padding_x)
             .rounded(style.radius)
             .bg(style.bg)
             .border_t(style.border.width)
@@ -280,7 +283,7 @@ mod tests {
     use bower_shared::{Entry, Kind, Listing, Location, PaneId, Perms, Scheme, TabId};
 
     use super::*;
-    use crate::colour::{self, token};
+    use crate::colour;
     use crate::gpui_prelude::Styled;
 
     fn theme_with(text: &str) -> Theme {
@@ -594,13 +597,14 @@ mod tests {
     fn the_bar_top_border_follows_the_theme_width() {
         let mut theme = Theme::from_text(Path::new("/tmp/theme.toml"), defaults::THEME_TEXT)
             .unwrap_or_else(|error| panic!("the shipped theme parses: {error}"));
-        theme.border.width = 3.0;
+        theme.metrics.border_width = Some(3.0);
         let mut element = StatusView::empty().element(&theme, 22.0);
         assert_eq!(element.style().border_widths.top, Some(px(3.0).into()));
     }
     #[test]
     fn the_default_status_bar_keeps_the_current_look_and_no_corner_radius() {
         let theme = shipped();
+        let resolved = resolve(&theme, SectionId::MainStatus);
         let mut bar = StatusView::empty().element(&theme, 22.0);
         let style = bar.style();
 
@@ -611,45 +615,37 @@ mod tests {
         assert_eq!(style.corner_radii.top_right, Some(px(0.0).into()));
         assert_eq!(style.corner_radii.bottom_left, Some(px(0.0).into()));
         assert_eq!(style.corner_radii.bottom_right, Some(px(0.0).into()));
-        assert_eq!(
-            style.background,
-            Some(token(&theme, "region", "status_bg").into())
-        );
-        assert_eq!(style.border_widths.top, Some(px(theme.border.width).into()));
-        assert_eq!(
-            style.border_color,
-            Some(token(&theme, "region", "border").into())
-        );
-        assert_eq!(style.text.font_size, Some(px(theme.text.size).into()));
-        assert_eq!(style.text.color, Some(token(&theme, "row", "meta").into()));
-        assert_eq!(style.text.font_family, None);
-        assert_eq!(style.text.font_weight, None);
+        assert_eq!(style.background, Some(resolved.bg.into()));
+        assert_eq!(style.border_widths.top, Some(px(1.0).into()));
+        assert_eq!(style.border_color, Some(resolved.border.color.into()));
+        assert_eq!(style.text.font_size, Some(px(resolved.font.size).into()));
+        assert_eq!(style.text.color, Some(resolved.fg.into()));
+        assert_eq!(style.text.font_family, Some("monospace".into()));
+        assert_eq!(style.text.font_weight, Some(FontWeight::from(400.0)));
     }
 
     #[test]
-    fn a_status_surface_override_reaches_the_bar() {
+    fn a_status_section_override_reaches_the_bar() {
         let mut text = defaults::THEME_TEXT.to_string();
         text.push_str(
-            "\n[surface.status]\n\
+            "\n[main.status]\n\
              bg = \"#101112\"\n\
              fg = \"#202122\"\n\
-             font.family = \"Iosevka\"\n\
-             font.size = 15.0\n\
-             font.weight = 500.0\n\
-             border.color = \"#303132\"\n\
-             border.width = 3.0\n\
+             font_family = \"Iosevka\"\n\
+             font_size = 15.0\n\
+             font_weight = 500.0\n\
+             border_color = \"#303132\"\n\
+             border_width = 3.0\n\
              radius = 4.0\n\
-             opacity = 0.8\n\
-             shape.height = 31.0\n\
-             shape.padding_x = 12.0\n",
+             opacity = 0.8\n",
         );
         let theme = theme_with(&text);
         let mut bar = StatusView::empty().element(&theme, 22.0);
         let style = bar.style();
 
-        assert_eq!(style.size.height, Some(px(31.0).into()));
-        assert_eq!(style.padding.left, Some(px(12.0).into()));
-        assert_eq!(style.padding.right, Some(px(12.0).into()));
+        assert_eq!(style.size.height, Some(px(22.0).into()));
+        assert_eq!(style.padding.left, Some(px(8.0).into()));
+        assert_eq!(style.padding.right, Some(px(8.0).into()));
         assert_eq!(style.corner_radii.top_left, Some(px(4.0).into()));
         assert_eq!(style.corner_radii.top_right, Some(px(4.0).into()));
         assert_eq!(style.corner_radii.bottom_left, Some(px(4.0).into()));

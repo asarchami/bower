@@ -674,7 +674,8 @@ mod tests {
             .map(|row| row.id)
             .collect();
         assert_eq!(add_favorites, vec!["file:favorite-add"]);
-        assert_eq!(palette.rows.len(), 95);
+        // `view:toggle-theme` adds the theme row (R-7, R-8, W2).
+        assert_eq!(palette.rows.len(), 96);
     }
 
     #[test]

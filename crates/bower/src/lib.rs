@@ -262,6 +262,18 @@ impl PickerPlaceSource {
     }
 }
 
+/// Read the picker theme over one loaded config (R-7, R-9, AG-2).
+///
+/// The fallback theme also receives the config mode.
+fn picker_theme(dir: &Path, config: &Config) -> Theme {
+    let mut theme = Theme::from_path(&dir.join(defaults::THEME_FILE)).unwrap_or_else(|error| {
+        eprintln!("the theme file does not load: {error}");
+        Theme::from_text(Path::new(defaults::THEME_FILE), defaults::THEME_TEXT).unwrap_or_default()
+    });
+    theme.mode = config.general.theme;
+    theme
+}
+
 /// The binary-side adapter for the portal picker inputs (D-235).
 ///
 /// The adapter reads the storage backend, the sidebar rows, the theme, and the
@@ -285,17 +297,12 @@ impl PortalAdapter {
         let home = Location::new_local(home_dir());
         let data_home = bower_shared::paths::data_home(None);
         let config_dir = config_dir();
-        let theme =
-            Theme::from_path(&config_dir.join(defaults::THEME_FILE)).unwrap_or_else(|error| {
-                eprintln!("the theme file does not load: {error}");
-                Theme::from_text(Path::new(defaults::THEME_FILE), defaults::THEME_TEXT)
-                    .unwrap_or_default()
-            });
         let config =
             Config::from_path(&config_dir.join(defaults::CONFIG_FILE)).unwrap_or_else(|error| {
                 eprintln!("the config does not load: {error}");
                 Config::default()
             });
+        let theme = picker_theme(&config_dir, &config);
         let storage: Arc<dyn Storage> = Arc::new(Router::with_elevated(Some(Box::new(
             ElevatedStorage::new(),
         ))));
@@ -346,6 +353,16 @@ impl PortalAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_theme_uses_the_light_mode_from_the_config() {
+        let temp = tempfile::tempdir().expect("a temp directory");
+        let config_path = temp.path().join(defaults::CONFIG_FILE);
+        std::fs::write(&config_path, "[general]\ntheme = \"light\"\n").expect("the config file");
+        let config = Config::from_path(&config_path).expect("the config parses");
+        let theme = picker_theme(temp.path(), &config);
+        assert_eq!(theme.mode, bower_config::ThemeMode::Light);
+    }
 
     #[test]
     fn picker_places_match_the_main_sidebar_sections_and_cues() {

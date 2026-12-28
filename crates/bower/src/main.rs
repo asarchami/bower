@@ -20,7 +20,9 @@ use bower::{
     cli, config_dir, favorites, file_manager, frecency, home_dir, instance, persist, servers,
     session, user_dirs,
 };
-use bower_config::{Config, Keymap, SearchEngine, ServerRow, SidebarPersist, Theme, defaults};
+use bower_config::{
+    Config, Keymap, SearchEngine, ServerRow, SidebarPersist, Theme, ThemeMode, defaults,
+};
 use bower_core::{
     AppState, Bindings, FocusId, Notifier, Pane, PaneDefaults, Registry, RuntimeConfig, Tab,
     TaskEngine, build_keymap, full_registry,
@@ -500,6 +502,7 @@ struct BootPaths {
     servers_path: PathBuf,
     frecency_path: PathBuf,
     sidebar_path: PathBuf,
+    config_path: PathBuf,
 }
 
 impl BootPaths {
@@ -517,6 +520,7 @@ impl BootPaths {
             servers_path: servers::servers_path(Some(data_home.clone())),
             frecency_path,
             sidebar_path: persist::sidebar_path(Some(data_home.clone())),
+            config_path: config_dir().join(defaults::CONFIG_FILE),
             data_home,
         }
     }
@@ -665,15 +669,25 @@ struct Settings {
     tasks: TaskEngine,
 }
 
+/// Load the theme file over one loaded config (R-7, R-8).
+///
+/// The fallback theme also receives the config mode.
+fn load_theme(dir: &Path, config: &Config) -> Theme {
+    Theme::from_path(&dir.join(defaults::THEME_FILE))
+        .unwrap_or_else(|error| {
+            eprintln!("the theme file does not load: {error}");
+            Theme::from_text(Path::new(defaults::THEME_FILE), defaults::THEME_TEXT)
+                .unwrap_or_default()
+        })
+        .with_mode(config.general.theme)
+}
+
 /// Load the theme, keymap, and undo journal over one loaded config.
 ///
 /// The theme falls back to the default values when the file is absent or bad.
 /// A bad journal gives one line and no undo.
 fn load_settings(storage: &Arc<dyn Storage>, dir: &Path, config: Config) -> Settings {
-    let theme = Theme::from_path(&dir.join(defaults::THEME_FILE)).unwrap_or_else(|error| {
-        eprintln!("the theme file does not load: {error}");
-        Theme::from_text(Path::new(defaults::THEME_FILE), defaults::THEME_TEXT).unwrap_or_default()
-    });
+    let theme = load_theme(dir, &config);
     let keymap = Keymap::from_path(&dir.join(defaults::KEYMAP_FILE)).unwrap_or_else(|error| {
         eprintln!("the keymap file does not load: {error}");
         Keymap::default()
@@ -734,6 +748,10 @@ impl Persist for AppPersist {
 
     fn sidebar(&self, data: &SidebarPersist) {
         self.0.sidebar(data);
+    }
+
+    fn theme_mode(&self, mode: ThemeMode) -> Result<(), String> {
+        self.0.theme_mode(mode)
     }
 }
 
@@ -828,6 +846,7 @@ fn build_state(storage: &Arc<dyn Storage>, request: BuildRequest) -> (AppState, 
     append_extra_tabs(&mut state, extra_tabs, storage, pane_defaults);
     state.sidebar = sidebar;
     state.linemode = config.general.linemode;
+    state.theme_mode = config.general.theme;
     state.auto_hide_single_tab = config.general.auto_hide_single_tab;
     state.config = runtime;
     if let Some(pane) = state.active_tab().and_then(Tab::focused)
@@ -872,6 +891,7 @@ fn build_handles(storage: &Arc<dyn Storage>, parts: HandleParts<'_>) -> WindowHa
         servers_path: paths.servers_path.clone(),
         frecency_path: paths.frecency_path.clone(),
         sidebar_path: paths.sidebar_path.clone(),
+        config_path: paths.config_path.clone(),
         home: paths.home.path.clone(),
     };
     WindowHandles {
@@ -2053,6 +2073,20 @@ mod persistence_tests {
         }
     }
 
+    /// The boot paths of one test over one root, home, and data home.
+    fn boot_paths(root: &Path, home: &Path, data_home: &Path) -> BootPaths {
+        BootPaths {
+            home: Location::new_local(home),
+            data_home: data_home.to_path_buf(),
+            session_path: root.join("session.toml"),
+            favorites_path: root.join("favorites.toml"),
+            servers_path: root.join("servers.toml"),
+            frecency_path: root.join("frecency.toml"),
+            sidebar_path: root.join("sidebar.toml"),
+            config_path: root.join("config.toml"),
+        }
+    }
+
     /// One state with two tabs. The first tab holds a split with the focus on
     /// the second pane.
     fn split_two_tab_state() -> AppState {
@@ -2325,15 +2359,7 @@ mod persistence_tests {
             ("Videos", home.join("Videos")),
             ("Music", home.join("Music")),
         ];
-        let paths = BootPaths {
-            home: Location::new_local(&home),
-            data_home: data_home.clone(),
-            session_path: root.join("session.toml"),
-            favorites_path: root.join("favorites.toml"),
-            servers_path: root.join("servers.toml"),
-            frecency_path: root.join("frecency.toml"),
-            sidebar_path: root.join("sidebar.toml"),
-        };
+        let paths = boot_paths(root, &home, &data_home);
         let folders = build_fixed_folders(&paths, &shortcuts);
         let mounts = vec![
             Mount {
@@ -2450,15 +2476,7 @@ mod persistence_tests {
         let data_home = root.join("data");
         fs::create_dir_all(&home).expect("the home folder");
         fs::create_dir_all(data_home.join("Trash").join("files")).expect("the Trash folder");
-        let paths = BootPaths {
-            home: Location::new_local(&home),
-            data_home: data_home.clone(),
-            session_path: root.join("session.toml"),
-            favorites_path: root.join("favorites.toml"),
-            servers_path: root.join("servers.toml"),
-            frecency_path: root.join("frecency.toml"),
-            sidebar_path: root.join("sidebar.toml"),
-        };
+        let paths = boot_paths(root, &home, &data_home);
         let folders = build_fixed_folders(&paths, &[]);
         let sidebar = build_sidebar(
             &paths,
@@ -2530,6 +2548,24 @@ mod persistence_tests {
         ));
         assert_eq!(sidebar.places[3].kind, PlaceKind::Favorite);
     }
+
+    #[test]
+    fn app_persist_theme_mode_writes_the_config_file() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let config_path = dir.path().join("config.toml");
+        let disk = persist::DiskPersist {
+            session_path: dir.path().join("session.toml"),
+            favorites_path: dir.path().join("favorites.toml"),
+            servers_path: dir.path().join("servers.toml"),
+            frecency_path: dir.path().join("frecency.toml"),
+            sidebar_path: dir.path().join("sidebar.toml"),
+            config_path: config_path.clone(),
+            home: dir.path().to_path_buf(),
+        };
+        Persist::theme_mode(&AppPersist(disk), ThemeMode::Light).expect("the theme write");
+        let config = Config::from_path(&config_path).expect("the config loads");
+        assert_eq!(config.general.theme, ThemeMode::Light);
+    }
 }
 
 #[cfg(test)]
@@ -2537,6 +2573,13 @@ mod boot_config_tests {
     use bower_config::DetailsColumn;
 
     use super::*;
+
+    const LIGHT_CONFIG: &str = "[general]\ntheme = \"light\"\n";
+
+    fn light_config() -> Config {
+        Config::from_text(Path::new("/tmp/config.toml"), LIGHT_CONFIG)
+            .expect("the test config parses")
+    }
 
     fn test_settings(storage: &Arc<dyn Storage>, text: &str) -> Settings {
         let config =
@@ -2547,7 +2590,7 @@ mod boot_config_tests {
         let bindings = build_keymap(&keymap, &registry, &config.general.leader)
             .expect("the test keymap builds");
         Settings {
-            theme: Theme::default(),
+            theme: Theme::default().with_mode(config.general.theme),
             config,
             keymap,
             registry,
@@ -2565,6 +2608,7 @@ mod boot_config_tests {
             servers_path: dir.join("servers.toml"),
             frecency_path: dir.join("frecency.toml"),
             sidebar_path: dir.join("sidebar.toml"),
+            config_path: dir.join("config.toml"),
         }
     }
 
@@ -2583,13 +2627,11 @@ mod boot_config_tests {
         }
     }
 
-    #[test]
-    fn boot_wires_auto_hide_and_details_columns_defaults() {
+    fn boot_state_for_config(text: &str) -> AppState {
         let dir = tempfile::tempdir().expect("the test directory");
         let storage: Arc<dyn Storage> = Arc::new(Local::new());
         let home = Location::new_local(dir.path());
         let listing = storage.read_dir(&home).expect("the home listing");
-        let text = "[general]\nauto_hide_single_tab = true\ndetails_columns = [\"permissions\"]\n";
         let settings = test_settings(&storage, text);
         let boot = test_boot(test_paths(dir.path(), home));
         let request = BuildRequest {
@@ -2599,6 +2641,13 @@ mod boot_config_tests {
             events: None,
         };
         let (state, _handles) = build_state(&storage, request);
+        state
+    }
+
+    #[test]
+    fn boot_wires_auto_hide_and_details_columns_defaults() {
+        let text = "[general]\nauto_hide_single_tab = true\ndetails_columns = [\"permissions\"]\n";
+        let state = boot_state_for_config(text);
         assert!(state.auto_hide_single_tab);
         assert!(state.config.auto_hide_single_tab);
         let pane = state
@@ -2606,5 +2655,27 @@ mod boot_config_tests {
             .and_then(Tab::focused)
             .expect("the focused pane");
         assert_eq!(pane.details_columns, vec![DetailsColumn::Permissions]);
+    }
+
+    #[test]
+    fn load_theme_sets_the_mode_from_the_config() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        let theme = load_theme(dir.path(), &light_config());
+        assert_eq!(theme.mode, ThemeMode::Light);
+    }
+
+    #[test]
+    fn the_fallback_theme_keeps_the_config_mode() {
+        let dir = tempfile::tempdir().expect("the test directory");
+        std::fs::write(dir.path().join(defaults::THEME_FILE), "[surface.window]\n")
+            .expect("the bad theme file");
+        let theme = load_theme(dir.path(), &light_config());
+        assert_eq!(theme.mode, ThemeMode::Light);
+    }
+
+    #[test]
+    fn boot_sets_the_initial_theme_mode_from_the_config() {
+        let state = boot_state_for_config(LIGHT_CONFIG);
+        assert_eq!(state.theme_mode, ThemeMode::Light);
     }
 }

@@ -19,7 +19,7 @@ fn a_filter_runs_with_the_answered_pattern() {
 }
 
 #[test]
-fn the_view_list_holds_thirteen_commands() {
+fn the_view_list_holds_fourteen_commands() {
     let commands = view_commands();
     let rows = [
         ("view:sort-name", "Sort by name"),
@@ -35,6 +35,7 @@ fn the_view_list_holds_thirteen_commands() {
         ("view:toggle-case-insensitive", "Case-insensitive sort"),
         ("view:toggle-column", "Toggle column"),
         ("view:toggle-auto-hide-tabs", "Auto-hide single tab"),
+        ("view:toggle-theme", "Toggle light/dark theme"),
     ];
     assert_eq!(commands.len(), rows.len());
     for (command, (id, title)) in commands.iter().zip(rows) {
@@ -287,4 +288,22 @@ fn the_toggle_auto_hide_tabs_command_flips_the_app_flag() {
     assert!(run.state.auto_hide_single_tab);
     assert_eq!(run.run(&ViewToggleAutoHideTabs), Outcome::Handled);
     assert!(!run.state.auto_hide_single_tab);
+}
+
+#[test]
+fn the_toggle_theme_command_flips_the_theme_mode() {
+    use crate::commands::ViewToggleTheme;
+    use bower_config::ThemeMode;
+
+    assert_eq!(ViewToggleTheme.id().as_str(), "view:toggle-theme");
+    assert_eq!(ViewToggleTheme.title(), "Toggle light/dark theme");
+    assert_eq!(ViewToggleTheme.group(), Group::View);
+    assert_eq!(ViewToggleTheme.default_keys(), &[] as &[&str]);
+
+    let mut run = TestRun::new(view_state());
+    assert_eq!(run.state.theme_mode, ThemeMode::Dark);
+    assert_eq!(run.run(&ViewToggleTheme), Outcome::Handled);
+    assert_eq!(run.state.theme_mode, ThemeMode::Light);
+    assert_eq!(run.run(&ViewToggleTheme), Outcome::Handled);
+    assert_eq!(run.state.theme_mode, ThemeMode::Dark);
 }

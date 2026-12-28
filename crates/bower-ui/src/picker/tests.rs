@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use bower_config::{Theme, defaults};
+use bower_config::{Theme, ThemeMode, defaults};
 use bower_core::{
     Bundle, Choice, ChoiceKind, Filter, FilterKind, FilterPattern, MAX_LIST_ITEMS, PickerMode,
     PickerOutcome, PickerRequest, Place, PlaceKind,
@@ -15,19 +15,21 @@ use bower_fs::{Local, Storage};
 use bower_shared::format::{size_label, stamp_label};
 use bower_shared::{IconId, Kind, Location};
 
-use crate::colour::{hex, token};
+use crate::colour::hex;
 use crate::gpui_prelude::assets::IconName;
 use crate::gpui_prelude::test::TestWindowExt;
 use crate::gpui_prelude::{
     AnyWindowHandle, AppContext, Bounds, Entity, FileDropEvent, InputEvent, Modifiers, Role,
     ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point, px, size,
 };
+use crate::layout_metrics::{LayoutMetrics, LayoutRole, RoleMetrics};
 use crate::picker::keys::{PickerTarget, PointerGesture, pointer_action};
 use crate::picker::model::{PickerEntry, PickerFocus, PickerPlaces, PickerSortKey};
 use crate::picker::run::{PickerOutcomeMessage, PickerRunConfig, PickerRunner};
 use crate::picker::view::{
-    PickerHover, PickerView, entry_icon, visible_list_rows, visible_place_rows,
+    PickerHover, PickerSurfaces, PickerView, entry_icon, visible_list_rows, visible_place_rows,
 };
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 fn home() -> Location {
     Location::new_local("/home/ada")
@@ -191,6 +193,44 @@ fn theme_with(extra: &str) -> Theme {
         &format!("{}\n{extra}", defaults::THEME_TEXT),
     )
     .expect("the inline picker theme parses")
+}
+
+fn surfaces_for_theme(theme: Theme) -> PickerSurfaces {
+    PickerSurfaces {
+        window: resolve(&theme, SectionId::Window),
+        path: resolve(&theme, SectionId::MainHeader),
+        path_field: resolve(&theme, SectionId::OverlayInput),
+        places: resolve(&theme, SectionId::Sidebar),
+        entries: resolve(&theme, SectionId::MainPane),
+        filter: resolve(&theme, SectionId::Picker),
+        choices: resolve(&theme, SectionId::Picker),
+        save: resolve(&theme, SectionId::Picker),
+        new_folder: resolve(&theme, SectionId::Picker),
+        dialog: resolve(&theme, SectionId::Picker),
+        messages: resolve(&theme, SectionId::OverlayNotice),
+        tooltip: resolve(&theme, SectionId::OverlayTooltip),
+        menu: resolve(&theme, SectionId::OverlayMenu),
+    }
+}
+
+fn picker_window_role(style: &ResolvedSection) -> RoleMetrics {
+    LayoutMetrics::for_text_size(style.font.size).picker_window()
+}
+
+fn picker_path_role(style: &ResolvedSection) -> RoleMetrics {
+    LayoutMetrics::for_text_size(style.font.size).picker_path()
+}
+
+fn picker_places_role(style: &ResolvedSection) -> RoleMetrics {
+    LayoutMetrics::for_text_size(style.font.size).picker_places()
+}
+
+fn picker_entries_role(style: &ResolvedSection) -> RoleMetrics {
+    LayoutMetrics::for_text_size(style.font.size).picker_entries()
+}
+
+fn picker_bar_role(style: &ResolvedSection, role: LayoutRole) -> RoleMetrics {
+    LayoutMetrics::for_text_size(style.font.size).picker_bar(role)
 }
 
 fn open_live(view: PickerView, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<PickerView>) {
@@ -370,8 +410,8 @@ fn picker_view_hover_sets_each_surface_and_hover_tint(cx: &mut TestAppContext) {
     );
     let (window, entity) = open_live(view, cx);
     settle(&entity, cx);
-    let hover_bg = token(&Theme::default(), "row", "hover_bg");
-    let cursor_bg = token(&Theme::default(), "row", "cursor_bg");
+    let places = resolve(&Theme::default(), SectionId::Sidebar);
+    let (hover_bg, cursor_bg) = (places.hover_bg, places.active_bg);
     entity.update(cx, |view, cx| {
         view.model.error = Some("missing".to_string());
         view.model.overwrite = Some(view.model.entries[1].at.clone());
@@ -436,7 +476,7 @@ fn picker_view_hover_sets_each_surface_and_hover_tint(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn picker_row_fill_tokens_and_active_marker_come_from_the_theme() {
+fn picker_row_fills_and_active_marker_come_from_the_theme() {
     let dir = tempfile::tempdir().unwrap();
     let storage = fixture(&dir);
     let at = Location::new_local(dir.path());
@@ -447,371 +487,247 @@ fn picker_row_fill_tokens_and_active_marker_come_from_the_theme() {
         vec![place("Home", &at.to_string())],
     );
     let mut theme = Theme::default();
-    theme
-        .palette
-        .insert("accent".to_string(), "#123456".to_string());
-    theme
-        .palette
-        .insert("transparent".to_string(), "#00000000".to_string());
-    theme
-        .row
-        .insert("cursor_bg".to_string(), "#111111".to_string());
-    theme
-        .row
-        .insert("hover_bg".to_string(), "#222222".to_string());
-    theme
-        .row
-        .insert("marked_bg".to_string(), "#333333".to_string());
+    theme.palette.accent = Some("#123456".to_string());
+    theme.palette.active = Some("#111111".to_string());
+    theme.palette.hover = Some("#222222".to_string());
+    theme.palette.marked = Some("#333333".to_string());
     view.theme = theme.clone();
     view.refresh_surfaces();
+    let entries = resolve(&theme, SectionId::MainPane);
+    let places = resolve(&theme, SectionId::Sidebar);
+    assert_eq!(entries.active_bg, hex("#111111"));
+    assert_eq!(entries.hover_bg, hex("#222222"));
+    assert_eq!(entries.marked_bg, hex("#333333"));
+    assert_eq!(entries.border.focus_color, hex("#123456"));
     view.model.cursor = 1;
     view.model.place_cursor = 0;
     view.hover = Some(PickerHover::Row(0));
-    assert_eq!(
-        view.row_fill(1, false),
-        Some(token(&theme, "row", "cursor_bg"))
-    );
-    assert_eq!(
-        view.row_fill(0, false),
-        Some(token(&theme, "row", "hover_bg"))
-    );
-    assert_eq!(
-        view.row_fill(2, true),
-        Some(token(&theme, "row", "marked_bg"))
-    );
+    assert_eq!(view.row_fill(1, false), Some(entries.active_bg));
+    assert_eq!(view.row_fill(0, false), Some(entries.hover_bg));
+    assert_eq!(view.row_fill(2, true), Some(entries.marked_bg));
     assert_eq!(view.row_fill(2, false), None);
     view.hover = Some(PickerHover::Place(1));
-    assert_eq!(view.place_fill(0), Some(token(&theme, "row", "cursor_bg")));
-    assert_eq!(view.place_fill(1), Some(token(&theme, "row", "hover_bg")));
+    assert_eq!(view.place_fill(0), Some(places.active_bg));
+    assert_eq!(view.place_fill(1), Some(places.hover_bg));
     assert_eq!(view.place_fill(2), None);
-    assert_eq!(view.marker_fill(true), token(&theme, "palette", "accent"));
-    assert_eq!(
-        view.marker_fill(false),
-        token(&theme, "palette", "transparent")
-    );
+    assert_eq!(view.marker_fill(true), entries.border.focus_color);
+    assert_eq!(view.marker_fill(false), entries.clear);
 }
 
 #[test]
-fn picker_surfaces_keep_the_built_in_default_look() {
-    let dir = tempfile::tempdir().unwrap();
-    let storage = fixture(&dir);
-    let at = Location::new_local(dir.path());
-    let theme = shipped_theme();
-    let (view, _outcomes, _delivered) = new_view_with_theme(
-        "default-look",
-        save_request(&at),
-        storage,
-        vec![place("Home", &at.to_string())],
-        theme.clone(),
-    );
-    let surfaces = view.surfaces();
+fn picker_window_and_path_keep_the_built_in_default_look() {
+    let surfaces = surfaces_for_theme(shipped_theme());
+    let window_role = picker_window_role(&surfaces.window);
+    let path_role = picker_path_role(&surfaces.path);
 
-    assert_eq!(surfaces.window.bg, token(&theme, "region", "pane_bg"));
-    assert_eq!(surfaces.window.fg, token(&theme, "row", "name"));
-    assert_eq!(surfaces.window.font.size, 12.0);
-    assert_eq!(surfaces.window.shape.padding_x, px(8.0));
-    assert_eq!(surfaces.window.shape.padding_y, px(6.0));
-    assert_eq!(surfaces.window.shape.gap, px(4.0));
+    assert_eq!(surfaces.window.bg, hex("#14161a"));
+    assert_eq!(surfaces.window.fg, hex("#e8e6e3"));
+    assert_eq!(surfaces.window.font.size, 13.0);
+    assert_eq!(window_role.padding_x, px(8.0));
+    assert_eq!(window_role.padding_y, px(6.0));
+    assert_eq!(window_role.gap, px(4.0));
     assert_eq!(surfaces.window.radius, px(0.0));
     assert!(surfaces.window.shadow.boxes.is_empty());
 
-    assert_eq!(surfaces.path.bg, token(&theme, "region", "pane_bg"));
-    assert_eq!(surfaces.path.fg, token(&theme, "row", "meta"));
-    assert_eq!(surfaces.path.shape.padding_x, px(8.0));
-    assert_eq!(surfaces.path.shape.padding_y, px(2.0));
-    assert_eq!(surfaces.path.shape.item_padding_x, px(6.0));
-    assert_eq!(surfaces.path.shape.item_padding_y, px(2.0));
-    assert_eq!(surfaces.path.shape.gap, px(2.0));
-    assert_eq!(
-        surfaces.path.caret.color,
-        token(&theme, "palette", "accent")
-    );
+    assert_eq!(surfaces.path.bg, hex("#14161a"));
+    assert_eq!(surfaces.path.fg, hex("#9aa0a6"));
+    assert_eq!(path_role.padding_x, px(8.0));
+    assert_eq!(path_role.padding_y, px(2.0));
+    assert_eq!(path_role.item_padding_x, px(6.0));
+    assert_eq!(path_role.item_padding_y, px(2.0));
+    assert_eq!(path_role.gap, px(2.0));
+    assert_eq!(surfaces.path.caret.color, hex("#d7a86e"));
     assert_eq!(surfaces.path.caret.width, px(2.0));
     assert_eq!(surfaces.path.caret.height, px(16.0));
-
-    assert_eq!(surfaces.places.bg, token(&theme, "region", "sidebar_bg"));
-    assert_eq!(surfaces.places.shape.padding_x, px(8.0));
-    assert_eq!(surfaces.places.shape.padding_y, px(6.0));
-    assert_eq!(surfaces.places.shape.gap, px(2.0));
-    assert_eq!(surfaces.places.shape.item_padding_x, px(0.0));
-    assert_eq!(surfaces.places.shape.item_padding_y, px(0.0));
-    assert_eq!(surfaces.places.shape.item_gap, px(6.0));
-    assert_eq!(surfaces.places.shape.icon_width, px(18.0));
-    assert_eq!(surfaces.places.shape.icon_size, 15.0);
-    assert!((surfaces.places.shape.width_share - 0.18).abs() < 0.001);
-    assert_eq!(surfaces.places.shape.min_width, px(120.0));
-    assert_eq!(surfaces.places.heading.size, 11.0);
-    assert_eq!(surfaces.places.heading.color, token(&theme, "row", "meta"));
-    assert_eq!(surfaces.places.font.size, 12.0);
-
-    assert_eq!(surfaces.entries.font.size, theme.text.size);
-    assert_eq!(surfaces.entries.shape.row_height, px(theme.text.size + 9.0));
-    assert_eq!(surfaces.entries.shape.item_padding_x, px(8.0));
-    assert_eq!(surfaces.entries.shape.item_padding_y, px(0.0));
-    assert_eq!(surfaces.entries.shape.item_gap, px(6.0));
-    assert_eq!(surfaces.entries.shape.padding_x, px(6.0));
-    assert_eq!(surfaces.entries.shape.padding_y, px(4.0));
-    assert_eq!(surfaces.entries.shape.min_height, px(40.0));
-    assert_eq!(surfaces.entries.shape.icon_width, px(14.0));
-    assert_eq!(surfaces.entries.radius, px(0.0));
-
-    assert_eq!(surfaces.filter.shape.padding_x, px(6.0));
-    assert_eq!(surfaces.filter.shape.padding_y, px(2.0));
-    assert_eq!(surfaces.filter.shape.gap, px(8.0));
-    assert_eq!(surfaces.filter.shape.item_gap, px(2.0));
-    assert_eq!(surfaces.filter.shape.option_padding_x, px(12.0));
-    assert_eq!(surfaces.filter.shape.option_padding_y, px(2.0));
-    assert_eq!(surfaces.filter.shape.option_gap, px(1.0));
-
-    assert_eq!(surfaces.choices.shape.padding_x, px(6.0));
-    assert_eq!(surfaces.choices.shape.padding_y, px(2.0));
-    assert_eq!(surfaces.choices.shape.gap, px(8.0));
-    assert_eq!(surfaces.choices.shape.item_gap, px(2.0));
-    assert_eq!(surfaces.choices.shape.option_padding_x, px(14.0));
-    assert_eq!(surfaces.choices.shape.option_padding_y, px(2.0));
-    assert_eq!(surfaces.choices.shape.option_gap, px(1.0));
-
-    assert_eq!(surfaces.save.shape.padding_x, px(6.0));
-    assert_eq!(surfaces.save.shape.padding_y, px(2.0));
-    assert_eq!(surfaces.save.shape.gap, px(8.0));
-    assert_eq!(surfaces.save.shape.control_padding_x, px(6.0));
-    assert_eq!(surfaces.save.shape.control_padding_y, px(2.0));
-
-    assert_eq!(surfaces.new_folder.shape.padding_x, px(6.0));
-    assert_eq!(surfaces.new_folder.shape.padding_y, px(2.0));
-    assert_eq!(surfaces.new_folder.shape.gap, px(8.0));
-    assert_eq!(surfaces.new_folder.shape.control_padding_x, px(6.0));
-    assert_eq!(surfaces.new_folder.shape.control_padding_y, px(0.0));
-    assert_eq!(surfaces.new_folder.shape.button_padding_x, px(8.0));
-    assert_eq!(surfaces.new_folder.shape.button_padding_y, px(2.0));
-
-    assert_eq!(surfaces.dialog.bg, token(&theme, "region", "sidebar_bg"));
-    assert_eq!(
-        surfaces.dialog.border.color,
-        token(&theme, "row", "hover_bg")
-    );
-    assert_eq!(surfaces.dialog.shape.padding_x, px(10.0));
-    assert_eq!(surfaces.dialog.shape.padding_y, px(6.0));
-    assert_eq!(surfaces.dialog.shape.gap, px(8.0));
-    assert_eq!(surfaces.dialog.shape.button_padding_x, px(12.0));
-    assert_eq!(surfaces.dialog.shape.button_padding_y, px(4.0));
-
-    assert_eq!(
-        surfaces.messages.border.color,
-        token(&theme, "row", "hover_bg")
-    );
-    assert_eq!(surfaces.messages.shape.padding_x, px(10.0));
-    assert_eq!(surfaces.messages.shape.padding_y, px(4.0));
-    assert_eq!(surfaces.messages.shape.item_padding_x, px(6.0));
-    assert_eq!(surfaces.messages.shape.item_padding_y, px(4.0));
-    assert_eq!(surfaces.messages.shape.gap, px(8.0));
-    assert_eq!(surfaces.messages.hover_bg, token(&theme, "row", "hover_bg"));
 }
 
 #[test]
-fn picker_surface_overrides_reach_every_picker_area() {
-    let dir = tempfile::tempdir().unwrap();
-    let storage = fixture(&dir);
-    let at = Location::new_local(dir.path());
-    let theme = theme_with(
-        r##"
-[surface.picker_window]
+fn picker_places_and_entries_keep_the_built_in_default_look() {
+    let theme = shipped_theme();
+    let surfaces = surfaces_for_theme(theme.clone());
+    let entries_role = picker_entries_role(&surfaces.entries);
+    let heading = resolve(&theme, SectionId::SidebarHeading);
+
+    assert_eq!(surfaces.places.bg, hex("#0f1115"));
+    assert_eq!(surfaces.places.icon_size, 15.0);
+    assert_places_geometry(&surfaces.places);
+    assert_eq!(heading.heading_size, 11.0);
+    assert_eq!(heading.fg, hex("#9aa0a6"));
+    assert_eq!(surfaces.places.font.size, 13.0);
+
+    let text_size = theme.typography.size.unwrap_or(13.0);
+    assert_eq!(surfaces.entries.font.size, text_size);
+    assert_eq!(entries_role.row_height, px(text_size + 9.0));
+    assert_entries_geometry(&surfaces.entries);
+    assert_eq!(surfaces.entries.radius, px(0.0));
+}
+
+#[test]
+fn picker_bars_and_messages_keep_the_built_in_default_look() {
+    let surfaces = surfaces_for_theme(shipped_theme());
+    let filter_role = picker_bar_role(&surfaces.filter, LayoutRole::PickerFilter);
+    let choices_role = picker_bar_role(&surfaces.choices, LayoutRole::PickerChoices);
+    let save_role = picker_bar_role(&surfaces.save, LayoutRole::PickerSave);
+    let new_folder_role = picker_bar_role(&surfaces.new_folder, LayoutRole::PickerNewFolder);
+    let dialog_role = picker_bar_role(&surfaces.dialog, LayoutRole::PickerDialog);
+    let messages_role = picker_bar_role(&surfaces.messages, LayoutRole::PickerMessages);
+
+    assert_eq!(filter_role.padding_x, px(6.0));
+    assert_eq!(filter_role.padding_y, px(2.0));
+    assert_eq!(filter_role.gap, px(8.0));
+    assert_eq!(filter_role.item_gap, px(2.0));
+    assert_eq!(filter_role.option_padding_x, px(12.0));
+    assert_eq!(filter_role.option_padding_y, px(2.0));
+    assert_eq!(filter_role.option_gap, px(1.0));
+
+    assert_eq!(choices_role.padding_x, px(6.0));
+    assert_eq!(choices_role.padding_y, px(2.0));
+    assert_eq!(choices_role.gap, px(8.0));
+    assert_eq!(choices_role.option_padding_x, px(14.0));
+    assert_eq!(choices_role.option_padding_y, px(2.0));
+
+    assert_eq!(save_role.padding_x, px(6.0));
+    assert_eq!(save_role.padding_y, px(2.0));
+    assert_eq!(save_role.gap, px(8.0));
+    assert_eq!(save_role.control_padding_x, px(6.0));
+    assert_eq!(save_role.control_padding_y, px(2.0));
+
+    assert_eq!(new_folder_role.padding_x, px(6.0));
+    assert_eq!(new_folder_role.padding_y, px(2.0));
+    assert_eq!(new_folder_role.gap, px(8.0));
+    assert_eq!(new_folder_role.control_padding_x, px(6.0));
+    assert_eq!(new_folder_role.control_padding_y, px(0.0));
+    assert_eq!(new_folder_role.button_padding_x, px(8.0));
+    assert_eq!(new_folder_role.button_padding_y, px(2.0));
+
+    assert_eq!(surfaces.dialog.bg, hex("#14161a"));
+    assert_eq!(surfaces.dialog.border.color, hex("#343a42"));
+    assert_eq!(dialog_role.padding_x, px(10.0));
+    assert_eq!(dialog_role.padding_y, px(6.0));
+    assert_eq!(dialog_role.gap, px(8.0));
+    assert_eq!(dialog_role.button_padding_x, px(12.0));
+    assert_eq!(dialog_role.button_padding_y, px(4.0));
+
+    assert_eq!(surfaces.messages.border.color, hex("#343a42"));
+    assert_eq!(messages_role.padding_x, px(10.0));
+    assert_eq!(messages_role.padding_y, px(4.0));
+    assert_eq!(messages_role.item_padding_x, px(6.0));
+    assert_eq!(messages_role.item_padding_y, px(4.0));
+    assert_eq!(messages_role.gap, px(8.0));
+    assert_eq!(surfaces.messages.hover_bg, hex("#1b1e24"));
+}
+
+const PICKER_OVERRIDE_THEME: &str = r##"
+[typography]
+heading_size = 10.5
+
+[window]
 bg = "#101010"
 fg = "#111111"
 opacity = 0.9
-font.family = "Iosevka"
-font.size = 14.0
-font.weight = 500.0
-shape.padding_x = 11.0
-shape.padding_y = 7.0
-shape.gap = 5.0
+font_family = "Iosevka"
+font_size = 14.0
+font_weight = 500.0
 
-[surface.picker_path]
+[main.header]
 bg = "#202020"
 fg = "#212121"
 hover_bg = "#222222"
-border.color = "#232323"
-border.focus_color = "#242424"
-border.width = 1.5
-border.focus_width = 2.5
+border_color = "#232323"
+focus_color = "#242424"
+border_width = 1.5
+focus_width = 2.5
 radius = 3.0
-font.size = 13.0
-caret.color = "#252525"
-caret.width = 4.0
-caret.height = 5.0
-shape.padding_x = 12.0
-shape.padding_y = 8.0
-shape.gap = 6.0
-shape.control_padding_x = 9.0
-shape.min_height = 23.0
+font_size = 13.0
 
-[surface.picker_places]
+[sidebar]
 bg = "#303030"
 fg = "#313131"
-muted_fg = "#323232"
+muted = "#323232"
 hover_bg = "#333333"
 active_bg = "#343434"
-border.color = "#353535"
-border.focus_color = "#363636"
-border.width = 1.5
-border.focus_width = 2.5
+border_color = "#353535"
+focus_color = "#363636"
+border_width = 1.5
+focus_width = 2.5
 radius = 4.0
-font.size = 12.5
-heading.size = 10.5
-heading.color = "#373737"
-heading.margin_top = 1.0
-heading.padding_top = 2.0
-heading.border_color = "#383838"
-heading.border_width = 1.5
-shape.width_share = 0.25
-shape.min_width = 130.0
-shape.padding_x = 13.0
-shape.padding_y = 5.0
-shape.gap = 3.0
-shape.item_padding_x = 7.0
-shape.item_padding_y = 1.0
-shape.item_gap = 5.0
-shape.icon_width = 17.0
+font_size = 12.5
 
-[surface.picker_entries]
+[sidebar.heading]
+fg = "#373737"
+border_color = "#383838"
+border_width = 1.5
+
+[main.pane]
 bg = "#404040"
 fg = "#414141"
-hidden_fg = "#424242"
+hidden = "#424242"
 hover_bg = "#434343"
 active_bg = "#444444"
 marked_bg = "#454545"
-border.color = "#464646"
-border.focus_color = "#474747"
-border.width = 1.5
-border.focus_width = 2.5
+border_color = "#464646"
+focus_color = "#474747"
+border_width = 1.5
+focus_width = 2.5
 radius = 6.0
-font.size = 15.0
-shape.row_height = 33.0
-shape.item_padding_x = 10.0
-shape.item_padding_y = 2.0
-shape.item_gap = 7.0
-shape.padding_x = 9.0
-shape.padding_y = 8.0
-shape.min_height = 44.0
-shape.icon_width = 18.0
+font_size = 15.0
 
-[surface.picker_filter]
+[picker]
 bg = "#505050"
 fg = "#515151"
 hover_bg = "#525252"
-border.color = "#535353"
-border.focus_color = "#545454"
-border.width = 1.5
-border.focus_width = 2.5
+border_color = "#535353"
+focus_color = "#545454"
+border_width = 1.5
+focus_width = 2.5
 radius = 5.0
-font.size = 13.5
-shape.padding_x = 7.0
-shape.padding_y = 3.0
-shape.gap = 9.0
-shape.item_gap = 4.0
-shape.option_padding_x = 15.0
-shape.option_padding_y = 3.0
-shape.option_gap = 2.0
+font_size = 13.5
 
-[surface.picker_choices]
-bg = "#606060"
-fg = "#616161"
-hover_bg = "#626262"
-border.color = "#636363"
-border.focus_color = "#646464"
-border.width = 1.5
-border.focus_width = 2.5
-radius = 5.5
-font.size = 13.75
-shape.padding_x = 7.5
-shape.padding_y = 3.5
-shape.gap = 9.5
-shape.item_gap = 4.5
-shape.option_padding_x = 16.0
-shape.option_padding_y = 3.0
-shape.option_gap = 2.0
-
-[surface.picker_save]
-bg = "#707070"
-fg = "#717171"
-hover_bg = "#727272"
-border.color = "#737373"
-border.focus_color = "#747474"
-border.width = 1.5
-border.focus_width = 2.5
-radius = 7.0
-font.size = 13.25
-caret.color = "#757575"
-caret.width = 3.5
-caret.height = 4.5
-shape.padding_x = 8.0
-shape.padding_y = 4.0
-shape.gap = 9.0
-shape.control_padding_x = 10.0
-shape.control_padding_y = 5.0
-
-[surface.picker_new_folder]
-bg = "#808080"
-fg = "#818181"
-hover_bg = "#828282"
-border.color = "#838383"
-border.focus_color = "#848484"
-border.width = 1.5
-border.focus_width = 2.5
-radius = 9.0
-font.size = 13.75
-caret.color = "#858585"
-caret.width = 3.0
-caret.height = 4.0
-shape.padding_x = 8.5
-shape.padding_y = 4.5
-shape.gap = 9.5
-shape.control_padding_x = 10.5
-shape.control_padding_y = 1.5
-shape.button_padding_x = 11.5
-shape.button_padding_y = 3.5
-
-[surface.picker_dialog]
-bg = "#909090"
-fg = "#919191"
-hover_bg = "#929292"
-border.color = "#939393"
-border.focus_color = "#949494"
-border.width = 1.5
-border.focus_width = 2.5
-radius = 11.0
-font.size = 13.0
-shape.padding_x = 14.0
-shape.padding_y = 9.0
-shape.gap = 10.0
-shape.button_padding_x = 15.0
-shape.button_padding_y = 6.0
-
-[surface.picker_messages]
+[overlay.notice]
 bg = "#a0a0a0"
 fg = "#a1a1a1"
 hover_bg = "#a2a2a2"
-border.color = "#a3a3a3"
-border.focus_color = "#a4a4a4"
-border.width = 1.5
-border.focus_width = 2.5
+border_color = "#a3a3a3"
+focus_color = "#a4a4a4"
+border_width = 1.5
+focus_width = 2.5
 radius = 12.0
-font.size = 13.25
-shape.padding_x = 16.0
-shape.padding_y = 5.0
-shape.item_padding_x = 7.5
-shape.item_padding_y = 6.0
-shape.gap = 9.0
-"##,
-    );
-    let (mut view, _outcomes, _delivered) = new_view_with_theme(
-        "override",
-        open_request(&at, false, false),
-        storage,
-        vec![place("Home", &at.to_string())],
-        theme.clone(),
-    );
-    let surfaces = view.surfaces();
+font_size = 13.25
+"##;
+
+fn picker_override_theme() -> Theme {
+    theme_with(PICKER_OVERRIDE_THEME)
+}
+
+fn assert_places_geometry(style: &ResolvedSection) {
+    let role = picker_places_role(style);
+    assert!((role.width_share - 0.18).abs() < 0.001);
+    assert_eq!(role.min_width, px(120.0));
+    assert_eq!(role.padding_x, px(8.0));
+    assert_eq!(role.padding_y, px(6.0));
+    assert_eq!(role.gap, px(2.0));
+    assert_eq!(role.item_padding_x, px(0.0));
+    assert_eq!(role.item_padding_y, px(0.0));
+    assert_eq!(role.item_gap, px(6.0));
+    assert_eq!(role.icon_width, px(18.0));
+}
+
+fn assert_entries_geometry(style: &ResolvedSection) {
+    let role = picker_entries_role(style);
+    assert_eq!(role.item_padding_x, px(8.0));
+    assert_eq!(role.item_padding_y, px(0.0));
+    assert_eq!(role.item_gap, px(6.0));
+    assert_eq!(role.padding_x, px(6.0));
+    assert_eq!(role.padding_y, px(4.0));
+    assert_eq!(role.min_height, px(40.0));
+    assert_eq!(role.icon_width, px(14.0));
+}
+
+#[test]
+fn picker_window_and_path_take_section_overrides() {
+    let surfaces = surfaces_for_theme(picker_override_theme());
+    let window_role = picker_window_role(&surfaces.window);
+    let path_role = picker_path_role(&surfaces.path);
 
     assert_eq!(surfaces.window.bg, hex("#101010"));
     assert_eq!(surfaces.window.fg, hex("#111111"));
@@ -819,9 +735,9 @@ shape.gap = 9.0
     assert_eq!(surfaces.window.font.family.as_deref(), Some("Iosevka"));
     assert_eq!(surfaces.window.font.size, 14.0);
     assert_eq!(surfaces.window.font.weight, Some(500.0));
-    assert_eq!(surfaces.window.shape.padding_x, px(11.0));
-    assert_eq!(surfaces.window.shape.padding_y, px(7.0));
-    assert_eq!(surfaces.window.shape.gap, px(5.0));
+    assert_eq!(window_role.padding_x, px(8.0));
+    assert_eq!(window_role.padding_y, px(6.0));
+    assert_eq!(window_role.gap, px(4.0));
 
     assert_eq!(surfaces.path.bg, hex("#202020"));
     assert_eq!(surfaces.path.fg, hex("#212121"));
@@ -832,18 +748,26 @@ shape.gap = 9.0
     assert_eq!(surfaces.path.border.focus_width, px(2.5));
     assert_eq!(surfaces.path.radius, px(3.0));
     assert_eq!(surfaces.path.font.size, 13.0);
-    assert_eq!(surfaces.path.caret.color, hex("#252525"));
-    assert_eq!(surfaces.path.caret.width, px(4.0));
-    assert_eq!(surfaces.path.caret.height, px(5.0));
-    assert_eq!(surfaces.path.shape.padding_x, px(12.0));
-    assert_eq!(surfaces.path.shape.padding_y, px(8.0));
-    assert_eq!(surfaces.path.shape.gap, px(6.0));
-    assert_eq!(surfaces.path.shape.control_padding_x, px(9.0));
-    assert_eq!(surfaces.path.shape.min_height, px(23.0));
+    assert_eq!(surfaces.path.caret.color, hex("#d7a86e"));
+    assert_eq!(surfaces.path.caret.width, px(2.0));
+    assert_eq!(surfaces.path.caret.height, px(16.0));
+    assert_eq!(path_role.padding_x, px(8.0));
+    assert_eq!(path_role.padding_y, px(2.0));
+    assert_eq!(path_role.gap, px(2.0));
+    assert_eq!(path_role.control_padding_x, px(0.0));
+    assert_eq!(path_role.min_height, px(0.0));
+}
+
+#[test]
+fn picker_places_take_section_overrides() {
+    let theme = picker_override_theme();
+    let surfaces = surfaces_for_theme(theme.clone());
+    let heading = resolve(&theme, SectionId::SidebarHeading);
+    let metrics = LayoutMetrics::for_text_size(surfaces.places.font.size);
 
     assert_eq!(surfaces.places.bg, hex("#303030"));
     assert_eq!(surfaces.places.fg, hex("#313131"));
-    assert_eq!(surfaces.places.muted_fg, hex("#323232"));
+    assert_eq!(surfaces.places.muted, hex("#323232"));
     assert_eq!(surfaces.places.hover_bg, hex("#333333"));
     assert_eq!(surfaces.places.active_bg, hex("#343434"));
     assert_eq!(surfaces.places.border.color, hex("#353535"));
@@ -852,25 +776,22 @@ shape.gap = 9.0
     assert_eq!(surfaces.places.border.focus_width, px(2.5));
     assert_eq!(surfaces.places.radius, px(4.0));
     assert_eq!(surfaces.places.font.size, 12.5);
-    assert_eq!(surfaces.places.heading.size, 10.5);
-    assert_eq!(surfaces.places.heading.color, hex("#373737"));
-    assert_eq!(surfaces.places.heading.margin_top, px(1.0));
-    assert_eq!(surfaces.places.heading.padding_top, px(2.0));
-    assert_eq!(surfaces.places.heading.border_color, hex("#383838"));
-    assert_eq!(surfaces.places.heading.border_width, px(1.5));
-    assert!((surfaces.places.shape.width_share - 0.25).abs() < 0.001);
-    assert_eq!(surfaces.places.shape.min_width, px(130.0));
-    assert_eq!(surfaces.places.shape.padding_x, px(13.0));
-    assert_eq!(surfaces.places.shape.padding_y, px(5.0));
-    assert_eq!(surfaces.places.shape.gap, px(3.0));
-    assert_eq!(surfaces.places.shape.item_padding_x, px(7.0));
-    assert_eq!(surfaces.places.shape.item_padding_y, px(1.0));
-    assert_eq!(surfaces.places.shape.item_gap, px(5.0));
-    assert_eq!(surfaces.places.shape.icon_width, px(17.0));
+    assert_eq!(heading.heading_size, 10.5);
+    assert_eq!(heading.fg, hex("#373737"));
+    assert_eq!(metrics.heading_margin_top, px(4.0));
+    assert_eq!(metrics.heading_padding_top, px(6.0));
+    assert_eq!(heading.border.color, hex("#383838"));
+    assert_eq!(heading.border.width, px(1.5));
+    assert_places_geometry(&surfaces.places);
+}
 
+#[test]
+fn picker_entries_take_section_overrides() {
+    let surfaces = surfaces_for_theme(picker_override_theme());
+    let entry_role = picker_entries_role(&surfaces.entries);
     assert_eq!(surfaces.entries.bg, hex("#404040"));
     assert_eq!(surfaces.entries.fg, hex("#414141"));
-    assert_eq!(surfaces.entries.hidden_fg, hex("#424242"));
+    assert_eq!(surfaces.entries.hidden, hex("#424242"));
     assert_eq!(surfaces.entries.hover_bg, hex("#434343"));
     assert_eq!(surfaces.entries.active_bg, hex("#444444"));
     assert_eq!(surfaces.entries.marked_bg, hex("#454545"));
@@ -880,195 +801,100 @@ shape.gap = 9.0
     assert_eq!(surfaces.entries.border.focus_width, px(2.5));
     assert_eq!(surfaces.entries.radius, px(6.0));
     assert_eq!(surfaces.entries.font.size, 15.0);
-    assert_eq!(surfaces.entries.shape.row_height, px(33.0));
-    assert_eq!(surfaces.entries.shape.item_padding_x, px(10.0));
-    assert_eq!(surfaces.entries.shape.item_padding_y, px(2.0));
-    assert_eq!(surfaces.entries.shape.item_gap, px(7.0));
-    assert_eq!(surfaces.entries.shape.padding_x, px(9.0));
-    assert_eq!(surfaces.entries.shape.padding_y, px(8.0));
-    assert_eq!(surfaces.entries.shape.min_height, px(44.0));
-    assert_eq!(surfaces.entries.shape.icon_width, px(18.0));
+    assert_eq!(entry_role.row_height, px(24.0));
+    assert_entries_geometry(&surfaces.entries);
+}
 
-    assert_eq!(surfaces.filter.bg, hex("#505050"));
-    assert_eq!(surfaces.filter.fg, hex("#515151"));
-    assert_eq!(surfaces.filter.hover_bg, hex("#525252"));
-    assert_eq!(surfaces.filter.border.color, hex("#535353"));
-    assert_eq!(surfaces.filter.border.focus_color, hex("#545454"));
-    assert_eq!(surfaces.filter.border.width, px(1.5));
-    assert_eq!(surfaces.filter.radius, px(5.0));
-    assert_eq!(surfaces.filter.font.size, 13.5);
-    assert_eq!(surfaces.filter.shape.padding_x, px(7.0));
-    assert_eq!(surfaces.filter.shape.padding_y, px(3.0));
-    assert_eq!(surfaces.filter.shape.gap, px(9.0));
-    assert_eq!(surfaces.filter.shape.item_gap, px(4.0));
-    assert_eq!(surfaces.filter.shape.option_padding_x, px(15.0));
-    assert_eq!(surfaces.filter.shape.option_padding_y, px(3.0));
-    assert_eq!(surfaces.filter.shape.option_gap, px(2.0));
+#[test]
+fn picker_bars_take_section_overrides() {
+    let surfaces = surfaces_for_theme(picker_override_theme());
+    let filter_role = picker_bar_role(&surfaces.filter, LayoutRole::PickerFilter);
+    let choices_role = picker_bar_role(&surfaces.choices, LayoutRole::PickerChoices);
+    let save_role = picker_bar_role(&surfaces.save, LayoutRole::PickerSave);
+    let new_folder_role = picker_bar_role(&surfaces.new_folder, LayoutRole::PickerNewFolder);
+    let dialog_role = picker_bar_role(&surfaces.dialog, LayoutRole::PickerDialog);
+    for surface in [
+        &surfaces.filter,
+        &surfaces.choices,
+        &surfaces.save,
+        &surfaces.new_folder,
+        &surfaces.dialog,
+    ] {
+        assert_eq!(surface.bg, hex("#505050"));
+        assert_eq!(surface.fg, hex("#515151"));
+        assert_eq!(surface.hover_bg, hex("#525252"));
+        assert_eq!(surface.border.color, hex("#535353"));
+        assert_eq!(surface.border.focus_color, hex("#545454"));
+        assert_eq!(surface.border.width, px(1.5));
+        assert_eq!(surface.border.focus_width, px(2.5));
+        assert_eq!(surface.radius, px(5.0));
+        assert_eq!(surface.font.size, 13.5);
+    }
+    assert_eq!(filter_role.padding_x, px(6.0));
+    assert_eq!(filter_role.padding_y, px(2.0));
+    assert_eq!(filter_role.gap, px(8.0));
+    assert_eq!(filter_role.option_padding_x, px(12.0));
+    assert_eq!(filter_role.option_padding_y, px(2.0));
+    assert_eq!(filter_role.option_gap, px(1.0));
+    assert_eq!(choices_role.option_padding_x, px(14.0));
+    assert_eq!(choices_role.option_padding_y, px(2.0));
+    assert_eq!(save_role.control_padding_x, px(6.0));
+    assert_eq!(save_role.control_padding_y, px(2.0));
+    assert_eq!(new_folder_role.control_padding_x, px(6.0));
+    assert_eq!(new_folder_role.control_padding_y, px(0.0));
+    assert_eq!(new_folder_role.button_padding_x, px(8.0));
+    assert_eq!(new_folder_role.button_padding_y, px(2.0));
+    assert_eq!(dialog_role.padding_x, px(10.0));
+    assert_eq!(dialog_role.padding_y, px(6.0));
+    assert_eq!(dialog_role.gap, px(8.0));
+    assert_eq!(dialog_role.button_padding_x, px(12.0));
+    assert_eq!(dialog_role.button_padding_y, px(4.0));
+}
 
-    assert_eq!(surfaces.choices.bg, hex("#606060"));
-    assert_eq!(surfaces.choices.fg, hex("#616161"));
-    assert_eq!(surfaces.choices.hover_bg, hex("#626262"));
-    assert_eq!(surfaces.choices.border.color, hex("#636363"));
-    assert_eq!(surfaces.choices.border.focus_color, hex("#646464"));
-    assert_eq!(surfaces.choices.border.width, px(1.5));
-    assert_eq!(surfaces.choices.radius, px(5.5));
-    assert_eq!(surfaces.choices.font.size, 13.75);
-    assert_eq!(surfaces.choices.shape.padding_x, px(7.5));
-    assert_eq!(surfaces.choices.shape.padding_y, px(3.5));
-    assert_eq!(surfaces.choices.shape.gap, px(9.5));
-    assert_eq!(surfaces.choices.shape.item_gap, px(4.5));
-    assert_eq!(surfaces.choices.shape.option_padding_x, px(16.0));
-    assert_eq!(surfaces.choices.shape.option_padding_y, px(3.0));
-    assert_eq!(surfaces.choices.shape.option_gap, px(2.0));
-
-    assert_eq!(surfaces.save.bg, hex("#707070"));
-    assert_eq!(surfaces.save.fg, hex("#717171"));
-    assert_eq!(surfaces.save.hover_bg, hex("#727272"));
-    assert_eq!(surfaces.save.border.color, hex("#737373"));
-    assert_eq!(surfaces.save.border.focus_color, hex("#747474"));
-    assert_eq!(surfaces.save.border.width, px(1.5));
-    assert_eq!(surfaces.save.radius, px(7.0));
-    assert_eq!(surfaces.save.font.size, 13.25);
-    assert_eq!(surfaces.save.caret.color, hex("#757575"));
-    assert_eq!(surfaces.save.caret.width, px(3.5));
-    assert_eq!(surfaces.save.caret.height, px(4.5));
-    assert_eq!(surfaces.save.shape.padding_x, px(8.0));
-    assert_eq!(surfaces.save.shape.padding_y, px(4.0));
-    assert_eq!(surfaces.save.shape.gap, px(9.0));
-    assert_eq!(surfaces.save.shape.control_padding_x, px(10.0));
-    assert_eq!(surfaces.save.shape.control_padding_y, px(5.0));
-
-    assert_eq!(surfaces.new_folder.bg, hex("#808080"));
-    assert_eq!(surfaces.new_folder.fg, hex("#818181"));
-    assert_eq!(surfaces.new_folder.hover_bg, hex("#828282"));
-    assert_eq!(surfaces.new_folder.border.color, hex("#838383"));
-    assert_eq!(surfaces.new_folder.border.focus_color, hex("#848484"));
-    assert_eq!(surfaces.new_folder.border.width, px(1.5));
-    assert_eq!(surfaces.new_folder.radius, px(9.0));
-    assert_eq!(surfaces.new_folder.font.size, 13.75);
-    assert_eq!(surfaces.new_folder.caret.color, hex("#858585"));
-    assert_eq!(surfaces.new_folder.caret.width, px(3.0));
-    assert_eq!(surfaces.new_folder.caret.height, px(4.0));
-    assert_eq!(surfaces.new_folder.shape.padding_x, px(8.5));
-    assert_eq!(surfaces.new_folder.shape.padding_y, px(4.5));
-    assert_eq!(surfaces.new_folder.shape.gap, px(9.5));
-    assert_eq!(surfaces.new_folder.shape.control_padding_x, px(10.5));
-    assert_eq!(surfaces.new_folder.shape.control_padding_y, px(1.5));
-    assert_eq!(surfaces.new_folder.shape.button_padding_x, px(11.5));
-    assert_eq!(surfaces.new_folder.shape.button_padding_y, px(3.5));
-
-    assert_eq!(surfaces.dialog.bg, hex("#909090"));
-    assert_eq!(surfaces.dialog.fg, hex("#919191"));
-    assert_eq!(surfaces.dialog.hover_bg, hex("#929292"));
-    assert_eq!(surfaces.dialog.border.color, hex("#939393"));
-    assert_eq!(surfaces.dialog.border.focus_color, hex("#949494"));
-    assert_eq!(surfaces.dialog.border.width, px(1.5));
-    assert_eq!(surfaces.dialog.radius, px(11.0));
-    assert_eq!(surfaces.dialog.font.size, 13.0);
-    assert_eq!(surfaces.dialog.shape.padding_x, px(14.0));
-    assert_eq!(surfaces.dialog.shape.padding_y, px(9.0));
-    assert_eq!(surfaces.dialog.shape.gap, px(10.0));
-    assert_eq!(surfaces.dialog.shape.button_padding_x, px(15.0));
-    assert_eq!(surfaces.dialog.shape.button_padding_y, px(6.0));
-
+#[test]
+fn picker_messages_take_the_notice_section_override() {
+    let surfaces = surfaces_for_theme(picker_override_theme());
+    let role = picker_bar_role(&surfaces.messages, LayoutRole::PickerMessages);
     assert_eq!(surfaces.messages.bg, hex("#a0a0a0"));
     assert_eq!(surfaces.messages.fg, hex("#a1a1a1"));
     assert_eq!(surfaces.messages.hover_bg, hex("#a2a2a2"));
     assert_eq!(surfaces.messages.border.color, hex("#a3a3a3"));
     assert_eq!(surfaces.messages.border.focus_color, hex("#a4a4a4"));
     assert_eq!(surfaces.messages.border.width, px(1.5));
+    assert_eq!(surfaces.messages.border.focus_width, px(2.5));
     assert_eq!(surfaces.messages.radius, px(12.0));
     assert_eq!(surfaces.messages.font.size, 13.25);
-    assert_eq!(surfaces.messages.shape.padding_x, px(16.0));
-    assert_eq!(surfaces.messages.shape.padding_y, px(5.0));
-    assert_eq!(surfaces.messages.shape.item_padding_x, px(7.5));
-    assert_eq!(surfaces.messages.shape.item_padding_y, px(6.0));
-    assert_eq!(surfaces.messages.shape.gap, px(9.0));
+    assert_eq!(role.padding_x, px(10.0));
+    assert_eq!(role.padding_y, px(4.0));
+    assert_eq!(role.item_padding_x, px(6.0));
+    assert_eq!(role.item_padding_y, px(4.0));
+    assert_eq!(role.gap, px(8.0));
+}
 
-    for (hover, expected) in [
-        (PickerHover::Place(0), hex("#333333")),
-        (PickerHover::Breadcrumb(0), hex("#222222")),
-        (PickerHover::Path, hex("#222222")),
-        (PickerHover::Row(0), hex("#434343")),
-        (PickerHover::ListEmpty, hex("#434343")),
-        (PickerHover::Filter, hex("#525252")),
-        (PickerHover::FilterOption(0), hex("#525252")),
-        (PickerHover::Choice(0), hex("#626262")),
-        (
-            PickerHover::ChoiceOption {
-                choice: 0,
-                value: "one".to_string(),
-            },
-            hex("#626262"),
-        ),
-        (PickerHover::SaveName, hex("#727272")),
-        (PickerHover::NewFolderField, hex("#828282")),
-        (PickerHover::NewFolderButton, hex("#828282")),
-        (PickerHover::Cancel, hex("#929292")),
-        (PickerHover::Accept, hex("#929292")),
-        (PickerHover::Overwrite, hex("#a2a2a2")),
-        (PickerHover::ErrorLine, hex("#a2a2a2")),
-    ] {
-        view.hover = Some(hover.clone());
-        assert_eq!(view.hover_fill(&hover), Some(expected), "{hover:?}");
-    }
-
-    view.model.cursor = 0;
-    view.hover = Some(PickerHover::Row(1));
-    assert_eq!(view.row_fill(0, false), Some(hex("#444444")));
-    assert_eq!(view.row_fill(1, false), Some(hex("#434343")));
-    assert_eq!(view.row_fill(2, true), Some(hex("#454545")));
-    assert_eq!(view.row_fill(2, false), None);
-
-    view.model.place_cursor = 0;
-    view.hover = Some(PickerHover::Place(1));
-    assert_eq!(view.place_fill(0), Some(hex("#343434")));
-    assert_eq!(view.place_fill(1), Some(hex("#333333")));
-    assert_eq!(view.place_fill(2), None);
-    assert_eq!(view.marker_fill(true), hex("#474747"));
-    assert_eq!(
-        view.marker_fill(false),
-        token(&theme, "palette", "transparent")
-    );
+fn pane_only_picker_theme() -> Theme {
+    theme_with(
+        r##"
+[main.pane]
+bg = "#112233"
+active_bg = "#445566"
+focus_color = "#778899"
+font_size = 22.0
+"##,
+    )
 }
 
 #[test]
-fn a_picker_surface_override_changes_only_its_surface() {
-    let dir = tempfile::tempdir().unwrap();
-    let storage = fixture(&dir);
-    let at = Location::new_local(dir.path());
-    let (base_view, _outcomes, _delivered) = new_view_with_theme(
-        "isolation-base",
-        open_request(&at, false, false),
-        Arc::clone(&storage) as Arc<dyn Storage>,
-        vec![place("Home", &at.to_string())],
-        shipped_theme(),
-    );
-    let before = base_view.surfaces().clone();
-    let theme = theme_with(
-        r##"
-[surface.picker_entries]
-bg = "#112233"
-active_bg = "#445566"
-border.focus_color = "#778899"
-shape.row_height = 31.0
-"##,
-    );
-    let (mut view, _outcomes, _delivered) = new_view_with_theme(
-        "isolation",
-        open_request(&at, false, false),
-        storage,
-        vec![place("Home", &at.to_string())],
-        theme,
-    );
-    let after = view.surfaces();
+fn a_picker_section_override_changes_only_its_surface() {
+    let before = surfaces_for_theme(shipped_theme());
+    let after = surfaces_for_theme(pane_only_picker_theme());
     assert_ne!(after.entries, before.entries);
     assert_eq!(after.entries.bg, hex("#112233"));
     assert_eq!(after.entries.active_bg, hex("#445566"));
     assert_eq!(after.entries.border.focus_color, hex("#778899"));
-    assert_eq!(after.entries.shape.row_height, px(31.0));
+    assert_eq!(picker_entries_role(&after.entries).row_height, px(31.0));
     assert_eq!(after.window, before.window);
     assert_eq!(after.path, before.path);
+    assert_eq!(after.path_field, before.path_field);
     assert_eq!(after.places, before.places);
     assert_eq!(after.filter, before.filter);
     assert_eq!(after.choices, before.choices);
@@ -1076,10 +902,26 @@ shape.row_height = 31.0
     assert_eq!(after.new_folder, before.new_folder);
     assert_eq!(after.dialog, before.dialog);
     assert_eq!(after.messages, before.messages);
+    assert_eq!(after.tooltip, before.tooltip);
+}
 
+#[test]
+fn a_picker_section_override_reaches_the_row_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let before = surfaces_for_theme(shipped_theme());
+    let (mut view, _outcomes, _delivered) = new_view_with_theme(
+        "isolation",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+        pane_only_picker_theme(),
+    );
     view.model.cursor = 0;
     assert_eq!(view.row_fill(0, false), Some(hex("#445566")));
     assert_eq!(view.marker_fill(true), hex("#778899"));
+    assert_eq!(view.marker_fill(false), before.entries.clear);
     view.model.place_cursor = 0;
     view.hover = Some(PickerHover::Place(0));
     assert_eq!(view.place_fill(0), Some(before.places.active_bg));
@@ -1095,32 +937,41 @@ shape.row_height = 31.0
 }
 
 #[test]
-fn picker_window_takes_a_shadow_only_when_its_surface_sets_one() {
+fn picker_sections_follow_the_resolved_shadows() {
     let dir = tempfile::tempdir().unwrap();
     let storage = fixture(&dir);
     let at = Location::new_local(dir.path());
-    let mut theme = shipped_theme();
-    theme.shadow.color = "#00000080".to_string();
-    theme.shadow.offset_y = 2.0;
-    theme.shadow.blur = 4.0;
+    let theme = theme_with(
+        r##"
+[metrics.shadow]
+color = "#00000080"
+offset_y = 2.0
+blur = 4.0
+"##,
+    );
     let (view, _outcomes, _delivered) = new_view_with_theme(
         "shadow-global",
         open_request(&at, false, false),
         Arc::clone(&storage) as Arc<dyn Storage>,
         vec![place("Home", &at.to_string())],
-        theme.clone(),
+        theme,
     );
-    assert!(view.surfaces().window.shadow.boxes.is_empty());
-    assert!(view.surfaces().path.shadow.boxes.is_empty());
-    assert!(view.surfaces().dialog.shadow.boxes.is_empty());
+    assert_eq!(view.surfaces().window.shadow.boxes.len(), 1);
+    assert_eq!(view.surfaces().window.shadow.boxes[0].blur_radius, px(4.0));
+    assert_eq!(view.surfaces().path.shadow.boxes.len(), 1);
+    assert_eq!(view.surfaces().dialog.shadow.boxes.len(), 1);
 
-    let mut themed = theme_with(
+    let themed = theme_with(
         r##"
-[surface.picker_window]
-shadow.blur = 6.0
+[metrics.shadow]
+color = "#00000080"
+offset_y = 2.0
+blur = 4.0
+
+[window]
+shadow = { blur = 6.0 }
 "##,
     );
-    themed.shadow = theme.shadow;
     let (view, _outcomes, _delivered) = new_view_with_theme(
         "shadow-surface",
         open_request(&at, false, false),
@@ -1128,8 +979,132 @@ shadow.blur = 6.0
         vec![place("Home", &at.to_string())],
         themed,
     );
-    assert!(!view.surfaces().window.shadow.boxes.is_empty());
-    assert!(view.surfaces().dialog.shadow.boxes.is_empty());
+    assert_eq!(view.surfaces().window.shadow.boxes.len(), 1);
+    assert_eq!(view.surfaces().window.shadow.boxes[0].blur_radius, px(6.0));
+    assert_eq!(view.surfaces().dialog.shadow.boxes[0].blur_radius, px(4.0));
+}
+
+#[test]
+fn picker_matches_the_main_app_in_light_mode() {
+    let dark = surfaces_for_theme(Theme::default());
+    let light_theme = Theme::default().with_mode(ThemeMode::Light);
+    let light = surfaces_for_theme(light_theme.clone());
+    assert_ne!(light.window, dark.window);
+    assert_ne!(light.entries, dark.entries);
+    assert_ne!(light.places, dark.places);
+    assert_ne!(light.menu, dark.menu);
+    assert_eq!(light.window.bg, hex("#f6f7f9"));
+    assert_eq!(light.path.bg, hex("#f6f7f9"));
+    assert_eq!(light.path_field.bg, hex("#f6f7f9"));
+    assert_eq!(light.places.bg, hex("#eceef2"));
+    assert_eq!(light.entries.bg, hex("#f6f7f9"));
+    assert_eq!(light.filter.bg, hex("#f6f7f9"));
+    assert_eq!(light.messages.bg, hex("#f6f7f9"));
+    assert_eq!(light.tooltip.bg, hex("#f6f7f9"));
+    for (style, section) in [
+        (&light.window, SectionId::Window),
+        (&light.path, SectionId::MainHeader),
+        (&light.path_field, SectionId::OverlayInput),
+        (&light.places, SectionId::Sidebar),
+        (&light.entries, SectionId::MainPane),
+        (&light.filter, SectionId::Picker),
+        (&light.messages, SectionId::OverlayNotice),
+        (&light.tooltip, SectionId::OverlayTooltip),
+        (&light.menu, SectionId::OverlayMenu),
+    ] {
+        assert_eq!(style, &resolve(&light_theme, section), "{section:?}");
+    }
+}
+
+const PALETTE_SIDEBAR_PANE_OVERRIDES: &str = r##"
+[palette]
+bg = "#010203"
+surface = "#040506"
+accent = "#070809"
+
+[sidebar]
+bg = "#101112"
+
+[main.pane]
+bg = "#202122"
+active_bg = "#232425"
+"##;
+
+#[test]
+fn picker_follows_palette_sidebar_and_main_pane_overrides() {
+    let theme = theme_with(PALETTE_SIDEBAR_PANE_OVERRIDES);
+    let surfaces = surfaces_for_theme(theme.clone());
+    assert_eq!(surfaces.window.bg, hex("#010203"));
+    assert_eq!(surfaces.path.bg, hex("#010203"));
+    assert_eq!(surfaces.path_field.bg, hex("#010203"));
+    assert_eq!(surfaces.entries.bg, hex("#202122"));
+    assert_eq!(surfaces.entries.active_bg, hex("#232425"));
+    assert_eq!(surfaces.places.bg, hex("#101112"));
+    assert_eq!(surfaces.filter.bg, hex("#010203"));
+    assert_eq!(surfaces.messages.bg, hex("#010203"));
+    assert_eq!(surfaces.tooltip.bg, hex("#010203"));
+}
+
+#[test]
+fn picker_row_fills_follow_palette_sidebar_and_main_pane_overrides() {
+    let theme = theme_with(PALETTE_SIDEBAR_PANE_OVERRIDES);
+    let dir = tempfile::tempdir().unwrap();
+    let storage = fixture(&dir);
+    let at = Location::new_local(dir.path());
+    let (mut view, _outcomes, _delivered) = new_view_with_theme(
+        "parity",
+        open_request(&at, false, false),
+        storage,
+        vec![place("Home", &at.to_string())],
+        theme.clone(),
+    );
+    view.model.cursor = 0;
+    view.model.place_cursor = 0;
+    assert_eq!(
+        view.row_fill(0, false),
+        Some(resolve(&theme, SectionId::MainPane).active_bg)
+    );
+    assert_eq!(
+        view.place_fill(0),
+        Some(resolve(&theme, SectionId::Sidebar).active_bg)
+    );
+    assert_eq!(
+        view.marker_fill(true),
+        resolve(&theme, SectionId::MainPane).border.focus_color
+    );
+    assert_eq!(view.marker_fill(true), hex("#070809"));
+}
+
+#[test]
+fn picker_path_field_and_tooltip_use_overlay_sections() {
+    let theme = theme_with(
+        r##"
+[overlay.input]
+bg = "#313233"
+border_color = "#343536"
+focus_color = "#373839"
+
+[overlay.tooltip]
+bg = "#414243"
+fg = "#444546"
+radius = 7.0
+opacity = 0.85
+"##,
+    );
+    let surfaces = surfaces_for_theme(theme.clone());
+    assert_eq!(surfaces.path_field.bg, hex("#313233"));
+    assert_eq!(surfaces.path_field.border.color, hex("#343536"));
+    assert_eq!(surfaces.path_field.border.focus_color, hex("#373839"));
+    assert_eq!(
+        surfaces.path_field,
+        resolve(&theme, SectionId::OverlayInput)
+    );
+    assert_eq!(surfaces.filter.bg, hex("#313233"));
+    assert_eq!(surfaces.tooltip.bg, hex("#414243"));
+    assert_eq!(surfaces.tooltip.fg, hex("#444546"));
+    assert_eq!(surfaces.tooltip.radius, px(7.0));
+    assert!((surfaces.tooltip.opacity - 0.85).abs() < 0.001);
+    assert_eq!(surfaces.tooltip, resolve(&theme, SectionId::OverlayTooltip));
 }
 
 #[gpui_kit::test]

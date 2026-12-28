@@ -12,10 +12,11 @@ use crate::dispatch::Step;
 use crate::gpui_prelude::{App, Entity, KeyDownEvent, Window};
 use crate::hints::HintPanel;
 use crate::input::{edit_text, insert_pasted};
+use crate::layout_metrics::LayoutMetrics;
 use crate::menu::{self, MenuContext, MenuEntry, MenuPanel, MenuRow, MenuTarget};
 use crate::palette;
 use crate::properties::{ChecksumPanel, PropertiesPanel};
-use crate::surface;
+use crate::surface::{SectionId, resolve};
 
 use super::Overlay;
 use super::Root;
@@ -678,21 +679,25 @@ impl Root {
 
     /// The row height of one drawn sidebar row (R-10, D-174).
     fn sidebar_row_height(&self) -> f32 {
-        let sidebar = surface::resolve(&self.theme, "sidebar");
-        if sidebar.shape.row_height.as_f32() > 0.0 {
-            sidebar.shape.row_height.as_f32()
+        let sidebar = resolve(&self.theme, SectionId::Sidebar);
+        let role = LayoutMetrics::for_text_size(sidebar.font.size).sidebar();
+        if role.row_height.as_f32() > 0.0 {
+            role.row_height.as_f32()
         } else {
-            crate::pane::row_height(&surface::resolve(&self.theme, "pane"))
+            let pane = resolve(&self.theme, SectionId::MainPane);
+            crate::pane::row_height(&pane)
         }
     }
 
     /// The height of one sidebar heading row.
     fn sidebar_heading_height(&self) -> f32 {
-        let sidebar = surface::resolve(&self.theme, "sidebar");
-        sidebar.heading.size
-            + sidebar.heading.margin_top.as_f32()
-            + sidebar.heading.padding_top.as_f32()
-            + sidebar.heading.border_width.as_f32()
+        let sidebar = resolve(&self.theme, SectionId::Sidebar);
+        let heading = resolve(&self.theme, SectionId::SidebarHeading);
+        let metrics = LayoutMetrics::for_text_size(sidebar.font.size);
+        heading.heading_size
+            + metrics.heading_margin_top.as_f32()
+            + metrics.heading_padding_top.as_f32()
+            + heading.border.width.as_f32()
     }
 
     /// Count the section headings from the first row through the cursor row.
@@ -774,7 +779,7 @@ impl Root {
         let Some(bounds) = self.pane_content_bounds(id) else {
             return ((260.0, 112.0), None);
         };
-        let surface = surface::resolve(&self.theme, "pane");
+        let surface = resolve(&self.theme, SectionId::MainPane);
         let (_scroll_x, scroll_y) = self.pane_scroll.get(&id).copied().unwrap_or((0.0, 0.0));
         let anchor =
             crate::pane::selected_item_anchor_with(&surface, pane.cursor, -scroll_y, bounds);
@@ -793,16 +798,20 @@ impl Root {
         if inner_width <= 0.0 || inner_height <= 0.0 {
             return None;
         }
-        let sidebar = surface::resolve(&self.theme, "sidebar");
-        let pad_x = sidebar.shape.padding_x.as_f32();
-        let pad_y = sidebar.shape.padding_y.as_f32();
+        let sidebar = resolve(&self.theme, SectionId::Sidebar);
+        let sidebar_role = LayoutMetrics::for_text_size(sidebar.font.size).sidebar();
+        let pad_x = sidebar_role.padding_x.as_f32();
+        let pad_y = sidebar_role.padding_y.as_f32();
         let share = self.sidebar_share;
         if !share.is_finite() || share <= 0.0 {
             return None;
         }
         let width = (inner_width + 2.0 * pad_x) / share;
-        let status = surface::resolve(&self.theme, "status");
-        let height = inner_height + 2.0 * pad_y + status.shape.height.as_f32();
+        let status = resolve(&self.theme, SectionId::MainStatus);
+        let status_height = LayoutMetrics::for_text_size(status.font.size)
+            .status()
+            .height;
+        let height = inner_height + 2.0 * pad_y + status_height.as_f32();
         Some((width, height))
     }
 
@@ -817,24 +826,29 @@ impl Root {
         let gutter = super::drag::RESIZE_GUTTER_WIDTH;
         let main_left = sidebar_width + gutter;
         let main_width = (window_width - main_left).max(0.0);
-        let status = surface::resolve(&self.theme, "status");
-        let regions_height = (window_height - status.shape.height.as_f32()).max(0.0);
-        let line_height = self.theme.text.size * 1.5;
+        let status = resolve(&self.theme, SectionId::MainStatus);
+        let status_height = LayoutMetrics::for_text_size(status.font.size)
+            .status()
+            .height;
+        let regions_height = (window_height - status_height.as_f32()).max(0.0);
+        let header = resolve(&self.theme, SectionId::MainHeader);
+        let header_role = LayoutMetrics::for_text_size(header.font.size).pane_header();
+        let line_height = (header.font.size * std::f32::consts::GOLDEN_RATIO).round();
         let body_top = if self.tab_bar_visible() {
-            let tabbar = surface::resolve(&self.theme, "tabbar");
-            let chip_height = line_height + 2.0 * tabbar.shape.item_padding_y.as_f32();
-            tabbar.shape.add_button_size.as_f32().max(chip_height)
-                + 2.0 * tabbar.shape.padding_y.as_f32()
+            let tabbar = resolve(&self.theme, SectionId::MainTabbar);
+            let tabbar_role = LayoutMetrics::for_text_size(tabbar.font.size).tabbar();
+            let chip_height = line_height + 2.0 * tabbar_role.item_padding_y.as_f32();
+            tabbar_role.add_button_size.as_f32().max(chip_height)
+                + 2.0 * tabbar_role.padding_y.as_f32()
         } else {
             0.0
         };
         let body_height = (regions_height - body_top).max(0.0);
         let rect = (main_left, body_top, main_width, body_height);
         let (left, mut top, width, mut height) = self.split_pane_rect(pane_id, rect);
-        let header = surface::resolve(&self.theme, "pane_header");
         let header_height = line_height
-            + 2.0 * header.shape.item_padding_y.as_f32()
-            + 2.0 * header.shape.padding_y.as_f32()
+            + 2.0 * header_role.item_padding_y.as_f32()
+            + 2.0 * header_role.padding_y.as_f32()
             + header.border.width.as_f32();
         top += header_height;
         height = (height - header_height).max(0.0);

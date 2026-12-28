@@ -16,7 +16,10 @@ pub mod servers;
 pub mod sidebar;
 pub mod theme;
 
-pub use config::{Config, ConfirmDelete, DetailsColumn, LineMode, SearchEngine, SortName};
+pub use config::{
+    Config, ConfirmDelete, DetailsColumn, LineMode, SearchEngine, SortName, ThemeMode,
+    update_general_theme_text,
+};
 pub use error::ConfigError;
 pub use favorites::{
     FavoriteRow, FavoritesData, favorites_text, parse_favorites, parse_rows, rows_text,
@@ -25,7 +28,10 @@ pub use keymap::Keymap;
 pub use keymap_edit::{BindingRow, read_bindings, write_bindings};
 pub use servers::{ServerRow, add_server, parse_servers, remove_server, servers_text};
 pub use sidebar::{SidebarPersist, parse_sidebar, sidebar_text};
-pub use theme::Theme;
+pub use theme::{
+    IconOverrides, MainTheme, MetricsOverrides, OverlayTheme, PaletteOverrides, SectionStyle,
+    ShadowOverrides, SidebarTheme, Theme, TypographyOverrides,
+};
 
 use std::path::Path;
 
@@ -66,7 +72,8 @@ pub struct Loaded {
 pub fn load_dir(dir: &Path) -> Result<Loaded, ConfigError> {
     let config = Config::from_path(&dir.join(defaults::CONFIG_FILE))?;
     let keymap = Keymap::from_path(&dir.join(defaults::KEYMAP_FILE))?;
-    let theme = Theme::from_path(&dir.join(defaults::THEME_FILE))?;
+    let mut theme = Theme::from_path(&dir.join(defaults::THEME_FILE))?;
+    theme.mode = config.general.theme;
     Ok(Loaded {
         config,
         keymap,
@@ -102,4 +109,23 @@ pub fn write_defaults(dir: &Path) -> Result<Vec<std::path::PathBuf>, ConfigError
         written.push(path);
     }
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_dir_sets_the_theme_mode_from_general_theme() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        write_defaults(dir.path()).expect("the default files");
+        let config_path = dir.path().join(defaults::CONFIG_FILE);
+        let text = std::fs::read_to_string(&config_path).expect("the config text");
+        let text = update_general_theme_text(&text, ThemeMode::Light).expect("the theme update");
+        std::fs::write(&config_path, text).expect("the config write");
+
+        let loaded = load_dir(dir.path()).expect("the config files load");
+        assert_eq!(loaded.config.general.theme, ThemeMode::Light);
+        assert_eq!(loaded.theme.mode, ThemeMode::Light);
+    }
 }

@@ -10,14 +10,14 @@ use bower_config::Theme;
 use bower_core::{PlaceKind, SidebarSection, SidebarState, section_of};
 use bower_shared::{IconId, Location, Scheme};
 
-use crate::colour::token;
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     Rgba, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window,
     anchored, deferred, div, point, px,
 };
-use crate::surface::{self, ResolvedSurface};
+use crate::layout_metrics::{LayoutMetrics, RoleMetrics};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 /// The badge text of one remote favorite or saved server row (R-11, R-14).
 pub const SSH_BADGE: &str = "SSH";
@@ -265,22 +265,23 @@ impl SidebarView {
     ///
     /// All rows share the single sidebar icon colour and the enlarged icon
     /// size (R-8, D-4). A missing favorite dims its icon (R-17).
-    fn icon_element(&self, style: &ResolvedSurface, row: &SidebarRow) -> Div {
+    fn icon_element(&self, style: &ResolvedSection, row: &SidebarRow) -> Div {
         let colour = if self.state.missing_places.contains(&row.at) {
-            style.hidden_fg
+            style.hidden
         } else {
-            style.icon.get("sidebar").copied().unwrap_or(style.muted_fg)
+            style.icons.sidebar
         };
+        let role = LayoutMetrics::for_text_size(style.font.size).sidebar();
         div()
             .flex_shrink_0()
-            .w(style.shape.icon_width)
-            .text_size(px(style.shape.icon_size))
+            .w(role.icon_width)
+            .text_size(px(style.icon_size))
             .text_color(colour)
             .child(self.row_icon(row))
     }
 
-    /// Apply the body font of one resolved surface to an element.
-    fn body_font(element: Div, style: &ResolvedSurface) -> Div {
+    /// Apply the body font of one resolved section to an element.
+    fn body_font(element: Div, style: &ResolvedSection) -> Div {
         let mut element = element.text_size(px(style.font.size)).text_color(style.fg);
         if let Some(family) = &style.font.family {
             element = element.font_family(family.clone());
@@ -297,7 +298,7 @@ impl SidebarView {
     }
 
     /// The muted free-space suffix of one device row (R-13).
-    fn free_suffix(&self, style: &ResolvedSurface, row: &SidebarRow) -> Option<Div> {
+    fn free_suffix(&self, style: &ResolvedSection, row: &SidebarRow) -> Option<Div> {
         if self.place_kind(row.index) != Some(PlaceKind::Device) {
             return None;
         }
@@ -305,8 +306,8 @@ impl SidebarView {
         Some(
             div()
                 .flex_shrink_0()
-                .text_size(px(style.heading.size))
-                .text_color(style.muted_fg)
+                .text_size(px(style.small_size))
+                .text_color(style.muted)
                 .child(free_space_label(free)),
         )
     }
@@ -315,41 +316,43 @@ impl SidebarView {
     ///
     /// The control keeps its width at all times, so a hover never moves the
     /// row name (AG-2).
-    fn eject_control(&self, style: &ResolvedSurface, row: &SidebarRow) -> Option<Div> {
+    fn eject_control(&self, style: &ResolvedSection, row: &SidebarRow) -> Option<Div> {
         if self.place_kind(row.index) != Some(PlaceKind::Device) {
             return None;
         }
         let colour = if self.hover == Some(row.index) {
             style.fg
         } else {
-            token(&self.theme, "palette", "transparent")
+            style.clear
         };
+        let role = LayoutMetrics::for_text_size(style.font.size).sidebar();
         Some(
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .w(style.shape.icon_width)
-                .text_size(px(style.shape.icon_size))
+                .w(role.icon_width)
+                .text_size(px(style.icon_size))
                 .text_color(colour)
                 .child(crate::icons::eject_icon()),
         )
     }
 
     /// One status dot of a sidebar row.
-    fn indicator_dot(style: &ResolvedSurface, colour: Rgba) -> Div {
+    fn indicator_dot(style: &ResolvedSection, colour: Rgba) -> Div {
+        let role = LayoutMetrics::for_text_size(style.font.size).sidebar();
         div()
             .flex_shrink_0()
-            .w(style.shape.indicator_size)
-            .h(style.shape.indicator_size)
-            .ml(style.shape.indicator_gap)
-            .rounded(style.shape.indicator_size)
+            .w(role.indicator_size)
+            .h(role.indicator_size)
+            .ml(role.indicator_gap)
+            .rounded(role.indicator_size)
             .bg(colour)
     }
 
     /// The accent status dot of one connected remote row (R-16).
-    fn remote_dot(&self, style: &ResolvedSurface, row: &SidebarRow) -> Option<Div> {
+    fn remote_dot(&self, style: &ResolvedSection, row: &SidebarRow) -> Option<Div> {
         if self.place_kind(row.index) != Some(PlaceKind::Server) {
             return None;
         }
@@ -363,7 +366,7 @@ impl SidebarView {
     }
 
     /// The subtle dot of a non-empty Trash row (R-17).
-    fn trash_dot(&self, style: &ResolvedSurface, row: &SidebarRow) -> Option<Div> {
+    fn trash_dot(&self, style: &ResolvedSection, row: &SidebarRow) -> Option<Div> {
         if row.icon.as_str() != "trash" || !self.state.trash_has_items {
             return None;
         }
@@ -414,20 +417,54 @@ impl SidebarView {
     }
 
     /// One plain-text section heading (R-6).
-    fn heading_element(style: &ResolvedSurface, label: &'static str, highlighted: bool) -> Div {
+    fn heading_element(
+        style: &ResolvedSection,
+        heading_style: &ResolvedSection,
+        label: &'static str,
+        highlighted: bool,
+    ) -> Div {
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
         let mut heading = div()
-            .mt(style.heading.margin_top)
-            .pt(style.heading.padding_top)
-            .border_t(style.heading.border_width)
-            .border_color(style.heading.border_color)
-            .text_size(px(style.heading.size))
-            .text_color(style.heading.color)
+            .mt(metrics.heading_margin_top)
+            .pt(metrics.heading_padding_top)
+            .border_t(heading_style.border.width)
+            .border_color(heading_style.border.color)
+            .text_size(px(heading_style.heading_size))
+            .text_color(heading_style.fg)
             .truncate()
             .child(label);
         if highlighted {
             heading = heading.bg(style.marked_bg);
         }
         heading
+    }
+
+    /// The heading of one anchor row, when the row starts a section (R-6).
+    fn heading_for(
+        &self,
+        style: &ResolvedSection,
+        heading_style: &ResolvedSection,
+        headings: &[(usize, SidebarSection, &'static str)],
+        index: usize,
+    ) -> Option<Div> {
+        let (_, _, label) = headings.iter().find(|(at, _, _)| *at == index)?;
+        Some(Self::heading_element(
+            style,
+            heading_style,
+            label,
+            self.heading_highlight == Some(index),
+        ))
+    }
+
+    /// The scroll column of the sidebar rows (R-14).
+    fn rows_scroll(&self, role: &RoleMetrics) -> Stateful<Div> {
+        self.scroll_container()
+            .flex()
+            .flex_col()
+            .gap(role.gap)
+            .w_full()
+            .flex_1()
+            .min_h(role.min_height)
     }
 
     /// The identified vertical scroll container of the sidebar rows (R-14).
@@ -442,21 +479,25 @@ impl SidebarView {
     /// The clamped top-left origin of one hover tooltip (R-9).
     fn tooltip_origin(
         &self,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
         name: &str,
         anchor: (f32, f32),
         window_size: (f32, f32),
     ) -> (f32, f32) {
-        let padding_x = style.shape.padding_x.as_f32();
-        let padding_y = style.shape.padding_y.as_f32();
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.tooltip();
+        let padding_x = role.padding_x.as_f32();
+        let padding_y = role.padding_y.as_f32();
         let width = name.chars().count() as f32 * style.font.size + padding_x + padding_x;
         let height = style.font.size + padding_y + padding_y;
-        let at = (anchor.0, anchor.1 + style.shape.tooltip_gap.as_f32());
+        let at = (anchor.0, anchor.1 + metrics.tooltip_gap().as_f32());
         crate::menu::clamp_menu_origin(at, (width, height), window_size)
     }
 
     /// The floating panel of one hover tooltip (R-9).
-    fn tooltip_panel(&self, style: &ResolvedSurface, name: &str) -> Div {
+    fn tooltip_panel(&self, style: &ResolvedSection, name: &str) -> Div {
+        let metrics = LayoutMetrics::for_text_size(style.font.size);
+        let role = metrics.tooltip();
         let text = div()
             .id("sidebar-tooltip")
             .test_support()
@@ -465,9 +506,9 @@ impl SidebarView {
             div()
                 .flex()
                 .flex_col()
-                .gap(style.shape.gap)
-                .px(style.shape.padding_x)
-                .py(style.shape.padding_y)
+                .gap(role.gap)
+                .px(role.padding_x)
+                .py(role.padding_y)
                 .bg(style.bg)
                 .border(style.border.width)
                 .border_color(style.border.color)
@@ -483,10 +524,10 @@ impl SidebarView {
     /// The floating full-name tooltip of the hovered row (R-9).
     ///
     /// The tooltip clamps inside the window bounds and takes no layout space
-    /// of the sidebar (AG-2). It uses the existing `hint` surface style.
+    /// of the sidebar (AG-2). It uses the tooltip section style.
     pub fn tooltip_element(&self, window_size: (f32, f32)) -> Option<AnyElement> {
         let (_, name, anchor) = self.hover_tooltip.as_ref()?;
-        let style = surface::resolve(&self.theme, "hint");
+        let style = resolve(&self.theme, SectionId::OverlayTooltip);
         let origin = self.tooltip_origin(&style, name, *anchor, window_size);
         let anchored_tooltip = anchored()
             .position(point(px(origin.0), px(origin.1)))
@@ -542,23 +583,15 @@ impl SidebarView {
         mut on_heading: impl FnMut(usize, Div) -> AnyElement,
         mut on_eject: impl FnMut(usize, Stateful<Div>) -> AnyElement,
     ) -> Div {
-        let style = surface::resolve(&self.theme, "sidebar");
+        let style = resolve(&self.theme, SectionId::Sidebar);
+        let heading_style = resolve(&self.theme, SectionId::SidebarHeading);
+        let role = LayoutMetrics::for_text_size(style.font.size).sidebar();
         let rows = self.rows();
         let headings = self.headings();
-        let transparent = token(&self.theme, "palette", "transparent");
         let empty = rows.is_empty();
-        let mut scroll = self
-            .scroll_container()
-            .flex()
-            .flex_col()
-            .gap(style.shape.gap)
-            .w_full()
-            .flex_1()
-            .min_h(style.shape.min_height);
+        let mut scroll = self.rows_scroll(&role);
         for row in rows {
-            if let Some((_, _, label)) = headings.iter().find(|(at, _, _)| *at == row.index) {
-                let heading =
-                    Self::heading_element(&style, label, self.heading_highlight == Some(row.index));
+            if let Some(heading) = self.heading_for(&style, &heading_style, &headings, row.index) {
                 scroll = scroll.child(on_heading(row.index, heading));
             }
             if self.row_is_collapsed(&row) {
@@ -567,7 +600,7 @@ impl SidebarView {
             let current = self.focused && row.index == self.state.cursor;
             let active = self.active_location.as_ref() == Some(&row.at);
             let emphasis = current || active;
-            let mut line = self.row_base(&style, &row, emphasis, transparent);
+            let mut line = self.row_base(&style, &role, &row, emphasis);
             if let Some(control) = self.eject_control(&style, &row) {
                 line = line.child(on_eject(
                     row.index,
@@ -579,26 +612,36 @@ impl SidebarView {
             scroll = scroll.child(on_row(row.index, line));
         }
         if empty {
-            let heading =
-                Self::heading_element(&style, "Places", self.heading_highlight == Some(0));
+            let label = "Places";
+            let heading = Self::heading_element(
+                &style,
+                &heading_style,
+                label,
+                self.heading_highlight == Some(0),
+            );
             scroll = scroll.child(on_heading(0, heading));
         }
-        self.sidebar_frame(&style, scroll)
+        self.sidebar_frame(&style, &role, scroll)
     }
 
     /// Wrap the scrolled rows in the sidebar surface frame.
-    fn sidebar_frame(&self, style: &ResolvedSurface, scroll: impl IntoElement) -> Div {
+    fn sidebar_frame(
+        &self,
+        style: &ResolvedSection,
+        role: &RoleMetrics,
+        scroll: impl IntoElement,
+    ) -> Div {
         Self::body_font(
             div()
                 .flex()
                 .flex_col()
-                .gap(style.shape.gap)
+                .gap(role.gap)
                 .w_full()
                 .h_full()
-                .min_w(style.shape.min_width)
+                .min_w(role.min_width)
                 .overflow_hidden()
-                .px(style.shape.padding_x)
-                .py(style.shape.padding_y)
+                .px(role.padding_x)
+                .py(role.padding_y)
                 .bg(style.bg)
                 .opacity(style.opacity)
                 .shadow(style.shadow.boxes.clone())
@@ -617,27 +660,27 @@ impl SidebarView {
     /// Build one sidebar row without its cues or highlight (R-13, R-12).
     fn row_base(
         &self,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
+        role: &RoleMetrics,
         row: &SidebarRow,
         emphasis: bool,
-        transparent: Rgba,
     ) -> Div {
         let reorder = self.reorder_target == Some(row.index);
         let missing = self.state.missing_places.contains(&row.at);
         let marker = if emphasis || reorder {
             style.border.focus_color
         } else {
-            transparent
+            style.clear
         };
         let mut line = div()
             .flex()
             .flex_row()
             .items_center()
             .w_full()
-            .min_w(style.shape.min_width)
+            .min_w(role.min_width)
             .overflow_hidden()
-            .gap(style.shape.item_gap)
-            .text_color(if missing { style.hidden_fg } else { style.fg })
+            .gap(role.item_gap)
+            .text_color(if missing { style.hidden } else { style.fg })
             .border_l(style.border.focus_width)
             .border_color(marker)
             .rounded(style.radius)
@@ -645,7 +688,7 @@ impl SidebarView {
             .child(
                 div()
                     .flex_1()
-                    .min_w(style.shape.min_width)
+                    .min_w(role.min_width)
                     .truncate()
                     .id(("sidebar-name", row.index))
                     .test_support()
@@ -661,7 +704,7 @@ impl SidebarView {
 
     /// Append the free-space, status, and badge cues of one row (R-13, R-16,
     /// R-17).
-    fn row_cues(&self, mut line: Div, style: &ResolvedSurface, row: &SidebarRow) -> Div {
+    fn row_cues(&self, mut line: Div, style: &ResolvedSection, row: &SidebarRow) -> Div {
         if let Some(suffix) = self.free_suffix(style, row) {
             line = line.child(suffix.id(("sidebar-free", row.index)).test_support());
         }
@@ -675,7 +718,7 @@ impl SidebarView {
             line = line.child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(style.heading.size))
+                    .text_size(px(style.small_size))
                     .text_color(style.accent)
                     .id(("sidebar-badge", row.index))
                     .aria_label(SSH_BADGE)
@@ -690,7 +733,7 @@ impl SidebarView {
     fn row_background(
         &self,
         mut line: Div,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
         row: &SidebarRow,
         emphasis: bool,
     ) -> Div {
@@ -793,33 +836,26 @@ mod tests {
         Theme::from_text(
             Path::new("/tmp/sidebar-theme.toml"),
             &format!(
-                "{}\n[surface.sidebar]\n\
+                "{}\n[typography]\nheading_size = 10.0\n\
+                 \n[icons]\ndir = \"#616263\"\nsidebar = \"#212223\"\n\
+                 \n[sidebar]\n\
                  bg = \"#010203\"\n\
                  fg = \"#111213\"\n\
-                 muted_fg = \"#212223\"\n\
+                 muted = \"#212223\"\n\
                  hover_bg = \"#313233\"\n\
                  active_bg = \"#414243\"\n\
                  marked_bg = \"#515253\"\n\
-                 icon.dir = \"#616263\"\n\
-                 font.family = \"Iosevka\"\n\
-                 font.size = 14.0\n\
-                 font.weight = 600.0\n\
-                 heading.size = 10.0\n\
-                 heading.color = \"#717273\"\n\
-                 heading.margin_top = 2.0\n\
-                 heading.padding_top = 3.0\n\
-                 heading.border_color = \"#818283\"\n\
-                 heading.border_width = 4.0\n\
-                 border.focus_color = \"#919293\"\n\
-                 border.focus_width = 5.0\n\
+                 font_family = \"Iosevka\"\n\
+                 font_size = 14.0\n\
+                 font_weight = 600.0\n\
+                 focus_color = \"#919293\"\n\
+                 focus_width = 5.0\n\
                  radius = 7.0\n\
-                 shape.padding_x = 11.0\n\
-                 shape.padding_y = 12.0\n\
-                 shape.gap = 8.0\n\
-                 shape.item_gap = 9.0\n\
-                 shape.icon_width = 15.0\n\
-                 shape.min_width = 13.0\n\
-                 opacity = 0.8\n",
+                 opacity = 0.8\n\
+                 \n[sidebar.heading]\n\
+                 fg = \"#717273\"\n\
+                 border_color = \"#818283\"\n\
+                 border_width = 4.0\n",
                 defaults::THEME_TEXT
             ),
         )
@@ -852,29 +888,29 @@ mod tests {
         }
     }
 
+    fn assert_default_column_padding(column: &StyleRefinement) {
+        assert_eq!(column.padding.left, Some(px(8.0).into()));
+        assert_eq!(column.padding.right, Some(px(8.0).into()));
+        assert_eq!(column.padding.top, Some(px(6.0).into()));
+        assert_eq!(column.padding.bottom, Some(px(6.0).into()));
+        assert_eq!(column.gap.width, Some(px(2.0).into()));
+        assert_eq!(column.gap.height, Some(px(2.0).into()));
+    }
+
     #[test]
-    fn the_default_sidebar_keeps_the_surface_map_look() {
+    fn the_default_sidebar_column_and_heading_keep_the_look() {
         let theme = shipped_theme();
+        let style = resolve(&theme, SectionId::Sidebar);
+        let heading_style = resolve(&theme, SectionId::SidebarHeading);
         let view = SidebarView::new(state(), true, theme.clone());
         let captured = capture(&view);
-        let bg = token(&theme, "region", "sidebar_bg");
-        let fg = token(&theme, "row", "name");
-        let meta = token(&theme, "row", "meta");
-        let accent = token(&theme, "palette", "accent");
-        let cursor_bg = token(&theme, "row", "cursor_bg");
-        let transparent = token(&theme, "palette", "transparent");
 
-        assert_eq!(captured.column.background, Some(bg.into()));
-        assert_eq!(captured.column.padding.left, Some(px(8.0).into()));
-        assert_eq!(captured.column.padding.right, Some(px(8.0).into()));
-        assert_eq!(captured.column.padding.top, Some(px(6.0).into()));
-        assert_eq!(captured.column.padding.bottom, Some(px(6.0).into()));
-        assert_eq!(captured.column.gap.width, Some(px(2.0).into()));
-        assert_eq!(captured.column.gap.height, Some(px(2.0).into()));
-        assert_eq!(captured.column.text.font_size, Some(px(12.0).into()));
-        assert_eq!(captured.column.text.color, Some(fg.into()));
-        assert_eq!(captured.column.text.font_family, None);
-        assert_eq!(captured.column.text.font_weight, None);
+        assert_eq!(captured.column.background, Some(style.bg.into()));
+        assert_default_column_padding(&captured.column);
+        assert_eq!(captured.column.text.font_size, Some(px(13.0).into()));
+        assert_eq!(captured.column.text.color, Some(style.fg.into()));
+        assert_eq!(captured.column.text.font_family, Some("monospace".into()));
+        assert_eq!(captured.column.text.font_weight, Some(FontWeight(400.0)));
         assert_eq!(captured.column.opacity, Some(1.0));
         assert!(
             captured
@@ -890,39 +926,52 @@ mod tests {
         assert_eq!(heading.margin.top, Some(px(4.0).into()));
         assert_eq!(heading.padding.top, Some(px(6.0).into()));
         assert_eq!(heading.border_widths.top, Some(px(1.0).into()));
-        assert_eq!(heading.border_color, Some(meta.into()));
-        assert_eq!(heading.text.font_size, Some(px(11.0).into()));
-        assert_eq!(heading.text.color, Some(meta.into()));
+        assert_eq!(
+            heading.border_color,
+            Some(heading_style.border.color.into())
+        );
+        assert_eq!(
+            heading.text.font_size,
+            Some(px(heading_style.heading_size).into())
+        );
+        assert_eq!(heading.text.color, Some(heading_style.fg.into()));
+    }
+
+    #[test]
+    fn the_default_sidebar_rows_and_icons_keep_the_look() {
+        let theme = shipped_theme();
+        let style = resolve(&theme, SectionId::Sidebar);
+        let view = SidebarView::new(state(), true, theme.clone());
+        let captured = capture(&view);
 
         let (index, current) = &captured.rows[0];
         assert_eq!(*index, 0);
         assert_eq!(current.gap.width, Some(px(6.0).into()));
         assert_eq!(current.border_widths.left, Some(px(2.0).into()));
-        assert_eq!(current.border_color, Some(accent.into()));
+        assert_eq!(current.border_color, Some(style.border.focus_color.into()));
         assert_eq!(current.corner_radii.top_left, Some(px(0.0).into()));
-        assert_eq!(current.background, Some(cursor_bg.into()));
-        assert_eq!(current.text.color, Some(fg.into()));
+        assert_eq!(current.background, Some(style.active_bg.into()));
+        assert_eq!(current.text.color, Some(style.fg.into()));
         assert_eq!(current.size.height, None);
         assert_eq!(current.align_items, Some(AlignItems::Center));
 
         let (_, idle) = &captured.rows[1];
-        assert_eq!(idle.border_color, Some(transparent.into()));
+        assert_eq!(idle.border_color, Some(style.clear.into()));
         assert_eq!(idle.background, None);
         assert_eq!(idle.size.height, None);
 
-        let style = surface::resolve(&theme, "sidebar");
         let rows = view.rows();
         let mut home = view.icon_element(&style, &rows[0]);
         assert_eq!(home.style().size.width, Some(px(18.0).into()));
         assert_eq!(home.style().text.font_size, Some(px(15.0).into()));
-        assert_eq!(home.style().text.color, Some(meta.into()));
+        assert_eq!(home.style().text.color, Some(style.icons.sidebar.into()));
         let mut work = view.icon_element(&style, &rows[1]);
         assert_eq!(work.style().text.font_size, Some(px(15.0).into()));
-        assert_eq!(work.style().text.color, Some(meta.into()));
+        assert_eq!(work.style().text.color, Some(style.icons.sidebar.into()));
     }
 
     #[test]
-    fn a_sidebar_surface_override_reaches_the_drawn_sidebar() {
+    fn a_sidebar_section_override_reaches_the_drawn_sidebar() {
         let theme = sidebar_override_theme();
         let mut view = SidebarView::new(state(), true, theme);
         view.heading_highlight = Some(0);
@@ -931,13 +980,8 @@ mod tests {
         let captured = capture(&view);
 
         assert_eq!(captured.column.background, Some(hex("#010203").into()));
-        assert_eq!(captured.column.padding.left, Some(px(11.0).into()));
-        assert_eq!(captured.column.padding.right, Some(px(11.0).into()));
-        assert_eq!(captured.column.padding.top, Some(px(12.0).into()));
-        assert_eq!(captured.column.padding.bottom, Some(px(12.0).into()));
-        assert_eq!(captured.column.gap.width, Some(px(8.0).into()));
-        assert_eq!(captured.column.gap.height, Some(px(8.0).into()));
-        assert_eq!(captured.column.min_size.width, Some(px(13.0).into()));
+        assert_default_column_padding(&captured.column);
+        assert_eq!(captured.column.min_size.width, Some(px(0.0).into()));
         assert_eq!(captured.column.text.font_family.as_deref(), Some("Iosevka"));
         assert_eq!(captured.column.text.font_weight, Some(FontWeight(600.0)));
         assert_eq!(captured.column.text.font_size, Some(px(14.0).into()));
@@ -945,8 +989,8 @@ mod tests {
         assert_eq!(captured.column.opacity, Some(0.8));
 
         let (_, heading) = &captured.headings[0];
-        assert_eq!(heading.margin.top, Some(px(2.0).into()));
-        assert_eq!(heading.padding.top, Some(px(3.0).into()));
+        assert_eq!(heading.margin.top, Some(px(4.0).into()));
+        assert_eq!(heading.padding.top, Some(px(6.0).into()));
         assert_eq!(heading.border_widths.top, Some(px(4.0).into()));
         assert_eq!(heading.border_color, Some(hex("#818283").into()));
         assert_eq!(heading.text.font_size, Some(px(10.0).into()));
@@ -957,7 +1001,7 @@ mod tests {
         assert_eq!(current.background, Some(hex("#414243").into()));
         assert_eq!(current.border_color, Some(hex("#919293").into()));
         assert_eq!(current.border_widths.left, Some(px(5.0).into()));
-        assert_eq!(current.gap.width, Some(px(9.0).into()));
+        assert_eq!(current.gap.width, Some(px(6.0).into()));
         assert_eq!(current.corner_radii.top_left, Some(px(7.0).into()));
         assert_eq!(current.corner_radii.bottom_right, Some(px(7.0).into()));
         assert_eq!(current.text.color, Some(hex("#111213").into()));
@@ -969,10 +1013,10 @@ mod tests {
         let (_, hovered) = &captured.rows[2];
         assert_eq!(hovered.background, Some(hex("#313233").into()));
 
-        let style = surface::resolve(&view.theme, "sidebar");
+        let style = resolve(&view.theme, SectionId::Sidebar);
         let rows = view.rows();
         let mut work = view.icon_element(&style, &rows[1]);
-        assert_eq!(work.style().size.width, Some(px(15.0).into()));
+        assert_eq!(work.style().size.width, Some(px(18.0).into()));
         assert_eq!(work.style().text.color, Some(hex("#212223").into()));
     }
 
@@ -1200,23 +1244,15 @@ mod tests {
             favorite_files: Vec::new(),
             ..SidebarState::default()
         };
+        let style = resolve(&theme, SectionId::Sidebar);
         let mut view = SidebarView::new(state, true, theme.clone());
         view.hover = Some(1);
         let captured = capture(&view);
         let current = &captured.rows[0].1;
-        assert_eq!(
-            current.background,
-            Some(token(&theme, "row", "cursor_bg").into())
-        );
-        assert_eq!(
-            current.border_color,
-            Some(token(&theme, "palette", "accent").into())
-        );
+        assert_eq!(current.background, Some(style.active_bg.into()));
+        assert_eq!(current.border_color, Some(style.border.focus_color.into()));
         let hovered = &captured.rows[1].1;
-        assert_eq!(
-            hovered.background,
-            Some(token(&theme, "row", "hover_bg").into())
-        );
+        assert_eq!(hovered.background, Some(style.hover_bg.into()));
         let idle = &captured.rows[2].1;
         assert_eq!(idle.background, None);
     }
@@ -1266,40 +1302,37 @@ mod tests {
         let theme = Theme::default();
         let state = state();
         let target = state.places[1].at.clone();
+        let style = resolve(&theme, SectionId::Sidebar);
         let mut view = SidebarView::new(state, false, theme.clone());
         view.active_location = Some(target);
         let captured = capture(&view);
         let cursor = &captured.rows[0].1;
         assert_eq!(cursor.background, None);
-        assert_eq!(
-            cursor.border_color,
-            Some(token(&theme, "palette", "transparent").into())
-        );
+        assert_eq!(cursor.border_color, Some(style.clear.into()));
         let active = &captured.rows[1].1;
-        assert_eq!(
-            active.background,
-            Some(token(&theme, "row", "cursor_bg").into())
-        );
-        assert_eq!(
-            active.border_color,
-            Some(token(&theme, "palette", "accent").into())
-        );
+        assert_eq!(active.background, Some(style.active_bg.into()));
+        assert_eq!(active.border_color, Some(style.border.focus_color.into()));
+    }
+
+    fn device_state() -> SidebarState {
+        SidebarState {
+            places: vec![
+                place("Home", "home", "/home/ada", PlaceKind::Fixed),
+                place("USB", "mount", "/media/usb", PlaceKind::Device),
+            ],
+            ..SidebarState::default()
+        }
     }
 
     #[test]
     fn device_rows_show_compact_free_space_and_eject_on_hover() {
         let theme = Theme::default();
         let at = Location::new_local("/media/usb");
-        let mut state = SidebarState {
-            places: vec![
-                place("Home", "home", "/home/ada", PlaceKind::Fixed),
-                place("USB", "mount", "/media/usb", PlaceKind::Device),
-            ],
-            ..SidebarState::default()
-        };
+        let mut state = device_state();
         state.device_free.insert(at, 42 * 1024 * 1024 * 1024);
         let mut view = SidebarView::new(state, true, theme.clone());
-        let style = surface::resolve(&theme, "sidebar");
+        let style = resolve(&theme, SectionId::Sidebar);
+        let role = LayoutMetrics::for_text_size(style.font.size).sidebar();
         let rows = view.rows();
         assert_eq!(free_space_label(42 * 1024 * 1024 * 1024), "42G");
         assert_eq!(free_space_label(1536), "1.5K");
@@ -1308,28 +1341,22 @@ mod tests {
         let mut suffix = view
             .free_suffix(&style, &rows[1])
             .expect("a device row shows free space");
-        assert_eq!(suffix.style().text.color, Some(style.muted_fg.into()));
+        assert_eq!(suffix.style().text.color, Some(style.muted.into()));
         assert_eq!(
             suffix.style().text.font_size,
-            Some(px(style.heading.size).into())
+            Some(px(style.small_size).into())
         );
         assert!(view.free_suffix(&style, &rows[0]).is_none());
 
         let mut hidden = view
             .eject_control(&style, &rows[1])
             .expect("a device row shows an eject control");
-        assert_eq!(
-            hidden.style().size.width,
-            Some(style.shape.icon_width.into())
-        );
+        assert_eq!(hidden.style().size.width, Some(role.icon_width.into()));
         assert_eq!(
             hidden.style().text.font_size,
-            Some(px(style.shape.icon_size).into())
+            Some(px(style.icon_size).into())
         );
-        assert_eq!(
-            hidden.style().text.color,
-            Some(token(&theme, "palette", "transparent").into())
-        );
+        assert_eq!(hidden.style().text.color, Some(style.clear.into()));
         assert!(view.eject_control(&style, &rows[0]).is_none());
 
         view.hover = Some(1);
@@ -1362,26 +1389,18 @@ mod tests {
             ..SidebarState::default()
         };
         let mut view = SidebarView::new(state, true, theme.clone());
-        let style = surface::resolve(&theme, "sidebar");
+        let style = resolve(&theme, SectionId::Sidebar);
+        let role = LayoutMetrics::for_text_size(style.font.size).sidebar();
         let rows = view.rows();
         assert!(view.remote_dot(&style, &rows[0]).is_none());
         view.connected_destinations.insert("box".to_string());
         let mut dot = view
             .remote_dot(&style, &rows[0])
             .expect("a connected server row shows a dot");
-        assert_eq!(
-            dot.style().size.width,
-            Some(style.shape.indicator_size.into())
-        );
-        assert_eq!(
-            dot.style().size.height,
-            Some(style.shape.indicator_size.into())
-        );
+        assert_eq!(dot.style().size.width, Some(role.indicator_size.into()));
+        assert_eq!(dot.style().size.height, Some(role.indicator_size.into()));
         assert_eq!(dot.style().background, Some(style.accent.into()));
-        assert_eq!(
-            dot.style().margin.left,
-            Some(style.shape.indicator_gap.into())
-        );
+        assert_eq!(dot.style().margin.left, Some(role.indicator_gap.into()));
         assert!(view.remote_dot(&style, &rows[1]).is_none());
         assert!(view.remote_dot(&style, &rows[2]).is_none());
     }
@@ -1396,15 +1415,18 @@ mod tests {
         let view = SidebarView::new(state, true, theme.clone());
         let captured = capture(&view);
         let rows = view.rows();
-        let style = surface::resolve(&theme, "sidebar");
+        let style = resolve(&theme, SectionId::Sidebar);
         let dim = &captured.rows[2].1;
-        assert_eq!(dim.text.color, Some(style.hidden_fg.into()));
+        assert_eq!(dim.text.color, Some(style.hidden.into()));
         let visible = &captured.rows[0].1;
         assert_eq!(visible.text.color, Some(style.fg.into()));
         let mut dim_icon = view.icon_element(&style, &rows[2]);
-        assert_eq!(dim_icon.style().text.color, Some(style.hidden_fg.into()));
+        assert_eq!(dim_icon.style().text.color, Some(style.hidden.into()));
         let mut normal_icon = view.icon_element(&style, &rows[0]);
-        assert_eq!(normal_icon.style().text.color, Some(style.muted_fg.into()));
+        assert_eq!(
+            normal_icon.style().text.color,
+            Some(style.icons.sidebar.into())
+        );
     }
 
     #[test]
@@ -1423,7 +1445,7 @@ mod tests {
             ..SidebarState::default()
         };
         let mut view = SidebarView::new(state, true, theme.clone());
-        let style = surface::resolve(&theme, "sidebar");
+        let style = resolve(&theme, SectionId::Sidebar);
         let rows = view.rows();
         assert!(view.trash_dot(&style, &rows[1]).is_none());
         assert!(view.trash_dot(&style, &rows[0]).is_none());
@@ -1441,7 +1463,7 @@ mod tests {
         let mut view = SidebarView::new(state(), true, theme.clone());
         view.reorder_target = Some(1);
         let captured = capture(&view);
-        let style = surface::resolve(&theme, "sidebar");
+        let style = resolve(&theme, SectionId::Sidebar);
         let target = &captured.rows[1].1;
         assert_eq!(
             target.border_widths.top,
@@ -1464,12 +1486,12 @@ mod tests {
     }
 
     #[test]
-    fn hover_tooltip_uses_the_hint_surface_and_clamps_to_the_window() {
+    fn hover_tooltip_uses_the_tooltip_section_and_clamps_to_the_window() {
         let theme = Theme::default();
         let mut view = SidebarView::new(state(), true, theme.clone());
         let window = (800.0, 600.0);
         assert!(view.tooltip_element(window).is_none());
-        let style = surface::resolve(&theme, "hint");
+        let style = resolve(&theme, SectionId::OverlayTooltip);
         let name = "a very long sidebar row name that truncates";
         let anchor = (795.0, 595.0);
         view.hover_tooltip = Some((1, name.to_string(), anchor));

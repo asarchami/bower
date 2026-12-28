@@ -292,6 +292,8 @@ pub struct AppState {
     pub favorite_files_cursor: usize,
     /// The columns of every pane row (R-35).
     pub linemode: bower_config::LineMode,
+    /// The active built-in theme preset (R-7, R-8).
+    pub theme_mode: bower_config::ThemeMode,
     /// True when the tab bar hides with one tab (R-10, A-2).
     pub auto_hide_single_tab: bool,
     /// The live config values of the core (R-6).
@@ -366,6 +368,7 @@ impl Default for AppState {
             favorite_files_open: false,
             favorite_files_cursor: 0,
             linemode: bower_config::LineMode::default(),
+            theme_mode: bower_config::ThemeMode::Dark,
             auto_hide_single_tab: false,
             config: RuntimeConfig::default(),
             disk_space: HashMap::new(),
@@ -659,6 +662,14 @@ mod tests {
     #[test]
     fn a_new_state_starts_in_name_mode() {
         assert_eq!(AppState::default().linemode, LineMode::Name);
+    }
+
+    #[test]
+    fn a_new_state_starts_in_dark_mode() {
+        assert_eq!(
+            AppState::default().theme_mode,
+            bower_config::ThemeMode::Dark
+        );
     }
 
     #[test]

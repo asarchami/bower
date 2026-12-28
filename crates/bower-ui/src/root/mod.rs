@@ -44,12 +44,11 @@ use bower_fs::desktop_apps::DesktopApp;
 use bower_fs::{ElevatedStorage, Storage, WatcherHandle};
 use bower_shared::{Location, PaneId, SshSession, TabId};
 
-use crate::colour::token;
 use crate::dispatch::Dispatcher;
 use crate::drag_ui::DragUi;
 use crate::favorite_files::FavoriteFilesPanel;
 use crate::gpui_prelude::component::list::ListState;
-use crate::gpui_prelude::{Entity, FocusHandle, Rgba};
+use crate::gpui_prelude::{Entity, FocusHandle};
 use crate::hints::HintPanel;
 use crate::menu::MenuTarget;
 use crate::palette::Palette;
@@ -95,6 +94,10 @@ pub trait Persist: Send + Sync {
     fn frecency(&self, rows: &[FrecencyRow]);
     /// Save the sidebar order and collapse state (R-7, R-15, D-2).
     fn sidebar(&self, data: &bower_config::SidebarPersist);
+    /// Save the selected theme mode to `config.toml` (R-8, A-6, D-7).
+    fn theme_mode(&self, _mode: bower_config::ThemeMode) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The handles that one window gives to the root (design section 3.3).
@@ -703,11 +706,6 @@ impl Root {
     /// (design section 18, R-67).
     pub fn prompt_text(&self) -> Option<String> {
         self.prompt.clone()
-    }
-
-    /// Read one token as a colour, with the palette behind a missing token.
-    fn colour(&self, group: &str, name: &str) -> Rgba {
-        token(&self.theme, group, name)
     }
 }
 

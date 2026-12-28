@@ -12,12 +12,12 @@ use bower_core::{Notice, NoticeKind};
 
 // An explicit list, because the prelude glob also brings gpui's `test` name.
 use crate::gpui_prelude::{
-    ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    Rgba, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::SelectableText, div,
-    px,
+    ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement, Render, Rgba,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window, base::SelectableText, div,
 };
+use crate::layout_metrics::LayoutMetrics;
 use crate::root::Root;
-use crate::surface::{self, ResolvedSurface};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 /// The short name of one notice kind, for a row.
 fn kind_label(kind: NoticeKind) -> &'static str {
@@ -45,10 +45,10 @@ pub fn rows(notices: &[Notice]) -> Vec<String> {
 }
 
 /// The colour of one notification row (R-242, AG-39).
-fn row_colour(style: &ResolvedSurface, kind: NoticeKind) -> Rgba {
+fn row_colour(style: &ResolvedSection, kind: NoticeKind) -> Rgba {
     match kind {
-        NoticeKind::Error => style.rejected,
-        _ => style.muted_fg,
+        NoticeKind::Error => style.danger,
+        _ => style.muted,
     }
 }
 
@@ -74,13 +74,13 @@ impl NotificationArea {
 
     /// The column of the notification area from the panel's resolved style
     /// (N-53).
-    pub fn element_with_style(&self, cx: &mut Context<Root>, style: &ResolvedSurface) -> Div {
+    pub fn element_with_style(&self, cx: &mut Context<Root>, style: &ResolvedSection) -> Div {
         self.rows_element_with(Some(cx), style)
     }
 
     /// Draw the rows with or without a root click hook (R-180).
     fn rows_element(&self, cx: Option<&mut Context<Root>>) -> Div {
-        let style = surface::resolve(&self.theme, "notices");
+        let style = resolve(&self.theme, SectionId::OverlayNotice);
         self.rows_element_with(cx, &style)
     }
 
@@ -88,20 +88,10 @@ impl NotificationArea {
     fn rows_element_with(
         &self,
         mut cx: Option<&mut Context<Root>>,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
     ) -> Div {
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap(style.shape.gap)
-            .text_size(px(style.font.size))
-            .text_color(style.fg);
-        if let Some(family) = &style.font.family {
-            column = column.font_family(family.clone());
-        }
-        if let Some(weight) = style.font.weight {
-            column = column.font_weight(FontWeight(weight));
-        }
+        let gap = LayoutMetrics::for_text_size(style.font.size).notices().gap;
+        let mut column = style.style_text(div().flex().flex_col().gap(gap));
         for (index, (notice, row)) in self.notices.iter().zip(rows(&self.notices)).enumerate() {
             let colour = row_colour(style, notice.kind);
             let row = div()
@@ -156,7 +146,9 @@ mod tests {
 
     use super::*;
     use crate::colour::hex;
-    use crate::gpui_prelude::{MouseClickEvent, MouseDownEvent, MouseUpEvent, Styled, point, px};
+    use crate::gpui_prelude::{
+        FontWeight, MouseClickEvent, MouseDownEvent, MouseUpEvent, Styled, point, px,
+    };
 
     fn notice(kind: NoticeKind, text: &str, action: Option<&str>) -> Notice {
         Notice {
@@ -194,24 +186,23 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_theme_gives_the_shared_fallback_pair() {
+    fn the_default_notice_rows_use_the_danger_and_muted_colours() {
         let theme = Theme::default();
-        let style = surface::resolve(&theme, "notices");
-        let fallback = hex("#e8e6e3");
+        let style = resolve(&theme, SectionId::OverlayNotice);
         assert_eq!(
             row_colour(&style, NoticeKind::Error),
-            fallback,
-            "an error row takes the shared fallback text"
+            style.danger,
+            "an error row takes the danger colour"
         );
         assert_eq!(
             row_colour(&style, NoticeKind::Info),
-            fallback,
-            "an info row takes the shared fallback text"
+            style.muted,
+            "an info row takes the muted colour"
         );
         assert_eq!(
             row_colour(&style, NoticeKind::Task),
-            fallback,
-            "a task row takes the shared fallback text"
+            style.muted,
+            "a task row takes the muted colour"
         );
     }
 
@@ -222,14 +213,14 @@ mod tests {
             notices: vec![notice(NoticeKind::Info, "the copy starts", None)],
             theme,
         };
-        let style = surface::resolve(&area.theme, "notices");
+        let style = resolve(&area.theme, SectionId::OverlayNotice);
         let mut element = area.element();
         let drawn = element.style();
         assert_eq!(drawn.gap.width, Some(px(4.0).into()));
-        assert_eq!(drawn.text.font_size, Some(px(12.0).into()));
+        assert_eq!(drawn.text.font_size, Some(px(13.0).into()));
         assert_eq!(drawn.text.color, Some(style.fg.into()));
-        assert_eq!(drawn.text.font_family, None);
-        assert_eq!(drawn.text.font_weight, None);
+        assert_eq!(drawn.text.font_family, Some("monospace".into()));
+        assert_eq!(drawn.text.font_weight, Some(FontWeight(400.0)));
         assert_eq!(
             drawn.padding.left, None,
             "the panel supplies the 16/12 padding once"
@@ -238,35 +229,34 @@ mod tests {
             drawn.padding.top, None,
             "the panel supplies the 16/12 padding once"
         );
-        assert_eq!(row_colour(&style, NoticeKind::Error), style.rejected);
-        assert_eq!(row_colour(&style, NoticeKind::Info), style.muted_fg);
-        assert_eq!(row_colour(&style, NoticeKind::Task), style.muted_fg);
+        assert_eq!(row_colour(&style, NoticeKind::Error), style.danger);
+        assert_eq!(row_colour(&style, NoticeKind::Info), style.muted);
+        assert_eq!(row_colour(&style, NoticeKind::Task), style.muted);
     }
 
     #[test]
-    fn a_notices_surface_override_reaches_the_rows_and_column() {
+    fn a_notices_section_override_reaches_the_rows_and_column() {
         let theme = Theme::from_text(
             Path::new("/tmp/theme-notices.toml"),
-            "[surface.notices]\n\
-             rejected = \"#ff0000\"\n\
-             muted_fg = \"#00ff00\"\n\
+            "[overlay.notice]\n\
+             danger = \"#ff0000\"\n\
+             muted = \"#00ff00\"\n\
              fg = \"#0000ff\"\n\
-             font.family = \"monospace\"\n\
-             font.size = 15.0\n\
-             font.weight = 600.0\n\
-             shape.gap = 9.0\n",
+             font_family = \"monospace\"\n\
+             font_size = 15.0\n\
+             font_weight = 600.0\n",
         )
         .unwrap_or_else(|error| panic!("the notices theme parses: {error}"));
         let area = NotificationArea {
             notices: vec![notice(NoticeKind::Error, "the copy stops", Some("Retry"))],
             theme,
         };
-        let style = surface::resolve(&area.theme, "notices");
+        let style = resolve(&area.theme, SectionId::OverlayNotice);
         let mut element = area.element();
         let drawn = element.style();
         assert_eq!(row_colour(&style, NoticeKind::Error), hex("#ff0000"));
         assert_eq!(row_colour(&style, NoticeKind::Info), hex("#00ff00"));
-        assert_eq!(drawn.gap.width, Some(px(9.0).into()));
+        assert_eq!(drawn.gap.width, Some(px(4.0).into()));
         assert_eq!(drawn.text.font_size, Some(px(15.0).into()));
         assert_eq!(drawn.text.font_family, Some("monospace".into()));
         assert_eq!(drawn.text.font_weight, Some(FontWeight(600.0)));
@@ -281,12 +271,12 @@ mod tests {
         };
         let theme = Theme::from_text(
             Path::new("/tmp/theme-notices-passed.toml"),
-            "[surface.notices]\n\
+            "[overlay.notice]\n\
              fg = \"#123456\"\n\
-             font.size = 17.0\n",
+             font_size = 17.0\n",
         )
         .unwrap_or_else(|error| panic!("the passed notices theme parses: {error}"));
-        let style = surface::resolve(&theme, "notices");
+        let style = resolve(&theme, SectionId::OverlayNotice);
         let mut element = area.rows_element_with(None, &style);
         let drawn = element.style();
         assert_eq!(drawn.text.color, Some(hex("#123456").into()));

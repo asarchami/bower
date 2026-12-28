@@ -1,5 +1,5 @@
 //! The disk persistence adapter for the session, favorites, servers, frecency,
-//! and sidebar files (R-152, R-155, R-7, R-15, N-30, D-150, D-2).
+//! sidebar, and config files (R-152, R-155, R-7, R-15, N-30, D-150, D-2).
 //!
 //! A call writes one file. A failed write prints one line and keeps the old
 //! file (N-30).
@@ -7,7 +7,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use bower_config::{ServerRow, SidebarPersist, parse_sidebar, sidebar_text};
+use bower_config::{
+    ServerRow, SidebarPersist, ThemeMode, parse_sidebar, sidebar_text, update_general_theme_text,
+};
 use bower_core::AppState;
 use bower_core::frecency::FrecencyRow;
 use bower_shared::Location;
@@ -83,6 +85,8 @@ pub struct DiskPersist {
     pub frecency_path: PathBuf,
     /// The sidebar file path from `sidebar_path`.
     pub sidebar_path: PathBuf,
+    /// The config file path that holds `general.theme` (R-8, A-6, D-7).
+    pub config_path: PathBuf,
     /// The home directory for favorite path shortening and remote pane
     /// session fallback.
     pub home: PathBuf,
@@ -126,6 +130,30 @@ impl DiskPersist {
             report("cannot save the sidebar", &self.sidebar_path, &error);
         }
     }
+
+    /// Save `general.theme` in `config.toml` with one atomic write (R-8, A-6,
+    /// D-7).
+    ///
+    /// A missing file starts from an empty document, so the write creates one.
+    /// A failure returns an error and keeps the old file.
+    pub fn theme_mode(&self, mode: ThemeMode) -> Result<(), String> {
+        let text = match std::fs::read_to_string(&self.config_path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                return Err(error_line(
+                    "cannot read the config file",
+                    &self.config_path,
+                    &error,
+                ));
+            }
+        };
+        let text = update_general_theme_text(&text, mode).map_err(|error| {
+            error_line("cannot edit the config file", &self.config_path, &error)
+        })?;
+        write_atomic(&self.config_path, &text)
+            .map_err(|error| error_line("cannot save the config file", &self.config_path, &error))
+    }
 }
 
 /// Print one error line (N-30).
@@ -144,6 +172,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
+    use bower_config::Config;
     use bower_core::{AppState, Pane, Tab};
     use bower_shared::{Listing, Location, PaneId, TabId};
 
@@ -163,6 +192,7 @@ mod tests {
             servers_path: dir.join("data").join("bower").join("servers.toml"),
             frecency_path: dir.join("state").join("bower").join("frecency.toml"),
             sidebar_path: dir.join("data").join("bower").join("sidebar.toml"),
+            config_path: dir.join("config").join("bower").join("config.toml"),
             home: home.to_path_buf(),
         }
     }
@@ -484,6 +514,78 @@ mod tests {
         let stderr = probe_stderr("sidebar");
         assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
         assert!(stderr.contains("sidebar.toml"), "{stderr:?}");
+    }
+
+    #[test]
+    fn a_theme_mode_write_changes_the_theme_and_keeps_comments() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let persist = adapter(dir.path(), Path::new("/home/ada"));
+        let parent = persist.config_path.parent().expect("the config parent");
+        fs::create_dir_all(parent).expect("the config parent dir");
+        fs::write(
+            &persist.config_path,
+            "# keep this comment\n[general]\ntheme = \"dark\"\nauto_hide_single_tab = true # inline note\n",
+        )
+        .expect("the old config");
+        persist
+            .theme_mode(ThemeMode::Light)
+            .expect("the theme write");
+        let text = fs::read_to_string(&persist.config_path).expect("the config text");
+        assert!(text.contains("# keep this comment"), "{text:?}");
+        assert!(
+            text.contains("auto_hide_single_tab = true # inline note"),
+            "{text:?}"
+        );
+        let config = Config::from_path(&persist.config_path).expect("the config loads");
+        assert_eq!(config.general.theme, ThemeMode::Light);
+        assert!(config.general.auto_hide_single_tab);
+        assert_eq!(
+            fs::read_dir(parent).expect("the config dir").count(),
+            1,
+            "no temp file stays"
+        );
+    }
+
+    #[test]
+    fn a_theme_mode_write_creates_a_missing_config_file() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let persist = adapter(dir.path(), Path::new("/home/ada"));
+        assert!(!persist.config_path.exists());
+        persist
+            .theme_mode(ThemeMode::Light)
+            .expect("the theme write");
+        let config = Config::from_path(&persist.config_path).expect("the config loads");
+        assert_eq!(config.general.theme, ThemeMode::Light);
+        let parent = persist.config_path.parent().expect("the config parent");
+        assert_eq!(
+            fs::read_dir(parent).expect("the config dir").count(),
+            1,
+            "no temp file stays"
+        );
+    }
+
+    #[test]
+    fn a_failed_theme_mode_write_returns_an_error_and_keeps_the_old_file() {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let persist = adapter(dir.path(), Path::new("/home/ada"));
+        let parent = persist.config_path.parent().expect("the config parent");
+        fs::create_dir_all(parent).expect("the config parent dir");
+        let old = "[general]\ntheme = \"dark\"\n";
+        fs::write(&persist.config_path, old).expect("the old config");
+        set_mode(parent, 0o555);
+        let result = persist.theme_mode(ThemeMode::Light);
+        set_mode(parent, 0o755);
+        let error = result.expect_err("the write must fail");
+        assert!(error.contains("config.toml"), "{error:?}");
+        assert_eq!(
+            fs::read_to_string(&persist.config_path).expect("the old config"),
+            old
+        );
+        assert_eq!(
+            fs::read_dir(parent).expect("the config dir").count(),
+            1,
+            "no temp file stays"
+        );
     }
 
     #[test]

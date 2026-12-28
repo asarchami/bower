@@ -7,8 +7,9 @@ use bower_config::Theme;
 use crate::gpui_prelude::{
     Context, Div, FontWeight, IntoElement, ParentElement, Render, Styled, Window, div, px, relative,
 };
+use crate::layout_metrics::LayoutMetrics;
 use crate::status::StatusView;
-use crate::surface::{self, ResolvedSurface};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 /// The height of the status row, in logical pixels (R-135).
 ///
@@ -131,7 +132,7 @@ pub struct Shell {
 
 /// Apply the resolved body font size, family, and weight to one element
 /// (D-258).
-fn apply_font(element: Div, style: &ResolvedSurface) -> Div {
+fn apply_font(element: Div, style: &ResolvedSection) -> Div {
     let mut element = element.text_size(px(style.font.size));
     if let Some(family) = &style.font.family {
         element = element.font_family(family.clone());
@@ -148,7 +149,7 @@ impl Shell {
         Self { layout, theme }
     }
 
-    fn region_box(&self, region: Region, window: &ResolvedSurface, body: Div) -> Div {
+    fn region_box(&self, region: Region, window: &ResolvedSection, body: Div) -> Div {
         let width = (region.share * 100.0).max(1.0);
         div()
             .flex()
@@ -162,11 +163,12 @@ impl Shell {
             .child(body)
     }
 
-    /// The height of the status row from the resolved `status` surface
+    /// The height of the status row from the resolved `status` section
     /// (R-135).
     fn status_height(&self) -> f32 {
-        surface::resolve(&self.theme, "status")
-            .shape
+        let style = resolve(&self.theme, SectionId::MainStatus);
+        LayoutMetrics::for_text_size(style.font.size)
+            .status()
             .height
             .as_f32()
     }
@@ -174,7 +176,9 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let window = surface::resolve(&self.theme, "window");
+        let window = resolve(&self.theme, SectionId::Window);
+        let metrics = LayoutMetrics::for_text_size(window.font.size);
+        let role = metrics.window();
         let row = div()
             .flex()
             .flex_row()
@@ -185,8 +189,8 @@ impl Render for Shell {
         let mut row = apply_font(row, &window);
         for region in self.layout.regions() {
             let body = div()
-                .px(window.shape.padding_x)
-                .py(window.shape.padding_y)
+                .px(role.padding_x)
+                .py(role.padding_y)
                 .text_color(window.fg)
                 .child(region.id.label());
             let body = apply_font(body, &window);
@@ -211,7 +215,6 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::colour::token;
 
     fn layout() -> ShellLayout {
         ShellLayout::new(&[0.18, 0.82])
@@ -267,9 +270,9 @@ mod tests {
     #[test]
     fn a_theme_border_width_of_three_gives_a_three_px_region_border() {
         let mut theme = Theme::default();
-        theme.border.width = 3.0;
+        theme.metrics.border_width = Some(3.0);
         let shell = Shell::new(layout(), theme);
-        let window = surface::resolve(&shell.theme, "window");
+        let window = resolve(&shell.theme, SectionId::Window);
         let region = shell.layout.regions()[0];
         let mut boxed = shell.region_box(region, &window, div());
         let left = boxed
@@ -281,17 +284,18 @@ mod tests {
     }
 
     #[test]
-    fn the_default_shell_uses_the_window_surface_look() {
+    fn the_default_shell_uses_the_window_section_look() {
         let theme = Theme::default();
         let shell = Shell::new(layout(), theme.clone());
-        let window = surface::resolve(&theme, "window");
-        assert_eq!(window.bg, token(&theme, "region", "pane_bg"));
-        assert_eq!(window.fg, token(&theme, "row", "name"));
-        assert_eq!(window.border.color, token(&theme, "region", "border"));
+        let window = resolve(&theme, SectionId::Window);
+        let role = LayoutMetrics::for_text_size(window.font.size).window();
+        assert_eq!(window.bg, crate::colour::hex("#14161a"));
+        assert_eq!(window.fg, crate::colour::hex("#e8e6e3"));
+        assert_eq!(window.border.color, crate::colour::hex("#343a42"));
         assert_eq!(window.border.width, px(1.0));
-        assert_eq!(window.shape.padding_x, px(8.0));
-        assert_eq!(window.shape.padding_y, px(4.0));
-        assert_eq!(window.font.size, 12.0);
+        assert_eq!(role.padding_x, px(8.0));
+        assert_eq!(role.padding_y, px(4.0));
+        assert_eq!(window.font.size, 13.0);
         assert_eq!(window.radius, px(0.0));
         assert!(window.shadow.boxes.is_empty());
         assert_eq!(shell.status_height(), STATUS_HEIGHT);
@@ -306,28 +310,25 @@ mod tests {
     }
 
     #[test]
-    fn a_window_surface_override_reaches_the_shell_frame() {
+    fn a_window_section_override_reaches_the_shell_frame() {
         let theme = theme_with(
-            "[surface.window]\n\
+            "[window]\n\
              bg = \"#102030\"\n\
              fg = \"#f0f1f2\"\n\
-             border.color = \"#405060\"\n\
-             border.width = 3.0\n\
+             border_color = \"#405060\"\n\
+             border_width = 3.0\n\
              radius = 4.0\n\
-             shape.padding_x = 12.0\n\
-             shape.padding_y = 5.0\n\
-             font.size = 15.0\n\
-             \n[surface.status]\n\
-             shape.height = 30.0\n",
+             font_size = 15.0\n",
         );
         let shell = Shell::new(layout(), theme);
-        let window = surface::resolve(&shell.theme, "window");
+        let window = resolve(&shell.theme, SectionId::Window);
+        let role = LayoutMetrics::for_text_size(window.font.size).window();
         assert_eq!(window.bg, crate::colour::hex("#102030"));
         assert_eq!(window.fg, crate::colour::hex("#f0f1f2"));
         assert_eq!(window.border.width, px(3.0));
         assert_eq!(window.border.color, crate::colour::hex("#405060"));
-        assert_eq!(window.shape.padding_x, px(12.0));
-        assert_eq!(window.shape.padding_y, px(5.0));
+        assert_eq!(role.padding_x, px(8.0));
+        assert_eq!(role.padding_y, px(4.0));
         assert_eq!(window.font.size, 15.0);
         assert_eq!(window.radius, px(4.0));
 
@@ -338,14 +339,16 @@ mod tests {
         assert_eq!(style.border_widths.left, Some(px(3.0).into()));
         assert_eq!(style.border_color, Some(window.border.color.into()));
         assert_eq!(style.corner_radii.top_left, Some(px(4.0).into()));
-        assert_eq!(shell.status_height(), 30.0);
+        assert_eq!(shell.status_height(), STATUS_HEIGHT);
     }
 
     #[test]
-    fn the_global_shadow_does_not_reach_the_window_frame() {
-        let theme = theme_with("[shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
-        let window = surface::resolve(&theme, "window");
-        assert!(window.shadow.boxes.is_empty());
+    fn the_metrics_shadow_reaches_the_window_section() {
+        let theme =
+            theme_with("[metrics.shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
+        let window = resolve(&theme, SectionId::Window);
+        assert_eq!(window.shadow.boxes.len(), 1);
+        assert_eq!(window.shadow.boxes[0].blur_radius, px(4.0));
     }
 
     #[test]

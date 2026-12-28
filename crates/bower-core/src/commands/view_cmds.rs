@@ -1,6 +1,6 @@
 //! Sort, filter, hidden, and line mode commands.
 
-use bower_config::{DetailsColumn, LineMode};
+use bower_config::{DetailsColumn, LineMode, ThemeMode};
 use bower_fs::{Glob, SortKey, SortOptions};
 use bower_shared::{BowerError, ErrorKind};
 
@@ -279,6 +279,27 @@ impl Command for ViewToggleAutoHideTabs {
 
     fn run(&self, cx: &mut CmdCtx) -> Outcome {
         cx.state.auto_hide_single_tab = !cx.state.auto_hide_single_tab;
+        Outcome::Handled
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+/// Toggle the light and dark themes (R-8).
+pub struct ViewToggleTheme;
+
+impl Command for ViewToggleTheme {
+    command_meta!(
+        "view:toggle-theme",
+        "Toggle light/dark theme",
+        Group::View,
+        &[]
+    );
+
+    fn run(&self, cx: &mut CmdCtx) -> Outcome {
+        cx.state.theme_mode = match cx.state.theme_mode {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        };
         Outcome::Handled
     }
 }

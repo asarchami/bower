@@ -20,8 +20,9 @@ use crate::gpui_prelude::component::list::ListState;
 use crate::gpui_prelude::{
     App, Context, Entity, ExternalDragPayload, ExternalPaths, Pixels, Rgba, Window,
 };
+use crate::layout_metrics::LayoutMetrics;
 use crate::pane::{DropLook, PaneDelegate, PaneDrag};
-use crate::surface::{self, ResolvedSurface};
+use crate::surface::{ResolvedSection, SectionId, resolve};
 
 use super::Root;
 use super::model::{focus_pane, pane_mut_by_id, split_plan};
@@ -538,7 +539,7 @@ impl Root {
     /// The full name of one sidebar row when its drawn name truncates (R-9).
     fn sidebar_truncated_name(&self, index: usize, window_size: (f32, f32)) -> Option<String> {
         let place = self.state.sidebar.places.get(index)?;
-        let style = surface::resolve(&self.theme, "sidebar");
+        let style = resolve(&self.theme, SectionId::Sidebar);
         let available = self.sidebar_available_width(place, &style, window_size);
         if available <= 0.0 {
             return Some(place.name.clone());
@@ -551,25 +552,25 @@ impl Root {
     fn sidebar_available_width(
         &self,
         place: &Place,
-        style: &ResolvedSurface,
+        style: &ResolvedSection,
         window_size: (f32, f32),
     ) -> f32 {
+        let role = LayoutMetrics::for_text_size(style.font.size).sidebar();
         let mut available = window_size.0 * self.sidebar_share
-            - style.shape.padding_x.as_f32() * 2.0
-            - style.shape.icon_width.as_f32()
-            - style.shape.item_gap.as_f32()
+            - role.padding_x.as_f32() * 2.0
+            - role.icon_width.as_f32()
+            - role.item_gap.as_f32()
             - style.border.focus_width.as_f32();
         let em = |text: &str, size: f32| text.chars().count() as f32 * size * SIDEBAR_NAME_WIDTH_EM;
         if place.kind == PlaceKind::Device {
-            available -= style.shape.icon_width.as_f32() + style.shape.item_gap.as_f32();
+            available -= role.icon_width.as_f32() + role.item_gap.as_f32();
             if let Some(free) = self.state.sidebar.device_free.get(&place.at) {
-                available -= em(&crate::sidebar::free_space_label(*free), style.heading.size)
-                    + style.shape.item_gap.as_f32();
+                available -= em(&crate::sidebar::free_space_label(*free), style.small_size)
+                    + role.item_gap.as_f32();
             }
         }
         if matches!(place.at.scheme, Scheme::Ssh { .. }) {
-            available -=
-                em(crate::sidebar::SSH_BADGE, style.heading.size) + style.shape.item_gap.as_f32();
+            available -= em(crate::sidebar::SSH_BADGE, style.small_size) + role.item_gap.as_f32();
         }
         let connected = place.kind == PlaceKind::Server
             && match &place.at.scheme {
@@ -580,7 +581,7 @@ impl Root {
             };
         let trash = place.icon.as_str() == "trash" && self.state.sidebar.trash_has_items;
         if connected || trash {
-            available -= style.shape.indicator_size.as_f32() + style.shape.indicator_gap.as_f32();
+            available -= role.indicator_size.as_f32() + role.indicator_gap.as_f32();
         }
         available
     }
@@ -615,7 +616,8 @@ impl Root {
 
     /// True when one detail row name truncates at the available width (R-2).
     fn pane_item_truncated(&self, pane_id: PaneId, name: &str) -> bool {
-        let style = surface::resolve(&self.theme, "pane");
+        let style = resolve(&self.theme, SectionId::MainPane);
+        let role = LayoutMetrics::for_text_size(style.font.size).pane();
         let Some(pane) = self
             .state
             .active_tab()
@@ -627,14 +629,14 @@ impl Root {
             return false;
         };
         let mut available = bounds.2
-            - style.shape.padding_x.as_f32() * 2.0
-            - style.shape.icon_width.as_f32()
-            - style.shape.item_gap.as_f32()
+            - role.padding_x.as_f32() * 2.0
+            - role.icon_width.as_f32()
+            - role.item_gap.as_f32()
             - style.border.focus_width.as_f32();
         for column in &pane.details_columns {
             available -= crate::pane::details_column_width(*column, &style).as_f32()
-                + style.shape.item_padding_x.as_f32() * 2.0
-                + style.shape.item_gap.as_f32();
+                + role.item_padding_x.as_f32() * 2.0
+                + role.item_gap.as_f32();
         }
         if available <= 0.0 {
             return true;
@@ -1648,7 +1650,7 @@ impl Root {
     /// The theme colour of one drag highlight from the `drag` surface
     /// (R-190).
     pub(crate) fn drag_colour(&self, look: DropLook) -> Rgba {
-        let style = surface::resolve(&self.theme, "drag");
+        let style = resolve(&self.theme, SectionId::MainPane);
         drag_colour_from(&style, look)
     }
 
@@ -1690,7 +1692,7 @@ impl Root {
 
     /// The highlight colour and border width of one pane body (R-190).
     pub(crate) fn pane_body_mark(&self, pane: PaneId) -> Option<(Rgba, Pixels)> {
-        let style = surface::resolve(&self.theme, "drag");
+        let style = resolve(&self.theme, SectionId::MainPane);
         let look = self.drag_look()?;
         match self.drag_target.as_ref()? {
             DragTarget::PaneBody { pane: target, .. } if *target == pane => {
@@ -1740,10 +1742,10 @@ pub(super) fn drag_ghost_label(entries: &[Location]) -> String {
 }
 
 /// The colour of one drag look from the resolved `drag` surface (R-190).
-fn drag_colour_from(style: &ResolvedSurface, look: DropLook) -> Rgba {
+fn drag_colour_from(style: &ResolvedSection, look: DropLook) -> Rgba {
     match look {
         DropLook::Accept => style.marked_bg,
-        DropLook::Reject => style.rejected,
+        DropLook::Reject => style.danger,
         DropLook::Duplicate => style.accent,
     }
 }
@@ -1888,7 +1890,7 @@ mod tests {
     use bower_config::Theme;
 
     use super::*;
-    use crate::colour::{hex, token};
+    use crate::colour::hex;
     use crate::gpui_prelude::px;
 
     fn theme_with(text: &str) -> Theme {
@@ -1898,33 +1900,27 @@ mod tests {
     #[test]
     fn the_default_drag_marks_keep_the_row_and_palette_colours() {
         let theme = Theme::default();
-        let style = surface::resolve(&theme, "drag");
+        let style = resolve(&theme, SectionId::MainPane);
+        assert_eq!(drag_colour_from(&style, DropLook::Accept), style.marked_bg);
+        assert_eq!(drag_colour_from(&style, DropLook::Reject), style.danger);
+        assert_eq!(drag_colour_from(&style, DropLook::Duplicate), style.accent);
         assert_eq!(
-            drag_colour_from(&style, DropLook::Accept),
-            token(&theme, "row", "marked_bg")
+            style.border.width,
+            px(theme.metrics.border_width.unwrap_or(1.0))
         );
-        assert_eq!(
-            drag_colour_from(&style, DropLook::Reject),
-            token(&theme, "palette", "rejected")
-        );
-        assert_eq!(
-            drag_colour_from(&style, DropLook::Duplicate),
-            token(&theme, "palette", "accent")
-        );
-        assert_eq!(style.border.width, px(theme.border.width));
         assert!(style.shadow.boxes.is_empty());
     }
 
     #[test]
-    fn a_drag_surface_override_changes_only_the_drag_marks() {
+    fn a_pane_section_override_sets_the_drag_marks() {
         let theme = theme_with(
-            "[surface.drag]\n\
+            "[main.pane]\n\
              marked_bg = \"#101112\"\n\
              accent = \"#202122\"\n\
-             rejected = \"#303132\"\n\
-             border.width = 3.0\n",
+             danger = \"#303132\"\n\
+             border_width = 3.0\n",
         );
-        let style = surface::resolve(&theme, "drag");
+        let style = resolve(&theme, SectionId::MainPane);
         assert_eq!(drag_colour_from(&style, DropLook::Accept), hex("#101112"));
         assert_eq!(drag_colour_from(&style, DropLook::Reject), hex("#303132"));
         assert_eq!(
@@ -1932,9 +1928,9 @@ mod tests {
             hex("#202122")
         );
         assert_eq!(style.border.width, px(3.0));
-        let pane = surface::resolve(&theme, "pane");
-        assert_eq!(pane.marked_bg, token(&theme, "row", "marked_bg"));
-        assert_eq!(pane.accent, token(&theme, "palette", "accent"));
+        let pane = resolve(&theme, SectionId::MainPane);
+        assert_eq!(pane.marked_bg, hex("#101112"));
+        assert_eq!(pane.accent, hex("#202122"));
     }
 
     #[test]
@@ -1949,9 +1945,13 @@ mod tests {
     }
 
     #[test]
-    fn the_global_shadow_does_not_reach_the_drag_surface() {
-        let theme = theme_with("[shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
-        let style = surface::resolve(&theme, "drag");
-        assert!(style.shadow.boxes.is_empty());
+    fn the_drag_marks_follow_the_main_pane_section_under_a_global_shadow() {
+        let theme =
+            theme_with("[metrics.shadow]\ncolor = \"#11223380\"\noffset_y = 2.0\nblur = 4.0\n");
+        let style = resolve(&theme, SectionId::MainPane);
+        assert_eq!(style.shadow.boxes.len(), 1);
+        assert_eq!(drag_colour_from(&style, DropLook::Accept), style.marked_bg);
+        assert_eq!(drag_colour_from(&style, DropLook::Reject), style.danger);
+        assert_eq!(drag_colour_from(&style, DropLook::Duplicate), style.accent);
     }
 }
